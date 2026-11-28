@@ -48,7 +48,7 @@ func TestAccountCleanupEligibilityComesFromServer(t *testing.T) {
 		{ID: "new", Alias: "new", Email: "new@test", Pending: true, CreatedAt: now},
 		{ID: "cleanup", Alias: "cleanup", Email: "cleanup@test", Pending: false, CreatedAt: now},
 	} {
-		if err = s.ReserveAccountCreation(item); err != nil {
+		if err = s.ReserveAccountCreation(t.Context(), item); err != nil {
 			t.Fatal(err)
 		}
 	}

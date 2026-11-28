@@ -61,7 +61,7 @@ func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 	// Another service process must not reconcile a live request. HTTP clients
 	// have bounded deadlines; this grace period also covers shutdown and restart.
 	intent.CleanupAfter = time.Now().UTC().Add(10 * time.Minute)
-	if err := s.Store.ReserveAccountCreation(intent); err != nil {
+	if err := s.Store.ReserveAccountCreation(ctx, intent); err != nil {
 		if errors.Is(err, model.ErrConflict) {
 			return result, errors.New("account_creation_pending")
 		}
@@ -95,13 +95,13 @@ func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 		if errors.Is(err, model.ErrConflict) {
 			return result, err
 		}
-		if _, lookupErr := s.Store.User(upstream.ID); !errors.Is(lookupErr, model.ErrNotFound) {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, lookupErr := s.Store.User(cleanup, upstream.ID); !errors.Is(lookupErr, model.ErrNotFound) {
 			return result, errors.Join(err, lookupErr)
 		}
 		// Storage failure cannot create a durable job. Attempt immediate cleanup
 		// and preserve both errors so the caller can report the failed operation.
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 		return result, errors.Join(err, s.deleteCreated(cleanup, upstream.ID))
 	}
 	u := model.User{ID: upstream.ID, Alias: b.Alias, Name: b.Name, Email: b.Email, Role: "user", MaxDevices: 3, MaxSessions: 1, Resources: []string{}}

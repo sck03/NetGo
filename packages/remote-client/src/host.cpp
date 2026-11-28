@@ -1,5 +1,6 @@
 #include "netgo_remote_host.h"
 #include "remote_control.hpp"
+#include "remote_scheduling.hpp"
 #include "netgo_remote_ticket.h"
 #include "netgo_remote_clock.hpp"
 #include "netgo_remote_watchdog.hpp"
@@ -395,6 +396,7 @@ void run(ng_remote_host &h) {
                 Bytes buffer(max_message);
                 uint64_t commandWindow = monotonic_time_ms(), lastCommand = commandWindow;
                 unsigned commands = 0;
+                uint32_t idleWait = 0;
                 uint64_t appliedSequence = gate.offer(a.at("ticket"));
                 uint64_t pendingRenewal = 0;
                 while (monitor.authorized() && gate.check()) {
@@ -438,7 +440,7 @@ void run(ng_remote_host &h) {
                         }
                     }
                     Message m;
-                    if (connection->receive(m, 0)) {
+                    if (connection->receive(m, idleWait)) {
                         if (m.kind == Kind::close)
                             break;
                         if (m.kind == Kind::renew) {
@@ -468,15 +470,16 @@ void run(ng_remote_host &h) {
                                 commands = 0;
                                 commandWindow = lastCommand;
                             }
-                            require(++commands <= 256, "remote_command_rate_exceeded");
+                            require(++commands <= command_rate_limit, "remote_command_rate_exceeded");
                             auto req = json(m);
                             require(req.contains("id") && req.at("id").is_number_unsigned(), "remote_invalid_command");
                             require(commandWorker.submit(std::move(req)), "remote_command_busy");
                         } else
                             throw std::runtime_error("remote_unexpected_message");
                     }
+                    idleWait = 0;
                     if (connection->outputPending()) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        connection->waitOutput(8);
                         continue;
                     }
                     size_t size = 0;
@@ -488,10 +491,9 @@ void run(ng_remote_host &h) {
                         require(kind == 5 || kind == 10, "remote_invalid_media");
                         if (kind == 10 && !gate.check(NG_REMOTE_AUDIO)) continue;
                         require(monitor.authorized() && gate.check(), "remote_closed");
-                        connection->enqueue(
-                            {static_cast<Kind>(kind), Bytes(buffer.begin(), buffer.begin() + size)});
+                        connection->enqueue(static_cast<Kind>(kind), buffer.data(), size);
                     } else
-                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        idleWait = 8;
                 }
                 ng_remote_gate_revoke(gate.value);
             } catch (const std::exception &e) {

@@ -27,19 +27,6 @@ type DeviceVault interface {
 	Read(string) ([]byte, error)
 	Write(string, []byte) error
 }
-type Status struct {
-	Generation       uint64             `json:"generation"`
-	State            string             `json:"state"`
-	Error            string             `json:"error"`
-	SiteID           string             `json:"site_id"`
-	Control          string             `json:"control"`
-	ControlCandidate string             `json:"control_candidate"`
-	Data             netbird.DataStatus `json:"data"`
-	Lease            model.Lease        `json:"lease"`
-	Internet         bool               `json:"internet"`
-	RemoteReady      bool               `json:"remote_ready"`
-	ProfilesRevision uint64             `json:"profiles_revision"`
-}
 type Controller struct {
 	mu               sync.Mutex
 	op               sync.Mutex
@@ -55,17 +42,6 @@ type Controller struct {
 	profilesRevision uint64
 }
 
-func (c *Controller) Status() Status {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	s := c.status
-	s.ProfilesRevision = c.profilesRevision
-	s.RemoteReady = c.remote != nil && c.remote.ctx.Err() == nil && c.remote.site == s.SiteID && s.Lease.ID != "" && (s.State == "connected" || s.State == "negotiating")
-	if s.State == "" {
-		s.State = "disconnected"
-	}
-	return s
-}
 func (c *Controller) Import(p site.Profile) error {
 	return c.importProfile(p, false)
 }
@@ -123,13 +99,6 @@ func (c *Controller) Profiles() ([]site.Profile, error) {
 	}
 	return out, nil
 }
-func (c *Controller) set(gen uint64, fn func(*Status)) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.status.Generation == gen {
-		fn(&c.status)
-	}
-}
 func (c *Controller) Disconnect() error { c.op.Lock(); defer c.op.Unlock(); return c.disconnect() }
 func (c *Controller) disconnect() error {
 	return c.disconnectWithin(25 * time.Second)
@@ -139,8 +108,7 @@ func (c *Controller) disconnectWithin(timeout time.Duration) error {
 	c.mu.Lock()
 	cancel, done := c.cancel, c.done
 	c.status.Generation++
-	c.status.State = "disconnecting"
-	c.status.Error = ""
+	c.status.reset("disconnecting", "")
 	c.remote = nil
 	c.mu.Unlock()
 	if cancel != nil {
@@ -221,9 +189,7 @@ func (c *Controller) connectLocked(id, alias, password string, replace, internet
 		defer close(done)
 		e := c.run(ctx, gen, p, alias, &password, replace, internet)
 		password = ""
-		if e != nil && ctx.Err() == nil {
-			c.set(gen, func(s *Status) { s.State = "failed"; s.Error = e.Error() })
-		}
+		c.finish(gen, e, ctx.Err() != nil)
 	}()
 	return nil
 }

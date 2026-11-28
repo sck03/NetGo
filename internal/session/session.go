@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"netgo/internal/authorization"
+	"netgo/internal/coordination"
 	"netgo/internal/gateway"
 	"netgo/internal/model"
 	"netgo/internal/store"
 	"reflect"
 	"sort"
-	"sync"
 	"time"
 )
 
@@ -22,7 +22,7 @@ type Peers interface {
 	Verify(context.Context, string) (Binding, error)
 }
 type Manager struct {
-	mu           sync.Mutex
+	mu           coordination.Mutex
 	Store        *store.Store
 	Gate         gateway.Gate
 	Peers        Peers
@@ -106,11 +106,10 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, peer string, 
 	if e != nil {
 		return result, e
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if e := ctx.Err(); e != nil {
+	if e := m.mu.Lock(ctx); e != nil {
 		return result, e
 	}
+	defer m.mu.Unlock()
 	now := m.now()
 	fp := model.Hash(fmt.Sprintf("%s|%s|%s|%d|%t", c.UserID, c.DeviceID, peer, generation, replace))
 	opKey := model.Hash(c.UserID + ":" + key)
@@ -197,7 +196,7 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, peer string, 
 }
 func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, generation uint64) (model.Lease, error) {
 	var result model.Lease
-	prior, e := m.Store.Lease(id)
+	prior, e := m.Store.Lease(ctx, id)
 	if e != nil {
 		return result, e
 	}
@@ -208,11 +207,10 @@ func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, gene
 	if e != nil {
 		return result, e
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if e := ctx.Err(); e != nil {
+	if e := m.mu.Lock(ctx); e != nil {
 		return result, e
 	}
+	defer m.mu.Unlock()
 	now := m.now()
 	if m.stopped {
 		return result, ErrStopped
@@ -269,7 +267,9 @@ func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, gene
 	return result, e
 }
 func (m *Manager) Revoke(ctx context.Context, actor, id string) error {
-	m.mu.Lock()
+	if err := m.mu.Lock(ctx); err != nil {
+		return err
+	}
 	defer m.mu.Unlock()
 	return m.update(ctx, func(st *model.State) error {
 		l, ok := st.Leases[id]
@@ -299,7 +299,9 @@ func (m *Manager) MutateUser(ctx context.Context, user string, fn func(*model.St
 // EditUser shares the same commit fence as revocation, but preserves leases when
 // the account service changes metadata without advancing its authority revision.
 func (m *Manager) EditUser(ctx context.Context, user string, fn func(*model.State) error) error {
-	m.mu.Lock()
+	if err := m.mu.Lock(ctx); err != nil {
+		return err
+	}
 	defer m.mu.Unlock()
 	return m.update(ctx, func(st *model.State) error {
 		before := st.Users[user].AuthRevision
@@ -317,7 +319,9 @@ func (m *Manager) EditUser(ctx context.Context, user string, fn func(*model.Stat
 	})
 }
 func (m *Manager) MutateResource(ctx context.Context, resource string, fn func(*model.State) error) error {
-	m.mu.Lock()
+	if err := m.mu.Lock(ctx); err != nil {
+		return err
+	}
 	defer m.mu.Unlock()
 	return m.update(ctx, func(st *model.State) error {
 		before, existed := st.Resources[resource]
@@ -343,7 +347,9 @@ func (m *Manager) MutateDevice(ctx context.Context, device string, fn func(*mode
 	return m.mutateScope(ctx, func(l model.Lease) bool { return l.DeviceID == device }, fn)
 }
 func (m *Manager) mutateScope(ctx context.Context, matches func(model.Lease) bool, fn func(*model.State) error) error {
-	m.mu.Lock()
+	if err := m.mu.Lock(ctx); err != nil {
+		return err
+	}
 	defer m.mu.Unlock()
 	return m.update(ctx, func(st *model.State) error {
 		if err := fn(st); err != nil {
@@ -358,10 +364,12 @@ func (m *Manager) mutateScope(ctx context.Context, matches func(model.Lease) boo
 	})
 }
 func (m *Manager) Sweep(ctx context.Context) error {
-	m.mu.Lock()
+	if err := m.mu.Lock(ctx); err != nil {
+		return err
+	}
 	defer m.mu.Unlock()
 	if !m.lastApply.IsZero() && m.now().Sub(m.lastApply) < time.Minute {
-		due, err := m.Store.SessionCleanupDue(m.now())
+		due, err := m.Store.SessionCleanupDue(ctx, m.now())
 		if err != nil || !due {
 			return err
 		}

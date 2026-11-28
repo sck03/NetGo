@@ -55,11 +55,11 @@ func TestCreateCompensationSurvivesRestartAndProtectsCommittedUsers(t *testing.T
 	if _, err = s.Create(authorization.WithAdmin(context.Background(), credential), NewUser{Alias: "new", Email: "new@example.test"}); !errors.Is(err, model.ErrUnauthorized) {
 		t.Fatal(err)
 	}
-	item, err := db.AccountCleanup("created")
+	item, err := db.AccountCleanup(t.Context(), "created")
 	if err != nil || item.CleanupAttempts != 1 || deletes != 1 {
 		t.Fatal("failed compensation was not durable", item, err, deletes)
 	}
-	if _, err = db.User("created"); !errors.Is(err, model.ErrNotFound) {
+	if _, err = db.User(t.Context(), "created"); !errors.Is(err, model.ErrNotFound) {
 		t.Fatal("created local user after authorization failed", err)
 	}
 	if err = db.Close(); err != nil {
@@ -79,10 +79,10 @@ func TestCreateCompensationSurvivesRestartAndProtectsCommittedUsers(t *testing.T
 	if err = s.cleanupCreated(context.Background(), "created"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.AccountCleanup("created"); !errors.Is(err, model.ErrNotFound) {
+	if _, err = db.AccountCleanup(t.Context(), "created"); !errors.Is(err, model.ErrNotFound) {
 		t.Fatal("completed job retained", err)
 	}
-	if err = db.ReserveAccountCreation(store.AccountCleanup{ID: "committed"}); err != nil {
+	if err = db.ReserveAccountCreation(t.Context(), store.AccountCleanup{ID: "committed"}); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Update(func(st *model.State) error { st.Users["committed"] = model.User{ID: "committed"}; return nil }); err != nil {
@@ -91,10 +91,10 @@ func TestCreateCompensationSurvivesRestartAndProtectsCommittedUsers(t *testing.T
 	if err = s.Retry(context.Background()); err != nil || deletes != 2 {
 		t.Fatal("committed user deleted by orphan recovery", err, deletes)
 	}
-	if _, err = db.User("committed"); err != nil {
+	if _, err = db.User(t.Context(), "committed"); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.ReserveAccountCreation(store.AccountCleanup{ID: "committed"}); !errors.Is(err, model.ErrConflict) {
+	if err = db.ReserveAccountCreation(t.Context(), store.AccountCleanup{ID: "committed"}); !errors.Is(err, model.ErrConflict) {
 		t.Fatal("existing account ownership claimed", err)
 	}
 }

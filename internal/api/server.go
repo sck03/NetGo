@@ -42,6 +42,7 @@ type Server struct {
 
 func (s *Server) Handler() http.Handler {
 	s.initializeServices()
+	expectedOrigin, _ := site.HTTPSOrigin(s.Config.Site.Origin)
 	m := http.NewServeMux()
 	m.HandleFunc("GET /netgo/v2/health", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, protocol.Health{Protocol: model.Protocol, SiteID: s.Config.Site.ID, Capabilities: protocol.Capabilities(), ServerUnix: time.Now().Unix()})
@@ -179,9 +180,12 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if origin := r.Header.Get("Origin"); origin != "" && origin != s.Config.Site.Origin {
-			failure(w, model.ErrForbidden)
-			return
+		if values := r.Header.Values("Origin"); len(values) > 0 {
+			origin, err := site.HTTPSOrigin(r.Header.Get("Origin"))
+			if len(values) != 1 || err != nil || origin != expectedOrigin {
+				failure(w, model.ErrForbidden)
+				return
+			}
 		}
 		if strings.HasPrefix(r.URL.Path, "/netgo/") && r.URL.Path != "/netgo/v2/health" {
 			versions := r.Header.Values(protocol.Header)

@@ -95,11 +95,6 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 			return model.ErrEditConflict
 		}
 		u.CleanupRetry = old.CleanupRetry
-		for id, v := range st.Users {
-			if id != u.ID && strings.EqualFold(v.Alias, u.Alias) {
-				return model.ErrConflict
-			}
-		}
 		seen := map[string]bool{}
 		resources := make([]string, 0, len(u.Resources))
 		for _, id := range u.Resources {
@@ -181,7 +176,10 @@ func (s *Service) cleanup(ctx context.Context, id string) error {
 		return coordination.ErrBusy
 	}
 	defer release()
-	u, err := s.Store.User(id)
+	// Compensation must still record retry backoff after request cancellation.
+	lookup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	u, err := s.Store.User(lookup, id)
+	stop()
 	if errors.Is(err, model.ErrNotFound) {
 		return nil
 	}
@@ -228,7 +226,7 @@ func (s *Service) cleanup(ctx context.Context, id string) error {
 
 func (s *Service) Retry(ctx context.Context) error {
 	creationErr := s.retryCreated(ctx)
-	items, err := s.Store.PendingUsers(time.Now(), 16)
+	items, err := s.Store.PendingUsers(ctx, time.Now(), 16)
 	if err != nil {
 		return errors.Join(creationErr, err)
 	}

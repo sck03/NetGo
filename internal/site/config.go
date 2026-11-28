@@ -124,14 +124,8 @@ func (p Profile) validate(requireGateway bool) error {
 	if len(p.CA) > 32*1024 || (p.CA != "" && !x509.NewCertPool().AppendCertsFromPEM([]byte(p.CA))) {
 		return errors.New("invalid profile CA")
 	}
-	u, e := url.Parse(p.Origin)
-	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" || strings.HasSuffix(u.Host, ":") {
-		return errors.New("origin must be an HTTPS authority")
-	}
-	if u.Port() != "" {
-		if port, err := strconv.Atoi(u.Port()); err != nil || port < 1 || port > 65535 {
-			return errors.New("invalid HTTPS origin port")
-		}
+	if _, err := HTTPSOrigin(p.Origin); err != nil {
+		return err
 	}
 	if len(p.Candidates) == 0 || len(p.Candidates) > 8 {
 		return errors.New("1..8 candidates required")

@@ -40,7 +40,7 @@ func TestManualCreationResolutionRequiresAgeAbsenceAndLiveAdmin(t *testing.T) {
 	s := Service{Store: db, Management: &netbird.Management{URL: up.URL, Client: up.Client()}}
 	ctx := authorization.WithAdmin(context.Background(), c)
 	item := store.AccountCleanup{ID: "pending", Alias: "new", Email: "new@test", Pending: true, CreatedAt: time.Now().UTC()}
-	if err = db.ReserveAccountCreation(item); err != nil {
+	if err = db.ReserveAccountCreation(t.Context(), item); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.ManageCreation(ctx, item.ID, true); err == nil {
@@ -50,7 +50,7 @@ func TestManualCreationResolutionRequiresAgeAbsenceAndLiveAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	item.CreatedAt = time.Now().Add(-11 * time.Minute).UTC()
-	if err = db.ReserveAccountCreation(item); err != nil {
+	if err = db.ReserveAccountCreation(t.Context(), item); err != nil {
 		t.Fatal(err)
 	}
 	found = true
@@ -61,16 +61,16 @@ func TestManualCreationResolutionRequiresAgeAbsenceAndLiveAdmin(t *testing.T) {
 	if err = s.ManageCreation(ctx, item.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.AccountCleanup(item.ID); err != nil {
+	if _, err = db.AccountCleanup(t.Context(), item.ID); err != nil {
 		t.Fatal("empty lookup released uncertain reservation", err)
 	}
 	if err = s.ManageCreation(ctx, item.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.AccountCleanup(item.ID); !errors.Is(err, model.ErrNotFound) {
+	if _, err = db.AccountCleanup(t.Context(), item.ID); !errors.Is(err, model.ErrNotFound) {
 		t.Fatal("confirmed reservation retained", err)
 	}
-	if err = db.ReserveAccountCreation(item); err != nil {
+	if err = db.ReserveAccountCreation(t.Context(), item); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Update(func(st *model.State) error { delete(st.Credentials, c.TokenHash); return nil }); err != nil {

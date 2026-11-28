@@ -7,18 +7,18 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"netgo/internal/coordination"
 	"netgo/internal/model"
 	"netgo/internal/site"
 	"netgo/internal/store"
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
 type Reconciler struct {
-	mu                sync.Mutex
+	mu                coordination.Mutex
 	lastSuccess       time.Time
 	lastRevision      uint64
 	lastPeers         string
@@ -148,9 +148,11 @@ func (r *Reconciler) Apply(ctx context.Context) error { return r.applyLatest(ctx
 // Ensure coalesces connection bursts; periodic Apply still detects external drift.
 func (r *Reconciler) Ensure(ctx context.Context) error { return r.applyLatest(ctx, true) }
 func (r *Reconciler) applyLatest(ctx context.Context, coalesce bool) error {
-	r.mu.Lock()
+	if err := r.mu.Lock(ctx); err != nil {
+		return err
+	}
 	defer r.mu.Unlock()
-	st, e := r.Store.PolicyView()
+	st, e := r.Store.PolicyView(ctx)
 	if e != nil {
 		return e
 	}
@@ -172,7 +174,7 @@ func (r *Reconciler) applyLatest(ctx context.Context, coalesce bool) error {
 	if e != nil {
 		message = "network reconciliation failed"
 	}
-	saveErr := r.Store.Observe(st.Revision, message)
+	saveErr := r.Store.Observe(ctx, st.Revision, message)
 	if e == nil {
 		e = saveErr
 	}

@@ -68,6 +68,54 @@ test('grant polling clears read failures and preserves action failures', async (
   assert.equal(p.error.value, '')
 })
 
+test('saved grant remains authoritative when subsequent reads fail', async () => {
+  let current = { id: 'g', user_id: 'u', host_id: 'h', capabilities: 1, expires_at: '0001-01-01T00:00:00Z', edit_token: 'first' }
+  let offline = false
+  const props = { hosts: [{ id: 'h', capabilities: 3 }], hostId: 'h', request: async (_, method, body) => {
+    if (method === 'PUT') {
+      current = { ...current, ...body, edit_token: 'saved' }
+      offline = true
+      return current
+    }
+    if (offline) throw 'read unavailable'
+    return { grants: [current], users: { u: 'User' }, next_after: '' }
+  } }
+  const p = panel('RemoteGrants', props, 'form, editGrant, save, stale, notice, error, actionError, refresh')
+  p.editGrant(current); await p.refresh()
+  p.form.value.capabilities = 3
+  p.form.value.expiry = '2030-01-01T12:00'
+  await p.save()
+  assert.equal(p.form.value.capabilities, 3)
+  assert.equal(p.form.value.expiry, '2030-01-01T12:00')
+  assert.equal(p.form.value.edit_token, 'saved')
+  assert.equal(p.stale.value, false)
+  assert.ok(p.notice.value)
+  assert.equal(p.error.value, 'read unavailable')
+  assert.equal(p.actionError.value, '')
+  offline = false; await p.refresh()
+  assert.equal(p.error.value, '')
+  current = { ...current, capabilities: 1, edit_token: 'concurrent' }
+  await p.refresh()
+  assert.equal(p.stale.value, true)
+  assert.equal(p.form.value.capabilities, 3)
+})
+
+test('revocation clears selected grant without a successful refresh', async () => {
+  const grant = { id: 'g', user_id: 'u', host_id: 'h', capabilities: 3, edit_token: 'first' }
+  let offline = false
+  const props = { hosts: [{ id: 'h', capabilities: 3 }], hostId: 'h', request: async (_, method) => {
+    if (method === 'DELETE') { offline = true; return { deleted: true } }
+    if (offline) throw 'read unavailable'
+    return { grants: [grant], users: {}, next_after: '' }
+  } }
+  const p = panel('RemoteGrants', props, 'form, editGrant, refresh, change, selectedGrant, stale')
+  p.editGrant(grant); await p.refresh()
+  assert.equal(await p.change('/netgo/v2/admin/remote/grants/g', 'DELETE'), true)
+  assert.equal(p.selectedGrant.value, undefined)
+  assert.equal(p.form.value.edit_token, '')
+  assert.equal(p.stale.value, false)
+})
+
 test('resource picker retains selected labels across pages and searches', async () => {
   const paths = []
   const props = vue.reactive({ modelValue: ['a'], resources: [{ id: 'a', name: 'Archive' }], disabled: false,

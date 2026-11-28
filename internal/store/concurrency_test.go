@@ -56,7 +56,7 @@ func TestWALReadersAndCancelledWriter(t *testing.T) {
 	if err = <-done; err != nil {
 		t.Fatal(err)
 	}
-	if u, err = s.User("u"); err != nil || u.Name != "after" || u.EditRevision != 1 {
+	if u, err = s.User(t.Context(), "u"); err != nil || u.Name != "after" || u.EditRevision != 1 {
 		t.Fatal("commit missing", u, err)
 	}
 	// Every pooled reader must be query-only and enforce foreign keys.

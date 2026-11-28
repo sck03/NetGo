@@ -22,15 +22,16 @@ func (r *Reconciler) Run(ctx context.Context) {
 			if now.Before(retryAt) {
 				continue
 			}
-			state, err := r.Store.Revision()
+			check, cancel := context.WithTimeout(ctx, 20*time.Second)
+			state, err := r.Store.Revision(check)
 			if err == nil && state.Desired == state.Observed && now.Before(nextVerify) {
+				cancel()
 				continue
 			}
 			if err == nil {
-				apply, cancel := context.WithTimeout(ctx, 20*time.Second)
-				err = r.Apply(apply)
-				cancel()
+				err = r.Apply(check)
 			}
+			cancel()
 			if err != nil {
 				slog.Warn("network reconciliation pending")
 				retryAt = time.Now().Add(backoff)

@@ -27,7 +27,7 @@ func TestResourceMetadataAndNoopRetainLease(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = m.Store.Lease(lease.ID); err != nil || len(g.leases) != 1 {
+		if _, err = m.Store.Lease(t.Context(), lease.ID); err != nil || len(g.leases) != 1 {
 			t.Fatal(change, "revoked lease", err)
 		}
 	}
@@ -39,7 +39,7 @@ func TestResourceMetadataAndNoopRetainLease(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = m.Store.Lease(lease.ID); err == nil || len(g.leases) != 0 {
+	if _, err = m.Store.Lease(t.Context(), lease.ID); err == nil || len(g.leases) != 0 {
 		t.Fatal("authority change retained lease", err)
 	}
 }

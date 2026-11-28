@@ -40,7 +40,7 @@ func TestStaleAccountEditCannotRestoreAuthority(t *testing.T) {
 			if _, err = s.Update(context.Background(), stale); !errors.Is(err, model.ErrEditConflict) {
 				t.Fatal("stale edit accepted", err)
 			}
-			current, err := db.User(original.ID)
+			current, err := db.User(t.Context(), original.ID)
 			if err != nil || current.Disabled != saved.Disabled || current.Name != saved.Name {
 				t.Fatal("stale edit overwrote account", current, err)
 			}

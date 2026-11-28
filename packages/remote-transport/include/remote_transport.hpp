@@ -45,8 +45,11 @@ class Connection final {
     void send(const Message &message);
     // Bounded nonblocking output for media loops. The connection still has one owner.
     void enqueue(Message message);
+    // Copy borrowed capture storage directly into its final framed buffer.
+    void enqueue(Kind kind, const std::uint8_t *bytes, std::size_t size);
     bool flush();
     bool outputPending() const;
+    void waitOutput(std::uint32_t idle_ms);
     // False means no complete message is ready; the caller's message is unchanged.
     // Partial reads retain their state and share a 3-second total deadline across
     // polls. idle_ms bounds waiting; cancellation is checked at least every 100ms.

@@ -142,19 +142,19 @@ const (
 )
 const allTables = users | resources | devices | leases | credentials | operations | hosts | grants | remoteSessions | remoteOperations
 
-func (s *Store) PolicyView() (model.State, error) {
-	return s.viewWith(func(tx *sql.Tx) (model.State, error) {
-		st, err := read(tx, users|resources|devices|leases|credentials|hosts|grants)
+func (s *Store) PolicyView(ctx context.Context) (model.State, error) {
+	return s.viewWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
+		st, err := readContext(ctx, tx, users|resources|devices|leases|credentials|hosts|grants)
 		if err == nil {
-			err = readRows(tx, "remote_sessions", st.RemoteSessions, "WHERE state IN ('issued','active')")
+			err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state IN ('issued','active')")
 		}
 		return st, err
 	})
 }
-func (s *Store) UserByAlias(alias string) (model.User, error) {
+func (s *Store) UserByAlias(ctx context.Context, alias string) (model.User, error) {
 	var u model.User
 	var raw []byte
-	e := s.reader.QueryRow("SELECT data FROM users WHERE alias=lower(?)", alias).Scan(&raw)
+	e := s.reader.QueryRowContext(ctx, "SELECT data FROM users WHERE alias=lower(?)", alias).Scan(&raw)
 	if errors.Is(e, sql.ErrNoRows) {
 		return u, model.ErrUnauthorized
 	}

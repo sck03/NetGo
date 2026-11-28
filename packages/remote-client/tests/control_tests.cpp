@@ -1,9 +1,16 @@
 #include "remote_control.hpp"
 #include "remote_control_reply.hpp"
+#include "remote_scheduling.hpp"
 #include <stdexcept>
 #include <cstdlib>
 
 int main() {
+    netgo::remote::CommandPacer pacer;
+    unsigned commands = 0;
+    for (uint64_t ms = 0; ms < 1000; ++ms)
+        if (pacer.ready(ms)) commands += netgo::remote::command_burst;
+    if (commands != 200 || commands >= netgo::remote::command_rate_limit) std::abort();
+    if (!pacer.ready(5000) || pacer.ready(5000)) std::abort();
     for (const auto* code : {"unauthorized", "forbidden", "session_conflict", "remote_user_inactive", "remote_host_unavailable", "not_found", "control_cancelled"}) {
         const std::runtime_error error(code);
         char output[256]{};

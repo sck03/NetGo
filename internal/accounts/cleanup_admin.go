@@ -12,7 +12,7 @@ import (
 // Empty lookups cannot prove a timed-out POST will never commit. Resolution
 // requires an operator to confirm upstream completion, then checks absence again.
 func (s *Service) ManageCreation(ctx context.Context, id string, confirmedAbsent bool) error {
-	item, err := s.Store.AccountCleanup(id)
+	item, err := s.Store.AccountCleanup(ctx, id)
 	if err != nil {
 		return err
 	}

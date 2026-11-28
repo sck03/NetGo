@@ -28,6 +28,7 @@ using netgo::desktop_linux::extendedKey;
 #include "host.hpp"
 #include "netgo_remote_host.h"
 #include "remote_files.hpp"
+#include "connection_snapshot.hpp"
 #include <future>
 #include <X11/Xlib.h>
 
@@ -65,6 +66,7 @@ struct State {
     Json remoteFiles = Json::array();
     bool smoke = false, loadingProfiles = false;
     bool restoreChecked = false, autoResume = false, suspended = false;
+    std::optional<uint64_t> profilesRevision;
     int64_t nextRestore = 0, nextShare = 0;
     unsigned timer = 0;
     ~State() {
@@ -987,32 +989,26 @@ void activate(GtkApplication *app, void *) {
             if (retry)
                 state->nextRestore = g_get_monotonic_time() + 30000000;
             auto version = state->epoch.current();
-            task([initial, resume, retry, version] {
+            auto knownProfiles = state->profilesRevision;
+            task([initial, resume, retry, version, knownProfiles] {
                 if (!state->service.ensure(state->root, state->socket)) {
                     status("正在恢复连接服务…");
                     return;
                 }
-                auto settings = initial ? call("GET", "/desktop/unattended") : Json();
-                auto profiles = initial ? call("GET", "/desktop/profiles") : Json();
-                auto value = call("GET", "/desktop/status");
-                auto phase = value.value("state", "");
-                bool configured = initial && !settings.value("site", "").empty();
-                if ((configured || (resume && retry)) && (phase == "failed" || phase == "disconnected") &&
-                    state->epoch.matches(version)) {
-                    try {
-                        call("POST", "/desktop/unattended/restore");
-                        value = call("GET", "/desktop/status");
-                    } catch (const std::exception &e) {
-                        status(e.what());
-                    }
-                }
-                mainThread([value = std::move(value), settings = std::move(settings), profiles = std::move(profiles), initial, version]() mutable {
+                auto snapshot = netgo::desktop_linux::readConnectionSnapshot(
+                    [](const char *method, const char *path) { return call(method, path); },
+                    initial, resume && retry, knownProfiles, [version] { return state->epoch.matches(version); });
+                mainThread([snapshot = std::move(snapshot), initial, version]() mutable {
                     if (!state->alive || !state->epoch.matches(version))
                         return;
+                    const auto &value = snapshot.status;
+                    if (snapshot.profiles) {
+                        applyProfiles(std::move(*snapshot.profiles));
+                        state->profilesRevision = snapshot.profilesRevision;
+                    }
                     if (initial) {
-                        applyProfiles(std::move(profiles));
                         state->restoreChecked = true;
-                        auto saved = settings.value("site", "");
+                        auto saved = snapshot.settings.value("site", "");
                         if (!saved.empty()) {
                             state->site = saved;
                             state->autoResume = true;
@@ -1030,7 +1026,7 @@ void activate(GtkApplication *app, void *) {
                         resources += r.value("name", "") + " · " + r.value("cidr", "") + "  ";
                     gtk_label_set_text(GTK_LABEL(state->resources), resources.c_str());
                     if (!state->remoteActive)
-                        status(value.value("state", "") + "  " + value.value("error", ""));
+                        status(value.value("state", "") + "  " + (snapshot.restoreError.empty() ? value.value("error", "") : snapshot.restoreError));
                     if (!value.value("remote_ready", false)) {
                         state->hostList = Json::array();
                         names(state->hosts, state->hostList, "name");

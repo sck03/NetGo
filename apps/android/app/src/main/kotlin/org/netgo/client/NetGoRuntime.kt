@@ -99,6 +99,7 @@ object NetGoRuntime {
         // Cancellation must never wait for initialization or an ordinary UI job.
         starting.set(0); running.value = false
         val value = client ?: return
+        value.cancel()
         scope.launch { connections.withLock { if (version == epoch.get() && client === value) runCatching { value.disconnect() } } }
     }
     fun refreshHosts() {
@@ -129,6 +130,7 @@ object NetGoRuntime {
         }
     }
     @Synchronized fun detach(value: Client) {
+        value.cancel()
         if (client === value) {
             epoch.incrementAndGet(); starting.set(0); running.value=false; hostRequest.incrementAndGet(); NativeRemote.stopCurrent(); polling?.cancel(); polling=null; client=null
             hosts.value=emptyList(); status.value=JSONObject().put("state", "disconnected")

@@ -79,7 +79,7 @@ func TestScopedUpdatePreservesUnloadedRowsAndIdentity(t *testing.T) {
 	if e != nil || c.TokenHash != "c" || u.ID != "u" || d.ID != "d" {
 		t.Fatal(c, u, d, e)
 	}
-	u, e = s.UserByAlias("ALICE")
+	u, e = s.UserByAlias(t.Context(), "ALICE")
 	if e != nil || u.ID != "u" {
 		t.Fatal(u, e)
 	}

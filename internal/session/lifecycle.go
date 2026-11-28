@@ -11,7 +11,9 @@ var ErrStopped = errors.New("session_manager_stopped")
 
 // Reset clears runtime access at startup. It never reopens a stopped manager.
 func (m *Manager) Reset(ctx context.Context) error {
-	m.mu.Lock()
+	if err := m.mu.Lock(ctx); err != nil {
+		return err
+	}
 	defer m.mu.Unlock()
 	if m.stopped {
 		return ErrStopped
@@ -22,7 +24,9 @@ func (m *Manager) Reset(ctx context.Context) error {
 // Close fences every mutation before clearing access, including requests which
 // are still verifying peers. It can be retried if the gate is unavailable.
 func (m *Manager) Close(ctx context.Context) error {
-	m.mu.Lock()
+	if err := m.mu.Lock(ctx); err != nil {
+		return err
+	}
 	defer m.mu.Unlock()
 	m.stopped = true
 	return m.reset(ctx)

@@ -1,6 +1,20 @@
 # 各平台构建与 Releases 发布
 
-2026-11-27 审查修复的构建和必要验证范围见 [交付记录](https://github.com/sck03/NetGo/blob/cc36472058c310b7812089df60abdcc5d513e625/docs/REFACTOR_REVIEW_2026-11-27.zh-CN.md)。共享管理页 DTO 使用 `npm run contracts`（等价于 `go generate ./internal/contracts`）生成；修改 Go 模型后更新已提交的 `packages/ui/models.generated.ts`，并运行 `go test ./internal/contracts` 与 `npm run build`。仅构建 Web 不要求现场生成，因为生成文件已入库。
+当前修复的构建和必要验证范围见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。共享管理页 DTO 使用 `npm run contracts`（等价于 `go generate ./internal/contracts`）生成；修改 Go 模型后更新已提交的 `packages/ui/models.generated.ts`，并运行 `go test ./internal/contracts` 与 `npm run build`。仅构建 Web 不要求现场生成，因为生成文件已入库。
+
+## 管理网页开发
+
+使用锁定工具链安装依赖后，开发代理需要明确的站点来源。后端 HTTP 服务保持监听 `127.0.0.1:8081`，将 `NETGO_SITE_ORIGIN` 设为后端 `Site.Origin` 对应的规范 HTTPS 来源（域名小写，默认 443 省略，无末尾斜杠）：
+
+```powershell
+npm ci
+$env:NETGO_SITE_ORIGIN = 'https://site.example:10443'
+npm run dev
+```
+
+代理只将本地开发页面自身的 Origin 映射为上述来源，不改写外部网页来源，也不关闭服务端来源校验。生产构建 `npm run build` 不需要此变量；构建产物位于 `internal/webui/dist`，Go 编译嵌入该目录，推送源码后 CI 会重新构建。
+
+## 工作区清理
 
 清理允许清单包含 `.cache/review`、当前 audit/refactor 构建产物；`-IncludeTestData` 还包含审查探针和文本日志，`-IncludeToolchains` 包含审查使用的 Go/Node 及已下载 OpenSSL 源码，但 OpenSSL 存在未提交工作时拒绝删除。源码、可恢复用户配置和当前嵌入式 Web 页面不随构建缓存删除。`upstream-verified-*` 源码须先将变更保存到补丁并通过 `prepare-upstream.py` 完整核验，再单独清理，避免丢失未归档的补丁修改。
 

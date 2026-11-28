@@ -1,5 +1,6 @@
 #include "remote_inventory.hpp"
 #include "remote_control.hpp"
+#include "remote_scheduling.hpp"
 #include "netgo_remote_client.h"
 #include "remote_transport.hpp"
 #include "netgo_remote_ticket.h"
@@ -345,6 +346,7 @@ void run(ng_remote_client &c) {
                 "remote_decoder_unavailable");
         c.status("remote_connected");
         int64_t stamp = 0;
+        netgo::remote::CommandPacer commandPacer;
         while (monitor.live() && gate.check()) {
             auto renewal = monitor.take();
             if (!renewal.is_null()) {
@@ -376,8 +378,8 @@ void run(ng_remote_client &c) {
             current.struct_size = sizeof(current);
             current.abi_version = NG_REMOTE_ABI;
             require(ng_remote_gate_poll(gate.handle, &current) == NG_REMOTE_OK, "remote_closed");
-            if (!connection.outputPending()) {
-                for (unsigned burst = 0; burst < 4; ++burst) {
+            if (!connection.outputPending() && commandPacer.ready(netgo::remote::monotonic_time_ms())) {
+                for (unsigned burst = 0; burst < netgo::remote::command_burst; ++burst) {
                     auto command = c.exchange.next(current.capabilities);
                     if (command.is_null()) break;
                     connection.enqueue(message(Kind::command, command));

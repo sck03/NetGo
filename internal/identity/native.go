@@ -231,7 +231,7 @@ func (n *Native) Complete(ctx context.Context, id, alias, password, signature st
 		}
 	}
 	n.mu.Unlock()
-	u, e := n.Store.UserByAlias(alias)
+	u, e := n.Store.UserByAlias(ctx, alias)
 	if e != nil {
 		return e
 	}

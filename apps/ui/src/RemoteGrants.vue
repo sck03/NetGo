@@ -49,18 +49,28 @@ function editGrant(grant: Grant) {
   form.value.user_id = grant.user_id
   document.getElementById('remote-grant')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
-async function change(path: string, method: string, body?: unknown) {
+async function change(path: string, method: 'PUT' | 'DELETE', body?: unknown) {
   if (busy.value) return false
   busy.value = true; ++revision; query.invalidate(); selection.invalidate(); actionError.value = ''; notice.value = ''
   let changed = false
   const selected = props.hostId + ':' + form.value.user_id
-  try { await props.request(path, method, body); changed = true; notice.value = '桌面权限已更新，相关会话会按新权限处理。' }
+  try {
+    const saved = await props.request<Grant>(path, method, body)
+    changed = true
+    if (alive && selected === props.hostId + ':' + form.value.user_id) {
+      if (method === 'PUT') { selectedGrant.value = saved; reloadGrant() }
+      else if (selectedGrant.value && path.endsWith('/' + encodeURIComponent(selectedGrant.value.id))) {
+        selectedGrant.value = undefined; reloadGrant()
+      }
+    }
+    if (alive) notice.value = '桌面权限已更新，相关会话会按新权限处理。'
+  }
   catch (e) { if (alive) actionError.value = e instanceof Error ? e.message : String(e) }
   finally {
     if (alive) {
       busy.value = false
       await refresh()
-      if (changed) { if (selected === props.hostId + ':' + form.value.user_id) reloadGrant(); emit('changed') }
+      if (changed) emit('changed')
     }
   }
   return changed

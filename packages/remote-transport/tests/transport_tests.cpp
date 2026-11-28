@@ -127,7 +127,17 @@ int main(){
   auto began=std::chrono::steady_clock::now();for(int i=0;i<8;++i)queued.flush();require(std::chrono::steady_clock::now()-began<std::chrono::seconds(1),"output flush blocked input polling");
   alive=false;bool cancelled=false;try{queued.flush();}catch(...){cancelled=true;}require(cancelled,"queued media ignored cancellation");alive=true;
  }
- partialFrames(seed);
+  {
+   auto peer=std::async(std::launch::async,[&]{return listener.accept(5000);});
+   auto queued=Connection::connect("127.0.0.1",listener.port(),pub,allowed);auto receiver=peer.get();
+   std::vector<uint8_t> bytes(512*1024,42);
+   queued.enqueue(Kind::video,bytes.data(),bytes.size());
+   std::fill(bytes.begin(),bytes.end(),0); // capture storage is immediately reusable
+   auto received=std::async(std::launch::async,[&]{Message m;while(!receiver->receive(m,100)){};return m;});
+   while(!queued.flush())queued.waitOutput(8);
+   auto message=received.get();require(message.kind==Kind::video && message.body==std::vector<uint8_t>(bytes.size(),42),"borrowed media buffer corrupted");
+  }
+  partialFrames(seed);
  rejectOldFrames(seed);
  brokenPeer(seed,pub);
  listenerLifecycle(seed,pub);

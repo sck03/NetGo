@@ -68,14 +68,14 @@ func (s *Service) deleteCreated(ctx context.Context, id string) error {
 // Called with the per-ID creation lock held. Check local ownership even after a
 // restart: a crash may leave a cleanup job beside a successfully committed user.
 func (s *Service) cleanupCreated(ctx context.Context, id string) error {
-	item, err := s.Store.AccountCleanup(id)
+	item, err := s.Store.AccountCleanup(ctx, id)
 	if errors.Is(err, model.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	_, err = s.Store.User(id)
+	_, err = s.Store.User(ctx, id)
 	if err == nil {
 		return s.Store.FinishAccountCleanup(id)
 	}
@@ -92,7 +92,7 @@ func (s *Service) cleanupCreated(ctx context.Context, id string) error {
 }
 
 func (s *Service) retryCreated(ctx context.Context) error {
-	items, err := s.Store.PendingAccountCleanups(time.Now(), 16)
+	items, err := s.Store.PendingAccountCleanups(ctx, time.Now(), 16)
 	if err != nil {
 		return err
 	}

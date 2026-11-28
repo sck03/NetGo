@@ -46,6 +46,7 @@ void Controller::state(uint64_t gen,const std::string& name,const std::string& e
   logs_.push_back({{"time",std::time(nullptr)},{"state",name},{"error",error}});
   if(logs_.size()>200)logs_.erase(logs_.begin());
  }
+ if(name=="failed"||name=="disconnected")status_={{"generation",gen}};
  status_["state"]=name;status_["error"]=error;status_.update(fields);
 }
 Json Controller::profiles() {

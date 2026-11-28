@@ -31,7 +31,7 @@ func TestLostCreationResponseRecoveredAfterRestart(t *testing.T) {
 				w.Write([]byte(`[]`))
 			}
 		case "POST":
-			pending, e := db.PendingAccountCleanups(time.Now().Add(time.Hour), 10)
+			pending, e := db.PendingAccountCleanups(t.Context(), time.Now().Add(time.Hour), 10)
 			if e != nil || len(pending) != 1 || !pending[0].Pending {
 				t.Error("POST preceded durable intent", pending, e)
 			}
@@ -56,18 +56,18 @@ func TestLostCreationResponseRecoveredAfterRestart(t *testing.T) {
 	}
 	defer db.Close()
 	service.Store = db
-	pending, err := db.PendingAccountCleanups(time.Now().Add(time.Hour), 10)
+	pending, err := db.PendingAccountCleanups(t.Context(), time.Now().Add(time.Hour), 10)
 	if err != nil || len(pending) != 1 {
 		t.Fatal(pending, err)
 	}
 	if err = service.recoverCreation(context.Background(), pending[0]); err != nil || !deleted {
 		t.Fatal("orphan not recovered", deleted, err)
 	}
-	pending, err = db.PendingAccountCleanups(time.Now().Add(time.Hour), 10)
+	pending, err = db.PendingAccountCleanups(t.Context(), time.Now().Add(time.Hour), 10)
 	if err != nil || len(pending) != 0 {
 		t.Fatal("cleanup remains", pending, err)
 	}
-	if _, err = db.User("upstream"); !errors.Is(err, model.ErrNotFound) {
+	if _, err = db.User(t.Context(), "upstream"); !errors.Is(err, model.ErrNotFound) {
 		t.Fatal(err)
 	}
 }

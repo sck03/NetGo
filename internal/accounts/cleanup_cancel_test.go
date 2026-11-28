@@ -26,7 +26,7 @@ func TestCancelledCleanupStillPersistsBackoff(t *testing.T) {
 	if err = service.cleanup(ctx, "u"); err == nil {
 		t.Fatal("cleanup unexpectedly succeeded")
 	}
-	u, err := db.User("u")
+	u, err := db.User(t.Context(), "u")
 	if err != nil || !u.DeletePending || u.CleanupAttempts != 1 || !u.CleanupAfter.After(time.Now()) {
 		t.Fatalf("cancelled cleanup lost its backoff: %+v, %v", u, err)
 	}

@@ -102,7 +102,7 @@ func (s *Service) remove(ctx context.Context, device model.Device) error {
 
 // Retry is bounded so an unavailable management service cannot starve sweeps.
 func (s *Service) Retry(ctx context.Context) error {
-	items, err := s.Store.PendingDevices(s.now(), 16)
+	items, err := s.Store.PendingDevices(ctx, s.now(), 16)
 	if err != nil {
 		return err
 	}
@@ -123,7 +123,11 @@ func (s *Service) cleanup(ctx context.Context, d model.Device) error {
 		return coordination.ErrBusy
 	}
 	defer release()
-	current, err := s.Store.Device(d.ID)
+	// Read cleanup ownership independently, with a bound, so cancellation does
+	// not bypass the durable retry bookkeeping below.
+	lookup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	current, err := s.Store.Device(lookup, d.ID)
+	stop()
 	if errors.Is(err, model.ErrNotFound) {
 		return nil
 	}
