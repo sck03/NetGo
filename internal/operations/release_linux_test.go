@@ -19,7 +19,8 @@ func TestUpgradeServicePermissionsWithRestrictiveUmask(t *testing.T) {
 	if err := os.Symlink(old, filepath.Join(root, "current")); err != nil {
 		t.Fatal(err)
 	}
-	source, digest := testRelease(t, "next")
+	const nextVersion = "1.2.4"
+	source, digest := testRelease(t, nextVersion)
 	config := filepath.Join(t.TempDir(), "site.json")
 	data, _ := json.Marshal(configuration())
 	if err := os.WriteFile(config, data, 0600); err != nil {
@@ -34,7 +35,7 @@ func TestUpgradeServicePermissionsWithRestrictiveUmask(t *testing.T) {
 	if err := tx.Upgrade(context.Background(), source, digest); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(root, "releases", "next")
+	target := filepath.Join(root, "releases", nextVersion)
 	for _, name := range append([]string{""}, Products...) {
 		info, err := os.Stat(filepath.Join(target, name))
 		if err != nil {
