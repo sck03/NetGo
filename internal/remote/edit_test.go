@@ -19,6 +19,9 @@ func TestGrantEditsFenceStaleFormsAndRecreation(t *testing.T) {
 	if err != nil || saved.EditToken == original.EditToken {
 		t.Fatal(saved, err)
 	}
+	if !saved.Active {
+		t.Fatal("permanent grant lost authoritative active status")
+	}
 	if _, err = f.m.Grant(ctx, f.c, original); !errors.Is(err, model.ErrEditConflict) {
 		t.Fatal("stale grant accepted", err)
 	}
@@ -29,7 +32,7 @@ func TestGrantEditsFenceStaleFormsAndRecreation(t *testing.T) {
 	if err = f.m.DeleteGrant(ctx, f.c, original.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.m.Grant(ctx, f.c, saved); !errors.Is(err, model.ErrEditConflict) {
+	if _, err = f.m.Grant(ctx, f.c, saved.RemoteGrant); !errors.Is(err, model.ErrEditConflict) {
 		t.Fatal("deleted grant restored", err)
 	}
 	restricted.EditToken = ""

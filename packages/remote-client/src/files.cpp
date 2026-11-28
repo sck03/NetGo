@@ -377,7 +377,7 @@ Json Files::open(const std::string &name) {
         throw;
     }
 }
-Json Files::read(const std::string &token, std::uint64_t offset) {
+Json Files::read(const std::string &token, std::uint64_t offset, std::size_t* byteCount) {
     auto &p = *impl_;
     require(p.file != invalid && !p.uploading && token == p.token && offset == p.offset &&
                 p.length(p.file) == p.size,
@@ -399,6 +399,7 @@ Json Files::read(const std::string &token, std::uint64_t offset) {
     p.offset += data.size();
     Json result = {
         {"offset", offset}, {"data", encode64(data.data(), data.size())}, {"done", p.offset == p.size}};
+    if (byteCount) *byteCount = data.size();
     if (p.offset == p.size) {
         result["sha256"] = p.digest->finish();
         p.cancel();

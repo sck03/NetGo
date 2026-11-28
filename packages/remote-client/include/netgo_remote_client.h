@@ -64,6 +64,8 @@ int32_t ng_remote_client_run(ng_remote_client *client);
 int32_t ng_remote_client_command(ng_remote_client *, const char *json, size_t size);
 void ng_remote_client_cancel(ng_remote_client *client);
 void ng_remote_client_destroy(ng_remote_client *client);
+/* 0 for normal operations, otherwise the bounded shutdown budget in ms. */
+int32_t ng_remote_control_cleanup_timeout(const char *method, const char *path, const char *body);
 #ifdef __cplusplus
 }
 #endif

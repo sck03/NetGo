@@ -8,11 +8,12 @@ import { parse } from '@vue/compiler-sfc'
 import * as resources from '../../packages/ui/resources.ts'
 import * as remote from '../../packages/ui/remote.ts'
 import { LatestQuery } from '../../packages/ui/query.ts'
+import { adminAPI } from '../../packages/ui/admin-api.ts'
 
 function panel(name, props, expose, emit = () => {}) {
   const { descriptor } = parse(fs.readFileSync(new URL('../../apps/ui/src/' + name + '.vue', import.meta.url), 'utf8'))
   const script = descriptor.scriptSetup.content + '\nObject.assign(exports, {' + expose + '});'
-  const context = { exports: {}, defineProps: () => props, defineEmits: () => emit, setTimeout, clearTimeout, document: { getElementById: () => null }, require: name => name === 'vue' ? { ...vue, onMounted() {}, onUnmounted() {} } : name.endsWith('/resources') ? resources : name.endsWith('/remote') ? remote : { LatestQuery } }
+  const context = { exports: {}, defineProps: () => props, defineEmits: () => emit, setTimeout, clearTimeout, document: { getElementById: () => null }, require: name => name === 'vue' ? { ...vue, onMounted() {}, onUnmounted() {} } : name.endsWith('/resources') ? resources : name.endsWith('/remote') ? remote : name.endsWith('/admin-api') ? { adminAPI } : { LatestQuery } }
   vm.runInNewContext(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
   return context.exports
 }
@@ -62,7 +63,7 @@ test('grant polling clears read failures and preserves action failures', async (
   offline = false
   await p.refresh()
   assert.equal(p.error.value, '')
-  await p.change('/grants', 'PUT', {})
+  await p.change(() => props.request('/grants', 'PUT', {}))
   await p.refresh()
   assert.equal(p.actionError.value, 'write failed')
   assert.equal(p.error.value, '')
@@ -73,14 +74,14 @@ test('saved grant remains authoritative when subsequent reads fail', async () =>
   let offline = false
   const props = { hosts: [{ id: 'h', capabilities: 3 }], hostId: 'h', request: async (_, method, body) => {
     if (method === 'PUT') {
-      current = { ...current, ...body, edit_token: 'saved' }
+      current = { ...current, ...body, edit_token: 'saved', active: true }
       offline = true
       return current
     }
     if (offline) throw 'read unavailable'
     return { grants: [current], users: { u: 'User' }, next_after: '' }
   } }
-  const p = panel('RemoteGrants', props, 'form, editGrant, save, stale, notice, error, actionError, refresh')
+  const p = panel('RemoteGrants', props, 'form, editGrant, save, stale, notice, error, actionError, refresh, selectedGrant')
   p.editGrant(current); await p.refresh()
   p.form.value.capabilities = 3
   p.form.value.expiry = '2030-01-01T12:00'
@@ -88,6 +89,7 @@ test('saved grant remains authoritative when subsequent reads fail', async () =>
   assert.equal(p.form.value.capabilities, 3)
   assert.equal(p.form.value.expiry, '2030-01-01T12:00')
   assert.equal(p.form.value.edit_token, 'saved')
+  assert.equal(p.selectedGrant.value.active, true)
   assert.equal(p.stale.value, false)
   assert.ok(p.notice.value)
   assert.equal(p.error.value, 'read unavailable')
@@ -110,7 +112,7 @@ test('revocation clears selected grant without a successful refresh', async () =
   } }
   const p = panel('RemoteGrants', props, 'form, editGrant, refresh, change, selectedGrant, stale')
   p.editGrant(grant); await p.refresh()
-  assert.equal(await p.change('/netgo/v2/admin/remote/grants/g', 'DELETE'), true)
+  assert.equal(await p.change(async () => { await props.request('/netgo/v2/admin/remote/grants/g', 'DELETE') }, 'g'), true)
   assert.equal(p.selectedGrant.value, undefined)
   assert.equal(p.form.value.edit_token, '')
   assert.equal(p.stale.value, false)

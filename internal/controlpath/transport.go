@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -155,7 +156,15 @@ func (s *Selector) Select(ctx context.Context) (site.Candidate, error) {
 	return site.Candidate{}, errors.New("no reachable trusted control entry")
 }
 
-// RoundTrip never retries a write. Callers retry only with an idempotency key.
+// emptyRequestBody keeps even bodyless signed requests non-replayable. NoBody
+// and nil allow net/http to retry GET with the already-consumed nonce.
+type emptyRequestBody struct{}
+
+func (emptyRequestBody) Read([]byte) (int, error) { return 0, io.EOF }
+func (emptyRequestBody) Close() error             { return nil }
+
+// RoundTrip never replays a consumed proof. Callers must sign each retry anew;
+// writes additionally require their domain's idempotency key.
 func (s *Selector) RoundTrip(r *http.Request) (*http.Response, error) {
 	u, _ := url.Parse(s.Profile.Origin)
 	if r.URL.Host != u.Host || r.URL.Scheme != "https" {
@@ -175,6 +184,9 @@ func (s *Selector) RoundTrip(r *http.Request) (*http.Response, error) {
 	// Signed requests consume a nonce. Even an idempotency key must not permit
 	// net/http to replay the same signature on a stale pooled connection.
 	request.GetBody = nil
+	if request.Body == nil || request.Body == http.NoBody {
+		request.Body = emptyRequestBody{}
+	}
 	resp, e := tr.RoundTrip(request)
 	if e != nil {
 		tr.CloseIdleConnections()

@@ -2,11 +2,13 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { expiryInput, expiryPayload, remoteCapabilities, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { LatestQuery } from '../../../packages/ui/query'
+import { adminAPI } from '../../../packages/ui/admin-api'
 import type { AdminRequest, RemoteHost as Host, RemoteGrant as Grant } from '../../../packages/ui/contracts'
 import type { GrantPage } from '../../../packages/ui/models.generated'
 import ListPager from './ListPager.vue'
 import UserPicker from './UserPicker.vue'
 const props = defineProps<{ request: AdminRequest; hosts: Host[]; hostId: string }>()
+const api = adminAPI((...args) => props.request(...args))
 const emit = defineEmits<{ 'update:hostId': [value: string]; changed: [] }>()
 const selectedHost = computed(() => props.hosts.find(h => h.id === props.hostId))
 const availablePermissions = computed(() => permissions.filter(p => (selectedHost.value?.capabilities ?? 0) & p.bit))
@@ -49,17 +51,17 @@ function editGrant(grant: Grant) {
   form.value.user_id = grant.user_id
   document.getElementById('remote-grant')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
-async function change(path: string, method: 'PUT' | 'DELETE', body?: unknown) {
+async function change(write: () => Promise<Grant | undefined>, removedID?: string) {
   if (busy.value) return false
   busy.value = true; ++revision; query.invalidate(); selection.invalidate(); actionError.value = ''; notice.value = ''
   let changed = false
   const selected = props.hostId + ':' + form.value.user_id
   try {
-    const saved = await props.request<Grant>(path, method, body)
+    const saved = await write()
     changed = true
     if (alive && selected === props.hostId + ':' + form.value.user_id) {
-      if (method === 'PUT') { selectedGrant.value = saved; reloadGrant() }
-      else if (selectedGrant.value && path.endsWith('/' + encodeURIComponent(selectedGrant.value.id))) {
+      if (saved) { selectedGrant.value = saved; reloadGrant() }
+      else if (selectedGrant.value?.id === removedID) {
         selectedGrant.value = undefined; reloadGrant()
       }
     }
@@ -80,12 +82,12 @@ async function save() {
   try {
     const { user_id, expiry, edit_token } = form.value
     const capabilities = remoteCapabilities(form.value.capabilities, selectedHost.value.capabilities)
-    if (capabilities) await change('/netgo/v2/admin/remote/grants', 'PUT', { user_id, host_id: props.hostId, capabilities, expires_at: expiryPayload(expiry), edit_token })
+    if (capabilities) await change(() => api.saveGrant({ user_id, host_id: props.hostId, capabilities, expires_at: expiryPayload(expiry), edit_token }))
   } catch (e) { actionError.value = e instanceof Error ? e.message : String(e) }
 }
 async function revoke(grant: Grant) {
   if (window.confirm('撤销“' + (page.value.users[grant.user_id] || grant.user_id) + '”对此电脑的桌面权限？正在进行的远控也会结束。'))
-    await change('/netgo/v2/admin/remote/grants/' + encodeURIComponent(grant.id), 'DELETE')
+    await change(async () => { await api.deleteGrant(grant.id) }, grant.id)
 }
 watch(() => [props.hostId, form.value.user_id], ([host], [oldHost]) => {
   ++revision; actionError.value = ''; error.value = ''; notice.value = ''

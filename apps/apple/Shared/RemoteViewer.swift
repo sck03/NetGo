@@ -76,7 +76,7 @@ final class RemoteViewer {
     }
     private func call(_ method: String,_ path: String,_ body: String,_ key: String) throws -> String {
         guard let control = sessionControl else { throw NSError(domain:"NetGo",code:1) }
-        let active: RemoteActivity = { [self] in method == "DELETE" || isRunning }
+        let active = remoteControlActivity(method, path, body) { [self] in isRunning }
         if method == "CONTEXT" { return try control("LOCAL_CONTEXT","",try json(["Site":site]),"",active) }
         return try control("LOCAL_CALL","",try json(["Site":site,"Method":method,"Path":path,"Body":(try? JSONSerialization.jsonObject(with:Data(body.utf8))) ?? NSNull(),"Idempotency":key]),"",active)
     }

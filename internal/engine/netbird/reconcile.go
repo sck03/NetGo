@@ -143,6 +143,17 @@ func matchesDesired(o object, data map[string]any) bool {
 	return sameDesired(o.Raw, wanted, "")
 }
 
+func objectsByName(objects []object) map[string]object {
+	index := make(map[string]object, len(objects))
+	for _, o := range objects {
+		// Preserve the upstream ordering if duplicate names exist.
+		if _, exists := index[o.Name]; !exists {
+			index[o.Name] = o
+		}
+	}
+	return index
+}
+
 func (r *Reconciler) Apply(ctx context.Context) error { return r.applyLatest(ctx, false) }
 
 // Ensure coalesces connection bursts; periodic Apply still detects external drift.
@@ -204,23 +215,22 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 	if _, e := m.Request(ctx, "GET", "/networks", nil, &networks); e != nil {
 		return e
 	}
-	upsert := func(path, name string, data map[string]any, objects []object) (string, error) {
+	groupIndex, policyIndex := objectsByName(groups), objectsByName(policies)
+	upsert := func(path, name string, data map[string]any, objects map[string]object) (string, error) {
 		data["name"] = name
-		for _, o := range objects {
-			if o.Name == name {
-				if matchesDesired(o, data) {
-					return o.ID, nil
-				}
-				var out object
-				_, e := m.Request(ctx, "PUT", path+"/"+o.ID, data, &out)
-				return o.ID, e
+		if o, exists := objects[name]; exists {
+			if matchesDesired(o, data) {
+				return o.ID, nil
 			}
+			var out object
+			_, e := m.Request(ctx, "PUT", path+"/"+o.ID, data, &out)
+			return o.ID, e
 		}
 		var out object
 		_, e := m.Request(ctx, "POST", path, data, &out)
 		return out.ID, e
 	}
-	networkID, e := upsert("/networks", prefix+"lan", map[string]any{"description": "Managed by NetGo"}, networks)
+	networkID, e := upsert("/networks", prefix+"lan", map[string]any{"description": "Managed by NetGo"}, objectsByName(networks))
 	if e != nil {
 		return e
 	}
@@ -243,7 +253,7 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 			}
 		}
 	}
-	gatewayGroup, e := upsert("/groups", prefix+"gateway", map[string]any{"peers": []string{r.GatewayID}}, groups)
+	gatewayGroup, e := upsert("/groups", prefix+"gateway", map[string]any{"peers": []string{r.GatewayID}}, groupIndex)
 	if e != nil {
 		return e
 	}
@@ -276,6 +286,7 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 		return e
 	}
 	resourceGroups := map[string]string{}
+	resourceIndex := objectsByName(existingResources)
 	desiredResources := map[string]bool{}
 	ids := make([]string, 0, len(st.Resources))
 	for id := range st.Resources {
@@ -286,12 +297,12 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 		v := st.Resources[id]
 		name := prefix + "resource:" + id
 		desiredGroups[name] = true
-		gid, e := upsert("/groups", name, map[string]any{"peers": []string{}}, groups)
+		gid, e := upsert("/groups", name, map[string]any{"peers": []string{}}, groupIndex)
 		if e != nil {
 			return e
 		}
 		resourceGroups[id] = gid
-		_, e = upsert("/networks/"+networkID+"/resources", name, map[string]any{"address": v.CIDR, "enabled": v.Enabled, "groups": []string{gid}, "description": "Managed by NetGo"}, existingResources)
+		_, e = upsert("/networks/"+networkID+"/resources", name, map[string]any{"address": v.CIDR, "enabled": v.Enabled, "groups": []string{gid}, "description": "Managed by NetGo"}, resourceIndex)
 		if e != nil {
 			return e
 		}
@@ -299,19 +310,21 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 	}
 	desiredPolicies := map[string]bool{}
 	dnsGroups := []string{}
+	peersByUser := make(map[string][]string)
+	for _, p := range peers {
+		if p.ID != r.GatewayID {
+			peersByUser[p.UserID] = append(peersByUser[p.UserID], p.ID)
+		}
+	}
 	// Register source groups from management-authoritative ownership, not submitted IDs.
 	for _, u := range st.Users {
 		sourcePeers := []string{}
 		if !u.Disabled {
-			for _, p := range peers {
-				if p.UserID == u.ID && p.ID != r.GatewayID {
-					sourcePeers = append(sourcePeers, p.ID)
-				}
-			}
+			sourcePeers = append(sourcePeers, peersByUser[u.ID]...)
 		}
 		name := prefix + "user:" + model.Hash(u.ID)[:16]
 		desiredGroups[name] = true
-		gid, e := upsert("/groups", name, map[string]any{"peers": sourcePeers}, groups)
+		gid, e := upsert("/groups", name, map[string]any{"peers": sourcePeers}, groupIndex)
 		if e != nil {
 			return e
 		}
@@ -336,7 +349,7 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 			if len(ports) > 0 {
 				rule["ports"] = ports
 			}
-			_, e = upsert("/policies", name, map[string]any{"description": "Managed by NetGo", "enabled": v.Enabled && !u.Disabled, "rules": []any{rule}}, policies)
+			_, e = upsert("/policies", name, map[string]any{"description": "Managed by NetGo", "enabled": v.Enabled && !u.Disabled, "rules": []any{rule}}, policyIndex)
 			if e != nil {
 				return e
 			}
@@ -347,7 +360,7 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 				if len(ports) > 0 {
 					hostRule["ports"] = ports
 				}
-				if _, e = upsert("/policies", hostName, map[string]any{"description": "NetGo gateway service; exact address and live lease enforced by local gate", "enabled": !u.Disabled, "rules": []any{hostRule}}, policies); e != nil {
+				if _, e = upsert("/policies", hostName, map[string]any{"description": "NetGo gateway service; exact address and live lease enforced by local gate", "enabled": !u.Disabled, "rules": []any{hostRule}}, policyIndex); e != nil {
 					return e
 				}
 				desiredPolicies[hostName] = true
@@ -361,16 +374,16 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 		name := prefix + "remote:" + model.Hash(route.ID)[:24]
 		desiredGroups[name+":controller"] = true
 		desiredGroups[name+":host"] = true
-		source, e := upsert("/groups", name+":controller", map[string]any{"peers": []string{route.ControllerPeer}}, groups)
+		source, e := upsert("/groups", name+":controller", map[string]any{"peers": []string{route.ControllerPeer}}, groupIndex)
 		if e != nil {
 			return e
 		}
-		destination, e := upsert("/groups", name+":host", map[string]any{"peers": []string{route.HostPeer}}, groups)
+		destination, e := upsert("/groups", name+":host", map[string]any{"peers": []string{route.HostPeer}}, groupIndex)
 		if e != nil {
 			return e
 		}
 		rule := map[string]any{"name": name, "enabled": true, "action": "accept", "bidirectional": false, "protocol": "tcp", "sources": []string{source}, "destinations": []string{destination}, "ports": []string{fmt.Sprint(route.Port)}}
-		if _, e = upsert("/policies", name, map[string]any{"description": "NetGo remote session: one controller, one host, one TLS port", "enabled": true, "rules": []any{rule}}, policies); e != nil {
+		if _, e = upsert("/policies", name, map[string]any{"description": "NetGo remote session: one controller, one host, one TLS port", "enabled": true, "rules": []any{rule}}, policyIndex); e != nil {
 			return e
 		}
 		desiredPolicies[name] = true

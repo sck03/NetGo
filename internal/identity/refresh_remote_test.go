@@ -10,6 +10,17 @@ import (
 	"time"
 )
 
+type cancelledRotation struct {
+	*provider
+	cancel context.CancelFunc
+}
+
+func (p *cancelledRotation) Refresh(ctx context.Context, token string) (Tokens, error) {
+	result, err := p.provider.Refresh(ctx, token)
+	p.cancel()
+	return result, err
+}
+
 func TestRefreshRebindsRemoteIdentityWithoutChangingSignedClaims(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "refresh.db")
 	db, err := store.Open(path)
@@ -35,8 +46,10 @@ func TestRefreshRebindsRemoteIdentityWithoutChangingSignedClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := Native{Store: db, Provider: &provider{nonce: "netgo:" + key + ":" + wg + ":nonce"}}
-	next, err := n.Refresh(context.Background(), c, "old", "refresh")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := Native{Store: db, Provider: &cancelledRotation{&provider{nonce: "netgo:" + key + ":" + wg + ":nonce"}, cancel}}
+	next, err := n.Refresh(ctx, c, "old", "refresh")
 	if err != nil {
 		t.Fatal(err)
 	}

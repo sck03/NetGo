@@ -1,14 +1,15 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"netgo/internal/model"
 )
 
 // EnrollmentUpdate loads only the account and its devices for quota validation.
 // Credential insertion and the device quota remain inside the shared write fence.
-func (s *Store) EnrollmentUpdate(userID string, fn func(*model.State) error) error {
-	return s.updateWith(func(tx *sql.Tx) (model.State, error) {
+func (s *Store) EnrollmentUpdate(ctx context.Context, userID string, fn func(*model.State) error) error {
+	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
 		st, err := read(tx, 0)
 		if err == nil {
 			err = readRows(tx, "users", st.Users, "WHERE id=?", userID)
@@ -22,8 +23,8 @@ func (s *Store) EnrollmentUpdate(userID string, fn func(*model.State) error) err
 
 // CredentialUpdate rotates only one device credential and the active sessions
 // bound to it. The peer routes are unchanged by an atomic token replacement.
-func (s *Store) CredentialUpdate(userID, deviceID, tokenHash string, fn func(*model.State) error) error {
-	return s.updateWith(func(tx *sql.Tx) (model.State, error) {
+func (s *Store) CredentialUpdate(ctx context.Context, userID, deviceID, tokenHash string, fn func(*model.State) error) error {
+	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
 		st, err := read(tx, 0)
 		if err == nil {
 			err = readRows(tx, "users", st.Users, "WHERE id=?", userID)

@@ -5,6 +5,13 @@
 #include <cstdlib>
 
 int main() {
+    using netgo::remote::cleanup_timeout;
+    if (cleanup_timeout("PUT", "/netgo/v2/remote/host", R"({"enabled":false})") != 2000 ||
+        cleanup_timeout("DELETE", "/netgo/v2/remote/sessions/id", "") != 2000) std::abort();
+    for (auto body : {"", "{", "null", R"({"enabled":true})", R"({"enabled":"false"})", "{}"})
+        if (cleanup_timeout("PUT", "/netgo/v2/remote/host", body)) std::abort();
+    if (cleanup_timeout("PUT", "/netgo/v2/other", R"({"enabled":false})") ||
+        cleanup_timeout("POST", "/netgo/v2/remote/host", R"({"enabled":false})")) std::abort();
     netgo::remote::CommandPacer pacer;
     unsigned commands = 0;
     for (uint64_t ms = 0; ms < 1000; ++ms)

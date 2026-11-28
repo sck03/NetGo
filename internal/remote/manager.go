@@ -148,9 +148,9 @@ func (m *Manager) Heartbeat(ctx context.Context, c model.Credential, boot string
 	})
 }
 
-func (m *Manager) Grant(ctx context.Context, c model.Credential, g model.RemoteGrant) (model.RemoteGrant, error) {
+func (m *Manager) Grant(ctx context.Context, c model.Credential, g model.RemoteGrant) (GrantSummary, error) {
 	if !capabilities(g.Capabilities) {
-		return g, errors.New("invalid_remote_capabilities")
+		return GrantSummary{}, errors.New("invalid_remote_capabilities")
 	}
 	g.ID = model.Hash(g.UserID + ":" + g.HostID)
 	err := m.Store.RemoteGrantUpdate(ctx, c, g, func(st *model.State) error {
@@ -202,7 +202,7 @@ func (m *Manager) Grant(ctx context.Context, c model.Credential, g model.RemoteG
 		st.Record(c.UserID, "remote.grant.put", g.ID)
 		return nil
 	})
-	return g, err
+	return GrantSummary{RemoteGrant: g, Active: grantActive(g, m.now())}, err
 }
 
 func (m *Manager) DeleteGrant(ctx context.Context, c model.Credential, id string) error {

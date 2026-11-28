@@ -5,15 +5,19 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { AdminSession } from '../../packages/ui/auth.ts'
 import { LatestQuery } from '../../packages/ui/query.ts'
+import { adminAPI } from '../../packages/ui/admin-api.ts'
+import { RequestError } from '../../packages/ui/errors.ts'
 import { ref, computed, watch, nextTick } from 'vue'
 
 function app() {
   const source = fs.readFileSync(new URL('../../apps/ui/src/App.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,state,createUser,logout,action,page,busy,refresh,error,readError};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const context = { exports: {}, console, setInterval, clearInterval, setTimeout, document: {hidden:false}, require(name) {
+  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const context = { exports: {}, console, Error, setInterval, clearInterval, setTimeout, document: {hidden:false}, window: {confirm:()=>true}, require(name) {
     if (name==='vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:()=>{}}
     if(name.endsWith('/auth'))return {AdminSession}
     if(name.endsWith('/query'))return {LatestQuery}
+    if(name.endsWith('/admin-api'))return {adminAPI}
+    if(name.endsWith('/errors'))return {RequestError}
     if(name.endsWith('/contracts'))return {emptyState:()=>({users:{},resources:{},devices:{},leases:{}})}
     return {}
   }}
@@ -65,7 +69,7 @@ test('a completed mutation supersedes a page query started while saving', async 
   const saving=ui.createUser({Alias:'new',Email:'new@example.test',Name:'New'})
   ui.page.value='users'
   await nextTick();await Promise.resolve()
-  finishCreate({})
+  finishCreate({user:{id:'new'}})
   await saving
   finishOldRead({users:{old:{id:'old'}}})
   await Promise.resolve();await Promise.resolve()
@@ -94,5 +98,91 @@ test('overview polling recovers without erasing action failures or repeating suc
   assert.equal(ui.readError.value, '')
   assert.equal(ui.error.value, 'write failed')
   assert.equal(writes, 1)
+  ui.logout()
+})
+
+for (const [section, save, remove, version] of [
+  ['users', 'saveUser', 'deleteUser', 'edit_revision'],
+  ['resources', 'saveResource', 'deleteResource', 'edit_token'],
+]) {
+  test(`${section} apply server mutations even when the following list read fails`, async () => {
+    const ui = app()
+    ui.admin.onActiveChange(true)
+    Object.defineProperty(ui.admin, 'active', {get: () => true})
+    ui.admin.request = async () => ({})
+    ui.page.value = section
+    await nextTick(); await ui.refresh()
+    const previous = {id:'item',alias:'Account',name:'old',[version]:1}
+    const saved = {...previous,name:'normalized by server',[version]:2}
+    ui.state.value[section].item = previous
+    let writes = 0
+    ui.admin.request = async (_, method) => {
+      if (method === 'PUT') { writes++; return saved }
+      if (method === 'DELETE') { writes++; return {deleted:true} }
+      throw Error('list unavailable')
+    }
+    assert.equal(await ui[save]({...previous,name:'draft'}), true)
+    assert.equal(ui.state.value[section].item.name, saved.name)
+    assert.equal(ui.state.value[section].item[version], 2)
+    assert.equal(ui.readError.value, 'list unavailable')
+    assert.equal(ui.error.value, '')
+    assert.equal(await ui[remove](saved), true)
+    assert.equal(ui.state.value[section].item, undefined)
+    assert.equal(writes, 2)
+    ui.logout()
+  })
+}
+
+test('a conflicting mutation leaves data unchanged and reports an action failure', async () => {
+  const ui = app()
+  ui.admin.onActiveChange(true)
+  Object.defineProperty(ui.admin, 'active', {get: () => true})
+  ui.admin.request = async () => ({})
+  ui.page.value = 'users'; await nextTick(); await ui.refresh()
+  ui.state.value.users.u = {id:'u',name:'current',edit_revision:2}
+  ui.admin.request = async (_, method) => {
+    if (method === 'PUT') throw new RequestError('edit_conflict', 409)
+    throw Error('offline')
+  }
+  assert.equal(await ui.saveUser({id:'u',name:'stale draft',edit_revision:1}), false)
+  assert.equal(ui.state.value.users.u.edit_revision, 2)
+  assert.ok(ui.error.value)
+  assert.equal(ui.readError.value, 'offline')
+  ui.logout()
+})
+
+test('pending account cleanup stays visible and cannot appear authorized after a read failure', async () => {
+  const ui = app()
+  ui.admin.onActiveChange(true)
+  Object.defineProperty(ui.admin, 'active', {get: () => true})
+  ui.admin.request = async () => ({})
+  ui.page.value = 'users'; await nextTick(); await ui.refresh()
+  const user = {id:'u',alias:'User',disabled:false,delete_pending:false}
+  ui.state.value.users.u = user
+  ui.admin.request = async (_, method) => {
+    if (method === 'DELETE') return {deleted:false,cleanup_pending:true}
+    throw Error('offline')
+  }
+  assert.equal(await ui.deleteUser(user), true)
+  assert.equal(ui.state.value.users.u.disabled, true)
+  assert.equal(ui.state.value.users.u.delete_pending, true)
+  assert.equal(ui.readError.value, 'offline')
+  ui.logout()
+})
+
+test('created account is applied before a failed page refresh', async () => {
+  const ui = app()
+  ui.admin.onActiveChange(true)
+  Object.defineProperty(ui.admin, 'active', {get: () => true})
+  ui.admin.request = async () => ({})
+  ui.page.value = 'users'; await nextTick(); await ui.refresh()
+  ui.admin.request = async (_, method) => {
+    if (method === 'POST') return {user:{id:'created',edit_revision:1},initial_password:'once'}
+    throw Error('offline')
+  }
+  assert.equal(await ui.createUser({Alias:'new',Email:'new@example.test',Name:'New'}), true)
+  assert.equal(ui.state.value.users.created.edit_revision, 1)
+  assert.equal(ui.initialPassword.value, 'once')
+  assert.equal(ui.readError.value, 'offline')
   ui.logout()
 })

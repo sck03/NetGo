@@ -138,7 +138,7 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 - `User.edit_revision` 为必需输出字段，账号 PUT 原样回传读取时的版本。服务端在事务内比较，冲突返回 HTTP 409 `edit_conflict`。它独立于 `auth_revision`；元数据变化推进编辑版本但不撤销认证，无变化保存不推进。界面刷新最新账号后要求用户重新载入并核对草稿，禁止自动重放过期权限写入。
 - 上游暂时不可用返回 HTTP 503 `control_unavailable`；取消返回 HTTP 408 `control_cancelled`。明确账号失效仍为 unauthorized/forbidden；已移除 peer 为 not_found，真实离线或绑定错误仍为 remote_host_unavailable。C++ 只在未到期的现有 watchdog 窗口内重试 control_unavailable/control_capacity_exceeded，错误不刷新租约或票据。
 - 资源 ports 规范化为有序去重数组。相同资源或仅 name 变化不撤销已有租约；CIDR、protocol、有效 ports、enabled 变化或删除仍撤权。相同 RemoteGrant 的 capabilities/expires_at 不变时保留 revision 和活动会话。
-- Linux/macOS IPC 响应限制为 4 MiB，与 Go HTTP／共享 C++ 一致；请求上限不扩大。超限为 control_response_too_large。远控请求通常最多 4 秒；Linux/mobile 的结束 DELETE 为独立 2 秒，macOS/iOS 最多 4 秒。敏感操作仍由既有票据和 watchdog 的更短期限约束。
+- Linux/macOS IPC 响应限制为 4 MiB，与 Go HTTP／共享 C++ 一致；请求上限不扩大。超限为 control_response_too_large。远控请求通常最多 4 秒；Linux、Windows 和 Apple 的结束 DELETE，以及 `PUT /remote/host` 的 `enabled:false`，统一使用独立 2 秒的清理预算。敏感操作仍由既有票据和 watchdog 的更短期限约束。
 - mobile.RemoteCall 新签名追加 RemoteActivity；Android 查看器实现 controlActive，清单调用可传空。Apple 的 RemoteRequest 传递会话活动回调。iOS provider 普通消息必须携带 UUID id；取消为 `{cancel:id}`，直接更新活动状态，不排队等待慢请求。取消标记最多 64 个、有效 30 秒，不影响其他请求或 VPN。
 - schema 9 的文件库使用单写连接、最多四个 query_only 读连接；所有连接启用外键及 busy timeout。关键事务使用 context，网关提交保护和 nonce 原子消费不变。关闭历史／远控操作键每轮各清理最多 256 条，活动会话校验不受此上限影响。
 
@@ -184,3 +184,11 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 - Site.Origin 与浏览器 Origin 使用共享 HTTPS 规范化比较，包含域名大小写、IDNA、默认端口与 IPv6。无 Origin 的原生请求仍可进入签名验证；空、重复、非法或不同来源拒绝。此比较不改写客户端固定的站点身份。
 - Store 的运行时读取、初始 Lease 查询与后台策略查询接受 context；会话/网络协调锁的等待也可取消。账号/设备删除补偿及创建结果的持久记录使用独立有限截止，取消不丢失必要退避或清理任务。
 - 主机媒体借用缓冲只在 enqueue 调用期间有效，传输层一次复制到有界输出缓冲后可立即复用。TLS 输出等待遵循实际 WANT_READ/WANT_WRITE；空闲接收最多等待 8ms。文件/剪贴板命令每 20ms 最多四个，不影响输入、续期和媒体调度；保留主机 256 次/秒上限与三秒单消息截止。
+
+## 写入响应与清理补充（2026-11-29）
+
+- PUT 账号/资源分别返回完整 User/Resource，POST 账号返回 Created（user、initial_password）。前端先采用响应中的 edit_revision/edit_token；后续列表失败只显示读取错误。DELETE 账号的 cleanup_pending 为 true 时，UI 保留禁用且待清理记录。
+- PUT 远控授权返回 GrantSummary，与分页 grants 元素一致，包括服务端计算的 active。请求的 expires_at 可省略表示永久授权；客户端不以本机时间推导保存响应的有效性。
+- 控制连接池不自动重放已发送的签名，包括空体 GET；显式重试必须重新签名。该要求独立于写接口的幂等键。
+- EnrollmentUpdate 使用调用方 context；上游令牌已轮换后，CredentialUpdate 使用最多五秒的独立提交期限，以保存可恢复结果并重新核验撤权状态。
+- 共享控制缓冲仍有 4 MiB 上限，仅解析回调写入的长度；平台不得以重发请求来查询响应所需容量。文件上传字节计数只在进程内传递，不新增线协议字段。

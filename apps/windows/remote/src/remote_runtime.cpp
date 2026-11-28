@@ -349,9 +349,8 @@ void host(const std::string &site, Callbacks cb) {
         try {
             auto &h = *static_cast<Host *>(p);
             auto active = h.cb.running;
-            if (std::string(method) == "DELETE" ||
-                (std::string(method) == "PUT" && *body && !Json::parse(body).value("enabled", true))) {
-                auto end = Clock::now() + std::chrono::seconds(3);
+            if (auto budget = ng_remote_control_cleanup_timeout(method, path, body)) {
+                auto end = Clock::now() + std::chrono::milliseconds(budget);
                 active = [end] { return Clock::now() < end; };
             }
             auto value = std::string(method) == "CONTEXT"
@@ -540,8 +539,8 @@ void view(const std::string &site, const std::string &hostID, uint32_t capabilit
             auto active = b.cb.running;
             // Cancelling the viewer must still close its issued/active server session.
             // This borrows the existing VPN identity with a separate cleanup deadline.
-            if (std::string(method) == "DELETE") {
-                auto end = Clock::now() + std::chrono::seconds(3);
+            if (auto budget = ng_remote_control_cleanup_timeout(method, path, body)) {
+                auto end = Clock::now() + std::chrono::milliseconds(budget);
                 active = [end] { return Clock::now() < end; };
             }
             auto value = std::string(method) == "CONTEXT"

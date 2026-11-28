@@ -154,7 +154,7 @@ struct ng_remote_client {
     std::string site, host;
     std::atomic_bool cancelled = false, started = false;
     std::mutex controlMutex;
-    std::vector<char> controlBuffer = std::vector<char>(4 << 20);
+    netgo::remote::ControlBuffer controlBuffer;
     netgo::remote::AsyncExchange exchange{[this](const Json &j) {
         if (options.event) {
             auto s = j.dump();
@@ -479,3 +479,7 @@ extern "C" void ng_remote_client_cancel(ng_remote_client *c) {
     }
 }
 extern "C" void ng_remote_client_destroy(ng_remote_client *c) { delete c; }
+
+extern "C" int32_t ng_remote_control_cleanup_timeout(const char* method, const char* path, const char* body) {
+    return method && path ? netgo::remote::cleanup_timeout(method, path, body) : 0;
+}

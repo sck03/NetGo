@@ -1,6 +1,6 @@
 # 各平台构建与 Releases 发布
 
-当前修复的构建和必要验证范围见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。共享管理页 DTO 使用 `npm run contracts`（等价于 `go generate ./internal/contracts`）生成；修改 Go 模型后更新已提交的 `packages/ui/models.generated.ts`，并运行 `go test ./internal/contracts` 与 `npm run build`。仅构建 Web 不要求现场生成，因为生成文件已入库。
+当前修复的构建和全量自动验证范围见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。共享管理页 DTO 使用 `npm run contracts`（等价于 `go generate ./internal/contracts`）生成；修改 Go 模型后更新已提交的 `packages/ui/models.generated.ts`，并运行 `go test ./internal/contracts` 与 `npm run build`。仅构建 Web 不要求现场生成，因为生成文件已入库。
 
 ## 管理网页开发
 
@@ -16,7 +16,7 @@ npm run dev
 
 ## 工作区清理
 
-清理允许清单包含 `.cache/review`、当前 audit/refactor 构建产物；`-IncludeTestData` 还包含审查探针和文本日志，`-IncludeToolchains` 包含审查使用的 Go/Node 及已下载 OpenSSL 源码，但 OpenSSL 存在未提交工作时拒绝删除。源码、可恢复用户配置和当前嵌入式 Web 页面不随构建缓存删除。`upstream-verified-*` 源码须先将变更保存到补丁并通过 `prepare-upstream.py` 完整核验，再单独清理，避免丢失未归档的补丁修改。
+清理允许清单包含 `.cache/review`、当前 audit/refactor 构建产物及 refactor-YYYYMMDD 目录；`-IncludeTestData` 还包含审查探针和文本日志，`-IncludeToolchains` 包含审查使用的 Go/Node 及已下载 OpenSSL 源码，但 OpenSSL 存在未提交工作时拒绝删除。源码、可恢复用户配置和当前嵌入式 Web 页面不随构建缓存删除。`upstream-verified-*` 源码须先将变更保存到补丁并通过 `prepare-upstream.py` 完整核验，再单独清理，避免丢失未归档的补丁修改。
 
 本地体积清理：在 Windows 项目根运行 `scripts/clean-workspace.ps1` 预览，追加 `-Apply` 执行。默认清除可重建的依赖与构建缓存；`-IncludeTestData` 增加安装器实验样例和旧清理统计；`-IncludeSDK` 增加 Android NDK、平台和构建工具，保留命令行管理器和许可。`-IncludeToolchains` 进一步移除项目内 Go、版本化 Node、完整 Android SDK，以及可重新下载的原生 JSON/OpenSSL/Wintun 依赖。各选项仅影响脚本允许清单，父子目录会去重，并检查路径归属、目录联接和使用中的构建进程。
 
@@ -113,3 +113,7 @@ Windows 构建需要 UCRT64 GCC/CMake/Ninja 和 Python cryptography；Linux桌�
 历史参数、产物及发布控制验证见 [工作流验证记录](https://github.com/sck03/NetGo/blob/cc36472058c310b7812089df60abdcc5d513e625/docs/evidence/2026-11-24-workflows/REPORT.zh-CN.md)。
 
 2026-11-25 补记：Android 构建要求本机已安装 JDK 17（设置 JAVA_HOME），CI 通过 setup-java 明确提供。已移除多余的 Foojay 自动下载工具链插件，避免插件仓库解析失败阻断已有 JDK 的构建。其他锁定工具链不变。
+
+源码验证 `verify-scripts.ps1` 可在没有 dist 安装包的工作区运行；正式安装包的二进制摘要、Wintun 签名与维护文件校验仍由包验证/安装器负责。全量测试应按主机容量限制编译并行度；本轮 Go race 使用 `-p 1`，避免构建负载干扰短时序网络测试。
+
+存在共享依赖目录联接时，可加 `-SkipLinked` 保留这些目标并清理其他允许项；不传该参数仍拒绝联接。该参数不授权删除联接目标，也不放宽对子目录联接、源码与运行进程的保护。

@@ -3,13 +3,14 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { AdminSession } from '../../../packages/ui/auth'
 import { LatestQuery } from '../../../packages/ui/query'
 import { RequestError } from '../../../packages/ui/errors'
+import { adminAPI } from '../../../packages/ui/admin-api'
 import RemotePanel from './RemotePanel.vue'
 import ResourcePanel from './ResourcePanel.vue'
 import UserPanel from './UserPanel.vue'
 import AccountCreations from './AccountCreations.vue'
 import SessionPanel from './SessionPanel.vue'
 import ListPager from './ListPager.vue'
-import type { User, AdminState, AuditPage, AdminRequest, DeleteResult } from '../../../packages/ui/contracts'
+import type { User, AdminState, AuditPage, AdminRequest } from '../../../packages/ui/contracts'
 import { emptyState } from '../../../packages/ui/contracts'
 import type { Resource } from '../../../packages/ui/resources'
 const page = ref('overview'), alias = ref(''), password = ref(''), error = ref(''), notice = ref(''), busy = ref(false), logged = ref(false)
@@ -26,6 +27,7 @@ const admin = new AdminSession(active => {
 })
 let timer: ReturnType<typeof setInterval> | undefined, refreshRevision = 0
 const request: AdminRequest = (path, method, body, signal) => admin.request(path, method, body, signal)
+const api = adminAPI(request)
 async function exportDiagnostics() {
   const summary = await admin.request<AdminState>('/netgo/v2/admin/summary')
   download(summary.runtime, 'netgo-diagnostics.json')
@@ -75,7 +77,9 @@ function logout() { admin.logout() }
 async function saveUser(u: User) {
   return action(async () => {
     try {
-      await admin.request('/netgo/v2/admin/users/' + encodeURIComponent(u.id), 'PUT', u)
+      const saved = await api.saveUser(u)
+      stateQuery.invalidate()
+      if (page.value === 'users') state.value.users[saved.id] = saved
     } catch (e) {
       if (e instanceof RequestError && e.code === 'edit_conflict') await refresh(true)
       throw e
@@ -85,7 +89,9 @@ async function saveUser(u: User) {
 }
 async function createUser(account: { Alias: string; Email: string; Name: string }) {
   return action(async () => {
-    const result = await admin.request<{ initial_password?: string }>('/netgo/v2/admin/users', 'POST', account)
+    const result = await api.createUser(account)
+    stateQuery.invalidate()
+    if (page.value === 'users') state.value.users[result.user.id] = result.user
     initialPassword.value = result.initial_password || ''
     notice.value = result.initial_password ? '账号已创建，请保存下方初始密码。' : '账号已创建，请通过身份服务激活并设置密码。'
     await refresh(true)
@@ -94,14 +100,21 @@ async function createUser(account: { Alias: string; Email: string; Name: string 
 async function deleteUser(user: User) {
   if (!window.confirm('删除账号 ' + user.alias + ' 及其设备登记？所有连接将被撤销。')) return false
   return action(async () => {
-    const result = await admin.request<DeleteResult>('/netgo/v2/admin/users/' + encodeURIComponent(user.id), 'DELETE')
+    const result = await api.deleteUser(user.id)
+    stateQuery.invalidate()
+    if (page.value === 'users') {
+      if (result.cleanup_pending) state.value.users[user.id] = { ...user, disabled: true, delete_pending: true }
+      else delete state.value.users[user.id]
+    }
     await refresh(true); notice.value = result.cleanup_pending ? '账号访问已撤销，等待上游清理，后台将自动重试。' : '账号及其设备已删除。'
   })
 }
 async function saveResource(resource: Resource) {
   return action(async () => {
     try {
-      await admin.request('/netgo/v2/admin/resources/' + encodeURIComponent(resource.id), 'PUT', resource)
+      const saved = await api.saveResource(resource)
+      stateQuery.invalidate()
+      if (page.value === 'resources') state.value.resources[saved.id] = saved
     } catch (e) {
       if (e instanceof RequestError && e.code === 'edit_conflict') await refresh(true)
       throw e
@@ -111,7 +124,9 @@ async function saveResource(resource: Resource) {
 }
 async function deleteResource(resource: Resource) {
   return action(async () => {
-    await admin.request('/netgo/v2/admin/resources/' + encodeURIComponent(resource.id), 'DELETE')
+    await api.deleteResource(resource.id)
+    stateQuery.invalidate()
+    delete state.value.resources[resource.id]
     await refresh(true); notice.value = '资源已删除，服务会自动更新策略。'
   })
 }

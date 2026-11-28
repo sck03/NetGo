@@ -128,7 +128,7 @@ struct ng_remote_host {
     std::string site, name, platform, directory;
     std::atomic_bool cancelled = false, started = false;
     std::mutex control;
-    std::vector<char> controlBuffer = std::vector<char>(4 << 20);
+    netgo::remote::ControlBuffer controlBuffer;
     bool active() { return !cancelled && o.active(o.context); }
     void status(const std::string &s) {
         if (o.status)

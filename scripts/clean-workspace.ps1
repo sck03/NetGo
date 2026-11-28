@@ -1,7 +1,7 @@
 # Only reproducible outputs are eligible. Credentials, signing keys, installed
 # engines, site data and Git history are deliberately outside this allowlist.
 [CmdletBinding()]
-param([switch]$Apply, [switch]$IncludeSDK, [switch]$IncludeTestData, [switch]$IncludeToolchains)
+param([switch]$Apply, [switch]$IncludeSDK, [switch]$IncludeTestData, [switch]$IncludeToolchains, [switch]$SkipLinked)
 
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
@@ -32,7 +32,7 @@ if ($IncludeTestData) {
     $reportRoot = Join-Path $taskRoot '.cache'
     if (Test-Path -LiteralPath $reportRoot) {
         Get-ChildItem -LiteralPath $reportRoot -Directory | Where-Object {
-            $_.Name -match '^(review-[0-9]{8}-(native|linux|python|web)|upstream-verified-[a-f0-9]{16})$'
+            $_.Name -match '^(refactor-[0-9]{8}|review-[0-9]{8}-(native|linux|python|web)|upstream-verified-[a-f0-9]{16})$'
         } | ForEach-Object { $taskTargets += '.cache/' + $_.Name }
         Get-ChildItem -LiteralPath $reportRoot -File | Where-Object { $_.Name -match '^(audit|refactor)-[a-z0-9-]+[.](txt|log)$' } | ForEach-Object {
             $taskTargets += '.cache/' + $_.Name
@@ -82,7 +82,10 @@ function Get-TaskTarget([string]$Relative, [bool]$CheckRepository = $true) {
     # Refuse junctions/symlinks at the target, in its parents, or below it.
     $current = Get-Item -LiteralPath $target -Force
     while ($current -and $current.FullName -ne $taskRoot) {
-        if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked cleanup target: $Relative" }
+        if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            if ($SkipLinked) { Write-Warning "Keeping linked target: $Relative"; return }
+            throw "Linked cleanup target: $Relative"
+        }
         $current = if ($current.PSIsContainer) { $current.Parent } else { $current.Directory }
     }
     $item = Get-Item -LiteralPath $target -Force

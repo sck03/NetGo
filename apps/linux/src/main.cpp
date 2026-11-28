@@ -619,6 +619,13 @@ void chooseProfile(GObject *dialog, GAsyncResult *result, void *) {
     });
 }
 void activate(GtkApplication *app, void *) {
+    // GtkApplication emits activate again when a second launcher forwards its
+    // request. Keep the existing widgets, workers and single polling source.
+    if (!state->alive) return;
+    if (state->window) {
+        gtk_window_present(GTK_WINDOW(state->window));
+        return;
+    }
     state->app = app;
     state->window = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(state->window), "NetGo");
@@ -950,6 +957,10 @@ void activate(GtkApplication *app, void *) {
     g_signal_connect(state->window, "close-request", callback(+[](GtkWindow *, void *) -> gboolean {
                          stopRemote();
                          state->alive = false;
+                         if (state->timer) {
+                             g_source_remove(state->timer);
+                             state->timer = 0;
+                         }
                          return FALSE;
                      }),
                      nullptr);
@@ -979,8 +990,10 @@ void activate(GtkApplication *app, void *) {
     state->timer = g_timeout_add(
         1000,
         [](void *) -> gboolean {
-            if (!state->alive)
+            if (!state->alive) {
+                state->timer = 0;
                 return G_SOURCE_REMOVE;
+            }
             if (state->jobBusy || state->cancelling)
                 return G_SOURCE_CONTINUE;
             bool initial = !state->restoreChecked;

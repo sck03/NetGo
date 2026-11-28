@@ -34,7 +34,7 @@ final class RemoteHost {
                 guard let call=h.control else { return -1 }
                 return remoteControlReply(output: output, capacity: capacity, length: length) {
                     let verb=String(cString:method!);let value:String
-                    let active: RemoteActivity = { verb == "DELETE" || h.isRunning }
+                    let active = remoteControlActivity(verb, String(cString:path!), String(cString:body!)) { h.isRunning }
                     if verb=="CONTEXT" { value=try call("LOCAL_CONTEXT","","","",active) }
                     else { let request:[String:Any] = ["Site":h.site,"Method":verb,"Path":String(cString:path!),"Body":(try? JSONSerialization.jsonObject(with:Data(String(cString:body!).utf8))) ?? NSNull(),"Idempotency":""];let payload=String(decoding:try JSONSerialization.data(withJSONObject:request),as:UTF8.self);value=try call("LOCAL_CALL","",payload,"",active) }
                     return value

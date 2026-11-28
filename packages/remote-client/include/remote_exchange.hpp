@@ -23,16 +23,17 @@ class Exchange {
   private:
     void finish(const std::string &error = {});
     void discard(std::deque<Json> commands, const std::string &error);
-    Json send(Json command);
+    Json send(Json command, std::size_t bytes = 0);
     void advanceUpload();
     std::mutex mutex_;
     std::deque<Json> queue_, discarded_;
     bool cancel_ = false, cancelling_ = false;
     std::function<void(const Json &)> event_;
     std::function<bool()> allowed_;
-    struct Pending { Json request; std::chrono::steady_clock::time_point deadline; };
+    struct Pending { Json request; std::chrono::steady_clock::time_point deadline; std::size_t bytes; };
     std::deque<Pending> pending_;
     Json active_, ready_;
+    std::size_t readyBytes_ = 0;
     std::unique_ptr<Files> local_;
     std::string localToken_, remoteToken_, sha_, failure_;
     std::uint64_t id_ = 0, retired_ = 0, blockedCancel_ = 0, offset_ = 0, sent_ = 0, size_ = 0;

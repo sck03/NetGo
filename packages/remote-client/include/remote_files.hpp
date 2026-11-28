@@ -25,7 +25,8 @@ class Files {
     void commit(const std::string &token, const std::string &sha256,
                 const std::function<bool()>& allowed = {});
     nlohmann::json open(const std::string &name);
-    nlohmann::json read(const std::string &token, std::uint64_t offset);
+    // byteCount is local metadata; the encoded wire response stays unchanged.
+    nlohmann::json read(const std::string &token, std::uint64_t offset, std::size_t* byteCount = nullptr);
     void cancel() noexcept;
 
   private:

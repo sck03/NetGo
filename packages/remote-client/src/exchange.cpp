@@ -56,6 +56,7 @@ void Exchange::finish(const std::string &error) {
         event_(e);
     }
     active_ = ready_ = Json();
+    readyBytes_ = 0;
     pending_.clear();
     localToken_.clear();
     remoteToken_.clear();
@@ -90,14 +91,15 @@ void Exchange::reset() noexcept {
         local_.reset();
     }
 }
-Exchange::Json Exchange::send(Json command) {
+Exchange::Json Exchange::send(Json command, std::size_t bytes) {
     command["id"] = ++id_;
-    auto tracked = command;
-    if (tracked.contains("data")) {
-        tracked["bytes"] = decode64(tracked.at("data"), file_chunk).size();
-        tracked.erase("data");
+    Json data;
+    if (command.contains("data")) {
+        data = std::move(command.at("data"));
+        command.erase("data");
     }
-    pending_.push_back({std::move(tracked), std::chrono::steady_clock::now() + std::chrono::seconds(10)});
+    pending_.push_back({command, std::chrono::steady_clock::now() + std::chrono::seconds(10), bytes});
+    if (!data.is_null()) command["data"] = std::move(data);
     return command;
 }
 Exchange::Json Exchange::next(uint32_t caps, std::chrono::steady_clock::time_point now) {
@@ -168,7 +170,7 @@ Exchange::Json Exchange::next(uint32_t caps, std::chrono::steady_clock::time_poi
         if (!pending_.empty() && step != "file.read" && step != "file.write") return {};
         auto out = std::move(ready_);
         ready_ = Json();
-        return send(std::move(out));
+        return send(std::move(out), std::exchange(readyBytes_, 0));
     }
     if (!active_.is_null())
         return {};
@@ -210,16 +212,17 @@ std::chrono::steady_clock::time_point Exchange::wakeAt() {
     return pending_.empty() ? std::chrono::steady_clock::time_point::max() : pending_.front().deadline;
 }
 void Exchange::advanceUpload() {
-    auto chunk = local_->read(localToken_, sent_);
+    auto chunk = local_->read(localToken_, sent_, &readyBytes_);
     dataDone_ = chunk.at("done").get<bool>();
     if (dataDone_) sha_ = chunk.at("sha256");
-    auto data = chunk.at("data").get<std::string>();
+    auto data = std::move(chunk.at("data").get_ref<std::string&>());
     if (data.empty()) {
         ready_ = {{"action", "file.commit"}, {"token", remoteToken_}, {"sha256", sha_}};
         return;
     }
-    ready_ = {{"action", "file.write"}, {"token", remoteToken_}, {"offset", sent_}, {"data", data}};
-    sent_ += decode64(data, file_chunk).size();
+    ready_ = {{"action", "file.write"}, {"token", remoteToken_}, {"offset", sent_}};
+    ready_["data"] = std::move(data);
+    sent_ += readyBytes_;
 }
 void Exchange::receive(const Json &reply) {
     require(reply.is_object() && reply.contains("id") && reply.at("id").is_number_unsigned(), "remote_command_mismatch");
@@ -230,6 +233,7 @@ void Exchange::receive(const Json &reply) {
     if (reply.at("id").get<std::uint64_t>() <= retired_) return;
     require(!pending_.empty() && reply.at("id") == pending_.front().request.at("id"), "remote_command_mismatch");
     auto request = std::move(pending_.front().request);
+    auto bytes = pending_.front().bytes;
     pending_.pop_front();
     {
         std::lock_guard lock(mutex_);
@@ -254,7 +258,7 @@ void Exchange::receive(const Json &reply) {
                 remoteToken_ = result.at("token");
             } else if (step == "file.write") {
                 require(request.at("offset") == offset_, "remote_file_offset_mismatch");
-                offset_ += request.at("bytes").get<std::uint64_t>();
+                offset_ += bytes;
                 require(result.at("offset") == offset_, "remote_file_offset_mismatch");
                 if (offset_ == size_)
                     ready_ = {{"action", "file.commit"}, {"token", remoteToken_}, {"sha256", sha_}};

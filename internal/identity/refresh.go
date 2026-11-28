@@ -75,7 +75,11 @@ func (n *Native) Refresh(ctx context.Context, c model.Credential, oldToken, refr
 		return Result{}, e
 	}
 	result := Result{Token: model.ID(), IDToken: t.IDToken, RefreshToken: t.RefreshToken, ExpiresAt: t.Expiry, DeviceID: c.DeviceID}
-	e = n.Store.CredentialUpdate(c.UserID, c.DeviceID, model.Hash(oldToken), func(st *model.State) error {
+	// The upstream token has rotated. Persist its recoverable response even if
+	// the caller disconnected, but never wait indefinitely for the database.
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	e = n.Store.CredentialUpdate(commitCtx, c.UserID, c.DeviceID, model.Hash(oldToken), func(st *model.State) error {
 		existing, ok := st.Credentials[model.Hash(oldToken)]
 		if !ok || existing.DeviceID != c.DeviceID || existing.UserID != c.UserID || !time.Now().Before(existing.ExpiresAt) {
 			return model.ErrUnauthorized
