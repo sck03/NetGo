@@ -6,6 +6,7 @@ import (
 	"netgo/internal/model"
 	"netgo/internal/platform"
 	"netgo/internal/securefile"
+	"netgo/internal/serviceplan"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -140,7 +141,7 @@ func (m Manager) InstallContainer(image string) error {
 			return errors.New("受管安装路径已存在：" + path)
 		}
 	}
-	state := Installation{Owner: Owner, Role: m.Role, Runtime: "compose", Status: "installed", Files: map[string]string{}, Links: map[string]string{}, Units: append(append([]string{}, ServerUnits...), "netgo-frpc", "netgo-haproxy", "netgo-ddns", "netgo-relay-redirect")}
+	state := Installation{Owner: Owner, Role: m.Role, Runtime: "compose", Status: "installed", Files: map[string]string{}, Links: map[string]string{}, Units: serviceplan.All()}
 	state.Status = "failed"
 	state.Files[target], err = sha(staged)
 	if err != nil {

@@ -6,17 +6,24 @@ import ResourcePicker from './ResourcePicker.vue'
 type Account = { Alias: string; Email: string; Name: string }
 const props = defineProps<{ users: User[]; resources: { id: string; name: string }[]; request: AdminRequest; busy: boolean; create: (account: Account) => Promise<boolean>; save: (user: User) => Promise<boolean>; remove: (user: User) => Promise<boolean> }>()
 const draft = ref<User | null>(null), creating = ref(false)
+const validationError = ref('')
+function validateName(name: string) {
+  const bytes = new Blob([name.trim()]).size
+  validationError.value = bytes > 256 ? '显示名称过长，请缩短后重试（最多 256 字节，约 85 个汉字）。' : ''
+  return !validationError.value
+}
 const account = ref<Account>({ Alias: '', Email: '', Name: '' })
 const latest = computed(() => props.users.find(user => user.id === draft.value?.id))
 const stale = computed(() => !!draft.value && (!latest.value || latest.value.edit_revision !== draft.value.edit_revision))
-function edit(user: User) { draft.value = { ...user, resources: [...user.resources] } }
-async function create() { if (await props.create({ ...account.value, Name: account.value.Name.trim() || account.value.Alias })) { account.value = { Alias: '', Email: '', Name: '' }; creating.value = false } }
-async function save() { if (draft.value && !stale.value && await props.save(draft.value)) draft.value = null }
+function edit(user: User) { validationError.value = ''; draft.value = { ...user, resources: [...user.resources] } }
+async function create() { if (!validateName(account.value.Name)) return; if (await props.create({ ...account.value, Name: account.value.Name.trim() || account.value.Alias })) { account.value = { Alias: '', Email: '', Name: '' }; creating.value = false } }
+async function save() { if (draft.value && validateName(draft.value.name) && !stale.value && await props.save(draft.value)) draft.value = null }
 async function remove(user: User) { if (await props.remove(user) && draft.value?.id === user.id) draft.value = null }
 function expiryValue(value: string) { if (!value || value.startsWith('0001-')) return ''; const d = new Date(value); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16) }
 function setExpiry(event: Event) { const value = (event.target as HTMLInputElement).value; if (draft.value) draft.value.expires_at = value ? new Date(value).toISOString() : '0001-01-01T00:00:00Z' }
 </script>
 <template>
+  <p v-if="validationError" role="alert" class="error">{{ validationError }}</p>
   <section class="card">
     <div class="panel-heading"><div><h3>谁可以访问</h3><p>先创建账号，再勾选允许访问的资源。设备限额和到期时间可按需调整。</p></div><button class="primary" :disabled="busy" @click="creating = !creating">{{ creating ? '收起' : '创建账号' }}</button></div>
     <form v-if="creating" class="create-user" @submit.prevent="create"><label>用户名<input v-model="account.Alias" required placeholder="用于登录"></label><label>邮箱<input v-model="account.Email" type="email" required></label><label>显示名称<input v-model="account.Name" placeholder="可留空，使用用户名"></label><button class="primary" :disabled="busy">创建账号</button></form>
@@ -24,8 +31,9 @@ function setExpiry(event: Event) { const value = (event.target as HTMLInputEleme
   </section>
   <section v-if="draft" class="card">
     <h3>{{ draft.alias }} 的访问权限</h3>
+    <details><summary>重置密码</summary><p>请管理员在服务端执行以下维护命令，按提示输入新密码。操作会中断当前连接。</p><code>ng reset-password --user-id {{ draft.id }}</code></details>
     <form @submit.prevent="save">
-      <label>用户名<input :value="draft.alias" readonly><small>登录名固定；可修改下方显示名称。</small></label><label>显示名称<input v-model="draft.name" maxlength="256" placeholder="可留空，使用用户名"></label><label>角色<select v-model="draft.role"><option value="user">用户</option><option value="admin">管理员</option></select></label>
+      <label>用户名<input :value="draft.alias" readonly><small>登录名固定；可修改下方显示名称。</small></label><label>显示名称<input v-model="draft.name" placeholder="可留空，使用用户名"></label><label>角色<select v-model="draft.role"><option value="user">用户</option><option value="admin">管理员</option></select></label>
       <label class="check"><input v-model="draft.disabled" type="checkbox">停用账号</label>
       <ResourcePicker :key="draft.id" v-model="draft.resources" :resources="resources" :request="request" :disabled="busy || stale" />
       <details><summary>设备限额和到期时间</summary><div class="account-limits"><label>最多登记设备<input v-model.number="draft.max_devices" type="number" min="1" max="100" required></label><label>最多同时连接<input v-model.number="draft.max_sessions" type="number" min="1" max="100" required></label><label>到期时间（留空为不限）<input type="datetime-local" :value="expiryValue(draft.expires_at)" @change="setExpiry"></label></div></details>

@@ -183,21 +183,12 @@ func run() error {
 		if _, e := os.Stat(*dest); !os.IsNotExist(e) {
 			return errors.New("backup output already exists")
 		}
-		plain, e := backup.Archive(strings.Split(*sources, ","))
-		if e != nil {
-			return e
-		}
-		defer clear(plain)
 		p, e := password()
 		if e != nil {
 			return e
 		}
-		encrypted, e := backup.Encrypt(plain, p)
-		clear(p)
-		if e != nil {
-			return e
-		}
-		return securefile.Create(*dest, encrypted, 0600)
+		defer clear(p)
+		return backup.Create(*dest, strings.Split(*sources, ","), p)
 	}
 	c, e := site.Load(*config)
 	if e != nil {

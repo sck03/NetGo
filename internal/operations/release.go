@@ -12,6 +12,7 @@ import (
 	"netgo/internal/model"
 	"netgo/internal/platform"
 	"netgo/internal/securefile"
+	"netgo/internal/serviceplan"
 	"netgo/internal/site"
 	"os"
 	"path/filepath"
@@ -129,8 +130,6 @@ type releaseJournal struct {
 	Snapshot string    `json:"snapshot"`
 	At       time.Time `json:"at"`
 }
-
-var releaseServices = []string{"netgo-server", "netgo-helper", "netgo-router", "netbird-server"}
 
 func (t ReleaseTransaction) root() string {
 	if t.Root != "" {
@@ -291,13 +290,18 @@ func (t ReleaseTransaction) switchTo(ctx context.Context, target string, snapsho
 	if err = save(); err != nil {
 		return err
 	}
+	startUnits := serviceplan.Release()
+	if run(ctx, "systemctl", "is-active", "--quiet", serviceplan.DDNS) == nil {
+		startUnits = append(startUnits, serviceplan.DDNS)
+	}
+	stopUnits := serviceplan.Reverse(startUnits)
 	restart := func(ctx context.Context) error {
-		return run(ctx, "systemctl", "start", "netbird-server", "netgo-router", "netgo-helper", "netgo-server")
+		return run(ctx, "systemctl", append([]string{"start"}, startUnits...)...)
 	}
 	recoverOld := func(cause error) error {
 		recovery, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		stopErr := run(recovery, "systemctl", append([]string{"stop"}, releaseServices...)...)
+		stopErr := run(recovery, "systemctl", append([]string{"stop"}, stopUnits...)...)
 		linkErr := replaceLink(t.root(), old)
 		if linkErr == nil && t.Activated != nil {
 			linkErr = t.Activated(old)
@@ -310,7 +314,7 @@ func (t ReleaseTransaction) switchTo(ctx context.Context, target string, snapsho
 		completed = true
 		return fmt.Errorf("release change rolled back: %w", cause)
 	}
-	if err = run(ctx, "systemctl", append([]string{"stop"}, releaseServices...)...); err != nil {
+	if err = run(ctx, "systemctl", append([]string{"stop"}, stopUnits...)...); err != nil {
 		return recoverOld(err)
 	}
 	if snapshot {

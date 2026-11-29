@@ -164,3 +164,10 @@ func (s *Store) UserByAlias(ctx context.Context, alias string) (model.User, erro
 	e = json.Unmarshal(raw, &u)
 	return u, e
 }
+
+// PolicyStatus reads only the metadata row; connection bursts need not materialize
+// every account, lease and resource just to discover an unchanged revision.
+func (s *Store) PolicyStatus(ctx context.Context) (revision, observed uint64, message string, err error) {
+	err = s.reader.QueryRowContext(ctx, "SELECT revision,observed_revision,last_error FROM metadata WHERE id=1").Scan(&revision, &observed, &message)
+	return
+}

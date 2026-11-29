@@ -46,3 +46,6 @@ The TLS test fixture exercises real sockets, key pinning and possession; its
 six-byte video marker tests protocol dispatch and is not a media benchmark.
 
 Input uses the shared thread-safe C/C++ queue (also used by Swift). It bounds both serialized bytes and event count, coalesces pointer movement, and discards pending actions on focus release, overload or a 1-second local backlog. Each NGR2 input message contains one validated event array; the host checks authorization before every event. Local expiry does not measure time already spent on the network. NGR1 is rejected; update hosts and viewers together. Cancellation closes its server session and reports normal disconnection.
+
+
+File I/O cancellation uses an isolated, resource-owning worker state. Session teardown waits up to approximately 250 ms, then releases the UI/session while a blocked kernel call retains only its own state. Workers are capped at 16 process-wide; completion frees the reservation. No borrowed UI callback or media object outlives its owner. This does not forcibly interrupt an uninterruptible filesystem syscall. `remote-owned-worker-tests` covers lifetime and capacity recovery; `remote-async-exchange-tests` covers ordered transfer and cancellation cleanup.

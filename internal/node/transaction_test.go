@@ -5,13 +5,18 @@ import (
 	"errors"
 	"netgo/internal/backup"
 	"netgo/internal/deployment"
+	"netgo/internal/serviceplan"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
 func TestRenderedConfigurationFailureRestoresHigherRevision(t *testing.T) {
 	m := Manager{Role: "server", Root: physicalTemp(t), Run: func(_ context.Context, name string, args []string, _ []byte, _ []string) ([]byte, error) {
+		if slices.Contains(args, serviceplan.DDNS) {
+			t.Fatal("configuration transaction touched independent DDNS", args)
+		}
 		if name == "systemctl" && len(args) > 0 && (args[0] == "is-active" || args[0] == "is-enabled") {
 			return nil, errors.New("inactive")
 		}
@@ -22,7 +27,7 @@ func TestRenderedConfigurationFailureRestoresHigherRevision(t *testing.T) {
 	if err := m.writeConfig(c); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.saveInstallation(Installation{Owner: Owner, Role: "server", Status: "installed", Files: map[string]string{}, Links: map[string]string{}}); err != nil {
+	if err := m.saveInstallation(Installation{Owner: Owner, Role: "server", Status: "installed", Units: []string{serviceplan.DDNS}, Files: map[string]string{}, Links: map[string]string{}}); err != nil {
 		t.Fatal(err)
 	}
 	secrets, err := deployment.NewSecrets()
@@ -87,5 +92,34 @@ func TestContainerRestorePreflightsEveryRootBeforeReplacingData(t *testing.T) {
 	got, err = os.ReadFile(filepath.Join(root, "value"))
 	if err != nil || string(got) != "original" {
 		t.Fatal("snapshot not restored", err)
+	}
+}
+
+func TestContainerRestoreEmptyRoot(t *testing.T) {
+	m := Manager{Role: "server", Root: physicalTemp(t)}
+	if err := os.MkdirAll(m.base(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(m.Root, "empty-data")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := backup.Archive([]string{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, "later"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.restoreContainerData(plain, []string{root}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatal("empty root not restored", entries, err)
+	}
+	stages, _ := filepath.Glob(filepath.Join(m.base(), "restore-*"))
+	if len(stages) != 0 {
+		t.Fatal("disposable restore staging retained", stages)
 	}
 }

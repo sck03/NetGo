@@ -18,6 +18,7 @@ type containerJournal struct {
 	Compose     []byte       `json:"previous_compose"`
 	Snapshot    string       `json:"snapshot"`
 	CLI         string       `json:"previous_cli"`
+	Independent []string     `json:"independent_services"`
 }
 
 type containerRelease struct {
@@ -104,50 +105,47 @@ func (m Manager) ChangeContainer(action, image, output string) error {
 	if len(password) < 12 {
 		return errors.New("备份密码至少 12 字节")
 	}
+	independent := m.independentServices()
 	var restore []byte
 	if action == "container-rollback" {
-		encrypted, e := os.ReadFile(previous.Snapshot)
-		if e != nil {
-			return e
-		}
-		restore, err = backup.Decrypt(encrypted, password)
-		clear(encrypted)
+		restore, err = backup.Read(previous.Snapshot, password)
 		if err != nil {
 			return err
 		}
-		defer clear(restore)
 	}
-	if _, err = m.compose("stop"); err != nil {
+	roots := m.containerDataRoots()
+	var restoreStage string
+	if restore != nil {
+		restoreStage, err = m.stageContainerData(restore, roots)
+		clear(restore)
+		restore = nil
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(restoreStage)
+	}
+	if err = backup.CheckRoots(roots); err != nil {
 		return err
 	}
 	prepared := false
 	defer func() {
 		if !prepared {
-			if e := m.StartServer(); e == nil {
+			if e := m.startContainerServices(independent); e == nil {
 				_ = os.Remove(journal)
 			}
 		}
 	}()
-	roots := []string{m.etc(), m.path("/var/lib/netgo"), m.path("/var/lib/netbird-server"), m.path("/var/lib/netgo-router"), m.path("/var/lib/netgo-caddy")}
-	plain, err := backup.Archive(roots)
-	if err != nil {
+	if err = m.stopContainerServices(); err != nil {
 		return err
 	}
-	defer clear(plain)
 	snapshot := output
 	if action == "container-rollback" {
 		snapshot = filepath.Join(m.base(), fmt.Sprintf("container-rollback-%d.enc", time.Now().UnixNano()))
 	}
-	{
-		sealed, e := backup.Encrypt(plain, password)
-		if e != nil {
-			return e
-		}
-		defer clear(sealed)
-		if err = securefile.Create(snapshot, sealed, 0600); err != nil {
-			return err
-		}
+	if err = backup.Create(snapshot, roots, password); err != nil {
+		return err
 	}
+
 	previousCLI := filepath.Join(m.base(), "container-recovery-netgoctl")
 	currentCLI := filepath.Join(m.base(), "container/netgoctl")
 	oldBinary, err := os.ReadFile(currentCLI)
@@ -157,7 +155,7 @@ func (m Manager) ChangeContainer(action, image, output string) error {
 	if err = securefile.Write(previousCLI, oldBinary, 0700); err != nil {
 		return err
 	}
-	if err = m.json(journal, containerJournal{Previous: state, Environment: string(oldEnv), Compose: oldCompose, Snapshot: snapshot, CLI: previousCLI}); err != nil {
+	if err = m.json(journal, containerJournal{Previous: state, Environment: string(oldEnv), Compose: oldCompose, Snapshot: snapshot, CLI: previousCLI, Independent: independent}); err != nil {
 		return err
 	}
 	prepared = true
@@ -171,15 +169,18 @@ func (m Manager) ChangeContainer(action, image, output string) error {
 		return m.saveInstallation(state)
 	}
 	recoverOld := func(cause error) error {
-		_, stopErr := m.compose("stop")
+		stopErr := m.stopContainerServices()
 		if stopErr != nil {
 			return errors.Join(cause, stopErr)
 		}
-		restoreErr := m.restoreContainerData(plain, roots)
+		restoreErr := m.restoreContainerSnapshot(snapshot, password, roots)
+		if restoreErr == nil {
+			restoreErr = m.resetRestoredNetwork()
+		}
 		applyErr := apply(oldEnv, oldCompose)
 		var startErr error
 		if restoreErr == nil && applyErr == nil {
-			startErr = m.StartServer()
+			startErr = m.startContainerServices(independent)
 		} else {
 			startErr = errors.New("恢复未完成，服务保持停止")
 		}
@@ -188,8 +189,11 @@ func (m Manager) ChangeContainer(action, image, output string) error {
 		}
 		return errors.Join(cause, restoreErr, applyErr, startErr)
 	}
-	if restore != nil {
-		if err = m.restoreContainerData(restore, roots); err != nil {
+	if restoreStage != "" {
+		if err = m.activateContainerData(restoreStage, roots); err != nil {
+			return recoverOld(err)
+		}
+		if err = m.resetRestoredNetwork(); err != nil {
 			return recoverOld(err)
 		}
 	}
@@ -197,7 +201,7 @@ func (m Manager) ChangeContainer(action, image, output string) error {
 	if err = apply([]byte("NETGO_IMAGE="+pinned+"\n"), nextCompose); err != nil {
 		return recoverOld(err)
 	}
-	if err = m.StartServer(); err != nil {
+	if err = m.startContainerServices(independent); err != nil {
 		return recoverOld(err)
 	}
 	c, err := m.config()
@@ -248,16 +252,11 @@ func (m Manager) RecoverContainer() error {
 		return err
 	}
 	defer clear(password)
-	encrypted, err := os.ReadFile(journal.Snapshot)
+	plain, err := backup.Read(journal.Snapshot, password)
 	if err != nil {
 		return err
 	}
-	defer clear(encrypted)
-	plain, err := backup.Decrypt(encrypted, password)
-	if err != nil {
-		return err
-	}
-	defer clear(plain)
+	defer func() { clear(plain) }()
 	binary, err := os.ReadFile(journal.CLI)
 	if err != nil {
 		return err
@@ -266,11 +265,15 @@ func (m Manager) RecoverContainer() error {
 	if digest(binary) != journal.Previous.Files[target] {
 		return errors.New("恢复程序摘要不匹配")
 	}
-	if _, err = m.compose("stop"); err != nil {
+	if err = m.stopContainerServices(); err != nil {
 		return err
 	}
-	roots := []string{m.etc(), m.path("/var/lib/netgo"), m.path("/var/lib/netbird-server"), m.path("/var/lib/netgo-router"), m.path("/var/lib/netgo-caddy")}
-	if err = m.restoreContainerData(plain, roots); err != nil {
+	if err = m.restoreContainerData(plain, m.containerDataRoots()); err != nil {
+		return err
+	}
+	clear(plain)
+	plain = nil
+	if err = m.resetRestoredNetwork(); err != nil {
 		return err
 	}
 	if err = m.write(filepath.Join(m.base(), "container.env"), []byte(journal.Environment), 0600); err != nil {
@@ -285,7 +288,7 @@ func (m Manager) RecoverContainer() error {
 	if err = m.saveInstallation(journal.Previous); err != nil {
 		return err
 	}
-	if err = m.StartServer(); err != nil {
+	if err = m.startContainerServices(journal.Independent); err != nil {
 		return err
 	}
 	if err = os.Remove(path); err != nil {

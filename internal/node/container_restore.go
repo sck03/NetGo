@@ -10,30 +10,73 @@ import (
 	"time"
 )
 
-func (m Manager) restoreContainerData(plain []byte, roots []string) error {
-	stage := filepath.Join(m.base(), fmt.Sprintf("restore-%d", time.Now().UnixNano()))
-	if err := backup.Restore(plain, stage); err != nil {
+func (m Manager) containerDataRoots() []string {
+	return []string{m.etc(), m.path("/var/lib/netgo"), m.path("/var/lib/netbird-server"), m.path("/var/lib/netgo-router"), m.path("/var/lib/netgo-caddy")}
+}
+func (m Manager) restoreContainerSnapshot(path string, password []byte, roots []string) error {
+	plain, err := backup.Read(path, password)
+	if err != nil {
 		return err
+	}
+	defer clear(plain)
+	return m.restoreContainerData(plain, roots)
+}
+func (m Manager) restoreContainerData(plain []byte, roots []string) error {
+	stage, err := m.stageContainerData(plain, roots)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	return m.activateContainerData(stage, roots)
+}
+func (m Manager) stageContainerData(plain []byte, roots []string) (string, error) {
+	stage, err := os.MkdirTemp(m.base(), "restore-")
+	if err != nil {
+		return "", err
+	}
+	archive := filepath.Join(stage, "archive")
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	if err := backup.Restore(plain, archive); err != nil {
+		return "", err
 	}
 	var manifest struct {
 		Roots map[string]string `json:"archive_root_map"`
 	}
-	if err := readJSON(filepath.Join(stage, "manifest.json"), &manifest); err != nil {
-		return err
+	if err := readJSON(filepath.Join(archive, "manifest.json"), &manifest); err != nil {
+		return "", err
 	}
 	if len(manifest.Roots) != len(roots) {
-		return errors.New("备份目录数量不匹配")
+		return "", errors.New("备份目录数量不匹配")
 	}
 	for index, root := range roots {
 		if manifest.Roots[fmt.Sprintf("root-%03d", index)] != root {
-			return errors.New("备份不属于本站点数据目录")
+			return "", errors.New("备份不属于本站点数据目录")
 		}
 		if err := noLinks(root); err != nil {
-			return err
+			return "", err
 		}
 	}
+	ok = true
+	return stage, nil
+}
+func (m Manager) activateContainerData(stage string, roots []string) error {
 	next := make([]string, len(roots))
 	retained := make([]string, len(roots))
+	activating := false
+	defer func() {
+		if !activating {
+			for _, path := range next {
+				if path != "" {
+					_ = os.RemoveAll(path)
+				}
+			}
+		}
+	}()
 	// Prepare every directory on its destination filesystem before replacing any
 	// live data. This also supports separate /etc, /var and /opt filesystems.
 	for index, root := range roots {
@@ -42,7 +85,7 @@ func (m Manager) restoreContainerData(plain []byte, roots []string) error {
 		if err != nil {
 			return err
 		}
-		if err = copyTree(filepath.Join(stage, fmt.Sprintf("root-%03d", index)), next[index]); err != nil {
+		if err = copyTree(filepath.Join(stage, "archive", fmt.Sprintf("root-%03d", index)), next[index]); err != nil {
 			return err
 		}
 		if err = m.restorePermissions(index, next[index]); err != nil {
@@ -60,6 +103,7 @@ func (m Manager) restoreContainerData(plain []byte, roots []string) error {
 		}
 		return cause
 	}
+	activating = true
 	for index, root := range roots {
 		retained[index] = root + fmt.Sprintf(".netgo-before-restore-%d", time.Now().UnixNano())
 		if err := os.Rename(root, retained[index]); err != nil {

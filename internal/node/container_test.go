@@ -93,3 +93,51 @@ func TestNetworkRecordFromPreviousBootDoesNotBlockRecovery(t *testing.T) {
 		t.Fatal("stale boot record retained", err)
 	}
 }
+
+func TestContainerStopRemovesHostRulesBeforeRestoringMetadata(t *testing.T) {
+	var calls []string
+	m := Manager{Role: "server", Root: physicalTemp(t), Run: func(_ context.Context, name string, args []string, _ []byte, _ []string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if name == "docker" {
+			return nil, nil
+		}
+		if name == "nft" {
+			return nil, errors.New("table absent")
+		}
+		if name == "ip" {
+			return []byte("[]"), nil
+		}
+		return nil, errors.New("unexpected command")
+	}}
+	if err := m.saveInstallation(Installation{Owner: Owner, Role: "server", Runtime: "compose"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.stopContainerServices(); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) < 4 || !strings.HasPrefix(calls[0], "docker ") || !strings.HasSuffix(calls[0], " stop") || !strings.HasPrefix(calls[1], "nft ") {
+		t.Fatal(calls)
+	}
+	path := filepath.Join(m.etc(), "bypass-network.json")
+	if err := m.json(path, NetworkSpec{Owner: Owner}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.resetRestoredNetwork(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("stale restored ownership not cleared", err)
+	}
+	if err := m.json(path, NetworkSpec{Owner: Owner}); err != nil {
+		t.Fatal(err)
+	}
+	m.Run = func(_ context.Context, name string, args []string, _ []byte, _ []string) ([]byte, error) {
+		return []byte(`[{"priority":19177,"table":19177,"iif":"foreign","protocol":"99","src":"all"}]`), nil
+	}
+	if err := m.resetRestoredNetwork(); err == nil {
+		t.Fatal("foreign kernel state discarded")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("ownership removed on failed verification", err)
+	}
+}

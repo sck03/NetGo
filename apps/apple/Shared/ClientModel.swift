@@ -16,14 +16,13 @@ struct SiteItem: Identifiable, Equatable {
     var needsImport = false
     var trusted = false
 }
-struct HostItem: Identifiable { let id: String; let name: String; let status: String; let capabilities: Int
-    var ready: Bool { status == "ready" && capabilities & 1 != 0 }
-    var label: String { name + " · " + (["ready":"可连接","busy":"使用中","offline":"离线","vpn_offline":"VPN 未连接","disabled":"已停用"][status] ?? status) }
-}
-
 @MainActor final class ClientModel: ObservableObject {
     @Published var sites: [SiteItem] = []
     @Published var hosts: [HostItem] = []
+    @Published var hostsLoading = false
+    @Published var hostsHaveMore = false
+    private var hostAfter = ""
+    private func clearHosts() { hostEpoch &+= 1; hosts = []; hostAfter = ""; hostsHaveMore = false; hostsLoading = false }
     @Published var selected = "" { didSet { if selected != oldValue { if oldValue.isEmpty {invalidate()} else {disconnect()} } } }
     @Published var replaceSessions = false
     @Published var resources: [String] = []
@@ -32,7 +31,7 @@ struct HostItem: Identifiable { let id: String; let name: String; let status: St
     private var refreshing = false
     private var profilesRevision: UInt64?
     private var connectionSummary = ""
-    private func invalidate() { epoch &+= 1; hostEpoch &+= 1; hosts=[]; resources=[]; remoteReady=false; stopRemote() }
+    private func invalidate() { epoch &+= 1; clearHosts(); resources=[]; remoteReady=false; stopRemote() }
     private var remoteSuspended=false
     private var nextRemoteAttempt=Date.distantPast
         func stopRemote(suspend:Bool=true) { if suspend {remoteSuspended=true};viewer.stop()
@@ -200,7 +199,7 @@ struct HostItem: Identifiable { let id: String; let name: String; let status: St
                     let summary=self.connected ? "已连接" : ((object["error"] as? String).flatMap{$0.isEmpty ? nil : $0} ?? "未连接")
                     if summary != self.connectionSummary { self.connectionSummary=summary;self.message=summary }
                     self.resources=((object["lease"] as? [String:Any])?["resources"] as? [[String:Any]] ?? []).map{($0["name"] as? String ?? "") + " · " + ($0["cidr"] as? String ?? "")}
-                    if !self.remoteReady { self.hostEpoch &+= 1; self.hosts=[]; self.resources=[]; self.stopRemote(suspend:false) }
+                    if !self.remoteReady { self.clearHosts(); self.resources=[]; self.stopRemote(suspend:false) }
 #if os(macOS)
                     if self.unattended && !self.remoteSuspended && Date()>=self.nextRemoteAttempt {
                         if self.remoteReady,object["site_id"] as? String == self.selected,!self.host.isRunning {
@@ -213,34 +212,34 @@ struct HostItem: Identifiable { let id: String; let name: String; let status: St
 #endif
                     if let profiles=profiles,self.synchronizeProfiles(Data(profiles.utf8)) {self.profilesRevision=revision}
                 }
-            } catch { Task { @MainActor in guard let self=self else{return};self.refreshing=false;if version==self.epoch {self.connected=false;self.remoteReady=false;self.hosts=[];self.resources=[];self.stopRemote(suspend:false)} } }
+            } catch { Task { @MainActor in guard let self=self else{return};self.refreshing=false;if version==self.epoch {self.connected=false;self.remoteReady=false;self.clearHosts();self.resources=[];self.stopRemote(suspend:false)} } }
         }
     }
-    func loadHosts() {
-        guard remoteReady, let request=request else{return}
-        hostEpoch &+= 1; let version=epoch, query=hostEpoch; hosts=[]
-        let site=selected
-        DispatchQueue.global().async { [weak self] in
+    func loadHosts(more: Bool = false) {
+        guard remoteReady, let request = request, !hostsLoading, !more || hostsHaveMore else { return }
+        if !more { clearHosts() }
+        hostEpoch &+= 1
+        let version = epoch, query = hostEpoch, site = selected, after = more ? hostAfter : ""
+        hostsLoading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             do {
-                var hosts: [HostItem] = []
-                var after = ""
-                var pages = 0
-                repeat {
-                    let path = "/netgo/v2/remote" + (after.isEmpty ? "" : "?after=" + after)
-                    let data = try JSONSerialization.data(withJSONObject:["Site":site,"Method":"GET","Path":path,"Body":NSNull(),"Idempotency":""])
-                    let raw = try request("POST","/desktop/remote/call",String(decoding:data,as:UTF8.self))
-                    let object = try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any] ?? [:]
-                    hosts += (object["hosts"] as? [[String:Any]] ?? []).compactMap { item -> HostItem? in
-                        guard let id=item["id"] as? String, let caps=item["available_capabilities"] as? Int, caps & 1 != 0 else{return nil}
-                        return HostItem(id:id,name:item["name"] as? String ?? id,status:item["status"] as? String ?? "offline",capabilities:caps)
-                    }
-                    let next = object["next_after"] as? String ?? ""
-                    pages += 1
-                    guard next.isEmpty || (next > after && next.range(of:"^[A-Za-z0-9_-]{1,128}$",options:.regularExpression) != nil && pages < 200) else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"remote_invalid_page"]) }
-                    after = next
-                } while !after.isEmpty
-                Task { @MainActor in guard let self=self,version==self.epoch,query==self.hostEpoch else{return};self.hosts=hosts;if hosts.isEmpty{self.message="暂无已授权主机"} }
-            } catch { Task { @MainActor in guard let self=self,version==self.epoch,query==self.hostEpoch else{return};self.hosts=[];self.message=error.localizedDescription } }
+                let page = try RemoteHostPage.load(site: site, after: after, request: request)
+                Task { @MainActor in
+                    guard let self = self, version == self.epoch, query == self.hostEpoch else { return }
+                    let known = Set(self.hosts.map { $0.id })
+                    self.hosts += page.items.filter { !known.contains($0.id) }
+                    self.hostAfter = page.after
+                    self.hostsHaveMore = !page.after.isEmpty
+                    self.hostsLoading = false
+                    if self.hosts.isEmpty { self.message = page.after.isEmpty ? "暂无已授权主机" : "本页暂无可观看主机，可继续加载" }
+                }
+            } catch {
+                Task { @MainActor in
+                    guard let self = self, version == self.epoch, query == self.hostEpoch else { return }
+                    self.hostsLoading = false
+                    self.message = error.localizedDescription
+                }
+            }
         }
     }
     func view(_ host: HostItem) {

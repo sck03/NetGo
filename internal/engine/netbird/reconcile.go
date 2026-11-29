@@ -20,6 +20,7 @@ import (
 type Reconciler struct {
 	mu                coordination.Mutex
 	lastSuccess       time.Time
+	lastPeersRead     time.Time
 	lastRevision      uint64
 	lastPeers         string
 	Management        *Management
@@ -159,14 +160,22 @@ func (r *Reconciler) Apply(ctx context.Context) error { return r.applyLatest(ctx
 // Ensure coalesces connection bursts; periodic Apply still detects external drift.
 func (r *Reconciler) Ensure(ctx context.Context) error { return r.applyLatest(ctx, true) }
 func (r *Reconciler) applyLatest(ctx context.Context, coalesce bool) error {
+	requested := time.Now()
 	if err := r.mu.Lock(ctx); err != nil {
 		return err
 	}
 	defer r.mu.Unlock()
-	st, e := r.Store.PolicyView(ctx)
+	revision, observed, lastError, e := r.Store.PolicyStatus(ctx)
 	if e != nil {
 		return e
 	}
+	unchanged := lastError == "" && observed == revision && r.lastRevision == revision
+	// A successful in-flight sync satisfies callers already waiting for it. New
+	// callers still inspect peers: a new upstream registration must not be hidden.
+	if coalesce && unchanged && r.lastPeersRead.After(requested) {
+		return nil
+	}
+	peerRead := time.Now()
 	var peers []ownedPeer
 	if _, e = r.Management.Request(ctx, "GET", "/peers", nil, &peers); e != nil {
 		return e
@@ -177,8 +186,13 @@ func (r *Reconciler) applyLatest(ctx context.Context, coalesce bool) error {
 		return e
 	}
 	peerHash := model.Hash(string(raw))
-	if coalesce && r.lastPeers == peerHash && st.LastError == "" && st.ObservedRevision == st.Revision && r.lastRevision == st.Revision && time.Since(r.lastSuccess) < 2*time.Second {
+	if coalesce && r.lastPeers == peerHash && unchanged && time.Since(r.lastSuccess) < 2*time.Second {
+		r.lastPeersRead = peerRead
 		return nil
+	}
+	st, e := r.Store.PolicyView(ctx)
+	if e != nil {
+		return e
 	}
 	e = r.apply(ctx, st, peers)
 	message := ""
@@ -193,6 +207,7 @@ func (r *Reconciler) applyLatest(ctx context.Context, coalesce bool) error {
 		r.lastRevision = st.Revision
 		r.lastPeers = peerHash
 		r.lastSuccess = time.Now()
+		r.lastPeersRead = peerRead
 	}
 	return e
 }

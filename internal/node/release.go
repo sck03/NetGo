@@ -6,7 +6,6 @@ import (
 	"golang.org/x/term"
 	"netgo/internal/backup"
 	"netgo/internal/operations"
-	"netgo/internal/securefile"
 	"os"
 	"path/filepath"
 	"time"
@@ -58,18 +57,12 @@ func (m Manager) ChangeRelease(action, source, digest, output, config string) er
 		if len(password) < 12 {
 			return errors.New("备份密码至少 12 字节")
 		}
+		roots := []string{m.etc(), m.path("/var/lib/netgo"), m.path("/var/lib/netbird-server"), m.path("/var/lib/netgo-router")}
+		if err = backup.CheckRoots(roots); err != nil {
+			return err
+		}
 		tx.Snapshot = func(context.Context) (string, error) {
-			plain, err := backup.Archive([]string{m.etc(), m.path("/var/lib/netgo"), m.path("/var/lib/netbird-server"), m.path("/var/lib/netgo-router")})
-			if err != nil {
-				return "", err
-			}
-			defer clear(plain)
-			sealed, err := backup.Encrypt(plain, password)
-			if err != nil {
-				return "", err
-			}
-			defer clear(sealed)
-			return output, securefile.Create(output, sealed, 0600)
+			return output, backup.Create(output, roots, password)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

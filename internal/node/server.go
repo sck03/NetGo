@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"netgo/internal/deployment"
 	"netgo/internal/engine/netbird"
+	"netgo/internal/serviceplan"
 	"netgo/internal/site"
 	"os"
 	"path/filepath"
@@ -31,18 +32,10 @@ type SetupState struct {
 	AliasCreated bool
 }
 
-var ServerUnits = []string{"netbird-server", "netbird-relay", "netgo-caddy", "netgo-bypass", "netgo-helper", "netgo-router", "netgo-server"}
+var ServerUnits = serviceplan.Core()
 
-func wantedUnits(c site.Config) []string {
-	units := append([]string{}, ServerUnits...)
-	if len(c.Auxiliaries) > 0 {
-		units = append(units, "netgo-frpc")
-	}
-	if c.Deployment.Mode == "443" {
-		units = append(units, "netgo-relay-redirect", "netgo-haproxy")
-	}
-	return units
-}
+func wantedUnits(c site.Config) []string { return serviceplan.Desired(c) }
+
 func (m Manager) config() (site.Config, error) { return site.Load(filepath.Join(m.etc(), "site.json")) }
 func (m Manager) writeConfig(c site.Config) error {
 	b, err := json.MarshalIndent(c, "", "  ")

@@ -9,38 +9,89 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let monitor = NWPathMonitor()
     private var descriptor: Int32 = -1
     private var interfaceName = ""
-    override func startTunnel(options: [String:NSObject]?,completionHandler: @escaping (Error?) -> Void) {
-        guard let options = options, let profile = options["profile"] as? String, let alias = options["alias"] as? String, let password = options["password"] as? String else { completionHandler(NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"缺少站点或登录信息"])); return }
-        let initial = NEPacketTunnelNetworkSettings(tunnelRemoteAddress:"127.0.0.1")
-        initial.ipv4Settings = NEIPv4Settings(addresses:["192.0.2.1"],subnetMasks:["255.255.255.255"])
-        initial.ipv4Settings?.includedRoutes = []; initial.mtu = 1280
-        setTunnelNetworkSettings(initial) { [weak self] error in
-            guard let self = self else { completionHandler(NSError(domain:"NetGo",code:4)); return }
-            if let error = error { completionHandler(error); return }
-            self.queue.async {
-            guard !self.requests.isClosed else { completionHandler(NSError(domain:"NetGo",code:4)); return }
-            var name = [CChar](repeating:0,count:32)
-            self.descriptor = ng_apple_tunnel_descriptor(&name,name.count)
-            guard self.descriptor >= 0 else { completionHandler(NSError(domain:"NetGo",code:2,userInfo:[NSLocalizedDescriptionKey:"无法创建 VPN 接口"])); return }
-            self.interfaceName = String(cString:name)
-            let root = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("NetGo",isDirectory:true)
-            do { try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]); var location = root; var values = URLResourceValues(); values.isExcludedFromBackup = true; try location.setResourceValues(values) } catch { self.closeDescriptor(); completionHandler(error); return }
-            self.bridge.applyNetwork = { [weak self] ip,ip6,dns,routes in self?.apply(ip,dns:dns,routes:routes) }
-            self.monitor.pathUpdateHandler = { [weak self] path in self?.bridge.networkAvailable(path.status == .satisfied) }; self.monitor.start(queue:self.queue)
-                let result = self.bridge.startRoot(root.path,profile:profile,alias:alias,password:password,importProfile:(options["import"] as? NSNumber)?.boolValue ?? false,importID:(options["import_id"] as? String) ?? "",trusted:(options["trusted"] as? NSNumber)?.boolValue ?? false,replace:(options["replace"] as? NSNumber)?.boolValue ?? false,internet:(options["internet"] as? NSNumber)?.boolValue ?? false,tunnelFD:self.descriptor,interfaceName:self.interfaceName)
-                if !result.isEmpty || self.requests.isClosed {
-                    self.monitor.cancel()
-                    self.bridge.stop()
-                    self.closeDescriptor()
-                    completionHandler(NSError(domain:"NetGo",code:3,userInfo:[NSLocalizedDescriptionKey:result.isEmpty ? "VPN 已停止" : result]))
-                    return
+    private var lifecycle: TunnelLifecycle?
+    private var statusTimer: DispatchSourceTimer?
+
+    override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        queue.async { [self] in
+            guard !requests.isClosed else { completionHandler(TunnelLifecycle.error("VPN 已停止")); return }
+            lifecycle = TunnelLifecycle(completion: completionHandler) { [weak self] error in
+                guard let self = self else { return }
+                self.requests.close()
+                self.statusTimer?.cancel()
+                self.statusTimer = nil
+                self.monitor.cancel()
+                self.bridge.cancel()
+                self.cancelTunnelWithError(error)
+                self.queue.async { [self] in bridge.stop(); closeDescriptor() }
+            }
+            guard let options = options, let profile = options["profile"] as? String,
+                  let alias = options["alias"] as? String, let password = options["password"] as? String else {
+                lifecycle?.fail(TunnelLifecycle.error("缺少站点或登录信息")); return
+            }
+            let initial = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
+            initial.ipv4Settings = NEIPv4Settings(addresses: ["192.0.2.1"], subnetMasks: ["255.255.255.255"])
+            initial.ipv4Settings?.includedRoutes = []
+            initial.mtu = 1280
+            setTunnelNetworkSettings(initial) { [weak self] error in
+                guard let self = self else { return }
+                self.queue.async {
+                    if let error = error { self.lifecycle?.fail(error); return }
+                    guard !self.requests.isClosed else { self.lifecycle?.stop(); return }
+                    self.startConnection(options, profile: profile, alias: alias, password: password)
                 }
-                completionHandler(result.isEmpty ? nil : NSError(domain:"NetGo",code:3,userInfo:[NSLocalizedDescriptionKey:result]))
             }
         }
     }
+
+    private func startConnection(_ options: [String: NSObject], profile: String, alias: String, password: String) {
+        var name = [CChar](repeating: 0, count: 32)
+        descriptor = ng_apple_tunnel_descriptor(&name, name.count)
+        guard descriptor >= 0 else { lifecycle?.fail(TunnelLifecycle.error("无法创建 VPN 接口")); return }
+        interfaceName = String(cString: name)
+        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NetGo", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            var location = root
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try location.setResourceValues(values)
+        } catch { lifecycle?.fail(error); return }
+        bridge.applyNetwork = { [weak self] ip, _, dns, routes in
+            self?.queue.async { [weak self] in
+                guard let self = self, !self.requests.isClosed else { return }
+                self.apply(ip, dns: dns, routes: routes)
+            }
+        }
+        monitor.pathUpdateHandler = { [weak self] path in self?.bridge.networkAvailable(path.status == .satisfied) }
+        monitor.start(queue: queue)
+        let result = bridge.startRoot(root.path, profile: profile, alias: alias, password: password,
+            importProfile: (options["import"] as? NSNumber)?.boolValue ?? false,
+            importID: (options["import_id"] as? String) ?? "",
+            trusted: (options["trusted"] as? NSNumber)?.boolValue ?? false,
+            replace: (options["replace"] as? NSNumber)?.boolValue ?? false,
+            internet: (options["internet"] as? NSNumber)?.boolValue ?? false,
+            tunnelFD: descriptor, interfaceName: interfaceName)
+        guard result.isEmpty, !requests.isClosed else {
+            lifecycle?.fail(TunnelLifecycle.error(result.isEmpty ? "VPN 已停止" : result)); return
+        }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(500), leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in
+            guard let self = self, !self.requests.isClosed else { return }
+            let data = Data(self.bridge.status().utf8)
+            guard let status = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let state = status["state"] as? String else {
+                self.lifecycle?.fail(TunnelLifecycle.error("无法读取 VPN 状态")); return
+            }
+            self.lifecycle?.update(state: state, message: status["error"] as? String ?? "")
+        }
+        statusTimer = timer
+        timer.resume()
+    }
     private func apply(_ address: String,dns: String,routes: String) {
-        let parts = address.split(separator:"/"); guard parts.count == 2, let bits = Int(parts[1]), bits > 0, bits <= 32 else { return }
+        let parts = address.split(separator:"/"); guard parts.count == 2, let bits = Int(parts[1]), bits > 0, bits <= 32 else { lifecycle?.fail(TunnelLifecycle.error("无效 VPN 地址")); return }
         let mask = UInt32.max << (32-bits), maskText = [24,16,8,0].map { String((mask >> $0) & 255) }.joined(separator:".")
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress:"127.0.0.1")
         settings.ipv4Settings = NEIPv4Settings(addresses:[String(parts[0])],subnetMasks:[maskText]); settings.mtu = 1280
@@ -52,7 +103,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         settings.ipv4Settings?.includedRoutes = values
         if let data = dns.data(using:.utf8), let object = try? JSONSerialization.jsonObject(with:data) as? [String:Any], let servers = object["Servers"] as? [String], !servers.isEmpty { settings.dnsSettings = NEDNSSettings(servers:servers); settings.dnsSettings?.matchDomains = [""] }
-        setTunnelNetworkSettings(settings) { [weak self] error in if let error = error { self?.cancelTunnelWithError(error) } }
+        setTunnelNetworkSettings(settings) { [weak self] error in
+            self?.queue.async { [weak self] in
+                guard let self = self, !self.requests.isClosed else { return }
+                if let error = error { self.lifecycle?.fail(error) }
+                else { self.lifecycle?.networkApplied() }
+            }
+        }
     }
     private func closeDescriptor() {
         if descriptor >= 0 { close(descriptor); descriptor = -1 }
@@ -75,6 +132,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         monitor.cancel()
         bridge.cancel()
         queue.async { [self] in
+            statusTimer?.cancel()
+            statusTimer = nil
+            lifecycle?.stop()
+            lifecycle = nil
             bridge.stop()
             closeDescriptor()
             completionHandler()

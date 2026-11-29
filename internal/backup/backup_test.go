@@ -97,3 +97,42 @@ func TestBackupRestoreIsolatedDirectory(t *testing.T) {
 		t.Fatal("existing destination overwritten")
 	}
 }
+
+func TestSnapshotPreservesEmptyRootsAndDirectories(t *testing.T) {
+	base := t.TempDir()
+	roots := []string{filepath.Join(base, "empty"), filepath.Join(base, "tree")}
+	for _, path := range []string{roots[0], filepath.Join(roots[1], "nested", "empty")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(roots[1], "data"), []byte("current"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(base, "snapshot.enc")
+	password := []byte("test-private-password")
+	if err := Create(snapshot, roots, password); err != nil {
+		t.Fatal(err)
+	}
+	if err := Create(snapshot, roots, password); err == nil {
+		t.Fatal("existing snapshot overwritten")
+	}
+	plain, err := Read(snapshot, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(plain)
+	dest := filepath.Join(base, "restore")
+	if err = Restore(plain, dest); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"root-000", "root-001/nested/empty"} {
+		info, err := os.Stat(filepath.Join(dest, path))
+		if err != nil || !info.IsDir() {
+			t.Fatal("empty directory lost", path, err)
+		}
+	}
+	if _, err = Read(snapshot, []byte("wrong-password")); err == nil {
+		t.Fatal("wrong password accepted")
+	}
+}

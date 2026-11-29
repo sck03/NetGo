@@ -28,7 +28,7 @@ if ($IncludeTestData) {
     # Generated installer fixtures; these are not installed station data.
     $taskTargets += @('.cache/installer-lab', '.cache/cleanup-before.json', '.cache/cleanup-after.json',
         '.cache/cleanup-plan.json', '.cache/cleanup-recycled.json', '.cache/cleanup-measurement.json',
-        '.cache/audit-probes', '.cache/audit-relay-probe', '.cache/windows-project', '.cache/openssl-build.log')
+        '.cache/apply_edit.py', '.cache/__pycache__', '.cache/audit-probes', '.cache/audit-relay-probe', '.cache/windows-project', '.cache/openssl-build.log')
     $reportRoot = Join-Path $taskRoot '.cache'
     if (Test-Path -LiteralPath $reportRoot) {
         Get-ChildItem -LiteralPath $reportRoot -Directory | Where-Object {
@@ -45,7 +45,7 @@ if ($IncludeSDK) {
 }
 
 if ($IncludeToolchains) {
-    $taskTargets += '.cache/audit-tools'
+    $taskTargets += @('.cache/audit-tools', '.cache/refactor-tools', '.cache/go-build', '.cache/go-mod')
     $taskTargets += @('.tools/go', '.tools/android', '.tools/native-json', '.tools/openssl-native', '.tools/openssl-source', '.tools/openssl-validation',
         '.tools/wintun-package', '.tools/wintun-0.14.1.zip')
     $toolRoot = Join-Path $taskRoot '.tools'

@@ -72,6 +72,7 @@
  if(error||!result)return [NSJSONSerialization dataWithJSONObject:@{@"error":error.localizedDescription?:@"无效请求"} options:0 error:nil];
  return [result dataUsingEncoding:NSUTF8StringEncoding];
 }
+- (NSString *)status { return [self.client status] ?: @"{\"state\":\"disconnected\"}"; }
 - (void)networkAvailable:(BOOL)available{[self.client networkChanged:available dns:@""];}
 - (void)cancel{self.cancelled=YES;[self.client cancel];}
 - (void)stop{NSError *error=nil;MobileClient *client=self.client;self.client=nil;[client cancel];[client close:&error];}

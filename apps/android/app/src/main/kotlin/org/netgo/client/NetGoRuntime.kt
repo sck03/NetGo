@@ -11,10 +11,6 @@ import org.json.JSONObject
 import org.netgo.runtime.mobile.Client
 import java.util.concurrent.atomic.AtomicLong
 
-data class RemoteHost(val id: String, val name: String, val status: String, val capabilities: Int) {
-    val ready get() = status == "ready" && capabilities and 1 != 0
-    val label get() = name + " · " + when(status) { "ready" -> "可连接"; "busy" -> "使用中"; "offline" -> "离线"; "vpn_offline" -> "VPN 未连接"; "disabled" -> "已停用"; else -> status }
-}
 object NetGoRuntime {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile var client: Client? = null
@@ -22,6 +18,13 @@ object NetGoRuntime {
     val message = MutableStateFlow("正在准备客户端…")
     val profiles = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val hosts = MutableStateFlow<List<RemoteHost>>(emptyList())
+    val hostsLoading = MutableStateFlow(false)
+    val hostsHaveMore = MutableStateFlow(false)
+    private var hostAfter = ""
+    @Synchronized private fun clearHosts() {
+        hostRequest.incrementAndGet(); hosts.value = emptyList()
+        hostAfter = ""; hostsLoading.value = false; hostsHaveMore.value = false
+    }
     val status = MutableStateFlow(JSONObject().put("state", "disconnected"))
     private val connections = Mutex()
     private val epoch = AtomicLong()
@@ -55,7 +58,7 @@ object NetGoRuntime {
                         status.value = next
                         val state = next.optString("state")
                         if (starting.get() == 0L && (state == "disconnected" || state == "failed")) running.value = false
-                        if (!next.optBoolean("remote_ready")) { hostRequest.incrementAndGet(); hosts.value = emptyList() }
+                        if (!next.optBoolean("remote_ready")) { clearHosts() }
                         val revision = next.optLong("profiles_revision")
                         if (profilesRevision != revision) {
                             refreshProfiles(value)
@@ -63,7 +66,7 @@ object NetGoRuntime {
                         }
                     }
                 } catch (error: CancellationException) { throw error }
-                catch (_: Exception) { if (client === value) { hosts.value = emptyList(); status.value = JSONObject().put("state", "disconnected") } }
+                catch (_: Exception) { if (client === value) { clearHosts(); status.value = JSONObject().put("state", "disconnected") } }
                 delay(2000)
             }
         }
@@ -79,7 +82,7 @@ object NetGoRuntime {
     fun connect(site: String, alias: String, password: String, internet: Boolean, replace: Boolean) {
         selectedSite = site
         val version = epoch.incrementAndGet()
-        starting.set(version); running.value = true; hosts.value = emptyList()
+        starting.set(version); running.value = true; clearHosts()
         scope.launch {
             try {
                 val value = ready()
@@ -95,45 +98,44 @@ object NetGoRuntime {
         }
     }
     fun disconnect() {
-        val version=epoch.incrementAndGet(); hostRequest.incrementAndGet(); hosts.value = emptyList(); NativeRemote.stopCurrent()
+        val version=epoch.incrementAndGet(); clearHosts(); NativeRemote.stopCurrent()
         // Cancellation must never wait for initialization or an ordinary UI job.
         starting.set(0); running.value = false
         val value = client ?: return
         value.cancel()
         scope.launch { connections.withLock { if (version == epoch.get() && client === value) runCatching { value.disconnect() } } }
     }
-    fun refreshHosts() {
+    fun refreshHosts() = loadHosts(false)
+    fun loadMoreHosts() = loadHosts(true)
+    @Synchronized private fun loadHosts(more: Boolean) {
+        if (hostsLoading.value || !status.value.optBoolean("remote_ready") || (more && !hostsHaveMore.value)) return
+        if (!more) clearHosts()
         val site = selectedSite; val version = epoch.get(); val request = hostRequest.incrementAndGet()
-        hosts.value = emptyList()
-        execute {
+        val after = if (more) hostAfter else ""
+        hostsLoading.value = true
+        val job = execute { client ->
             try {
-                val result = mutableListOf<RemoteHost>()
-                var after = ""
-                var pages = 0
-                do {
-                    check(version == epoch.get() && request == hostRequest.get() && client === it) { "remote_cancelled" }
-                    val path = "/netgo/v2/remote" + if (after.isEmpty()) "" else "?after=$after"
-                    val page = JSONObject(it.remoteCall(site, "GET", path, "", "", null))
-                    val data = page.getJSONArray("hosts")
-                    for (index in 0 until data.length()) {
-                        val host = data.getJSONObject(index)
-                        if (host.optInt("available_capabilities") and 1 != 0) result.add(RemoteHost(host.getString("id"),host.getString("name"),host.optString("status"),host.optInt("available_capabilities")))
+                val path = "/netgo/v2/remote" + if (after.isEmpty()) "" else "?after=$after"
+                val page = RemoteHostPage.parse(client.remoteCall(site, "GET", path, "", "", null), after)
+                synchronized(this) {
+                    if (version == epoch.get() && request == hostRequest.get() && this.client === client) {
+                        hosts.value = (hosts.value + page.hosts).distinctBy { it.id }
+                        hostAfter = page.after; hostsHaveMore.value = page.after.isNotEmpty()
+                        if (hosts.value.isEmpty()) message.value = if (page.after.isEmpty()) "暂无已授权主机" else "本页暂无可观看主机，可继续加载"
                     }
-                    val next = page.getString("next_after")
-                    check(next.isEmpty() || (next > after && Regex("[A-Za-z0-9_-]{1,128}").matches(next))) { "remote_invalid_page" }
-                    pages++
-                    check(next.isEmpty() || pages < 200) { "remote_inventory_too_large" }
-                    after = next
-                } while (after.isNotEmpty())
-                if (version == epoch.get() && request == hostRequest.get() && client === it) { hosts.value = result; if(result.isEmpty()) message.value = "暂无已授权主机" }
-            } catch (e: Exception) { if (request == hostRequest.get()) hosts.value = emptyList(); throw e }
+                }
+            } finally {
+                synchronized(this) { if (request == hostRequest.get()) hostsLoading.value = false }
+            }
         }
+        // Initialization can fail before execute invokes its action.
+        job.invokeOnCompletion { synchronized(this) { if (request == hostRequest.get()) hostsLoading.value = false } }
     }
     @Synchronized fun detach(value: Client) {
         value.cancel()
         if (client === value) {
-            epoch.incrementAndGet(); starting.set(0); running.value=false; hostRequest.incrementAndGet(); NativeRemote.stopCurrent(); polling?.cancel(); polling=null; client=null
-            hosts.value=emptyList(); status.value=JSONObject().put("state", "disconnected")
+            epoch.incrementAndGet(); starting.set(0); running.value=false; clearHosts(); NativeRemote.stopCurrent(); polling?.cancel(); polling=null; client=null
+            status.value=JSONObject().put("state", "disconnected")
         }
         scope.launch { runCatching { value.close() } }
     }

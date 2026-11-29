@@ -169,6 +169,6 @@ curl -fL https://raw.githubusercontent.com/sck03/NetGo/main/install-vps.sh -o in
 
 全新安装将四个产品程序及 `release.json`、`SHA256SUMS` 放入 `/opt/netgo/releases/<version>/`，`/opt/netgo/current` 仅为受管链接。安装归属清单记录真实版本目录和文件摘要；升级或回滚同时更新该归属记录。安装和卸载保留可恢复状态，中断后重试不会把已移除的受管服务误判为外部篡改。
 
-菜单新增“8) 升级与回滚”。命令行 `ng upgrade`、`netgoctl upgrade` 使用同一流程，需要 `--input` 程序发行目录、`--sha256` 对该目录 `SHA256SUMS` 的可信摘要，以及 `--output` 加密备份路径。原生升级更新产品程序；上游组件版本变动应使用完整新部署或容器镜像升级。回滚仅接受当前 protocol/schema，原生回滚保留当前数据库。
+菜单新增“8) 升级与回滚”。命令行 `ng upgrade`、`netgoctl upgrade` 使用同一流程，需要 `--input` 程序发行目录、`--sha256` 对该目录 `SHA256SUMS` 的可信摘要，以及 `--output` 加密备份路径。原生升级更新产品程序，并重启升级前已运行的独立 DDNS；配置修改保持 DDNS 启用状态。备份容量在停服务前预检，空目录纳入恢复。上游组件版本变动应使用完整新部署或容器镜像升级。回滚仅接受当前 protocol/schema，原生回滚保留当前数据库。
 
 管理凭据不再使用旧的纯文本 PAT 文件。新安装保存 `/var/lib/netgo/management.json`，权限为 `0600`，属主为运行服务账号；该文件与数据库一同持久化。旧目录布局和旧凭据格式不提供自动迁移。

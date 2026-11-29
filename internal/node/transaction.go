@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"netgo/internal/deployment"
 	"netgo/internal/operations"
+	"netgo/internal/serviceplan"
 	"netgo/internal/site"
 	"os"
 	"path/filepath"
@@ -107,7 +108,12 @@ func (m Manager) ApplyServerConfig(next site.Config, certificates map[string][]b
 	}
 	active := []string{}
 	enabled := []string{}
+	managed := []string{}
 	for _, unit := range installed.Units {
+		if serviceplan.Independent(unit) {
+			continue
+		}
+		managed = append(managed, unit)
 		if m.active(unit) {
 			active = append(active, unit)
 		}
@@ -120,8 +126,8 @@ func (m Manager) ApplyServerConfig(next site.Config, certificates map[string][]b
 		if result == nil || !touched {
 			return
 		}
-		for i := len(installed.Units) - 1; i >= 0; i-- {
-			_ = m.service("stop", installed.Units[i])
+		for i := len(managed) - 1; i >= 0; i-- {
+			_ = m.service("stop", managed[i])
 		}
 		recovered := true
 		for name := range missing {
@@ -141,7 +147,7 @@ func (m Manager) ApplyServerConfig(next site.Config, certificates map[string][]b
 		if e := m.json(filepath.Join(m.etc(), "client-site.json"), old.Site); e != nil {
 			recovered = false
 		}
-		for _, unit := range installed.Units {
+		for _, unit := range managed {
 			_ = m.service("disable", unit)
 		}
 		if e := m.service("enable", enabled...); e != nil {
@@ -185,7 +191,7 @@ func (m Manager) ApplyServerConfig(next site.Config, certificates map[string][]b
 	if err = m.StartServer(); err != nil {
 		return err
 	}
-	for _, unit := range installed.Units {
+	for _, unit := range managed {
 		if err = m.service("disable", unit); err != nil {
 			return err
 		}

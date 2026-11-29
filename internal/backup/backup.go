@@ -16,70 +16,84 @@ import (
 	"strings"
 )
 
+const MaxBytes int64 = 256 << 20
+const MaxEntries = 100000
+const MaxArchiveBytes = MaxBytes + (16 << 20)
+
 var magic = []byte("NETGO-BACKUP-1\n")
 
-func Encrypt(plain, password []byte) ([]byte, error) {
-	if len(password) < 12 {
-		return nil, errors.New("backup password must contain at least 12 bytes")
-	}
-	salt := make([]byte, 16)
-	if _, e := rand.Read(salt); e != nil {
-		return nil, e
-	}
-	key, e := scrypt.Key(password, salt, 32768, 8, 1, 32)
-	if e != nil {
-		return nil, e
+func aead(password, salt []byte) (cipher.AEAD, error) {
+	key, err := scrypt.Key(password, salt, 32768, 8, 1, 32)
+	if err != nil {
+		return nil, err
 	}
 	defer clear(key)
-	block, e := aes.NewCipher(key)
-	if e != nil {
-		return nil, e
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
 	}
-	g, e := cipher.NewGCM(block)
-	if e != nil {
-		return nil, e
+	return cipher.NewGCM(block)
+}
+
+// seal consumes plain. The small authenticated header is written separately so
+// snapshot creation can reuse the archive buffer instead of duplicating it.
+func seal(plain, password []byte) ([]byte, []byte, error) {
+	if len(password) < 12 {
+		return nil, nil, errors.New("backup password must contain at least 12 bytes")
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, nil, err
+	}
+	g, err := aead(password, salt)
+	if err != nil {
+		return nil, nil, err
 	}
 	nonce := make([]byte, g.NonceSize())
-	if _, e = rand.Read(nonce); e != nil {
-		return nil, e
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, nil, err
 	}
-	header := make([]byte, 0, len(magic)+len(salt)+len(nonce)+len(plain)+g.Overhead())
-	header = append(header, magic...)
-	header = append(header, salt...)
-	header = append(header, nonce...)
-	return g.Seal(header, nonce, plain, header), nil
+	header := append(append(append([]byte{}, magic...), salt...), nonce...)
+	return header, g.Seal(plain[:0], nonce, plain, header), nil
 }
-func Decrypt(data, password []byte) ([]byte, error) {
+func Encrypt(plain, password []byte) ([]byte, error) {
+	copy := append([]byte{}, plain...)
+	defer clear(copy)
+	header, body, err := seal(copy, password)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(body)
+	return append(header, body...), nil
+}
+func decrypt(data, password []byte, consume bool) ([]byte, error) {
 	if len(data) < len(magic)+16+12+16 || !bytes.HasPrefix(data, magic) {
 		return nil, errors.New("invalid backup")
 	}
 	off := len(magic)
-	key, e := scrypt.Key(password, data[off:off+16], 32768, 8, 1, 32)
-	if e != nil {
-		return nil, e
-	}
-	defer clear(key)
-	block, e := aes.NewCipher(key)
-	if e != nil {
-		return nil, e
-	}
-	g, e := cipher.NewGCM(block)
-	if e != nil {
-		return nil, e
+	g, err := aead(password, data[off:off+16])
+	if err != nil {
+		return nil, err
 	}
 	n := off + 16 + g.NonceSize()
-	out, e := g.Open(nil, data[off+16:n], data[n:], data[:n])
-	if e != nil {
+	var dst []byte
+	if consume {
+		dst = data[n:n]
+	}
+	out, err := g.Open(dst, data[off+16:n], data[n:], data[:n])
+	if err != nil {
 		return nil, errors.New("wrong password or damaged backup")
 	}
 	return out, nil
 }
+func Decrypt(data, password []byte) ([]byte, error) { return decrypt(data, password, false) }
 func Archive(roots []string) ([]byte, error) {
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)
 	seen := map[string]bool{}
 	rootMap := map[string]string{}
 	total := int64(0)
+	entries := 0
 	for index, root := range roots {
 		root, e := filepath.Abs(root)
 		if e != nil {
@@ -95,11 +109,21 @@ func Archive(roots []string) ([]byte, error) {
 			if err != nil {
 				return err
 			}
+			entries++
+			if entries > MaxEntries {
+				return errors.New("backup has too many entries")
+			}
 			if d.Type()&os.ModeSymlink != 0 {
 				return errors.New("backup symlinks are not allowed")
 			}
+			rel, e := filepath.Rel(root, path)
+			if e != nil {
+				return e
+			}
+			name := filepath.ToSlash(filepath.Join(base, rel))
 			if d.IsDir() {
-				return nil
+				_, e = w.Create(name + "/")
+				return e
 			}
 			info, e := d.Info()
 			if e != nil {
@@ -109,14 +133,10 @@ func Archive(roots []string) ([]byte, error) {
 				return errors.New("backup contains nonregular file")
 			}
 			total += info.Size()
-			if total > 256<<20 {
+			if total > MaxBytes {
 				return errors.New("backup exceeds 256 MB; use documented external consistent snapshot")
 			}
-			rel, e := filepath.Rel(root, path)
-			if e != nil {
-				return e
-			}
-			f, e := w.Create(filepath.ToSlash(filepath.Join(base, rel)))
+			f, e := w.Create(name)
 			if e != nil {
 				return e
 			}
@@ -138,10 +158,18 @@ func Archive(roots []string) ([]byte, error) {
 			return nil, e
 		}
 	}
-	manifest, _ := w.Create("manifest.json")
-	_ = json.NewEncoder(manifest).Encode(map[string]any{"format": 2, "roots": roots, "archive_root_map": rootMap, "requires_stopped_services": true})
+	manifest, err := w.Create("manifest.json")
+	if err != nil {
+		return nil, err
+	}
+	if err = json.NewEncoder(manifest).Encode(map[string]any{"format": 2, "roots": roots, "archive_root_map": rootMap, "requires_stopped_services": true}); err != nil {
+		return nil, err
+	}
 	if e := w.Close(); e != nil {
 		return nil, e
+	}
+	if int64(b.Len()) > MaxArchiveBytes {
+		return nil, errors.New("backup metadata exceeds archive limit")
 	}
 	return b.Bytes(), nil
 }
@@ -157,6 +185,9 @@ func Restore(plain []byte, dest string) error {
 	if e != nil {
 		return e
 	}
+	if len(r.File) > MaxEntries+1 {
+		return errors.New("archive has too many entries")
+	}
 	total := uint64(0)
 	names := map[string]bool{}
 	for _, f := range r.File {
@@ -165,10 +196,10 @@ func Restore(plain []byte, dest string) error {
 			return errors.New("unsafe archive path")
 		}
 		names[clean] = true
-		total += f.UncompressedSize64
-		if total > 256<<20 {
+		if f.UncompressedSize64 > uint64(MaxArchiveBytes)-total {
 			return errors.New("archive expansion exceeds limit")
 		}
+		total += f.UncompressedSize64
 	}
 	if e = os.Mkdir(abs, 0700); e != nil {
 		return e
