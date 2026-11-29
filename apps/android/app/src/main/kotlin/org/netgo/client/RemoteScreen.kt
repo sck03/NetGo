@@ -123,13 +123,7 @@ import org.json.JSONObject
         if (remote?.send(JSONObject().put("type", "text").put("text", input.text)) == true) input = TextFieldValue()
         else NetGoRuntime.message.value = "文字尚未发送，连接或输入队列繁忙，请重试"
     }) { Text("发送文字") }
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        listOf("退格" to 8, "回车" to 13).forEach { (label, code) ->
-            OutlinedButton(enabled=capabilities and 2 != 0,onClick={
-                if (remote?.key(code) != true) NetGoRuntime.message.value="按键尚未发送，请重试"
-            }) { Text(label) }
-        }
-    }
+    RemoteInputBar(remote, capabilities and 2 != 0)
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         OutlinedButton(enabled=capabilities and 8 != 0,onClick={val manager=context.getSystemService(android.content.ClipboardManager::class.java);val text=manager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: "";remote?.command(JSONObject().put("action","clipboard.set").put("text",text))}) { Text("发送剪贴板") }
         OutlinedButton(enabled=capabilities and 8 != 0,onClick={remote?.command(JSONObject().put("action","clipboard.get"))}) { Text("获取剪贴板") }

@@ -11,7 +11,7 @@ import (
 )
 
 func (m Manager) containerDataRoots() []string {
-	return []string{m.etc(), m.path("/var/lib/netgo"), m.path("/var/lib/netbird-server"), m.path("/var/lib/netgo-router"), m.path("/var/lib/netgo-caddy")}
+	return m.dataRoots("compose")
 }
 func (m Manager) restoreContainerSnapshot(path string, password []byte, roots []string) error {
 	plain, err := backup.Read(path, password)

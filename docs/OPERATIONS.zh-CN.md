@@ -99,3 +99,13 @@ Go、原生 C/C++、前端和开发打包工具各自执行适用检查。Python
 - 显示名称上限为 UTF-8 256 字节；网页在发送前检查。其他授权、撤销和编辑版本校验继续由服务端执行。
 - 内置快照保留空目录，业务文件总量限制 256 MiB；先预检再停写，归档元数据另有 16 MiB 限额。恢复文件有大小、路径和归属检查；超过容量应使用已有外部一致性快照流程。
 - 容器恢复的解包临时数据自动清理，`.netgo-before-restore-*` 恢复副本需管理员确认后删除。不要以项目开发缓存清理脚本处理已部署站点的数据库。
+
+## 一致性备份与恢复（2026-11-29）
+
+`ng backup --output /root/netgo-backups/site.enc` 通过受管 installation.json 识别 systemd 或 Compose，持有节点维护锁。执行前停止写入者，状态无法确认时拒绝备份。容器安装先执行 `ng container-stop`；systemd 安装停止 netgo-server、netbird-server、netgo-router，以及已运行的 netbird、netgo-caddy、netgo-ddns。备份后按原运行配置恢复服务。
+
+备份根目录由运行方式决定，不再接受任意 `--sources`。包含站点配置、产品和上游数据库、路由身份；Compose 必须包含 `/var/lib/netgo-caddy`，systemd 存在该目录时也包含。升级快照使用同一检查；systemd 升级临时停止正在运行的 Caddy 后恢复其原有运行状态。
+
+`ng restore --input site.enc --output /root/netgo-restore` 只解密到一个新目录，不自动覆盖已部署状态。所有读取都校验文件类型及大小，使用有界原地解密；密码不放命令行。压缩前数据上限仍为 256 MiB。容器版本/数据回滚继续使用 container-rollback/container-recover。
+
+账号创建超时但上游结果未知时，页面显示“请勿重复创建”，后台预留与核对保持有效。授权到期时间未编辑时原样保留，不会因保存其他选项被截断到整分钟。

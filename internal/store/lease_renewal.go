@@ -19,7 +19,7 @@ type RenewalGate struct {
 
 // VPNRenew loads the requesting identity and resources. Neither external gate
 // path may escape the write fence; an apply or commit failure rolls back the row.
-func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, now time.Time, renew func(*model.State) error, gate RenewalGate) error {
+func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, clock func() time.Time, renew func(*model.State, time.Time) error, gate RenewalGate) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -68,7 +68,8 @@ func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, now
 	if err = readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id IN (SELECT value FROM json_each(?))", string(resources)); err != nil {
 		return err
 	}
-	if err = renew(&st); err != nil {
+	// Read time after acquiring the writer and loading the current identity.
+	if err = renew(&st, clock()); err != nil {
 		return err
 	}
 	next, ok := st.Leases[id]
@@ -93,7 +94,7 @@ func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, now
 			return tx.Commit()
 		}
 	}
-	leases, err := gateMembership(ctx, tx, now)
+	leases, err := gateMembership(ctx, tx, clock())
 	if err != nil {
 		return err
 	}

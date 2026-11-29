@@ -82,8 +82,12 @@ func TestActiveUpdatesPreserveHistoryAndInvalidateRoutes(t *testing.T) {
 }
 
 func TestVPNMutationScopesPreserveUnrelatedReplayKeys(t *testing.T) {
-	s, _ := renewalFixture(t)
+	s, c := renewalFixture(t)
 	if err := s.Update(func(st *model.State) error {
+		st.Credentials["route-auth"] = st.Credentials["0"]
+		remote := st.RemoteSessions["remote"]
+		remote.ControllerAuth = "route-auth"
+		st.RemoteSessions["remote"] = remote
 		for _, key := range []string{"selected", "unrelated"} {
 			st.Operations[key] = model.Operation{Fingerprint: key, ExpiresAt: time.Now().Add(time.Minute)}
 		}
@@ -92,7 +96,10 @@ func TestVPNMutationScopesPreserveUnrelatedReplayKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := s.View()
-	if err := s.VPNAdmission(context.Background(), "selected", func(st *model.State) error {
+	if err := s.VPNAdmission(context.Background(), c, "selected", func(st *model.State) error {
+		if len(st.Credentials) != 2 || st.Credentials[c.TokenHash].UserID != c.UserID || len(model.RemoteRoutes(*st)) != 1 {
+			t.Fatal("admission loaded unrelated credentials or lost caller")
+		}
 		if len(st.Operations) != 1 || st.Operations["selected"].Fingerprint != "selected" {
 			t.Fatal("admission loaded unrelated keys")
 		}
@@ -111,6 +118,9 @@ func TestVPNMutationScopesPreserveUnrelatedReplayKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := s.View()
+	if !reflect.DeepEqual(before.Credentials, after.Credentials) {
+		t.Fatal("admission changed unrelated credentials")
+	}
 	if err != nil || len(after.Operations) != len(before.Operations) || after.Operations["selected"].Fingerprint != "saved" {
 		t.Fatal("scoped mutation lost replay keys", err)
 	}

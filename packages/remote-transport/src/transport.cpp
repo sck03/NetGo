@@ -241,6 +241,7 @@ struct Connection::Impl {
     bool headerReady = false, reading = false;
     Clock::time_point readDeadline;
     struct Output {
+        std::array<std::uint8_t, 12> header{'N', 'G', 'R', '2'};
         std::vector<uint8_t> bytes;
         std::size_t offset = 0;
         Clock::time_point deadline;
@@ -248,6 +249,14 @@ struct Connection::Impl {
     std::deque<Output> output;
     std::size_t outputBytes = 0;
     bool outputWantsWrite = true;
+    void checkOutput(Kind type, std::size_t size) const {
+        permission(allowed);
+        auto kind = static_cast<std::uint32_t>(type);
+        require(kind >= 1 && kind <= 12 && size <= max_message, "remote_invalid_message");
+        require(type == Kind::video || size <= 65536, "remote_invalid_message");
+        require(output.size() < 64 && outputBytes + size + 12 <= 2 * max_message,
+                "remote_output_backpressure");
+    }
     Impl(SocketOwner &&s, std::shared_ptr<SSL_CTX> ctx, Continue check)
         : socket(s.release()), context(std::move(ctx)), tls(SSL_new(context.get()), SSL_free),
           allowed(std::move(check)) {
@@ -362,29 +371,24 @@ void Connection::send(const Message &message) {
         impl_->transfer(const_cast<std::uint8_t *>(message.body.data()), message.body.size(), true, deadline);
 }
 void Connection::enqueue(Message message) {
-    enqueue(message.kind, message.body.data(), message.body.size());
+    auto kind = static_cast<std::uint32_t>(message.kind);
+    auto size = message.body.size();
+    auto &p = *impl_;
+    p.checkOutput(message.kind, size);
+    Impl::Output item;
+    put(item.header.data() + 4, kind);
+    put(item.header.data() + 8, std::uint32_t(size));
+    item.bytes = std::move(message.body);
+    item.deadline = Clock::now() + std::chrono::seconds(3);
+    p.outputBytes += item.bytes.size() + item.header.size();
+    p.output.push_back(std::move(item));
 }
 void Connection::enqueue(Kind type, const std::uint8_t *bytes, std::size_t size) {
-    auto kind = static_cast<std::uint32_t>(type);
-    auto &p = *impl_;
-    permission(p.allowed);
-    require(kind >= 1 && kind <= 12 && size <= max_message && (bytes || !size), "remote_invalid_message");
-    require(type == Kind::video || size <= 65536, "remote_invalid_message");
-    require(p.output.size() < 64 && p.outputBytes + size + 12 <= 2 * max_message,
-            "remote_output_backpressure");
-    Impl::Output item;
-    item.bytes.reserve(size + 12);
-    item.bytes.resize(12);
-    item.bytes[0] = 'N';
-    item.bytes[1] = 'G';
-    item.bytes[2] = 'R';
-    item.bytes[3] = '2';
-    put(item.bytes.data() + 4, kind);
-    put(item.bytes.data() + 8, std::uint32_t(size));
-    if (size) item.bytes.insert(item.bytes.end(), bytes, bytes + size);
-    item.deadline = Clock::now() + std::chrono::seconds(3);
-    p.outputBytes += item.bytes.size();
-    p.output.push_back(std::move(item));
+    impl_->checkOutput(type, size);
+    require(bytes || !size, "remote_invalid_message");
+    Message message{type, {}};
+    if (size) message.body.assign(bytes, bytes + size);
+    enqueue(std::move(message));
 }
 bool Connection::outputPending() const { return !impl_->output.empty(); }
 void Connection::waitOutput(std::uint32_t idle_ms) {
@@ -400,9 +404,13 @@ bool Connection::flush() {
         permission(p.allowed);
         auto &item = p.output.front();
         require(Clock::now() < item.deadline, "remote_transport_timeout");
-        auto count = std::min<std::size_t>(16384, item.bytes.size() - item.offset);
+        auto header = item.offset < item.header.size();
+        auto offset = header ? item.offset : item.offset - item.header.size();
+        auto data = header ? item.header.data() : item.bytes.data();
+        auto size = header ? item.header.size() : item.bytes.size();
+        auto count = std::min<std::size_t>(16384, size - offset);
         std::size_t n = 0;
-        int result = SSL_write_ex(p.tls.get(), item.bytes.data() + item.offset, count, &n);
+        int result = SSL_write_ex(p.tls.get(), data + offset, count, &n);
         if (result != 1) {
             auto error = SSL_get_error(p.tls.get(), result);
             require(error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE,
@@ -413,8 +421,8 @@ bool Connection::flush() {
         require(n > 0 && n <= count, "remote_connection_failed");
         p.outputWantsWrite = true;
         item.offset += n;
-        if (item.offset == item.bytes.size()) {
-            p.outputBytes -= item.bytes.size();
+        if (item.offset == item.header.size() + item.bytes.size()) {
+            p.outputBytes -= item.header.size() + item.bytes.size();
             p.output.pop_front();
         }
     }
@@ -471,8 +479,9 @@ bool Connection::receive(Message &message, std::uint32_t idle_ms) {
         }
         if (p.headerReady && p.bodyBytes == p.incoming.body.size()) {
             permission(p.allowed);
-            message = std::move(p.incoming);
-            p.incoming = {};
+            message.kind = p.incoming.kind;
+            message.body.swap(p.incoming.body);
+            p.incoming.body.clear();
             p.headerBytes = p.bodyBytes = 0;
             p.headerReady = p.reading = false;
             return true;

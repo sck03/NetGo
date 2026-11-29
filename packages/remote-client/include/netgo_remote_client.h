@@ -5,7 +5,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_CLIENT_ABI 2u
+#define NG_REMOTE_CLIENT_ABI 3u
+/* Video callbacks never wait for display capacity. RETRY means the packet was
+ * not accepted: the core retains and retries the exact packet and timestamp,
+ * while servicing input, renewal and cancellation. No later video is delivered
+ * until acceptance. A continuously blocked decoder is closed after 750ms. */
+enum { NG_REMOTE_VIDEO_ACCEPTED = 0, NG_REMOTE_VIDEO_RETRY = 1, NG_REMOTE_VIDEO_FAILED = -1 };
 typedef struct ng_remote_client ng_remote_client;
 typedef struct ng_remote_input ng_remote_input;
 /* Thread-safe viewer queue; coalesces movement and releases held input on

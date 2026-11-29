@@ -32,7 +32,7 @@ struct Env {
 struct Session {
     JavaVM *vm = nullptr;
     jobject object = nullptr;
-    jmethodID videoMethod = nullptr, audioMethod = nullptr;
+    jmethodID videoMethod = nullptr, videoReadyMethod = nullptr, audioMethod = nullptr;
     std::string site, host;
     uint32_t capabilities = NG_REMOTE_VIEW;
     std::atomic_bool active = true;
@@ -95,6 +95,11 @@ int32_t control(void *context, const char *action, const char *path, const char 
                      "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B");
     if (!id || !healthy(env.value))
         return -1;
+    if (video) {
+        auto readiness = env.value->CallIntMethod(s.object, s.videoReadyMethod);
+        if (!healthy(env.value)) return -1;
+        if (readiness != NG_REMOTE_VIDEO_ACCEPTED) return readiness;
+    }
     auto a = env.value->NewStringUTF(action), p = env.value->NewStringUTF(path),
          b = env.value->NewStringUTF(body), k = env.value->NewStringUTF(key);
     auto result = static_cast<jbyteArray>(env.value->CallObjectMethod(s.object, id, a, p, b, k));
@@ -147,10 +152,10 @@ int32_t packet(Session &s, const char *name, const uint8_t *bytes, size_t size, 
     if (!data)
         return -1;
     env.value->SetByteArrayRegion(data, 0, jsize(size), reinterpret_cast<const jbyte *>(bytes));
-    auto ok = video ? env.value->CallBooleanMethod(s.object, id, data, jlong(stamp))
-                    : env.value->CallBooleanMethod(s.object, id, data);
+    auto result = video ? env.value->CallIntMethod(s.object, id, data, jlong(stamp))
+                        : (env.value->CallBooleanMethod(s.object, id, data) ? 0 : -1);
     env.value->DeleteLocalRef(data);
-    return healthy(env.value) && ok ? 0 : -1;
+    return healthy(env.value) ? result : -1;
 }
 void run(jlong handle, std::shared_ptr<Session> s) {
     // Keep the worker attached for its lifetime. Callback Env instances borrow
@@ -253,10 +258,11 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_netgo_client_NativeRemote_startNativ
         s->site = text(env, site);
         s->host = text(env, host);
         if (s->object) {
-            s->videoMethod = method(env, *s, "onVideo", "([BJ)Z");
+            s->videoMethod = method(env, *s, "onVideo", "([BJ)I");
+            s->videoReadyMethod = method(env, *s, "onVideoReady", "()I");
             s->audioMethod = method(env, *s, "onAudio", "([B)Z");
         }
-        if (!healthy(env) || !s->object || !s->videoMethod || !s->audioMethod || s->site.empty() || s->site.size() > 63 || s->host.empty() || s->host.size() > 128) {
+        if (!healthy(env) || !s->object || !s->videoMethod || !s->videoReadyMethod || !s->audioMethod || s->site.empty() || s->site.size() > 63 || s->host.empty() || s->host.size() > 128) {
             if (s->object)
                 env->DeleteGlobalRef(s->object);
             return 0;

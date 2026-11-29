@@ -78,3 +78,7 @@ ng container-recover
 工作流构建使用锁定工具链及 NetBird/Dex 补丁。先验证 Compose、执行必要测试和镜像命令冒烟，再推送按运行编号隔离的架构镜像；所有目标成功后合成版本 manifest。已有版本标签拒绝覆盖，`latest` 最后更新。发布附带 SBOM 和 provenance；安装器最终记录 digest。首次设置 GHCR 公共可见性及仓库令牌包权限属于 GitHub 仓库管理配置。
 
 本轮本机没有 Linux Docker 引擎：已做代码测试、Linux 目标编译、YAML/脚本检查，未实际安装 Docker、发布镜像或运行完整容器网络验收。新工作流提供可重复的原生构建验证入口，实际发布结果以 GitHub 运行记录为准。
+
+## 手动快照（2026-11-29）
+
+手动备份与升级共用运行方式检查，不再只查看宿主机上的产品单元。执行 `ng container-stop` 后使用 `ng backup --output /root/netgo-backups/site.enc`，完成后使用 `ng container-start`。维护器检查整个 Compose 项目的容器状态，包含一次性工具容器；查询失败、运行、重启或暂停状态均拒绝备份。数据目录包含 Caddy，安装元数据缺失或无法识别时不会猜测为 systemd。备份文件输出目录应位于五个数据根目录之外。

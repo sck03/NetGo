@@ -73,11 +73,38 @@ struct Fixture {
   o.video=[](void* p,const uint8_t*,size_t size,int64_t)->int32_t{auto& f=*static_cast<Fixture*>(p);if(size!=6)return -1;auto count=++f.frames;if(f.pausedMedia)std::this_thread::sleep_for(std::chrono::seconds(8));if(f.exerciseRenewal&&count==1){std::lock_guard lock(f.mutex);f.serverOffsetMS+=12000;}else if(!f.exerciseInput&&(!f.slowControl||count>=3))f.active=false;return 0;};return o;
  }
 };
+void videoPressure() {
+ struct Pressure : Fixture { unsigned attempts=0; int mode=0; std::string lastStatus; };
+ for (int mode=0; mode<3; ++mode) {
+  Pressure f; f.mode=mode; f.listen(); auto options=f.options();
+  options.context=&f;
+  options.status=[](void* p,const char* status){static_cast<Pressure*>(p)->lastStatus=status;};
+  options.video=[](void* p,const uint8_t* bytes,size_t size,int64_t stamp)->int32_t {
+   auto& f=*static_cast<Pressure*>(p); ++f.attempts;
+   if(size!=6 || stamp!=0 || bytes[4]!=9 || bytes[5]!=16) return NG_REMOTE_VIDEO_FAILED;
+   if(f.mode==2 && f.attempts==3) f.active=false;
+   if(f.mode!=0 || f.attempts<20) return NG_REMOTE_VIDEO_RETRY;
+   ++f.frames; f.active=false; return NG_REMOTE_VIDEO_ACCEPTED;
+  };
+  ng_remote_client* client=nullptr;
+  check(ng_remote_client_create(&options,&client)==0,"pressure client create");
+  auto start=std::chrono::steady_clock::now();
+  auto result=ng_remote_client_run(client);
+  auto elapsed=std::chrono::steady_clock::now()-start;
+  ng_remote_client_destroy(client);
+  if(mode==0) check(result==0&&f.frames==1&&f.attempts==20,"same frame recovers after brief pressure");
+  if(mode==1) check(result==NG_REMOTE_CLIENT_FAILED&&f.frames==0&&f.lastStatus=="remote_decoder_stalled","permanent pressure is explicit");
+  if(mode==2) check(result==0&&f.frames==0&&f.attempts==3,"cancellation interrupts pressure");
+  check(elapsed<std::chrono::seconds(3)&&f.deletes==1,"pressure cleanup is bounded");
+ }
+ std::cout<<"PASS video pressure recovery, timeout and cancellation over authenticated TLS\n";
 }
-int main(){try{
+}
+int main(int argc,char**){try{
 #ifdef _WIN32
  WSADATA ws{};check(WSAStartup(MAKEWORD(2,2),&ws)==0,"winsock");
 #endif
+ if(argc>1){videoPressure();return 0;}
  for(int scenario=0;scenario<19;++scenario){Fixture f;f.exerciseInput=scenario==8||scenario==9;f.hostStatus=scenario==10?"offline":scenario==11?"busy":"ready";f.denied=scenario==12;f.invalidInput=scenario==9;f.caps=f.exerciseInput||scenario==14||scenario==15?3:1;if(scenario>=13&&scenario<=15){f.advertised=scenario==15?1:3;f.requested=1;f.optionCaps=scenario==15?3:1;}f.wrongDevice=scenario==1;f.badProof=scenario==2;f.cancelOnIssue=scenario==5;f.missingClock=scenario==6;f.exerciseRenewal=scenario==7||scenario>=16;f.slowControl=scenario>=16;f.stalledControl=scenario>=17;f.pausedMedia=scenario==18;f.serverOffsetMS=scenario==3?86400000:scenario==4?-86400000:0;f.listen();auto options=f.options();ng_remote_client* client=nullptr;check(ng_remote_client_create(&options,&client)==0,"create");const auto started=std::chrono::steady_clock::now();auto result=ng_remote_client_run(client);const auto elapsed=std::chrono::steady_clock::now()-started;ng_remote_client_cancel(client);ng_remote_client_destroy(client);
   if(scenario==0||scenario==3||scenario==4||scenario==13)check(result==0&&f.proofVerified&&f.frames==1&&f.inputCalls==0,"authenticated view-only session and clock offset");
   else if(scenario==7||scenario==16)check(result==0&&f.frames==(f.slowControl?3u:2u)&&f.inputCalls==0,"authenticated renewal clock recalibration / slow control continuity");

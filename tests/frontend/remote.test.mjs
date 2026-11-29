@@ -29,3 +29,12 @@ test('editing a grant preserves its expiration instead of silently extending it'
   assert.equal(expiryPayload(''), undefined)
   assert.throws(() => expiryPayload('invalid'))
 })
+
+test('unchanged grant expiry preserves seconds and fractions across edits', () => {
+  for (const expiry of ['2026-12-01T10:30:59.900Z', '2026-12-01T18:30:59.123456789+08:00']) {
+    assert.equal(expiryPayload(expiryInput(expiry), expiry), expiry)
+    assert.equal(expiryPayload('', expiry), undefined)
+    const edited = expiryInput('2026-12-02T10:31:00Z')
+    assert.equal(expiryPayload(edited, expiry), new Date(edited).toISOString())
+  }
+})

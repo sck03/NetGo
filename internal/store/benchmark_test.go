@@ -65,7 +65,7 @@ func BenchmarkReadPaths(b *testing.B) {
 }
 
 func BenchmarkVPNMutationScopes(b *testing.B) {
-	db, _ := renewalFixture(b)
+	db, credential := renewalFixture(b)
 	ctx := context.Background()
 	for _, run := range []struct {
 		name  string
@@ -73,7 +73,9 @@ func BenchmarkVPNMutationScopes(b *testing.B) {
 	}{
 		{"FullReplaySet", db.VPNUpdate},
 		{"AccessMutation", db.VPNAccessUpdate},
-		{"SingleAdmissionKey", func(ctx context.Context, fn func(*model.State) error) error { return db.VPNAdmission(ctx, "0", fn) }},
+		{"SingleAdmissionKey", func(ctx context.Context, fn func(*model.State) error) error {
+			return db.VPNAdmission(ctx, credential, "0", fn)
+		}},
 	} {
 		b.Run(run.name, func(b *testing.B) {
 			b.ReportAllocs()

@@ -6,9 +6,50 @@ import (
 	"fmt"
 	"netgo/internal/model"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestVPNRenewReadsClockAfterWriterWait(t *testing.T) {
+	s, c := renewalFixture(t)
+	before := time.Now().UTC()
+	after := before.Add(2 * time.Hour)
+	var clock atomic.Value
+	clock.Store(before)
+	locked, release := make(chan struct{}), make(chan struct{})
+	var unblock sync.Once
+	defer unblock.Do(func() { close(release) })
+	done := make(chan error, 1)
+	go func() { done <- s.Update(func(*model.State) error { close(locked); <-release; return nil }) }()
+	<-locked
+	waits := s.db.Stats().WaitCount
+	result := make(chan error, 1)
+	go func() {
+		result <- s.VPNRenew(context.Background(), c, "0", func() time.Time { return clock.Load().(time.Time) }, func(_ *model.State, now time.Time) error {
+			if !now.Equal(after) {
+				return fmt.Errorf("stale transaction time: %v", now)
+			}
+			return model.ErrForbidden
+		}, RenewalGate{})
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for s.db.Stats().WaitCount == waits && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.db.Stats().WaitCount == waits {
+		t.Fatal("renewal did not wait for writer")
+	}
+	clock.Store(after)
+	unblock.Do(func() { close(release) })
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, model.ErrForbidden) {
+		t.Fatal(err)
+	}
+}
 
 func renewalFixture(t testing.TB) (*Store, model.Credential) {
 	t.Helper()
@@ -48,7 +89,7 @@ func TestVPNRenewUpdatesOnlyTargetAndKeepsGateMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	var selected model.State
-	err = s.VPNRenew(context.Background(), c, "0", time.Now(), func(st *model.State) error {
+	err = s.VPNRenew(context.Background(), c, "0", time.Now, func(st *model.State, _ time.Time) error {
 		selected = *st
 		if len(st.Users) != 1 || len(st.Devices) != 1 || len(st.Leases) != 1 || len(st.Credentials) != 1 || len(st.Resources) != 1 || len(st.Operations) != 0 || len(st.RemoteSessions) != 0 {
 			t.Fatalf("unrelated data loaded: users=%d devices=%d credentials=%d resources=%d operations=%d", len(st.Users), len(st.Devices), len(st.Credentials), len(st.Resources), len(st.Operations))
@@ -80,7 +121,7 @@ func TestVPNRenewRollsBackGateFailure(t *testing.T) {
 	s, c := renewalFixture(t)
 	before, _ := s.View()
 	failure := errors.New("gate failed")
-	err := s.VPNRenew(context.Background(), c, "0", time.Now(), func(st *model.State) error {
+	err := s.VPNRenew(context.Background(), c, "0", time.Now, func(st *model.State, _ time.Time) error {
 		l := st.Leases["0"]
 		l.ExpiresAt = l.ExpiresAt.Add(time.Second)
 		st.Leases["0"] = l
@@ -102,7 +143,7 @@ func BenchmarkVPNRenewSnapshot(b *testing.B) {
 		update func(func(*model.State) error) error
 	}{
 		{"FullState", s.Update}, {"Targeted", func(fn func(*model.State) error) error {
-			return s.VPNRenew(context.Background(), c, "0", time.Now(), fn, RenewalGate{Refresh: func(model.Lease) (bool, error) { return true, nil }})
+			return s.VPNRenew(context.Background(), c, "0", time.Now, func(st *model.State, _ time.Time) error { return fn(st) }, RenewalGate{Refresh: func(model.Lease) (bool, error) { return true, nil }})
 		}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
@@ -142,7 +183,7 @@ func BenchmarkVPNRenewActive(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				err = s.VPNRenew(context.Background(), c, "0", now, func(st *model.State) error {
+				err = s.VPNRenew(context.Background(), c, "0", func() time.Time { return now }, func(st *model.State, _ time.Time) error {
 					lease := st.Leases["0"]
 					lease.ExpiresAt = lease.ExpiresAt.Add(time.Nanosecond)
 					st.Leases["0"] = lease

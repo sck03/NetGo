@@ -17,8 +17,10 @@ export function expiryInput(iso: string): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
 
-export function expiryPayload(local: string): string | undefined {
+export function expiryPayload(local: string, original = ''): string | undefined {
   if (!local) return undefined
+  // An untouched minute-resolution input must preserve the wire timestamp.
+  if (original && local === expiryInput(original)) return original
   const date = new Date(local)
   if (!Number.isFinite(date.getTime())) throw new Error('请填写有效的到期时间')
   return date.toISOString()

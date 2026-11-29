@@ -1,6 +1,7 @@
 #include "remote_inventory.hpp"
 #include "remote_control.hpp"
 #include "remote_scheduling.hpp"
+#include "remote_video_flow.hpp"
 #include "netgo_remote_client.h"
 #include "remote_transport.hpp"
 #include "netgo_remote_ticket.h"
@@ -347,6 +348,9 @@ void run(ng_remote_client &c) {
         c.status("remote_connected");
         int64_t stamp = 0;
         netgo::remote::CommandPacer commandPacer;
+        netgo::remote::VideoFlow videoFlow;
+        Message m;
+        bool pendingVideo = false;
         while (monitor.live() && gate.check()) {
             auto renewal = monitor.take();
             if (!renewal.is_null()) {
@@ -386,15 +390,16 @@ void run(ng_remote_client &c) {
                 }
             }
             connection.flush();
-            Message m;
-            if (!connection.receive(m, 20))
+            if (!pendingVideo && !connection.receive(m, 20))
                 continue;
             if (m.kind == Kind::close)
                 break;
             if (m.kind == Kind::video) {
-                require(c.options.video(c.options.context, m.body.data(), m.body.size(), stamp) == 0,
-                        "remote_decoder_failed");
-                stamp += 10000000 / fps;
+                pendingVideo = !videoFlow.accepted(
+                    c.options.video(c.options.context, m.body.data(), m.body.size(), stamp),
+                    netgo::remote::monotonic_time_ms());
+                if (pendingVideo) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                else stamp += 10000000 / fps;
             } else if (m.kind == Kind::audio) {
                 require(gate.check(NG_REMOTE_AUDIO) && c.options.audio &&
                             c.options.audio(c.options.context, m.body.data(), m.body.size()) == 0,

@@ -45,7 +45,7 @@ class Connection final {
     void send(const Message &message);
     // Bounded nonblocking output for media loops. The connection still has one owner.
     void enqueue(Message message);
-    // Copy borrowed capture storage directly into its final framed buffer.
+    // Borrowed capture storage is copied once; owning messages move their body.
     void enqueue(Kind kind, const std::uint8_t *bytes, std::size_t size);
     bool flush();
     bool outputPending() const;

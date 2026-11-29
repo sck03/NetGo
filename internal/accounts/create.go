@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// ErrCreationUncertain takes precedence over the transport cause at API boundaries.
+var ErrCreationUncertain = errors.New("account_creation_uncertain")
+
 func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -79,10 +82,10 @@ func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 		// The request may still be executing upstream. Never blindly retry POST
 		// or forget a result-unknown operation after an empty lookup.
 		_ = s.Store.DeferAccountCleanup(intent, time.Now().UTC())
-		return result, fmt.Errorf("account_creation_uncertain: %w", err)
+		return result, fmt.Errorf("%w: %w", ErrCreationUncertain, err)
 	}
 	if upstream.ID == "" {
-		return result, errors.New("account_creation_uncertain")
+		return result, ErrCreationUncertain
 	}
 	// Retry and creation share ownership of this ID. No network request runs
 	// under a database or session lock.

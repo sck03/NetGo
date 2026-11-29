@@ -4,10 +4,8 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.SystemClock
 import android.view.Surface
 import java.util.ArrayDeque
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -19,7 +17,6 @@ internal class RemoteVideo(
 ) : AutoCloseable {
     private data class Packet(val bytes: ByteArray, val stamp: Long)
     private val lock = ReentrantLock()
-    private val space = lock.newCondition()
     private val packets = ArrayDeque<Packet>()
     private val inputs = ArrayDeque<Int>()
     private val thread = HandlerThread("NetGoVideo").apply { start() }
@@ -54,19 +51,17 @@ internal class RemoteVideo(
             decoder.start()
         } catch (error: Exception) { close(); throw error }
     }
-    fun write(bytes: ByteArray, stamp: Long): Boolean {
-        if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return false
-        val deadline = SystemClock.elapsedRealtime() + 40
+    fun readiness(): Int = lock.withLock {
+        if (closed || broken) -1 else if (packets.size >= 2) 1 else 0
+    }
+    fun write(bytes: ByteArray, stamp: Long): Int {
+        if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return -1
         lock.withLock {
-            while (!closed && !broken && packets.size >= 2) {
-                val remaining = deadline - SystemClock.elapsedRealtime()
-                if (remaining <= 0) return false
-                space.await(remaining, TimeUnit.MILLISECONDS)
-            }
-            if (closed || broken) return false
+            if (closed || broken) return -1
+            if (packets.size >= 2) return 1
             packets.addLast(Packet(bytes, stamp / 10))
         }
-        return handler.post { pump() }
+        return if (handler.post { pump() }) 0 else -1
     }
     private fun pump() {
         try {
@@ -74,7 +69,6 @@ internal class RemoteVideo(
                 val next = lock.withLock {
                     if (inputs.isEmpty() || packets.isEmpty()) return
                     val pair = inputs.removeFirst() to packets.removeFirst()
-                    space.signalAll()
                     pair
                 }
                 val decoder = codec ?: return
@@ -87,14 +81,14 @@ internal class RemoteVideo(
     private fun fail() {
         lock.withLock {
             if (closed || broken) return
-            broken = true; packets.clear(); space.signalAll()
+            broken = true; packets.clear()
         }
         failed()
     }
     override fun close() {
         lock.withLock {
             if (closed) return
-            closed = true; packets.clear(); inputs.clear(); space.signalAll()
+            closed = true; packets.clear(); inputs.clear()
         }
         handler.post {
             val decoder = codec; codec = null

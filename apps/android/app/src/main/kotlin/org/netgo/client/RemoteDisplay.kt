@@ -2,10 +2,9 @@ package org.netgo.client
 
 import android.content.Context
 import android.graphics.SurfaceTexture
-import android.view.MotionEvent
+import android.view.KeyEvent
 import android.view.Surface
 import android.view.TextureView
-import org.json.JSONObject
 
 // The native session owns the decoder; the view owns its presentation surface.
 // A document picker temporarily detaches presentation without revoking consent.
@@ -16,22 +15,16 @@ internal class RemoteDisplay(
     private val session: () -> NativeRemote?
 ) : TextureView(context), TextureView.SurfaceTextureListener {
     private var retained: SurfaceTexture? = null
+    private val input = RemoteInput(this, session)
     init {
         surfaceTextureListener = this
-        setOnTouchListener { view, event ->
-            val remote = session()
-            val x = (event.x / view.width.coerceAtLeast(1) * 65535).toInt().coerceIn(0, 65535)
-            val y = (event.y / view.height.coerceAtLeast(1) * 65535).toInt().coerceIn(0, 65535)
-            if (event.pointerCount > 1 || event.actionMasked == MotionEvent.ACTION_CANCEL)
-                remote?.send(JSONObject().put("type", "release"))
-            else {
-                remote?.send(JSONObject().put("type", "move").put("x", x).put("y", y))
-                if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_UP)
-                    remote?.send(JSONObject().put("type", "button").put("button", 1).put("down", event.actionMasked == MotionEvent.ACTION_DOWN))
-            }
-            true
-        }
+        isFocusableInTouchMode = true
+        setOnTouchListener { _, event -> input.touch(event) }
+        setOnGenericMotionListener { _, event -> input.motion(event) }
+        onFocusChangeListener = android.view.View.OnFocusChangeListener { _, focused -> if (!focused) input.release() }
     }
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = input.key(event) || super.dispatchKeyEvent(event)
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) { super.onWindowFocusChanged(hasWindowFocus); if (!hasWindowFocus) input.release() }
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
         val saved = retained
         if (saved != null && saved !== texture) setSurfaceTexture(saved)
@@ -40,6 +33,7 @@ internal class RemoteDisplay(
         else start(Surface(saved ?: texture))
     }
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        input.release()
         session()?.presenting = false
         if (picking() && session()?.isActive == true) { retained = texture; return false }
         session()?.stop()

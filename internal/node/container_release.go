@@ -142,7 +142,7 @@ func (m Manager) ChangeContainer(action, image, output string) error {
 	if action == "container-rollback" {
 		snapshot = filepath.Join(m.base(), fmt.Sprintf("container-rollback-%d.enc", time.Now().UnixNano()))
 	}
-	if err = backup.Create(snapshot, roots, password); err != nil {
+	if err = m.createSnapshot(snapshot, password); err != nil {
 		return err
 	}
 

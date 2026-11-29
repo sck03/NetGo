@@ -18,10 +18,15 @@ func (s *Store) VPNAccessUpdate(ctx context.Context, fn func(*model.State) error
 	return s.activeUpdate(ctx, allTables&^(operations|remoteSessions|remoteOperations), fn)
 }
 
-// Admission checks exactly one idempotency key under the same write fence.
-func (s *Store) VPNAdmission(ctx context.Context, key string, fn func(*model.State) error) error {
+// Admission needs the live routing graph, its authentication dependencies and
+// the caller's replay key. Unrelated credentials stay on disk.
+func (s *Store) VPNAdmission(ctx context.Context, c model.Credential, key string, fn func(*model.State) error) error {
 	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
-		st, err := readActive(ctx, tx, allTables&^(operations|remoteSessions|remoteOperations))
+		st, err := readActive(ctx, tx, allTables&^(credentials|operations|remoteSessions|remoteOperations))
+		if err == nil {
+			err = readRowsContext(ctx, tx, "credentials", st.Credentials, `WHERE id=? OR id IN (
+				SELECT json_extract(data,'$.controller_auth') FROM remote_sessions WHERE state IN ('issued','active'))`, c.TokenHash)
+		}
 		if err == nil {
 			err = readRowsContext(ctx, tx, "operation_keys", st.Operations, "WHERE id=?", key)
 		}

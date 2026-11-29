@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"netgo/internal/accounts"
 	"netgo/internal/gateway"
 	"netgo/internal/model"
 	"netgo/internal/remote"
@@ -22,6 +23,8 @@ func failure(w http.ResponseWriter, e error) {
 	status := 400
 	code := "invalid_request"
 	switch {
+	case errors.Is(e, accounts.ErrCreationUncertain):
+		status, code = http.StatusServiceUnavailable, accounts.ErrCreationUncertain.Error()
 	case errors.Is(e, model.ErrEditConflict):
 		status, code = http.StatusConflict, "edit_conflict"
 	case errors.Is(e, model.ErrControlUnavailable), errors.Is(e, context.DeadlineExceeded):

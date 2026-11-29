@@ -114,17 +114,17 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, peer string, 
 		return result, e
 	}
 	defer m.mu.Unlock()
-	now := m.now()
 	fp := model.Hash(fmt.Sprintf("%s|%s|%s|%d|%t", c.UserID, c.DeviceID, peer, generation, replace))
 	opKey := model.Hash(c.UserID + ":" + key)
 	e = m.updateWith(ctx, func(st *model.State) error {
 		// Authorization may have been revoked while reconciliation or peer lookup ran.
-		if !credentialCurrent(st, c, m.now()) {
+		now := m.now()
+		if !credentialCurrent(st, c, now) {
 			return model.ErrUnauthorized
 		}
 		u, ok := st.Users[c.UserID]
 		d, dk := st.Devices[c.DeviceID]
-		if !ok || !dk || d.ClientType == "admin" || !u.Active(now) || !now.Before(c.ExpiresAt) || d.UserID != u.ID || p.UserID != u.ID || p.PublicKey != d.WireGuardKey || p.Expired || !p.Connected {
+		if !ok || !dk || d.DeletePending || d.ClientType == "admin" || !u.Active(now) || !now.Before(c.ExpiresAt) || d.UserID != u.ID || p.UserID != u.ID || p.PublicKey != d.WireGuardKey || p.Expired || !p.Connected {
 			return model.ErrForbidden
 		}
 		if op, ok := st.Operations[opKey]; ok && now.Before(op.ExpiresAt) {
@@ -196,7 +196,7 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, peer string, 
 		st.Record(u.ID, "session.acquire", result.ID)
 		return nil
 	}, func(ctx context.Context, fn func(*model.State) error) error {
-		return m.Store.VPNAdmission(ctx, opKey, fn)
+		return m.Store.VPNAdmission(ctx, c, opKey, fn)
 	})
 	return result, e
 }
@@ -217,13 +217,12 @@ func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, gene
 		return result, e
 	}
 	defer m.mu.Unlock()
-	now := m.now()
 	if m.stopped {
 		return result, ErrStopped
 	}
 	touched := false
-	e = m.Store.VPNRenew(ctx, c, id, now, func(st *model.State) error {
-		if !credentialCurrent(st, c, m.now()) {
+	e = m.Store.VPNRenew(ctx, c, id, m.now, func(st *model.State, now time.Time) error {
+		if !credentialCurrent(st, c, now) {
 			return model.ErrUnauthorized
 		}
 		l, ok := st.Leases[id]

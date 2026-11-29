@@ -5,19 +5,29 @@ import "time"
 // PruneDependencies applies domain ownership invariants in the same transaction
 // as the mutation. Storage adapters persist the result without owning policy.
 func PruneDependencies(before, st *State) {
-	// Resource ownership is resolved atomically with scoped lease revocation.
-	for id, u := range st.Users {
-		resources := make([]string, 0, len(u.Resources))
-		for _, rid := range u.Resources {
-			_, was := before.Resources[rid]
-			_, exists := st.Resources[rid]
-			if !was || exists {
-				resources = append(resources, rid)
-			}
+	// Most transactions remove no resource. Allocate only for affected users.
+	removed := map[string]bool{}
+	for id := range before.Resources {
+		if _, exists := st.Resources[id]; !exists {
+			removed[id] = true
 		}
-		if len(resources) != len(u.Resources) {
-			u.Resources = resources
-			st.Users[id] = u
+	}
+	if len(removed) != 0 {
+		for id, u := range st.Users {
+			var resources Array[string]
+			for index, rid := range u.Resources {
+				if removed[rid] {
+					if resources == nil {
+						resources = append(make(Array[string], 0, len(u.Resources)), u.Resources[:index]...)
+					}
+				} else if resources != nil {
+					resources = append(resources, rid)
+				}
+			}
+			if resources != nil {
+				u.Resources = resources
+				st.Users[id] = u
+			}
 		}
 	}
 	// A device/user deletion revokes dependent credentials and leases in this

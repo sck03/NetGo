@@ -21,7 +21,6 @@ import (
 	"netgo/internal/site"
 	"netgo/internal/store"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -85,7 +84,6 @@ func run() error {
 	resetUser := f.String("user-id", "", "user ID for password reset")
 	passwordStdin := f.Bool("password-stdin", false, "read replacement password from stdin instead of terminal")
 	email := f.String("admin-email", "", "existing administrator email")
-	sources := f.String("sources", "/etc/netgo,/var/lib/netgo,/var/lib/netbird-server,/var/lib/netgo-router", "backup roots (services must be stopped)")
 	digest := f.String("sha256", "", "trusted digest of release SHA256SUMS")
 	socket := f.String("socket", "", "Linux diagnostic client socket")
 	clientAlias := f.String("alias", "", "client username")
@@ -150,15 +148,11 @@ func run() error {
 		if *source == "" || *dest == "" {
 			return errors.New("--input encrypted backup and --output new directory required")
 		}
-		b, e := os.ReadFile(*source)
-		if e != nil {
-			return e
-		}
 		p, e := password()
 		if e != nil {
 			return e
 		}
-		plain, e := backup.Decrypt(b, p)
+		plain, e := backup.Read(*source, p)
 		clear(p)
 		if e != nil {
 			return e
@@ -169,13 +163,6 @@ func run() error {
 	if cmd == "backup" {
 		if runtime.GOOS != "linux" {
 			return errors.New("consistent production backup runs on Linux")
-		}
-		for _, svc := range []string{"netgo-server", "netbird-server", "netgo-router", "netbird"} {
-			if e := exec.Command("systemctl", "is-active", "--quiet", svc).Run(); e == nil {
-				return fmt.Errorf("stop %s before a consistent backup", svc)
-			} else if _, ok := e.(*exec.ExitError); !ok {
-				return e
-			}
 		}
 		if *dest == "" {
 			return errors.New("--output required")
@@ -188,7 +175,7 @@ func run() error {
 			return e
 		}
 		defer clear(p)
-		return backup.Create(*dest, strings.Split(*sources, ","), p)
+		return (node.Manager{Role: "server"}).Backup(*dest, p)
 	}
 	c, e := site.Load(*config)
 	if e != nil {

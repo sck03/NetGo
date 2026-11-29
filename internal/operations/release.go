@@ -291,8 +291,10 @@ func (t ReleaseTransaction) switchTo(ctx context.Context, target string, snapsho
 		return err
 	}
 	startUnits := serviceplan.Release()
-	if run(ctx, "systemctl", "is-active", "--quiet", serviceplan.DDNS) == nil {
-		startUnits = append(startUnits, serviceplan.DDNS)
+	for _, unit := range []string{"netgo-caddy", serviceplan.DDNS} {
+		if run(ctx, "systemctl", "is-active", "--quiet", unit) == nil {
+			startUnits = append(startUnits, unit)
+		}
 	}
 	stopUnits := serviceplan.Reverse(startUnits)
 	restart := func(ctx context.Context) error {

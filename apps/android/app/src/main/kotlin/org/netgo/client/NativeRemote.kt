@@ -47,7 +47,15 @@ class NativeRemote(private val site: String, private val host: String, private v
     }
     private fun sendInput(value: String): Boolean = active && capabilities and 2 != 0 && handle != 0L && inputNative(handle, value.toByteArray(Charsets.UTF_8))
     fun send(value: JSONObject): Boolean = sendInput(value.toString())
-    fun key(code: Int): Boolean = sendInput(JSONArray().put(JSONObject().put("type","key").put("code",code).put("down",true)).put(JSONObject().put("type","key").put("code",code).put("down",false)).toString())
+    fun key(vararg codes: Int): Boolean {
+        val batch = JSONArray()
+        fun event(code: Int, down: Boolean) = JSONObject().put("type", "key").put("code", code).put("down", down).put("extended", code in 33..40 || code == 45 || code == 46 || code == 91 || code == 92)
+        for (code in codes) batch.put(event(code, true))
+        for (code in codes.reversed()) batch.put(event(code, false))
+        return sendInput(batch.toString())
+    }
+    fun click(button: Int): Boolean = sendInput(JSONArray().put(JSONObject().put("type", "button").put("button", button).put("down", true)).put(JSONObject().put("type", "button").put("button", button).put("down", false)).toString())
+    fun wheel(delta: Int, horizontal: Boolean = false): Boolean = send(JSONObject().put("type", "wheel").put("delta", delta.coerceIn(-1200, 1200)).put("horizontal", horizontal))
     fun stop() { active = false; if (handle != 0L) cancelNative(handle); current.compareAndSet(this, null) }
     // The native core owns retry policy. Preserve terminal authorization errors
     // instead of letting JNI clear them into an indistinguishable transport error.
@@ -69,11 +77,12 @@ class NativeRemote(private val site: String, private val host: String, private v
             true
         }
     } catch (_: Exception) { releaseMedia(); false }
-    @Keep fun onVideo(bytes: ByteArray, stamp: Long): Boolean = try {
-        active && decoder?.write(bytes, stamp) == true
-    } catch (_: Exception) { false }
+    @Keep fun onVideoReady(): Int = if (active) decoder?.readiness() ?: -1 else -1
+    @Keep fun onVideo(bytes: ByteArray, stamp: Long): Int = try {
+        if (active) decoder?.write(bytes, stamp) ?: -1 else -1
+    } catch (_: Exception) { -1 }
     @Keep fun onAudio(bytes: ByteArray): Boolean = active && sound?.write(bytes) == true
-    @Keep fun onStatus(code: String) { if (active) NetGoRuntime.message.value = when (code) { "remote_connected" -> if (audioUnavailable) "远程桌面已连接（声音不可用）" else "远程桌面已连接"; "remote_waiting_consent" -> "等待主机确认…"; "remote_host_busy" -> "对方正在使用远程桌面，请稍后刷新"; "remote_host_unavailable" -> "对方暂不可连接，请检查 VPN 和桌面共享"; "remote_view_forbidden" -> "当前账号没有观看权限"; else -> code } }
+    @Keep fun onStatus(code: String) { if (active) NetGoRuntime.message.value = when (code) { "remote_connected" -> if (audioUnavailable) "远程桌面已连接（声音不可用）" else "远程桌面已连接"; "remote_waiting_consent" -> "等待主机确认…"; "remote_host_busy" -> "对方正在使用远程桌面，请稍后刷新"; "remote_host_unavailable" -> "对方暂不可连接，请检查 VPN 和桌面共享"; "remote_view_forbidden" -> "当前账号没有观看权限"; "remote_decoder_stalled" -> "画面处理持续繁忙，连接已结束，请重试"; "remote_decoder_failed" -> "无法解码远程画面，连接已结束"; else -> code } }
     private fun releaseMedia() {
         val codec = decoder; decoder = null
         val audio = sound; sound = null

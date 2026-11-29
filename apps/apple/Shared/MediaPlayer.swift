@@ -19,15 +19,41 @@ final class MediaPlayer {
     private func current(_ value: UInt64) -> Bool {stateLock.lock();defer{stateLock.unlock()};return active && generation==value}
     func start() {stateLock.lock();generation &+= 1;active=true;stateLock.unlock();DispatchQueue.main.async { [weak self] in self?.layer.flushAndRemoveImage() }}
 
-    func video(_ bytes: Data, time: Int64) -> Bool {
+    private var pendingVideo: CMSampleBuffer?
+    private var videoSubmitted = false
+    private var videoResult: Int32 = 1
+
+    func video(_ bytes: UnsafeRawBufferPointer, time: Int64) -> Int32 {
         stateLock.lock();let version=generation;let enabled=active;stateLock.unlock()
-        guard enabled, bytes.count <= 4*1024*1024 else{return false}
-        // The native worker supplies backpressure; at most one frame enters here.
-        return queue.sync { guard current(version) else{return false};return decode(bytes,time:time,version:version) }
-    }
-    private func decode(_ bytes: Data, time: Int64, version: UInt64) -> Bool {
-        return bytes.withUnsafeBytes { (data: UnsafeRawBufferPointer) in
-            decodeBuffer(data, time: time, version: version)
+        guard enabled, !bytes.isEmpty, bytes.count <= 4*1024*1024 else { return -1 }
+        return queue.sync {
+            guard current(version) else { return -1 }
+            if pendingVideo == nil {
+                guard decodeBuffer(bytes, time: time, version: version) else { return -1 }
+                if pendingVideo == nil { return 0 } // parameter sets only
+            }
+            if videoResult != 1 {
+                let result = videoResult
+                pendingVideo = nil; videoResult = 1
+                return result
+            }
+            guard !videoSubmitted, let sample = pendingVideo else { return 1 }
+            videoSubmitted = true
+            // Do not synchronously wait for the UI thread from the media worker.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                var result: Int32 = -1
+                if self.current(version), self.layer.status != .failed {
+                    result = 1
+                    if self.layer.isReadyForMoreMediaData { self.layer.enqueue(sample); result = 0 }
+                }
+                let delivered = result
+                self.queue.async {
+                    guard self.current(version) else { return }
+                    self.videoResult = delivered; self.videoSubmitted = false
+                }
+            }
+            return 1
         }
     }
     private func decodeBuffer(_ data: UnsafeRawBufferPointer, time: Int64, version: UInt64) -> Bool {
@@ -72,20 +98,8 @@ final class MediaPlayer {
         var size = frame.count
         guard CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr, let sample = sample else { return false }
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample,createIfNecessary: true), let first = (attachments as NSArray).firstObject as? NSMutableDictionary { first[kCMSampleAttachmentKey_DisplayImmediately] = true }
-        // Keep the native worker bounded while transient display pressure clears.
-        // Retain this reference frame; dropping compressed frames breaks decoding.
-        for _ in 0..<10 {
-            let result: Int = DispatchQueue.main.sync {
-                guard current(version), layer.status != .failed else { return -1 }
-                guard layer.isReadyForMoreMediaData else { return 0 }
-                layer.enqueue(sample)
-                return 1
-            }
-            if result != 0 { return result > 0 }
-            guard current(version) else { return false }
-            Thread.sleep(forTimeInterval: 0.005)
-        }
-        return false
+        pendingVideo = sample
+        return true
     }
 
     func audio(_ bytes: Data) -> Bool {
@@ -121,6 +135,7 @@ final class MediaPlayer {
         stateLock.lock();generation &+= 1;let version=generation;active=false;stateLock.unlock()
         queue.async { [weak self] in
             guard let self=self else{return}
+            self.pendingVideo=nil;self.videoSubmitted=false;self.videoResult=1
             self.audioNode?.stop(); self.audioEngine?.stop(); self.audioEngine=nil;self.audioNode=nil;self.pendingAudio=0;self.audioDisabled=false;self.format=nil;self.sps=Data();self.pps=Data()
         }
         DispatchQueue.main.async { [weak self] in

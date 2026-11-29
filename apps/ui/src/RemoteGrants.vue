@@ -90,7 +90,7 @@ async function save() {
   try {
     const { user_id, expiry, edit_token } = form.value
     const capabilities = remoteCapabilities(form.value.capabilities, selectedHost.value.capabilities)
-    if (capabilities) await change(() => api.saveGrant({ user_id, host_id: props.hostId, capabilities, expires_at: expiryPayload(expiry), edit_token }))
+    if (capabilities) await change(() => api.saveGrant({ user_id, host_id: props.hostId, capabilities, expires_at: expiryPayload(expiry, selectedGrant.value?.expires_at), edit_token }))
   } catch (e) { actionError.value = e instanceof Error ? e.message : String(e) }
 }
 async function revoke(grant: Grant) {
