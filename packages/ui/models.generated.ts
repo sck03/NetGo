@@ -31,6 +31,7 @@ export type Access = {
   fake_ip_cidr?: string
 }
 export type CleanupRetry = {
+  cleanup_blocked?: string
   cleanup_attempts?: number
   cleanup_after: string
 }
@@ -44,6 +45,7 @@ export type Resource = {
   enabled: boolean
 }
 export type User = {
+  cleanup_blocked?: string
   cleanup_attempts?: number
   cleanup_after: string
   delete_pending: boolean
@@ -61,6 +63,7 @@ export type User = {
   edit_revision: number
 }
 export type Device = {
+  cleanup_blocked?: string
   cleanup_attempts?: number
   cleanup_after: string
   delete_pending: boolean
@@ -84,6 +87,7 @@ export type Lease = {
   resources: Resource[]
 }
 export type DeleteResult = {
+  cleanup_blocked?: string
   deleted: boolean
   cleanup_pending: boolean
 }
@@ -96,6 +100,7 @@ export type AccountCleanupTask = {
   created_at: string
   last_checked: string
   status: string
+  cleanup_blocked?: string
   cleanup_attempts?: number
   cleanup_after: string
   can_manage: boolean

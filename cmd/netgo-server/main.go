@@ -43,16 +43,15 @@ func run() error {
 		return e
 	}
 	defer s.Close()
-	token, e := site.Secret(c.ManagementTokenFile)
-	if e != nil {
-		return e
-	}
 	secret, e := site.Secret(c.NativeSecretFile)
 	if e != nil {
 		return e
 	}
 	cl := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect forbidden") }}
-	m := &netbird.Management{URL: c.ManagementURL, Token: token, Client: cl}
+	m, e := netbird.NewManagement(c.ManagementURL, c.ManagementTokenFile, cl)
+	if e != nil {
+		return e
+	}
 	reconciler := &netbird.Reconciler{Management: m, Store: s, SiteID: c.Site.ID, GatewayID: c.Site.GatewayPeerID, LANInterface: c.LANInterface, Bypass: c.Bypass}
 	auth := &identity.Native{SiteID: c.Site.ID, Store: s, Provider: &identity.Dex{Origin: c.Site.Origin, LocalURL: c.ManagementURL, Secret: secret, Client: cl, CheckUser: m.UserActive}}
 	helper := &privileged.Client{Path: c.HelperSocket}
@@ -63,6 +62,9 @@ func run() error {
 	if e = leases.Reset(ctx); e != nil {
 		return e
 	}
+	credentialsDone := make(chan struct{})
+	go func() { defer close(credentialsDone); maintainCredentials(ctx, m) }()
+	defer func() { stop(); <-credentialsDone }()
 	monitor := diagnostics.NewMonitor()
 	go monitor.Run(ctx, c)
 	networkDone := make(chan struct{})

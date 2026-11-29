@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"netgo/internal/controlpath"
+	"netgo/internal/engine/netbird"
 	"netgo/internal/model"
 	"netgo/internal/platform"
 	"netgo/internal/site"
@@ -157,6 +158,14 @@ func (m *Monitor) Snapshot(c site.Config, st model.State) RuntimeReport {
 
 func runtimeChecks(ctx context.Context, c site.Config) ([]Check, HostResources) {
 	checks := []Check{}
+	credential, credentialErr := netbird.ReadCredential(c.ManagementTokenFile)
+	status, detail := "PASS", "管理凭据有效，服务在到期前 14 天自动轮换。"
+	if credentialErr != nil || !time.Now().Before(credential.ExpiresAt) {
+		status, detail = "FAIL", "管理凭据不可读取或已过期，请通过凭据维护重新导入。"
+	} else if time.Until(credential.ExpiresAt) < 14*24*time.Hour {
+		status, detail = "WARN", "管理凭据接近到期，自动轮换尚未完成，请检查服务日志。"
+	}
+	checks = append(checks, Check{Name: "management_credential", Status: status, Detail: detail})
 	if runtime.GOOS != "linux" {
 		return []Check{{Name: "linux_runtime", Status: "NOT-RUN", Detail: "请在 Debian 12/13 服务端运行系统检查。"}}, HostResources{}
 	}
@@ -170,6 +179,10 @@ func runtimeChecks(ctx context.Context, c site.Config) ([]Check, HostResources) 
 	}
 	if len(c.Auxiliaries) > 0 {
 		services = append(services, "netgo-frpc")
+	}
+	if os.Getenv("NETGO_RUNTIME") == "compose" {
+		services = nil
+		checks = append(checks, containerChecks(ctx, c)...)
 	}
 	for _, service := range services {
 		check, cancel := context.WithTimeout(ctx, 2*time.Second)

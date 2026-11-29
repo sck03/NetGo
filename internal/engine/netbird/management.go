@@ -28,8 +28,9 @@ func (e *RequestFailure) Error() string                 { return "management una
 func (e *RequestFailure) RequestMayHaveCommitted() bool { return e.connected }
 
 type Management struct {
-	URL, Token string
-	Client     *http.Client
+	URL, Token  string
+	Credentials *CredentialFile
+	Client      *http.Client
 }
 
 func (m *Management) request(ctx context.Context, method, path string, in any) (*http.Response, error) {
@@ -45,7 +46,15 @@ func (m *Management) request(ctx context.Context, method, path string, in any) (
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Token "+m.Token)
+	token := m.Token
+	if m.Credentials != nil {
+		credential, err := ReadCredential(m.Credentials.Path)
+		if err != nil {
+			return nil, err
+		}
+		token = credential.Token
+	}
+	req.Header.Set("Authorization", "Token "+token)
 	req.Header.Set("Content-Type", "application/json")
 	var connected atomic.Bool
 	client := m.Client

@@ -3,6 +3,7 @@ package deployment
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -232,6 +233,11 @@ func Render(c site.Config, s Secrets) (Rendered, error) {
 	}
 	out.Files["local/native.secret"] = []byte(s.Native + "\n")
 	out.Files["secrets.json"], _ = json.MarshalIndent(s, "", "  ")
+	hashes := map[string]string{}
+	for name, b := range out.Files {
+		hashes[name] = fmt.Sprintf("%x", sha256.Sum256(b))
+	}
+	out.Files["deployment.json"], _ = json.MarshalIndent(map[string]any{"local": out.Local, "auxiliary": out.Auxiliary, "files": hashes}, "", "  ")
 	return out, nil
 }
 func distinct(ports []int) error {

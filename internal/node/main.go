@@ -24,7 +24,9 @@ func Main(role string, args []string) error {
 		args = args[1:]
 	}
 	flags := flag.NewFlagSet("NetGo "+role, flag.ContinueOnError)
+	image := flags.String("image", "", "GHCR 镜像版本或摘要")
 	source := flags.String("source", "", "已校验并解压的平台包目录")
+	input := flags.String("input", "", "升级程序目录")
 	packageFile := flags.String("package", "", "本地平台安装 ZIP")
 	packageSHA := flags.String("sha256", "", "本地安装 ZIP 的可信 SHA256")
 	version := flags.String("version", "latest", "Release 版本")
@@ -37,8 +39,10 @@ func Main(role string, args []string) error {
 	passwordStdin := flags.Bool("password-stdin", false, "从 stdin 读取密码")
 	only := flags.Bool("install-only", false, "仅安装程序")
 	yes := flags.Bool("yes", false, "确认卸载受管服务")
+	purge := flags.Bool("purge", false, "卸载后删除有归属标记的容器实例数据")
 	plan := flags.Bool("plan", false, "只显示计划")
 	output := flags.String("output", "", "新输出路径")
+	renderMode := flags.String("mode", "", "渲染部署模式")
 	secretsFile := flags.String("secrets", "", "已有部署密钥 JSON")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -58,6 +62,9 @@ func Main(role string, args []string) error {
 		c, err := site.Load(*config)
 		if err != nil {
 			return err
+		}
+		if *renderMode != "" {
+			c.Deployment.Mode = *renderMode
 		}
 		var secrets deployment.Secrets
 		if *secretsFile != "" {
@@ -86,6 +93,13 @@ func Main(role string, args []string) error {
 			}
 		}
 		return nil
+	}
+	if action == "probe" {
+		c, err := site.Load(*config)
+		if err != nil {
+			return err
+		}
+		return ContainerProbe(c)
 	}
 	if runtime.GOOS != "linux" || !platform.Supported(runtime.GOARCH) || os.Geteuid() != 0 {
 		return errors.New("请以 root 在 Linux amd64/arm64 运行节点安装/维护")
@@ -133,6 +147,28 @@ func Main(role string, args []string) error {
 	switch action {
 	case "menu":
 		return m.Menu()
+	case "install-container":
+		if err = m.InstallContainer(*image); err != nil {
+			return err
+		}
+		if *only {
+			return nil
+		}
+		return m.Menu()
+	case "container-recover":
+		return m.RecoverContainer()
+	case "container-start":
+		return m.ContainerStart()
+	case "container-stop":
+		if !m.container() {
+			return errors.New("不是容器安装")
+		}
+		if _, err = m.compose("stop"); err != nil {
+			return err
+		}
+		return m.NetworkRemove()
+	case "container-upgrade", "container-rollback":
+		return m.ChangeContainer(action, *image, *output)
 	case "install":
 		if *source == "" {
 			var cleanup func()
@@ -182,6 +218,13 @@ func Main(role string, args []string) error {
 		if *config == "/etc/netgo/site.json" && !*passwordStdin {
 			return terminal{m, bufio.NewReader(os.Stdin)}.setup()
 		}
+	case "credential":
+		return m.ImportCredential(*input, *config)
+	case "upgrade", "rollback":
+		if role != "server" {
+			return errors.New("该角色不支持程序版本切换")
+		}
+		return m.ChangeRelease(action, *input, *packageSHA, *output, *config)
 	case "status":
 		state, err := m.installation()
 		if err != nil {
@@ -201,7 +244,16 @@ func Main(role string, args []string) error {
 		if !*yes {
 			return errors.New("确认卸载请使用菜单，或传 --yes")
 		}
-		return m.Uninstall()
+		if *purge && !m.container() {
+			return errors.New("--purge 仅用于容器实例")
+		}
+		if err = m.Uninstall(); err != nil {
+			return err
+		}
+		if *purge {
+			return m.PurgeContainerData()
+		}
+		return nil
 	default:
 		return errors.New("未知维护操作")
 	}

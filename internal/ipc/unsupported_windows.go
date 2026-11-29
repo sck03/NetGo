@@ -13,6 +13,9 @@ import (
 func Listen(string, string) (net.Listener, error) {
 	return nil, errors.New("Linux server IPC is unavailable on Windows")
 }
+func ListenGroup(string, int) (net.Listener, error) {
+	return nil, errors.New("Linux helper IPC is unavailable on Windows")
+}
 func Dial(context.Context, string) (net.Conn, error) {
 	return nil, errors.New("Linux server IPC is unavailable on Windows")
 }

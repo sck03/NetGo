@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"netgo/internal/deployment"
+	"netgo/internal/operations"
 	"netgo/internal/site"
 	"os"
 	"path/filepath"
@@ -24,11 +25,12 @@ func (m Manager) ApplyServerConfig(next site.Config, certificates map[string][]b
 	if err = m.verifyInstalled(installed); err != nil {
 		return err
 	}
-	if next.Site.ID != old.Site.ID || next.Database != old.Database || next.ManagementURL != old.ManagementURL || next.OverlayCIDR != old.OverlayCIDR || next.Interface != old.Interface || next.LANInterface != old.LANInterface {
-		return errors.New("站点身份和网络接口须通过首次配置设置")
+	plan, err := operations.Plan(filepath.Join(m.etc(), "site.json"), old, next)
+	if err != nil {
+		return err
 	}
-	if next.Site.ConfigRevision != old.Site.ConfigRevision || old.Site.ConfigRevision >= site.MaxConfigRevision-1 {
-		return errors.New("配置版本已变化，请重新打开设置")
+	if len(plan.Changed) == 0 && certificates == nil {
+		return nil
 	}
 	next.Site.ConfigRevision = old.Site.ConfigRevision + 1
 	if err = next.Validate(); err != nil {
@@ -201,6 +203,9 @@ func configMode(name string) fs.FileMode {
 	return 0640
 }
 func (m Manager) haproxy() error {
+	if m.container() {
+		return nil
+	}
 	if _, err := execLookPath("haproxy"); err == nil {
 		return nil
 	}

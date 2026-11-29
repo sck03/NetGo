@@ -1,0 +1,17 @@
+.git
+.cache
+.tools
+node_modules
+dist
+**/__pycache__
+**/*.log
+**/*.db
+**/*.db-shm
+**/*.db-wal
+apps/android/.gradle
+apps/android/.kotlin
+apps/android/.cxx
+apps/android/build
+apps/android/app/build
+apps/android/app/.cxx
+apps/android/app/libs

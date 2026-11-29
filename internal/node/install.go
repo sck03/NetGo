@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"io/fs"
 	"netgo/deploy/linux"
+	"netgo/internal/model"
+	"netgo/internal/operations"
 	"netgo/internal/platform"
+	"netgo/internal/securefile"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,15 +20,16 @@ import (
 const Owner = "NetGo node v2"
 
 type Installation struct {
-	Owner  string            `json:"owner"`
-	Role   string            `json:"role"`
-	Status string            `json:"status"`
-	Files  map[string]string `json:"files"`
-	Links  map[string]string `json:"links"`
-	Units  []string          `json:"units"`
+	Runtime string            `json:"runtime,omitempty"`
+	Owner   string            `json:"owner"`
+	Role    string            `json:"role"`
+	Status  string            `json:"status"`
+	Files   map[string]string `json:"files"`
+	Links   map[string]string `json:"links"`
+	Units   []string          `json:"units"`
 }
 
-var ServerProducts = []string{"netgo-server", "netgo-helper", "netgoctl", "netgo-ddns"}
+var ServerProducts = operations.Products
 var ServerUpstream = []string{"netbird-server", "netbird", "netbird-relay", "caddy", "frpc"}
 
 func (m Manager) installation() (Installation, error) {
@@ -44,6 +48,11 @@ func (m Manager) verifyInstalled(state Installation) error {
 		if err := noLinks(path); err != nil {
 			return err
 		}
+		if state.Status == "uninstalling" {
+			if _, err := os.Lstat(path); os.IsNotExist(err) && strings.HasPrefix(path, m.path("/etc/systemd/system")+string(os.PathSeparator)) {
+				continue
+			}
+		}
 		if !strings.HasPrefix(path, m.base()+string(os.PathSeparator)) && !strings.HasPrefix(path, m.path("/etc/systemd/system")+string(os.PathSeparator)) {
 			return errors.New("非法归属路径")
 		}
@@ -53,7 +62,26 @@ func (m Manager) verifyInstalled(state Installation) error {
 		}
 	}
 	for path, target := range state.Links {
+		short, long := "ng", "netgo-serverctl"
+		if m.Role == "vps" {
+			short, long = "ngv", "netgo-vpsctl"
+		}
+		if path != filepath.Join(m.base(), "current") && path != m.path("/usr/local/bin/"+short) && path != m.path("/usr/local/bin/"+long) {
+			return errors.New("非法快捷命令归属")
+		}
+		if path == filepath.Join(m.base(), "current") {
+			rel, e := filepath.Rel(filepath.Join(m.base(), "releases"), target)
+			if e != nil || rel == "." || strings.ContainsAny(rel, "/\\") || strings.HasPrefix(rel, "..") {
+				return errors.New("非法版本链接")
+			}
+			if e = noLinks(target); e != nil {
+				return e
+			}
+		}
 		actual, err := os.Readlink(path)
+		if state.Status == "uninstalling" && os.IsNotExist(err) && path != filepath.Join(m.base(), "current") {
+			continue
+		}
 		if err != nil || actual != target {
 			return fmt.Errorf("受管快捷命令被修改：%s", path)
 		}
@@ -61,7 +89,11 @@ func (m Manager) verifyInstalled(state Installation) error {
 	return nil
 }
 func (m Manager) saveInstallation(state Installation) error {
-	return m.json(filepath.Join(m.base(), "installation.json"), state)
+	if err := m.json(filepath.Join(m.base(), "installation.json"), state); err != nil {
+		return err
+	}
+	// Service binaries must be reachable even when root installs with umask 0077.
+	return os.Chmod(m.base(), 0755)
 }
 func (m Manager) recoverFailedInstallation(state Installation) error {
 	if state.Owner != Owner || state.Role != m.Role {
@@ -90,7 +122,7 @@ func (m Manager) recoverFailedInstallation(state Installation) error {
 		short, long = "ngv", "netgo-vpsctl"
 	}
 	for path, target := range state.Links {
-		if path != m.path("/usr/local/bin/"+short) && path != m.path("/usr/local/bin/"+long) {
+		if path != m.path("/usr/local/bin/"+short) && path != m.path("/usr/local/bin/"+long) && path != filepath.Join(m.base(), "current") {
 			return errors.New("非法快捷命令归属")
 		}
 		actual, err := os.Readlink(path)
@@ -104,7 +136,21 @@ func (m Manager) recoverFailedInstallation(state Installation) error {
 			return err
 		}
 	}
-	for _, name := range []string{"current", "upstream", "bin"} {
+	directories := map[string]bool{}
+	for path := range state.Files {
+		if strings.HasPrefix(path, filepath.Join(m.base(), "releases")+string(os.PathSeparator)) {
+			directories[filepath.Dir(path)] = true
+		}
+	}
+	for path := range directories {
+		if err := noLinks(path); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return errors.New("安装残留目录有未识别内容")
+		}
+	}
+	for _, name := range []string{"releases", "upstream", "bin", "container"} {
 		path := filepath.Join(m.base(), name)
 		if err := noLinks(path); err != nil {
 			return err
@@ -129,7 +175,7 @@ func (m Manager) Install(source string) (result error) {
 	if _, err = os.Stat(filepath.Join(m.base(), "install.manifest")); err == nil {
 		return errors.New("发现旧式安装归属，请保留现有环境并使用干净的测试系统")
 	}
-	if old, e := m.installation(); e == nil && old.Status == "failed" {
+	if old, e := m.installation(); e == nil && (old.Status == "failed" || old.Status == "installing") {
 		if err = m.recoverFailedInstallation(old); err != nil {
 			return err
 		}
@@ -152,6 +198,12 @@ func (m Manager) Install(source string) (result error) {
 			}
 		}
 		for path, target := range old.Links {
+			if path == filepath.Join(m.base(), "current") {
+				if actual, err := os.Readlink(path); err != nil || actual != target {
+					return errors.New("受管版本链接已变化")
+				}
+				continue
+			}
 			if _, e := os.Lstat(path); !os.IsNotExist(e) {
 				return errors.New("快捷命令路径已被其他程序使用")
 			}
@@ -178,11 +230,21 @@ func (m Manager) Install(source string) (result error) {
 		}
 	}
 	files := map[string]string{}
+	version := model.Version
 	if m.Role == "server" {
 		release := filepath.Join(source, "dist/linux-"+runtime.GOARCH)
 		upstream := filepath.Join(source, "dist/upstream-linux-"+runtime.GOARCH)
-		for _, name := range ServerProducts {
-			files[filepath.Join(m.base(), "current", name)] = filepath.Join(release, name)
+		expected, err := sha(filepath.Join(release, "SHA256SUMS"))
+		if err != nil {
+			return err
+		}
+		manifest, err := operations.Verify(release, expected)
+		if err != nil {
+			return err
+		}
+		version = manifest.Version
+		for _, name := range append(append([]string{}, ServerProducts...), "release.json", "SHA256SUMS") {
+			files[filepath.Join(m.base(), "releases", version, name)] = filepath.Join(release, name)
 		}
 		for _, name := range ServerUpstream {
 			files[filepath.Join(m.base(), "upstream", name)] = filepath.Join(upstream, name)
@@ -197,8 +259,10 @@ func (m Manager) Install(source string) (result error) {
 		if e != nil || !info.Mode().IsRegular() {
 			return errors.New("缺少平台运行程序：" + src)
 		}
-		if err := platform.VerifyELF(src, runtime.GOARCH); err != nil {
-			return err
+		if filepath.Base(src) != "release.json" && filepath.Base(src) != "SHA256SUMS" {
+			if err := platform.VerifyELF(src, runtime.GOARCH); err != nil {
+				return err
+			}
 		}
 	}
 	if m.Root == "" {
@@ -223,7 +287,10 @@ func (m Manager) Install(source string) (result error) {
 			}
 		}
 	}
-	state := Installation{Owner: Owner, Role: m.Role, Status: "installed", Files: map[string]string{}, Links: map[string]string{}}
+	state := Installation{Owner: Owner, Role: m.Role, Status: "installing", Files: map[string]string{}, Links: map[string]string{}}
+	if err = m.saveInstallation(state); err != nil {
+		return err
+	}
 	committed := false
 	defer func() {
 		if !committed {
@@ -240,17 +307,55 @@ func (m Manager) Install(source string) (result error) {
 		if _, e := os.Lstat(dst); !os.IsNotExist(e) {
 			return errors.New("现有程序路径：" + dst)
 		}
-		b, e := os.ReadFile(src)
+		if e := noLinks(dst); e != nil {
+			return e
+		}
+		if e := os.MkdirAll(filepath.Dir(dst), 0755); e != nil {
+			return e
+		}
+		state.Files[dst], err = sha(src)
+		if err != nil {
+			return err
+		}
+		if err = m.saveInstallation(state); err != nil {
+			return err
+		}
+		input, e := os.Open(src)
 		if e != nil {
 			return e
 		}
-		if e = m.write(dst, b, 0755); e != nil {
+		mode := os.FileMode(0755)
+		if filepath.Base(src) == "release.json" || filepath.Base(src) == "SHA256SUMS" {
+			mode = 0644
+		}
+		e = securefile.CreateFrom(dst, input, mode)
+		e = errors.Join(e, input.Close())
+		if e != nil {
+			return e
+		}
+		state.Files[dst], e = sha(dst)
+		if e != nil {
 			return e
 		}
 		if e = os.Chmod(filepath.Dir(dst), 0755); e != nil {
 			return e
 		}
-		state.Files[dst] = digest(b)
+
+	}
+	if m.Role == "server" {
+		releases := filepath.Join(m.base(), "releases")
+		if err = os.Chmod(releases, 0755); err != nil {
+			return err
+		}
+		link, target := filepath.Join(m.base(), "current"), filepath.Join(releases, version)
+		state.Links[link] = target
+		if err = m.saveInstallation(state); err != nil {
+			return err
+		}
+		if err = os.Symlink(target, link); err != nil {
+			return err
+		}
+		state.Links[link] = target
 	}
 	if err = m.installUnits(&state); err != nil {
 		return err
@@ -271,11 +376,16 @@ func (m Manager) Install(source string) (result error) {
 		if err = os.MkdirAll(filepath.Dir(link), 0755); err != nil {
 			return err
 		}
+		state.Links[link] = binary
+		if err = m.saveInstallation(state); err != nil {
+			return err
+		}
 		if err = os.Symlink(binary, link); err != nil {
 			return err
 		}
 		state.Links[link] = binary
 	}
+	state.Status = "installed"
 	if err = m.saveInstallation(state); err != nil {
 		return err
 	}
@@ -305,6 +415,12 @@ func (m Manager) installUnits(state *Installation) error {
 		b, err := linux.Units.ReadFile(entry.Name())
 		if err != nil {
 			return err
+		}
+		state.Files[path] = digest(b)
+		if state.Status == "installing" {
+			if err = m.saveInstallation(*state); err != nil {
+				return err
+			}
 		}
 		if err = m.write(path, b, 0644); err != nil {
 			return err
@@ -360,7 +476,23 @@ func (m Manager) Uninstall() error {
 	if err = m.verifyInstalled(state); err != nil {
 		return err
 	}
+	if state.Runtime == "compose" {
+		if _, exists := os.Stat(m.path("/etc/systemd/system/netgo-container.service")); exists == nil {
+			if _, err = m.execute(nil, "systemctl", "disable", "netgo-container"); err != nil {
+				return err
+			}
+		}
+	}
+	state.Status = "uninstalling"
+	if err = m.saveInstallation(state); err != nil {
+		return err
+	}
 	for i := len(state.Units) - 1; i >= 0; i-- {
+		if state.Runtime != "compose" {
+			if _, e := os.Lstat(m.path("/etc/systemd/system/" + state.Units[i] + ".service")); os.IsNotExist(e) {
+				continue
+			}
+		}
 		if err = m.service("disable", state.Units[i]); err != nil {
 			return err
 		}
@@ -383,22 +515,33 @@ func (m Manager) Uninstall() error {
 	}
 	for path := range state.Files {
 		if strings.HasPrefix(path, m.path("/etc/systemd/system")+string(os.PathSeparator)) {
-			if err = os.Remove(path); err != nil {
+			if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
 				return err
 			}
 			delete(state.Files, path)
 		}
 	}
 	for path := range state.Links {
-		if err = os.Remove(path); err != nil {
+		if path == filepath.Join(m.base(), "current") {
+			continue
+		}
+		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+	}
+	if state.Runtime == "compose" {
+		if _, err = m.compose("down", "--remove-orphans"); err != nil {
+			return err
+		}
+	}
+	_, err = m.execute(nil, "systemctl", "daemon-reload")
+	if err != nil {
+		return err
 	}
 	state.Status = "uninstalled"
 	if err = m.saveInstallation(state); err != nil {
 		return err
 	}
-	_, err = m.command("systemctl", "daemon-reload")
 	m.print("已卸载受管服务和快捷命令，保留配置、证书和数据。")
 	return err
 }

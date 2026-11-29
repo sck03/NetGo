@@ -18,7 +18,7 @@
   "Listen":"127.0.0.1:8081",
   "Database":"/var/lib/netgo/netgo.db",
   "ManagementURL":"http://127.0.0.1:8080",
-  "ManagementTokenFile":"/etc/netgo/management.token",
+  "ManagementTokenFile":"/var/lib/netgo/management.json",
   "NativeSecretFile":"/etc/netgo/native.secret",
   "HelperSocket":"/run/netgo-helper/helper.sock",
   "Interface":"wt0",

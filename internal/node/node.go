@@ -14,9 +14,7 @@ import (
 	"netgo/internal/securefile"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -52,6 +50,22 @@ func (m Manager) command(name string, args ...string) ([]byte, error) {
 	return m.commandInput(nil, name, args...)
 }
 func (m Manager) commandInput(input []byte, name string, args ...string) ([]byte, error) {
+	if m.container() {
+		if name == "systemctl" {
+			return m.containerService(args)
+		}
+		if name == filepath.Join(m.base(), "upstream/netbird") {
+			return m.compose(append([]string{"exec", "-T", "netgo-router", "/opt/netgo/upstream/netbird"}, args...)...)
+		}
+		if name == "runuser" || name == filepath.Join(m.base(), "current/netgoctl") || strings.HasPrefix(name, filepath.Join(m.base(), "upstream")+string(os.PathSeparator)) {
+			prefix := []string{"compose", "--profile", "managed", "--project-name", "netgo", "--env-file", filepath.Join(m.base(), "container.env"), "--file", filepath.Join(m.base(), "compose.yml"), "run", "--rm", "--no-deps", "-T", "tools", name}
+			return m.execute(input, "docker", append(prefix, args...)...)
+		}
+	}
+	return m.execute(input, name, args...)
+}
+
+func (m Manager) execute(input []byte, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	env := append(os.Environ(), "LC_ALL=C", "NB_STATE_DIR="+m.path("/var/lib/netgo-router"))
@@ -98,23 +112,8 @@ func (m Manager) write(path string, b []byte, mode os.FileMode) error {
 	if err := securefile.Write(path, b, mode); err != nil {
 		return err
 	}
-	if m.Root == "" && mode == 0640 {
-		group := "netgo"
-		if m.Role == "vps" {
-			group = "netgo-vps"
-		}
-		g, err := user.LookupGroup(group)
-		if err != nil {
-			return err
-		}
-		gid, err := strconv.Atoi(g.Gid)
-		if err != nil {
-			return err
-		}
-		if err = os.Chown(path, 0, gid); err != nil {
-			return err
-		}
-		return os.Chown(filepath.Dir(path), 0, gid)
+	if mode == 0640 {
+		return m.serviceConfigPermissions(path)
 	}
 	return nil
 }

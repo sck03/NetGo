@@ -49,7 +49,7 @@ func (t terminal) initialConfig() (site.Config, error) {
 }
 
 func (t terminal) initialConfigWithNetworks(networks []lanNetwork) (site.Config, error) {
-	c := site.Config{Site: site.Profile{Protocol: 2, ConfigRevision: 1}, Listen: "127.0.0.1:18081", Database: "/var/lib/netgo/netgo.db", ManagementURL: "http://127.0.0.1:18080", ManagementTokenFile: "/etc/netgo/management.token", NativeSecretFile: "/etc/netgo/native.secret", HelperSocket: "/run/netgo-helper/helper.sock", Interface: "wt0", OverlayCIDR: "100.96.0.0/16", LeaseSeconds: 120,
+	c := site.Config{Site: site.Profile{Protocol: 2, ConfigRevision: 1}, Listen: "127.0.0.1:18081", Database: "/var/lib/netgo/netgo.db", ManagementURL: "http://127.0.0.1:18080", ManagementTokenFile: "/var/lib/netgo/management.json", NativeSecretFile: "/etc/netgo/native.secret", HelperSocket: "/run/netgo-helper/helper.sock", Interface: "wt0", OverlayCIDR: "100.96.0.0/16", LeaseSeconds: 120,
 		Deployment: site.Deployment{Mode: "diagnostic", LocalRelayPort: 18443, LocalSTUNPort: 3478, ManagementHealthPort: 19000, ManagementMetricsPort: 19090, RelayHealthPort: 19001, RelayMetricsPort: 19091, CaddyAdminPort: 12019}}
 	if len(networks) == 0 {
 		return c, errors.New("未检测到可用 IPv4 网卡，请先为服务器连接局域网，再重新运行首次配置")

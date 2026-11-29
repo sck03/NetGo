@@ -44,6 +44,14 @@ async function revoke(kind: 'sessions' | 'devices', id: string) {
   try {
     const result = await props.request<Partial<DeleteResult>>('/netgo/v2/admin/' + kind + '/' + encodeURIComponent(id), 'DELETE')
     if (!mounted) return
+    if (kind === 'sessions') delete sessions.value.leases[id]
+    else {
+      for (const [key, lease] of Object.entries(sessions.value.leases)) {
+        if (lease.device_id === id) delete sessions.value.leases[key]
+      }
+      if (result.cleanup_pending && inventory.value.devices[id]) inventory.value.devices[id].delete_pending = true
+      else delete inventory.value.devices[id]
+    }
     notice.value = result.cleanup_pending ? '访问已撤销，上游暂不可用，后台将自动重试清理。' : '访问已撤销。'
   } catch (e) { if (mounted) actionError.value = e instanceof Error ? e.message : String(e) }
   finally { if (mounted) { await refresh(); busy.value = false } }

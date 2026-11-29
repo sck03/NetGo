@@ -31,11 +31,24 @@ func (l *socketListener) Close() error {
 }
 
 func Listen(path, owner string) (net.Listener, error) {
-	if !filepath.IsAbs(path) {
-		return nil, errors.New("socket path must be absolute")
-	}
 	if owner != strconv.Itoa(os.Geteuid()) {
 		return nil, errors.New("socket owner must be the current user")
+	}
+	return listenUnix(path, -1)
+}
+
+// ListenGroup is reserved for the root helper. It exposes its socket only to
+// the explicitly selected service group and never allows a group-writable directory.
+func ListenGroup(path string, gid int) (net.Listener, error) {
+	if os.Geteuid() != 0 || gid < 0 {
+		return nil, errors.New("shared helper socket requires root and a service group")
+	}
+	return listenUnix(path, gid)
+}
+
+func listenUnix(path string, gid int) (net.Listener, error) {
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("socket path must be absolute")
 	}
 	dir := filepath.Dir(path)
 	if e := os.MkdirAll(dir, 0700); e != nil {
@@ -45,7 +58,11 @@ func Listen(path, owner string) (net.Listener, error) {
 	if e != nil {
 		return nil, e
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+	forbidden := os.FileMode(0077)
+	if gid >= 0 {
+		forbidden = 0027
+	}
+	if !info.IsDir() || info.Mode().Perm()&forbidden != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || (gid >= 0 && info.Sys().(*syscall.Stat_t).Gid != uint32(gid)) {
 		return nil, errors.New("socket directory must be private and owned by the current user")
 	}
 	fd, e := unix.Open(path+".lock", unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
@@ -95,6 +112,15 @@ func Listen(path, owner string) (net.Listener, error) {
 	if e = os.Chmod(path, 0600); e != nil {
 		l.Close()
 		return nil, e
+	}
+	if gid >= 0 {
+		if e = os.Chown(path, 0, gid); e == nil {
+			e = os.Chmod(path, 0660)
+		}
+		if e != nil {
+			l.Close()
+			return nil, e
+		}
 	}
 	owned = true
 	return &socketListener{Listener: l, lock: lock}, nil

@@ -5,6 +5,7 @@ const messages: Record<string, string> = {
   account_creation_exists: '身份服务中已存在此账号，请先重新核对并清理，不能直接解除预留。',
   control_unavailable: '暂时无法连接身份或控制服务，请稍后重试。',
   site_not_ready: '站点网关尚未就绪，请先完成服务器初始化。',
+  protected_management_identity: '此账号是站点所有者或管理服务身份，不能删除。日常操作请使用单独的管理员账号。',
   last_permanent_administrator: '必须保留至少一个启用且不过期的管理员。请先设置另一位管理员，再修改此账号。',
   remote_user_inactive: '此账号已停用、到期或正在删除，无法授予远程桌面权限。',
   account_creation_pending: '此用户名或邮箱仍有待核对的创建任务，请等待后台完成清理后重试。',

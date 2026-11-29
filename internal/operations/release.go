@@ -116,7 +116,8 @@ func Verify(source, expected string) (ReleaseManifest, error) {
 }
 
 type ReleaseTransaction struct {
-	Root       string // defaults to /opt/netgo
+	Activated  func(string) error // persist deployment ownership after switching or recovery
+	Root       string             // defaults to /opt/netgo
 	ConfigPath string
 	Run        Command
 	Health     func(context.Context, site.Config) error
@@ -298,6 +299,9 @@ func (t ReleaseTransaction) switchTo(ctx context.Context, target string, snapsho
 		defer cancel()
 		stopErr := run(recovery, "systemctl", append([]string{"stop"}, releaseServices...)...)
 		linkErr := replaceLink(t.root(), old)
+		if linkErr == nil && t.Activated != nil {
+			linkErr = t.Activated(old)
+		}
 		startErr := restart(recovery)
 		healthErr := waitHealth(recovery, health, c)
 		if stopErr != nil || linkErr != nil || startErr != nil || healthErr != nil {
@@ -326,6 +330,11 @@ func (t ReleaseTransaction) switchTo(ctx context.Context, target string, snapsho
 	}
 	if err = replaceLink(t.root(), target); err != nil {
 		return recoverOld(err)
+	}
+	if t.Activated != nil {
+		if err = t.Activated(target); err != nil {
+			return recoverOld(err)
+		}
 	}
 	if err = restart(ctx); err != nil {
 		return recoverOld(err)

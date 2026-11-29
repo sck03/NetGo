@@ -10,5 +10,6 @@ const next = computed(() => {
 })
 </script>
 <template>
-  <small class="muted">清理失败 {{ retry.cleanup_attempts || 0 }}{{ (retry.cleanup_attempts || 0) >= 6 ? ' 次及以上' : ' 次' }}<span v-if="next"> · 下次重试：{{ next }}</span><span v-else> · 等待后台清理</span></small>
+  <small v-if="retry.cleanup_blocked" class="muted">上游拒绝清理，自动重试已暂停。请检查管理身份与权限后手动重试。</small>
+  <small v-else class="muted">清理失败 {{ retry.cleanup_attempts || 0 }}{{ (retry.cleanup_attempts || 0) >= 6 ? ' 次及以上' : ' 次' }}<span v-if="next"> · 下次重试：{{ next }}</span><span v-else> · 等待后台清理</span></small>
 </template>

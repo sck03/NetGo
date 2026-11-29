@@ -5,6 +5,7 @@ import "time"
 // Retry metadata survives restarts. Failed entries leave the head of the queue
 // while other revoked identities continue to be removed.
 type CleanupRetry struct {
+	CleanupBlocked  string    `json:"cleanup_blocked,omitempty"`
 	CleanupAttempts uint8     `json:"cleanup_attempts,omitempty"`
 	CleanupAfter    time.Time `json:"cleanup_after"`
 }
@@ -17,6 +18,7 @@ func (r *CleanupRetry) Failed(now time.Time) {
 }
 
 type DeleteResult struct {
-	Deleted        bool `json:"deleted"`
-	CleanupPending bool `json:"cleanup_pending"`
+	CleanupBlocked string `json:"cleanup_blocked,omitempty"`
+	Deleted        bool   `json:"deleted"`
+	CleanupPending bool   `json:"cleanup_pending"`
 }

@@ -43,7 +43,9 @@ func password() ([]byte, error) {
 }
 func run() error {
 	name := filepath.Base(os.Args[0])
-	if name == "ng" || name == "netgo-serverctl" {
+	known := map[string]bool{"version": true, "init": true, "init-admin": true, "reset-password": true, "doctor": true, "client": true, "config": true, "release": true, "export-site": true, "reconcile": true, "auxiliary": true, "diagnostics": true, "backup": true, "restore": true}
+	maintenanceAlias := name == "ng" || name == "netgo-serverctl"
+	if (maintenanceAlias && (len(os.Args) < 2 || !known[os.Args[1]] || os.Args[1] == "doctor")) || (len(os.Args) > 1 && (os.Args[1] == "upgrade" || os.Args[1] == "rollback")) {
 		return node.Main("server", os.Args[1:])
 	}
 	if len(os.Args) > 1 && os.Args[1] == "server" {
@@ -53,7 +55,6 @@ func run() error {
 		return errors.New("commands: init, init-admin, reset-password, doctor, client import|connect|disconnect|status, config validate|plan|apply, export-site, reconcile, auxiliary add|remove, diagnostics, backup, restore, upgrade, rollback, version")
 	}
 	cmd := os.Args[1]
-	known := map[string]bool{"version": true, "init": true, "init-admin": true, "reset-password": true, "doctor": true, "client": true, "config": true, "release": true, "export-site": true, "reconcile": true, "auxiliary": true, "diagnostics": true, "backup": true, "restore": true, "upgrade": true, "rollback": true}
 	if !known[cmd] {
 		return errors.New("unknown command")
 	}
@@ -131,7 +132,7 @@ func run() error {
 		if *controlPort != 443 {
 			origin += ":" + fmt.Sprint(*controlPort)
 		}
-		c := site.Config{Site: site.Profile{Protocol: 2, ConfigRevision: 1, ID: *id, Name: "NetGo " + *id, Origin: origin, Candidates: []site.Candidate{{ID: "local", Address: net.JoinHostPort(*domain, fmt.Sprint(*controlPort)), Kind: "direct"}}, LocalRelay: "relay." + *domain}, Listen: "127.0.0.1:8081", Database: "/var/lib/netgo/netgo.db", ManagementURL: "http://127.0.0.1:8080", ManagementTokenFile: "/etc/netgo/management.token", NativeSecretFile: "/etc/netgo/native.secret", HelperSocket: "/run/netgo-helper/helper.sock", Interface: "wt0", LANInterface: "eth0", OverlayCIDR: "100.96.0.0/16", LeaseSeconds: 120,
+		c := site.Config{Site: site.Profile{Protocol: 2, ConfigRevision: 1, ID: *id, Name: "NetGo " + *id, Origin: origin, Candidates: []site.Candidate{{ID: "local", Address: net.JoinHostPort(*domain, fmt.Sprint(*controlPort)), Kind: "direct"}}, LocalRelay: "relay." + *domain}, Listen: "127.0.0.1:8081", Database: "/var/lib/netgo/netgo.db", ManagementURL: "http://127.0.0.1:8080", ManagementTokenFile: "/var/lib/netgo/management.json", NativeSecretFile: "/etc/netgo/native.secret", HelperSocket: "/run/netgo-helper/helper.sock", Interface: "wt0", LANInterface: "eth0", OverlayCIDR: "100.96.0.0/16", LeaseSeconds: 120,
 			Deployment: site.Deployment{Mode: *mode, LocalRelayPort: *relayPort, LocalSTUNPort: *stunPort}}
 		if e := c.Validate(); e != nil {
 			return e
@@ -240,56 +241,10 @@ func run() error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if e = (operations.PasswordTransaction{}).Reset(ctx, *config, *resetUser, p); e != nil {
+		if e = (node.Manager{Role: "server"}).ResetPassword(ctx, *config, *resetUser, p); e != nil {
 			return e
 		}
 		return output(map[string]bool{"password_reset": true, "credentials_revoked": true, "reconnect_required": true})
-	}
-	if cmd == "upgrade" || cmd == "rollback" {
-		if runtime.GOOS != "linux" {
-			return errors.New("release operations require the target Linux host")
-		}
-		transaction := operations.ReleaseTransaction{ConfigPath: *config}
-		if cmd == "upgrade" {
-			if *source == "" || *dest == "" {
-				return errors.New("--input release directory, --sha256 trusted manifest digest and --output encrypted backup required")
-			}
-			// Verify before reading a password or stopping production services.
-			if _, e = operations.Verify(*source, *digest); e != nil {
-				return e
-			}
-			p, err := password()
-			if err != nil {
-				return err
-			}
-			defer clear(p)
-			transaction.Snapshot = func(context.Context) (string, error) {
-				plain, err := backup.Archive(strings.Split(*sources, ","))
-				if err != nil {
-					return "", err
-				}
-				defer clear(plain)
-				sealed, err := backup.Encrypt(plain, p)
-				if err != nil {
-					return "", err
-				}
-				if err = securefile.Create(*dest, sealed, 0600); err != nil {
-					return "", err
-				}
-				return *dest, nil
-			}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		if cmd == "upgrade" {
-			e = transaction.Upgrade(ctx, *source, *digest)
-		} else {
-			e = transaction.Rollback(ctx)
-		}
-		if e != nil {
-			return e
-		}
-		return output(map[string]bool{"applied": true})
 	}
 	if cmd == "export-site" {
 		if err := c.Site.Validate(); err != nil {
@@ -340,10 +295,7 @@ func run() error {
 				if err != nil {
 					return err
 				}
-				transaction := operations.ConfigTransaction{Reconcile: reconcileConfig}
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-				defer cancel()
-				if err = transaction.Apply(ctx, *config, next); err != nil {
+				if err = (node.Manager{Role: "server"}).ApplyConfiguration(*config, next); err != nil {
 					return err
 				}
 				return output(map[string]bool{"applied": true})
@@ -415,11 +367,10 @@ func run() error {
 		}
 		return diagnostics.Write(*dest, b)
 	}
-	token, e := site.Secret(c.ManagementTokenFile)
+	m, e := netbird.NewManagement(c.ManagementURL, c.ManagementTokenFile, &http.Client{Timeout: 10 * time.Second})
 	if e != nil {
 		return e
 	}
-	m := &netbird.Management{URL: c.ManagementURL, Token: token, Client: &http.Client{Timeout: 10 * time.Second}}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if cmd == "init-admin" {
@@ -443,19 +394,4 @@ func run() error {
 		return r.Apply(ctx)
 	}
 	return errors.New("unknown command")
-}
-
-func reconcileConfig(ctx context.Context, c site.Config) error {
-	s, err := store.Open(c.Database)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	token, err := site.Secret(c.ManagementTokenFile)
-	if err != nil {
-		return err
-	}
-	m := &netbird.Management{URL: c.ManagementURL, Token: token, Client: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("management redirect forbidden") }}}
-	r := netbird.Reconciler{Management: m, Store: s, SiteID: c.Site.ID, GatewayID: c.Site.GatewayPeerID, LANInterface: c.LANInterface, Bypass: c.Bypass}
-	return r.Apply(ctx)
 }

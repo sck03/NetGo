@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"netgo/internal/controlpath"
+	"netgo/internal/engine/netbird"
 	"netgo/internal/gateway"
 	"netgo/internal/platform"
 	"netgo/internal/protocol"
@@ -45,10 +46,10 @@ func Doctor(ctx context.Context, c site.Config) DoctorReport {
 		out.Checks = append(out.Checks, Check{Name: name, Status: status, Detail: detail})
 	}
 	add("config", c.Validate(), "")
-	for name, path := range map[string]string{"management_secret": c.ManagementTokenFile, "native_secret": c.NativeSecretFile} {
-		_, err := site.Secret(path)
-		add(name, err, "protected file readable")
-	}
+	_, credentialErr := netbird.ReadCredential(c.ManagementTokenFile)
+	add("management_secret", credentialErr, "protected credential document readable")
+	_, secretErr := site.Secret(c.NativeSecretFile)
+	add("native_secret", secretErr, "protected file readable")
 	if runtime.GOOS != "linux" {
 		add("linux_host", errors.New("unsupported host"), "Run operational checks on the target Linux host")
 	} else {
@@ -59,6 +60,9 @@ func Doctor(ctx context.Context, c site.Config) DoctorReport {
 		add("linux_distribution", err, "Debian 12/13 amd64 / arm64 is the current server baseline")
 	}
 	for _, name := range []string{"nft", "conntrack", "systemctl", "netbird", "openssl", "runuser"} {
+		if name == "systemctl" && os.Getenv("NETGO_RUNTIME") == "compose" {
+			continue
+		}
 		_, err := exec.LookPath(name)
 		add("dependency_"+name, err, "")
 	}

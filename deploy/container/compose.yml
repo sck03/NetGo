@@ -1,0 +1,101 @@
+name: netgo
+x-runtime: &runtime
+  image: ${NETGO_IMAGE:?managed image digest required}
+  network_mode: host
+  read_only: true
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+  profiles: [managed]
+  stop_grace_period: 30s
+  pids_limit: 256
+  environment:
+    NETGO_RUNTIME: compose
+    SSL_CERT_FILE: /etc/netgo/tls/trust.pem
+  volumes:
+    - /etc/netgo:/etc/netgo:ro
+services:
+  netbird-server:
+    <<: *runtime
+    user: "991:991"
+    command: [management]
+    volumes:
+      - /etc/netgo:/etc/netgo:ro
+      - /var/lib/netbird-server:/var/lib/netbird-server
+  netbird-relay:
+    <<: *runtime
+    user: "0:991"
+    cap_add: [NET_BIND_SERVICE, SETUID, SETGID]
+    command: [relay]
+  netgo-caddy:
+    <<: *runtime
+    user: "0:991"
+    cap_add: [NET_BIND_SERVICE, SETUID, SETGID]
+    command: [gateway]
+    volumes:
+      - /etc/netgo:/etc/netgo:ro
+      - /var/lib/netgo-caddy:/var/lib/netgo-caddy
+  netgo-router:
+    <<: *runtime
+    user: "0:0"
+    cap_add: [NET_ADMIN, NET_RAW, DAC_OVERRIDE]
+    devices: [/dev/net/tun:/dev/net/tun]
+    command: [router]
+    volumes:
+      - /etc/netgo:/etc/netgo:ro
+      - /var/lib/netgo-router:/var/lib/netgo-router
+      - /run/netgo-router:/run/netgo-router
+  netgo-helper:
+    <<: *runtime
+    user: "0:991"
+    cap_add: [NET_ADMIN, CHOWN, FOWNER, DAC_OVERRIDE]
+    command: [helper]
+    volumes:
+      - /etc/netgo:/etc/netgo:ro
+      - /run/netgo-helper:/run/netgo-helper
+  netgo-server:
+    <<: *runtime
+    user: "991:991"
+    command: [server]
+    volumes:
+      - /etc/netgo:/etc/netgo:ro
+      - /var/lib/netgo:/var/lib/netgo
+      - /run/netgo-helper:/run/netgo-helper:ro
+      - /run/netgo-router:/run/netgo-router:ro
+    healthcheck:
+      test: [CMD, /opt/netgo/current/netgoctl, server, probe]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+  netgo-frpc:
+    <<: *runtime
+    user: "991:991"
+    command: [frpc]
+  netgo-ddns:
+    <<: *runtime
+    user: "991:991"
+    command: [ddns]
+  netgo-haproxy:
+    <<: *runtime
+    user: "0:991"
+    cap_add: [NET_BIND_SERVICE, SETUID, SETGID]
+    command: [haproxy]
+  tools:
+    <<: *runtime
+    profiles: [tools]
+    restart: "no"
+    user: "0:0"
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, NET_ADMIN]
+    entrypoint: []
+    volumes:
+      - /etc/netgo:/etc/netgo:ro
+      - /var/lib/netgo:/var/lib/netgo
+      - /var/lib/netbird-server:/var/lib/netbird-server
+      - /run/netgo-router:/run/netgo-router
+      - /run/netgo-helper:/run/netgo-helper

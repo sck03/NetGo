@@ -17,7 +17,7 @@
 | macOS/iOS | apps/apple、mobile/ios.go、vault/darwin.go | SwiftUI/ObjC++/Packet Tunnel；独立App/模拟器/未签名设备构建 | 签名、权限、macOS/iPhone/iPad实机 |
 | 本轮一致性与性能 | accounts、store/queries、session、remote、ui/auth、原生客户端 | 容量/排序/刷新竞态、审计分页、连接池、域事务、站点取消、媒体缓冲回归；详见本轮记录 | 移动真机生命周期和跨设备长期媒体测试 |
 | 远控会话与媒体 | internal/remote、packages/remote-*、平台适配 | 主机/授权/持钥证明/一次消费/撤权/票据/C ABI/TLS回归；采集和媒体接入 | 完整overlay音视频、输入、多屏、硬件负载、剪贴板/文件实机及RD-A01–A14 |
-| 交付、许可和仓库 | 七份脚本/工作流、package-*、THIRD_PARTY_NOTICES | 运行文件白名单、Go维护、秘密/缓存忽略和稳定工具链锁定 | 发行签名、72小时和完整设备证据 |
+| 交付、许可和仓库 | 七个平台工作流、手动容器工作流、package-*、THIRD_PARTY_NOTICES | 运行文件白名单、Go维护、秘密/缓存忽略和稳定工具链锁定 | 发行签名、72小时和完整设备证据 |
 
 局部VPN、API和生命周期成功不代表所有远控、设备或A01–A33完成。最新事实见 [进度](PROGRESS.zh-CN.md) 与 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)，历史索引保留原提交的验证结果。
 
@@ -27,3 +27,5 @@
 | 创建异常与管理契约 | accounts/cleanup_admin、store/account_cleanup_admin、api/admin_dto、ui/AccountCreations | 服务器等待边界、慢请求复用、翻页取消、错误恢复；生成类型与生产构建 |
 | 有界查询与事务 | store/admin、remote_policy、remote_dependencies、model/network_policy | 查询取消、相关实体隔离、回滚/撤权与历史保留、展示编辑不触发策略重算 |
 | 远控调度与视频 | remote-client/async_exchange、windows/remote/video_pixels、video_codec | 异步文件往返/取消/未启动清理、帧行距/颜色边界、Windows 30 帧合成编解码 |
+
+2026-11-29 增量：部署渲染统一到 Go；原生安装与版本链接对齐；Compose 复用节点初始化、配置和密码维护；管理凭据自动轮换与永久清理失败状态已接入；撤销结果立即更新前端；Linux helper 使用显式组共享 IPC。容器完整部署和 Linux 新增运行测试待原生环境执行，本轮本机只做定向检查，不能套用上一轮全平台结果。

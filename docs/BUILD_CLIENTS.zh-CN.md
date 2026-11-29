@@ -24,7 +24,7 @@ npm run dev
 
 macOS 构建脚本在原生构建前运行独立的连接协调器回归，覆盖取消已排队的自动恢复、安装提示不阻塞断开、断开先于随后重连。Windows 开发机不能执行这项 Swift/macOS 检查；以 macOS runner 的输出为准。
 
-七个客户端/节点工作流保持独立。到 GitHub Actions 选择目标工作流，点击 **Run workflow** 后可以填写版本、架构和发布选项。
+原有七个客户端/节点工作流保持独立，另有仅手动触发的 Container server 工作流。到 GitHub Actions 选择目标工作流，点击 **Run workflow** 后可以填写版本、架构和发布选项。
 
 如果仍只看到分支选择，请刷新工作流页面并选择 main。具体入口见下表；参数定义位于 main 上的各工作流文件。
 
@@ -114,6 +114,12 @@ Windows 构建需要 UCRT64 GCC/CMake/Ninja 和 Python cryptography；Linux桌�
 
 2026-11-25 补记：Android 构建要求本机已安装 JDK 17（设置 JAVA_HOME），CI 通过 setup-java 明确提供。已移除多余的 Foojay 自动下载工具链插件，避免插件仓库解析失败阻断已有 JDK 的构建。其他锁定工具链不变。
 
-源码验证 `verify-scripts.ps1` 可在没有 dist 安装包的工作区运行；正式安装包的二进制摘要、Wintun 签名与维护文件校验仍由包验证/安装器负责。全量测试应按主机容量限制编译并行度；本轮 Go race 使用 `-p 1`，避免构建负载干扰短时序网络测试。
+源码验证 `verify-scripts.ps1` 可在没有 dist 安装包的工作区运行；正式安装包的二进制摘要、Wintun 签名与维护文件校验仍由包验证/安装器负责。全量测试应按主机容量限制编译并行度；上一阶段（`4b5d82f`）Go race 使用 `-p 1`，避免构建负载干扰短时序网络测试。本轮部署重构仅做定向验证。
 
 存在共享依赖目录联接时，可加 `-SkipLinked` 保留这些目标并清理其他允许项；不传该参数仍拒绝联接。该参数不授权删除联接目标，也不放宽对子目录联接、源码与运行进程的保护。
+
+## 容器发布
+
+`build-container.yml` 手动选择 `amd64`、`arm64` 或 `both`，默认只构建验证。勾选 `publish` 后发布 GHCR；选择新版本号，已有版本标签不会覆盖。`latest` 仅接受稳定版本且同时构建两种架构。构建使用仓库锁定的 Go/Node 归档校验和，以及已应用 NetBird/Dex 补丁的源码；最终镜像不携带 Go、Node、源码缓存和测试工具链。两个架构均成功后才合成多架构版本标签。推送包含 BuildKit SBOM 和 provenance。
+
+原有七个平台 Release 发布任务显式授予 `actions: read` 与 `contents: write`，容器发布授予 `packages: write`；下载 Actions 构建产物不再依赖未声明的令牌权限。本轮未重新执行七个平台完整流水线。

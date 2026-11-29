@@ -197,3 +197,29 @@ func TestLoginNameIsImmutableAndDisplayNameIsEditable(t *testing.T) {
 		t.Fatalf("display name update: %+v %v", saved, err)
 	}
 }
+
+func TestPermanentCleanupFailureWaitsForManualRetry(t *testing.T) {
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = db.Update(func(st *model.State) error { st.Users["u"] = model.User{ID: "u", Role: "user"}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer upstream.Close()
+	service := Service{Store: db, Sessions: &session.Manager{Store: db, Gate: gate{}}, Management: &netbird.Management{URL: upstream.URL, Client: upstream.Client()}}
+	result, err := service.Delete(context.Background(), "u")
+	if err != nil || result.CleanupBlocked != "upstream_rejected" {
+		t.Fatal(result, err)
+	}
+	user, err := db.User(context.Background(), "u")
+	if err != nil || !user.Disabled || !user.DeletePending || user.CleanupBlocked == "" {
+		t.Fatal(user, err)
+	}
+	pending, err := db.PendingUsers(context.Background(), time.Now().Add(24*time.Hour), 16)
+	if err != nil || len(pending) != 0 {
+		t.Fatal("permanent failure entered automatic retry", err)
+	}
+}

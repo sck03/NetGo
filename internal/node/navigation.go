@@ -71,5 +71,6 @@ func (t terminal) serverMenu() error {
 		}},
 		menuItem{"6", "检查并恢复服务", t.serverAction("repair")},
 		menuItem{"7", "检查旁路由与局域网配置", t.serverAction("check-network")},
+		menuItem{"8", "升级与回滚", t.releaseMenu},
 		menuItem{"9", "卸载（保留数据）", t.serverAction("uninstall")})
 }

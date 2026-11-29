@@ -1,6 +1,6 @@
 # LAN 与 VPS 一键安装、配置和卸载
 
-LAN 使用独立脚本 **install-server.sh**、快捷菜单 **ng**；VPS 使用 **install-vps.sh**、快捷菜单 **ngv**。程序安装和日常维护由 Go 实现，最终用户不需要 Python、Node 或 Go 编译器。当前支持 Debian 12/13、amd64/arm64、systemd，使用 API v2 / schema 9。
+LAN 使用独立脚本 **install-server.sh**、快捷菜单 **ng**；VPS 使用 **install-vps.sh**、快捷菜单 **ngv**。程序安装和日常维护由 Go 实现，最终用户不需要 Python、Node 或 Go 编译器。当前支持 Debian 12/13、amd64/arm64，使用 API v2 / schema 9。原生服务使用 systemd；Docker 服务端使用 Compose，主机只保留负责启动及恢复网络状态的 `netgo-container.service`。容器版步骤见 [容器部署说明](CONTAINERS.zh-CN.md)。
 
 ## 当前下载状态
 
@@ -164,3 +164,11 @@ curl -fL https://raw.githubusercontent.com/sck03/NetGo/main/install-vps.sh -o in
 历史提交的 LAN/VPS 安装维护与部分 VPN 场景已实测，七个平台构建曾通过；当前变更的验证范围见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。远程桌面完整跨设备、Windows UAC/锁屏/多屏、Apple/移动设备和长期运行验收尚未完成，见 [本轮报告](https://github.com/sck03/NetGo/blob/cc36472058c310b7812089df60abdcc5d513e625/docs/evidence/2026-11-24-platforms/REPORT.zh-CN.md)。
 
 菜单体验参考 [sing-box-yg](https://github.com/yonggekkk/sing-box-yg/tree/b13f9435c4792fccf04d4fbc73e24a1948abff1b) 与 [sing-box-vpn](https://github.com/sck03/sing-box-vpn/tree/2a046930fdad1d49823f5dd75495b1c91e152802)，安装逻辑独立实现。开发构建入口见 [构建说明](BUILD_CLIENTS.zh-CN.md)。
+
+## 原生程序版本布局
+
+全新安装将四个产品程序及 `release.json`、`SHA256SUMS` 放入 `/opt/netgo/releases/<version>/`，`/opt/netgo/current` 仅为受管链接。安装归属清单记录真实版本目录和文件摘要；升级或回滚同时更新该归属记录。安装和卸载保留可恢复状态，中断后重试不会把已移除的受管服务误判为外部篡改。
+
+菜单新增“8) 升级与回滚”。命令行 `ng upgrade`、`netgoctl upgrade` 使用同一流程，需要 `--input` 程序发行目录、`--sha256` 对该目录 `SHA256SUMS` 的可信摘要，以及 `--output` 加密备份路径。原生升级更新产品程序；上游组件版本变动应使用完整新部署或容器镜像升级。回滚仅接受当前 protocol/schema，原生回滚保留当前数据库。
+
+管理凭据不再使用旧的纯文本 PAT 文件。新安装保存 `/var/lib/netgo/management.json`，权限为 `0600`，属主为运行服务账号；该文件与数据库一同持久化。旧目录布局和旧凭据格式不提供自动迁移。

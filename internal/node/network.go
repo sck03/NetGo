@@ -21,6 +21,7 @@ const routeProtocol = "186"
 
 type NetworkSpec struct {
 	Owner     string   `json:"owner"`
+	BootID    string   `json:"boot_id,omitempty"`
 	Gateway   string   `json:"gateway"`
 	LAN       string   `json:"lan"`
 	Interface string   `json:"interface"`
@@ -202,6 +203,11 @@ func (m Manager) alterNetwork(spec *NetworkSpec, action string) error {
 }
 func (m Manager) ApplyNetwork(c *site.Config) error {
 	path := filepath.Join(m.etc(), "bypass-network.json")
+	boot, bootErr := os.ReadFile(m.path("/proc/sys/kernel/random/boot_id"))
+	if bootErr != nil && m.Root == "" {
+		return bootErr
+	}
+	bootID := strings.TrimSpace(string(boot))
 	var previous *NetworkSpec
 	if _, err := os.Stat(path); err == nil {
 		if err = readJSON(path, &previous); err != nil {
@@ -218,6 +224,20 @@ func (m Manager) ApplyNetwork(c *site.Config) error {
 		if err != nil {
 			return err
 		}
+		if next != nil {
+			next.BootID = bootID
+		}
+	}
+	// Kernel routes do not survive reboot. An old boot record can be discarded
+	// only after proving the reserved rule/table are currently empty.
+	if previous != nil && previous.BootID != "" && bootID != "" && previous.BootID != bootID {
+		if err = m.inspectNetwork(nil); err != nil {
+			return err
+		}
+		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		previous = nil
 	}
 	if err = m.inspectNetwork(previous); err != nil {
 		return err

@@ -1,0 +1,141 @@
+name: Container server
+run-name: Container server · ${{ inputs.version || 'VERSION' }} · ${{ inputs.architecture }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号；留空读取 VERSION（容器标签不接受 +build）'
+        type: string
+        default: ''
+      architecture:
+        description: '原生构建架构'
+        type: choice
+        default: both
+        options: [both, amd64, arm64]
+      publish:
+        description: '检查通过后发布 GHCR 镜像'
+        type: boolean
+        default: false
+      latest:
+        description: '同时更新 latest（仅稳定版本，且必须构建两种架构）'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: container-release-${{ inputs.version || 'default' }}
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      architectures: ${{ steps.meta.outputs.architectures }}
+      image: ${{ steps.meta.outputs.image }}
+    env:
+      NETGO_VERSION: ${{ inputs.version }}
+      NETGO_ARCHITECTURE: ${{ inputs.architecture }}
+      NETGO_LATEST: ${{ inputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: meta
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, 'scripts')
+          from build_config import version
+          value = version()
+          arch = os.environ['NETGO_ARCHITECTURE']
+          if '+' in value:
+              raise ValueError('Docker tags do not accept SemVer build metadata')
+          if os.environ['NETGO_LATEST'] == 'true' and ('-' in value or arch != 'both'):
+              raise ValueError('latest requires a stable version and both architectures')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('version=' + value, file=output)
+              print('architectures=' + json.dumps(['amd64', 'arm64'] if arch == 'both' else [arch]), file=output)
+              print('image=ghcr.io/' + os.environ['GITHUB_REPOSITORY'].lower() + '-server', file=output)
+          PY
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: ${{ fromJSON(needs.prepare.outputs.architectures) }}
+    runs-on: ${{ matrix.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      ARCH: ${{ matrix.architecture }}
+      PUBLISH: ${{ inputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - if: inputs.publish
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build, validate and smoke test the native image
+        run: |
+          set -euo pipefail
+          NETGO_IMAGE="$IMAGE:v$VERSION" docker compose -f deploy/container/compose.yml --profile managed config --quiet
+          args=(--file deploy/container/Dockerfile --platform "linux/$ARCH" --build-arg "NETGO_VERSION=$VERSION" --build-arg "SOURCE_REVISION=$GITHUB_SHA")
+          docker buildx build "${args[@]}" --load --tag netgo-check:local .
+          docker run --rm --entrypoint /opt/netgo/current/netgoctl netgo-check:local version
+          docker run --rm --entrypoint /bin/sh netgo-check:local -ec 'test -x /opt/netgo/upstream/netbird-server; test -x /opt/netgo/upstream/netbird; test -x /opt/netgo/upstream/netbird-relay; test -x /opt/netgo/upstream/caddy; test -x /opt/netgo/upstream/frpc; ! command -v go; ! command -v node'
+          if [[ "$PUBLISH" == true ]]; then
+            docker buildx build "${args[@]}" --provenance=mode=max --sbom=true --push --tag "$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH" --metadata-file image-metadata.json .
+            python3 -c 'import json; print(json.load(open("image-metadata.json"))["containerimage.digest"])' > "digest-$ARCH.txt"
+          fi
+      - if: inputs.publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: container-digest-${{ matrix.architecture }}
+          path: digest-*.txt
+          retention-days: 7
+  publish:
+    if: inputs.publish
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      LATEST: ${{ inputs.latest }}
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: container-digest-*
+          merge-multiple: true
+      - name: Publish an immutable version after every requested architecture passes
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect "$IMAGE:v$VERSION" >/dev/null 2>&1; then
+            echo 'Version already published; select a new version.' >&2; exit 1
+          fi
+          images=()
+          for file in digest-*.txt; do
+            read -r digest < "$file"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            images+=("$IMAGE@$digest")
+          done
+          ((${#images[@]} > 0))
+          docker buildx imagetools create --tag "$IMAGE:v$VERSION" "${images[@]}"
+          if [[ "$LATEST" == true ]]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:v$VERSION"
+          fi
+          docker buildx imagetools inspect "$IMAGE:v$VERSION" >> "$GITHUB_STEP_SUMMARY"

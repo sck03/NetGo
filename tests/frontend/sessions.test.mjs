@@ -69,3 +69,20 @@ test('recovered reads clear read failures but retain failed revocations', async 
   assert.equal(ui.error.value, '')
   ui.stop()
 })
+
+for (const cleanupPending of [false, true]) test(`successful device revocation survives failed refresh (pending=${cleanupPending})`, async () => {
+  let offline = false
+  const ui = panel(async (_, method) => {
+    if (method === 'DELETE') { offline = true; return {deleted:!cleanupPending, cleanup_pending:cleanupPending} }
+    if (offline) throw Error('refresh offline')
+    return {devices:{device:{id:'device',delete_pending:false}},leases:{lease:{id:'lease',device_id:'device'}}}
+  })
+  await ui.refresh()
+  await ui.revoke('devices', 'device')
+  assert.equal(ui.sessions.value.leases.lease, undefined)
+  assert.equal(Boolean(ui.inventory.value.devices.device?.delete_pending), cleanupPending)
+  if (!cleanupPending) assert.equal(ui.inventory.value.devices.device, undefined)
+  assert.equal(ui.actionError.value, '')
+  assert.equal(ui.error.value, 'refresh offline')
+  ui.stop()
+})

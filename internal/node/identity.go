@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"netgo/internal/site"
 	"os"
-	"path/filepath"
 )
 
 func (m Manager) configureIDP(c site.Config, state SetupState) error {
@@ -131,5 +130,3 @@ func (m Manager) enrollRouter(c site.Config, state *SetupState) (result error) {
 	state.Phase = "router"
 	return nil
 }
-
-var _ = filepath.Separator

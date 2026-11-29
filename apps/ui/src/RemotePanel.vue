@@ -35,13 +35,21 @@ async function refresh() {
   const version = ++refreshVersion
   loading.value = true
   try { await query.run() }
-  catch (e) { if (alive) loadError.value = e instanceof Error ? e.message : String(e) }
+  catch (e) { if (alive && version === refreshVersion) loadError.value = e instanceof Error ? e.message : String(e) }
   finally { if (alive && version === refreshVersion) loading.value = false }
 }
 async function change(path: string, method: string, body?: unknown, message = '操作已完成。') {
   if (busy.value) return
-  busy.value = true; query.invalidate(); error.value = ''; notice.value = ''
-  try { await props.request(path, method, body); if (alive) notice.value = message; return true }
+  busy.value = true; ++refreshVersion; loading.value = false; query.invalidate(); error.value = ''; notice.value = ''
+  try {
+    await props.request(path, method, body)
+    if (alive) {
+      const session = inventory.value.sessions.find(item => path === '/netgo/v2/remote/sessions/' + encodeURIComponent(item.id))
+      if (method === 'DELETE' && session) session.state = 'closed'
+      notice.value = message
+    }
+    return true
+  }
   catch (e) { if (alive) error.value = e instanceof Error ? e.message : String(e); return false }
   finally { if (alive) { busy.value = false; await refresh() } }
 }

@@ -136,6 +136,13 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 	return u, e
 }
 func (s *Service) Delete(ctx context.Context, id string) (model.DeleteResult, error) {
+	if guard, ok := s.Management.(interface {
+		CheckUserDeletion(context.Context, string) error
+	}); ok {
+		if err := guard.CheckUserDeletion(ctx, id); err != nil {
+			return model.DeleteResult{}, err
+		}
+	}
 	var exists bool
 	err := s.Sessions.MutateUser(ctx, id, func(st *model.State) error {
 		if err := authorization.CheckAdmin(ctx, st); err != nil {
@@ -165,7 +172,12 @@ func (s *Service) Delete(ctx context.Context, id string) (model.DeleteResult, er
 		return model.DeleteResult{Deleted: true}, nil
 	}
 	if err = s.cleanup(ctx, id); err != nil {
-		return model.DeleteResult{CleanupPending: true}, nil
+		blocked := ""
+		var status interface{ HTTPStatus() int }
+		if errors.As(err, &status) && permanentCleanupFailure(status.HTTPStatus()) {
+			blocked = "upstream_rejected"
+		}
+		return model.DeleteResult{CleanupPending: true, CleanupBlocked: blocked}, nil
 	}
 	return model.DeleteResult{Deleted: true}, nil
 }
@@ -218,6 +230,11 @@ func (s *Service) cleanup(ctx context.Context, id string) error {
 	return errors.Join(err, s.Store.UserCleanupUpdate(bookkeeping, id, func(st *model.State) error {
 		if u, ok := st.Users[id]; ok && u.DeletePending {
 			u.CleanupRetry.Failed(time.Now().UTC())
+			u.CleanupBlocked = ""
+			var status interface{ HTTPStatus() int }
+			if errors.As(err, &status) && permanentCleanupFailure(status.HTTPStatus()) {
+				u.CleanupBlocked = "upstream_rejected"
+			}
 			st.Users[id] = u
 		}
 		return nil
@@ -240,4 +257,8 @@ func (s *Service) Retry(ctx context.Context) error {
 		}
 	}
 	return err
+}
+
+func permanentCleanupFailure(status int) bool {
+	return status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusConflict || status == http.StatusUnprocessableEntity
 }

@@ -42,7 +42,10 @@ func Write(path string, data []byte, mode os.FileMode) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(temporary, path)
+	if err = os.Rename(temporary, path); err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(path))
 }
 func Create(path string, data []byte, mode os.FileMode) error {
 	return CreateFrom(path, bytes.NewReader(data), mode)
@@ -68,5 +71,8 @@ func CreateFrom(path string, data io.Reader, mode os.FileMode) error {
 		_ = os.Remove(path)
 		return err
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	return syncDirectory(filepath.Dir(path))
 }

@@ -27,11 +27,8 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	l, e := ipc.Listen(c.HelperSocket, "")
+	l, e := ipc.ListenGroup(c.HelperSocket, os.Getegid())
 	if e != nil {
-		log.Fatal(e)
-	}
-	if e = os.Chmod(c.HelperSocket, 0660); e != nil {
 		log.Fatal(e)
 	}
 	defer l.Close()

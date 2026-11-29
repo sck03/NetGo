@@ -1,0 +1,73 @@
+# Docker 服务端
+
+容器版运行在 Debian 12/13 amd64 或 arm64 主机，要求已安装 Docker Engine 和 Compose v2、可用的 `/dev/net/tun`，以及独占的 NetGo 端口和接口。首次在 GitHub Actions 手动运行 **Container server**，勾选 `publish` 后才会出现可安装的 GHCR 镜像。仓库提交本身不会发布镜像；若供匿名安装，发布后须在 GitHub Package 设置中将包可见性设为 public。
+
+原生安装与容器安装共用固定的站点路径，不在同一台主机上并存。当前不支持 rootless Docker、Docker Desktop 和多租户容器实例；运行组件使用 host 网络，以访问实际 LAN 接口和本机回环管理监听。
+
+## 安装与卸载
+
+从已审核的仓库版本取得 `install-container.sh`，以下命令由 root 执行。版本号须替换为已经发布的镜像版本，也可以直接填写镜像摘要：
+
+```sh
+NETGO_IMAGE=ghcr.io/sck03/netgo-server:v0.3.1 bash install-container.sh
+```
+
+脚本从镜像提取匹配的 Go 安装器，检查平台、协议及 schema，把镜像固定到不可变摘要；最终安装的维护程序与 Compose 定义均从该摘要对应镜像提取，然后打开 `ng` 菜单。首次配置沿用现有 LAN 探测、独立端口、证书、管理员、路由节点注册和客户端导出流程。自定义证书与端口、VPS 配对、443 共享仍通过同一菜单配置。
+
+```sh
+ng                              # 配置、状态、网络、证书、升级菜单
+ng uninstall --yes              # 移除受管服务和网络规则，保留数据与镜像
+bash install-container.sh start # 恢复保留的安装
+ng uninstall --yes --purge      # 明确删除有归属标记的实例配置、证书和数据库
+```
+
+`--purge` 不删除 Docker 引擎、其他容器、全局镜像、安装器及恢复备份。再次运行安装脚本会恢复程序入口；已清空数据时重新完成首次配置。卸载失败保留 `uninstalling` 状态，可重试；外部修改过的受管文件会使操作停止并保留现场。
+
+## 组件与持久化
+
+普通业务服务、管理服务、Relay、Caddy、frpc、DDNS 以 UID/GID 991 运行；专用路由节点和 helper 仅获得各自需要的网络或文件权限。所有服务使用只读镜像根目录、有限临时空间及日志轮转。Docker socket 只由主机上的维护程序访问，不挂入应用容器。`tools` 为一次性维护服务，不随普通服务启动。
+
+| 位置 | 内容 |
+| --- | --- |
+| `/opt/netgo/container/netgoctl` | 与容器版本匹配的主机维护程序 |
+| `/opt/netgo/compose.yml`、`container.env` | 受管运行定义与固定镜像摘要 |
+| `/etc/netgo` | 站点配置、渲染结果、证书、安装状态和网络恢复记录 |
+| `/var/lib/netgo` | 产品数据库、远控密钥、管理凭据 JSON |
+| `/var/lib/netbird-server` | 上游身份与管理状态 |
+| `/var/lib/netgo-router` | 专用路由节点身份和配置 |
+| `/var/lib/netgo-caddy` | 网关运行数据 |
+| `/run/netgo-helper`、`/run/netgo-router` | 主机启动时重建的 IPC 目录 |
+
+host 网络不使用 `ports:` 映射，也不在容器内设置主机 `net.*` sysctl。主机维护程序记录原有 IPv4 forwarding 值，应用受管网络规则，卸载时恢复。主机的 `netgo-container.service` 在 Docker 启动后重建 IPC、恢复网络及路由连接；容器内部不运行 systemd。
+
+就绪探测检查产品协议响应、已认证管理 API、路由节点连接和 helper IPC。它不代表实际 LAN、NAT、Relay 或远控媒体链路已经验收。
+
+## 升级、回滚与恢复
+
+```sh
+mkdir -p /root/netgo-backups
+ng container-upgrade --image ghcr.io/sck03/netgo-server:v0.3.2 --output /root/netgo-backups/before-0.3.2.enc
+ng container-rollback
+ng container-recover
+```
+
+升级校验镜像和 CLI 的 protocol/schema，固定摘要，在所有容器写入者停止后对五个配置/数据目录做加密一致性备份，再切换镜像和 Compose 定义。密码至少 12 字节，交互输入，不放在命令行。内置备份输入上限仍为 256 MiB；大型站点需采用外部一致性快照。
+
+容器回滚同时恢复上一镜像与其升级前数据；回滚前也保存当前状态。升级或回滚失败时尝试恢复原数据和运行定义，恢复失败则保持停止并留下事务记录。若断电后存在 `/opt/netgo/container-transaction.json`，运行 `ng container-recover` 并输入原备份密码。不要手工覆盖事务中的文件；恢复程序会验证归属、CLI 摘要和备份目录映射。
+
+数据恢复使用每个目标文件系统内的准备目录，完成校验后再替换，支持 `/etc`、`/var` 与 `/opt` 位于不同文件系统。恢复前目录以 `.netgo-before-restore-*` 后缀保留，解密暂存目录位于 `/opt/netgo/restore-*`；这些目录权限受限，但含敏感数据。确认恢复结果后由管理员清理，不会在升级中自动删除。
+
+仅接受相同 protocol/schema 的版本切换；旧数据库、旧原生布局和旧纯文本凭据不做迁移。保持源代码、补丁、镜像及维护程序来自同一发行版本。
+
+## 手动发布
+
+在 GitHub Actions 选择 **Container server → Run workflow**：
+
+- `version`：填写新 SemVer，不带 `v`，不使用 `+build`；留空读取 `VERSION`。
+- `architecture`：`amd64`、`arm64` 或 `both`；各架构用原生 runner 构建。
+- `publish`：默认关闭，只构建并检查；开启后向 GHCR 推送。
+- `latest`：只有稳定版本并同时构建两种架构时可开启。
+
+工作流构建使用锁定工具链及 NetBird/Dex 补丁。先验证 Compose、执行必要测试和镜像命令冒烟，再推送按运行编号隔离的架构镜像；所有目标成功后合成版本 manifest。已有版本标签拒绝覆盖，`latest` 最后更新。发布附带 SBOM 和 provenance；安装器最终记录 digest。首次设置 GHCR 公共可见性及仓库令牌包权限属于 GitHub 仓库管理配置。
+
+本轮本机没有 Linux Docker 引擎：已做代码测试、Linux 目标编译、YAML/脚本检查，未实际安装 Docker、发布镜像或运行完整容器网络验收。新工作流提供可重复的原生构建验证入口，实际发布结果以 GitHub 运行记录为准。

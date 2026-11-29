@@ -71,7 +71,7 @@ func pending[T any](ctx context.Context, s *Store, table string, now time.Time, 
 	if limit < 1 || limit > 100 {
 		limit = 16
 	}
-	rows, err := s.reader.QueryContext(ctx, "SELECT data FROM "+table+" WHERE json_extract(data,'$.delete_pending')=1 AND julianday(json_extract(data,'$.cleanup_after'))<=julianday(?) ORDER BY julianday(json_extract(data,'$.cleanup_after')),id LIMIT ?", now.UTC().Format(time.RFC3339Nano), limit)
+	rows, err := s.reader.QueryContext(ctx, "SELECT data FROM "+table+" WHERE json_extract(data,'$.delete_pending')=1 AND COALESCE(json_extract(data,'$.cleanup_blocked'),'')='' AND julianday(json_extract(data,'$.cleanup_after'))<=julianday(?) ORDER BY julianday(json_extract(data,'$.cleanup_after')),id LIMIT ?", now.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, err
 	}
