@@ -38,6 +38,13 @@ async function refresh() {
   catch (e) { if (alive && version === refreshVersion) loadError.value = e instanceof Error ? e.message : String(e) }
   finally { if (alive && version === refreshVersion) loading.value = false }
 }
+function grantChanged(id: string, revision?: number) {
+  query.invalidate()
+  for (const session of inventory.value.sessions) {
+    if (session.grant_id === id && (revision === undefined || session.policy_revision !== revision)) session.state = 'closed'
+  }
+  void refresh()
+}
 async function change(path: string, method: string, body?: unknown, message = '操作已完成。') {
   if (busy.value) return
   busy.value = true; ++refreshVersion; loading.value = false; query.invalidate(); error.value = ''; notice.value = ''
@@ -86,7 +93,7 @@ onUnmounted(() => { alive = false; query.invalidate(); if (timer) clearInterval(
     <div v-if="!filteredHosts.length" class="empty"><strong>{{ !loaded ? (loadError ? '暂时无法读取主机' : '正在读取主机…') : (search.trim() || inventory.hosts.length) ? '没有匹配的电脑' : '还没有共享的电脑' }}</strong><p v-if="loaded && !inventory.hosts.length && !search.trim()">让对方连接 VPN，在客户端打开远程桌面并选择“允许本机远控”，然后刷新此页。</p></div>
   </section>
   <ListPager :after="after" :next="inventory.next_after" :busy="busy || loading" @navigate="navigate" />
-  <RemoteGrants v-model:host-id="hostID" :hosts="inventory.hosts" :request="request" @changed="refresh" />
+  <RemoteGrants v-model:host-id="hostID" :hosts="inventory.hosts" :request="request" @changed="grantChanged" />
   <section class="card"><h3>本页电脑正在进行的远控</h3><div v-for="session in activeSessions" :key="session.id" class="access-row"><div><strong>{{ inventory.users[session.user_id] || session.user_id }}</strong><small>连接 {{ hostNames[session.host_id] || session.host_id }}</small></div><div><span class="status-pill" :class="session.state === 'active' ? 'ready' : 'busy'">{{ session.state === 'active' ? '已连接' : '连接验证中' }}</span><small>{{ label(session.capabilities) }}</small></div><button class="secondary danger-text" :disabled="busy" @click="change('/netgo/v2/remote/sessions/' + encodeURIComponent(session.id), 'DELETE', undefined, '远控会话已停止，桌面授权仍然保留。')">停止会话</button></div><div v-if="loaded && !activeSessions.length" class="empty">当前没有远控会话。</div></section>
   <RemoteHistory :request="request" />
 </template>

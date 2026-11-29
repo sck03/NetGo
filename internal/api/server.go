@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"netgo/internal/accounts"
@@ -38,6 +37,13 @@ type Server struct {
 	Reconcile    func(context.Context) error
 	Monitor      *diagnostics.Monitor
 	Logger       *slog.Logger
+}
+
+func (s *Server) reconcile(ctx context.Context) error {
+	if s.Reconcile == nil {
+		return model.ErrControlUnavailable
+	}
+	return model.ControlFailure(s.Reconcile(ctx))
 }
 
 func (s *Server) Handler() http.Handler {
@@ -120,7 +126,7 @@ func (s *Server) Handler() http.Handler {
 		d := r.Context().Value(principalKey).(principal).device
 		p, e := s.Management.FindPeer(r.Context(), c.UserID, d.WireGuardKey)
 		if e != nil {
-			failure(w, e)
+			failure(w, model.ControlFailure(e))
 			return
 		}
 		reply(w, 200, p)
@@ -135,11 +141,7 @@ func (s *Server) Handler() http.Handler {
 			failure(w, e)
 			return
 		}
-		if s.Reconcile == nil {
-			failure(w, errors.New("network coordinator unavailable"))
-			return
-		}
-		if e := s.Reconcile(r.Context()); e != nil {
+		if e := s.reconcile(r.Context()); e != nil {
 			failure(w, e)
 			return
 		}

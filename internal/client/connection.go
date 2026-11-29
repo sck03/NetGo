@@ -137,7 +137,7 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 	remoteConnection := c.attachRemote(ctx, p.ID, scope, auth, pk, remote)
 	defer c.detachRemote(remoteConnection)
 	restoreEngine := func(token string) error {
-		recovery, cancel := context.WithTimeout(ctx, 20*time.Second)
+		recovery, cancel := context.WithTimeout(ctx, min(20*time.Second, lease.ExpiresAt.Sub(selector.Now())))
 		defer cancel()
 		if err := c.Engine.Login(recovery, engineProfile(), token); err != nil {
 			return err
@@ -181,6 +181,19 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 					continue
 				}
 			}
+			// An offline peer cannot renew. Recover first and wait for the next
+			// observed connected state before asking the server to verify it.
+			stateCtx, done := context.WithTimeout(ctx, min(5*time.Second, lease.ExpiresAt.Sub(selector.Now())))
+			ds, de := c.Engine.Status(stateCtx, engineProfile())
+			done()
+			if de != nil || !strings.EqualFold(ds.State, "connected") {
+				_ = restoreEngine(auth.IDToken)
+				c.set(gen, func(s *Status) { s.State = "recovering"; s.Error = "engine_recovering" })
+				continue
+			}
+			if !selector.Now().Before(lease.ExpiresAt) {
+				return errors.New("lease_expired")
+			}
 			if time.Since(lastRenew) >= 30*time.Second || lease.ExpiresAt.Sub(selector.Now()) < 40*time.Second {
 				e = remote.Call(ctx, "POST", "/netgo/v2/sessions/"+lease.ID+"/renew", map[string]any{"Generation": gen}, &lease, "")
 				if e != nil {
@@ -194,14 +207,6 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 				if e = applyRoutes(ctx); e != nil {
 					return e
 				}
-			}
-			stateCtx, done := context.WithTimeout(ctx, 5*time.Second)
-			ds, de := c.Engine.Status(stateCtx, engineProfile())
-			done()
-			if de != nil || !strings.EqualFold(ds.State, "connected") {
-				_ = restoreEngine(auth.IDToken)
-				c.set(gen, func(s *Status) { s.State = "recovering"; s.Error = "engine_recovering" })
-				continue
 			}
 			c.set(gen, func(s *Status) {
 				s.Lease = lease

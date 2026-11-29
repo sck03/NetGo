@@ -16,11 +16,15 @@ npm run dev
 
 ## 工作区清理
 
+共享原生的 OwnedWorker、CommandWorker 和 inventory 测试使用不受 `NDEBUG` 影响的检查，Release 构建也实际执行任务提交、退出和容量恢复；这三个 CTest 目标设置十秒超时。不要把带副作用的测试操作放入标准 `assert`。
+
 清理允许清单包含 `.cache/review`、当前 audit/refactor 构建产物及 refactor-YYYYMMDD 目录；`-IncludeTestData` 还包含审查探针和文本日志，`-IncludeToolchains` 包含审查使用的 Go/Node 及已下载 OpenSSL 源码，但 OpenSSL 存在未提交工作时拒绝删除。源码、可恢复用户配置和当前嵌入式 Web 页面不随构建缓存删除。`upstream-verified-*` 源码须先将变更保存到补丁并通过 `prepare-upstream.py` 完整核验，再单独清理，避免丢失未归档的补丁修改。
 
 本地体积清理：在 Windows 项目根运行 `scripts/clean-workspace.ps1` 预览，追加 `-Apply` 执行。默认清除可重建的依赖与构建缓存；`-IncludeTestData` 增加安装器实验样例和旧清理统计；`-IncludeSDK` 增加 Android NDK、平台和构建工具，保留命令行管理器和许可。`-IncludeToolchains` 进一步移除项目内 Go、版本化 Node、完整 Android SDK，以及可重新下载的原生 JSON/OpenSSL/Wintun 依赖。各选项仅影响脚本允许清单，父子目录会去重，并检查路径归属、目录联接和使用中的构建进程。
 
 完整清理示例：`./scripts/clean-workspace.ps1 -Apply -IncludeSDK -IncludeTestData -IncludeToolchains`。执行后先按 `upstream/versions.lock.json` 准备所需 Go/Node，再用 `npm ci` 恢复 Web 依赖。原生和 Android 构建脚本会重新下载相关依赖，需可用网络；已清除 AAR 时不要使用 `--skip-bind`。运行引擎、身份、站点配置、数据库、项目签名文件和嵌入服务器的当前 Web 页面均不属于自动清理范围；不要把安装目录或运行数据放入工具链目录。
+
+脚本不会跨目录联接清理外部内容，`-SkipLinked` 可跳过这些入口。旧审查副本若位于系统临时目录，须先确认没有运行中的构建或服务、没有独有 Git 工作、没有有效站点数据，再按明确的目录清单删除；先移除依赖联接本身，不能沿链接递归删除未知目录。不要按 `*.db` 或截图扩展名全盘清理。
 
 macOS 构建脚本在原生构建前运行独立的连接协调器回归，覆盖取消已排队的自动恢复、安装提示不阻塞断开、断开先于随后重连。Windows 开发机不能执行这项 Swift/macOS 检查；以 macOS runner 的输出为准。
 

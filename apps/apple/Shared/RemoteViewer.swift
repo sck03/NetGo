@@ -4,7 +4,7 @@ import NetGoApple
 final class RemoteViewer {
     static let textLimit = Int(ng_remote_input_text_limit())
     let media = MediaPlayer()
-    init() { media.audioUnavailable = { [weak self] in self?.changed?("音频设备不可用，继续显示画面") } }
+    init() { media.audioUnavailable = { [weak self] in DispatchQueue.main.async { self?.changed?("音频设备不可用，继续显示画面") } } }
     private let lock = NSLock()
     private var running = false
     private var generation: UInt64 = 0
@@ -20,9 +20,10 @@ final class RemoteViewer {
     var control: RemoteControl?
     private var sessionControl: RemoteControl?
     private var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return running }
-    var changed: ((String) -> Void)?
-    var event: (([String:Any]) -> Void)?
-    var permissionsChanged: ((UInt32) -> Void)?
+    var changed: (@MainActor (String) -> Void)?
+    // Retired transfers still release their resources, but cannot update UI.
+    var event: (@MainActor ([String:Any], Bool) -> Void)?
+    var permissionsChanged: (@MainActor (UInt32) -> Void)?
     private(set) var site = ""
     private(set) var capabilities: UInt32 = 0
 
@@ -60,7 +61,16 @@ final class RemoteViewer {
             options.format = { ctx, width, height, _, caps in let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue(); v.lock.lock(); v.width = width; v.height = height; v.capabilities = caps; let epoch=v.sessionGeneration; v.lock.unlock(); DispatchQueue.main.async { if v.current(epoch) { v.permissionsChanged?(caps) } }; return 0 }
             options.video = { ctx, bytes, size, time in Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue().media.video(Data(bytes:bytes!,count:size),time:time) ? 0 : -1 }
             options.audio = { ctx, bytes, size in Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue().media.audio(Data(bytes:bytes!,count:size)) ? 0 : -1 }
-            options.event = { ctx,json in let v=Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue();if let data=String(cString:json!).data(using:.utf8),let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] { let epoch=v.sessionGeneration;DispatchQueue.main.async { if v.current(epoch)||(["upload","download"].contains(object["action"] as? String ?? "")&&object["done"] as? Bool==true){v.event?(object)} } } }
+            options.event = { ctx,json in
+                let v=Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
+                if let data=String(cString:json!).data(using:.utf8),let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] {
+                    let epoch=v.sessionGeneration
+                    DispatchQueue.main.async {
+                        let current=v.current(epoch)
+                        if current || (["upload","download"].contains(object["action"] as? String ?? "") && object["done"] as? Bool==true) { v.event?(object,current) }
+                    }
+                }
+            }
             options.status = { ctx, code in let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue(); let code = String(cString:code!); let messages = ["remote_connected":"远程桌面已连接", "remote_waiting_consent":"等待主机确认…", "remote_host_busy":"对方正在使用远程桌面，请稍后刷新", "remote_host_unavailable":"对方暂不可连接，请检查 VPN 和桌面共享", "remote_view_forbidden":"当前账号没有观看权限", "remote_disconnected":"远程桌面已结束"]; let epoch=v.sessionGeneration;DispatchQueue.main.async { if v.current(epoch){v.changed?(messages[code] ?? code)} } }
             var created: OpaquePointer?
             if ng_remote_client_create(&options,&created) == 0, let created = created {

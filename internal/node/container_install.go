@@ -223,30 +223,8 @@ func (m Manager) ContainerStart() error {
 		return errors.New("不是容器安装")
 	}
 	if state.Status == "uninstalled" {
-		for path, target := range state.Links {
-			if _, err = os.Lstat(path); !os.IsNotExist(err) {
-				return errors.New("快捷命令被其他程序使用")
-			}
-			if err = os.Symlink(target, path); err != nil {
-				return err
-			}
-		}
-		path := m.path("/etc/systemd/system/netgo-container.service")
-		if _, err = os.Lstat(path); !os.IsNotExist(err) {
-			return errors.New("主机启动单元路径已存在")
-		}
-		if err = m.write(path, []byte(containerBootUnit), 0644); err != nil {
-			return err
-		}
-		state.Files[path] = digest([]byte(containerBootUnit))
-		state.Status = "installed"
-		if err = m.saveInstallation(state); err != nil {
-			return err
-		}
-		if _, err = m.execute(nil, "systemctl", "daemon-reload"); err != nil {
-			return err
-		}
-		if _, err = m.execute(nil, "systemctl", "enable", "netgo-container"); err != nil {
+		state, err = m.restoreContainer(state)
+		if err != nil {
 			return err
 		}
 	}

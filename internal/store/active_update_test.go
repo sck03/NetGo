@@ -80,3 +80,46 @@ func TestActiveUpdatesPreserveHistoryAndInvalidateRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestVPNMutationScopesPreserveUnrelatedReplayKeys(t *testing.T) {
+	s, _ := renewalFixture(t)
+	if err := s.Update(func(st *model.State) error {
+		for _, key := range []string{"selected", "unrelated"} {
+			st.Operations[key] = model.Operation{Fingerprint: key, ExpiresAt: time.Now().Add(time.Minute)}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.View()
+	if err := s.VPNAdmission(context.Background(), "selected", func(st *model.State) error {
+		if len(st.Operations) != 1 || st.Operations["selected"].Fingerprint != "selected" {
+			t.Fatal("admission loaded unrelated keys")
+		}
+		st.Operations["selected"] = model.Operation{Fingerprint: "saved"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.VPNAccessUpdate(context.Background(), func(st *model.State) error {
+		if len(st.Operations) != 0 || len(model.RemoteRoutes(*st)) != 1 {
+			t.Fatal("incorrect access dependencies")
+		}
+		delete(st.Leases, "0")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.View()
+	if err != nil || len(after.Operations) != len(before.Operations) || after.Operations["selected"].Fingerprint != "saved" {
+		t.Fatal("scoped mutation lost replay keys", err)
+	}
+	for key, operation := range before.Operations {
+		if key != "selected" && !reflect.DeepEqual(after.Operations[key], operation) {
+			t.Fatalf("unrelated replay key changed: %s", key)
+		}
+	}
+	if after.Revision != before.Revision+1 || len(model.RemoteRoutes(after)) != 0 {
+		t.Fatal("revocation did not invalidate routes")
+	}
+}

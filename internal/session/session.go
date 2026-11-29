@@ -65,10 +65,14 @@ func credentialCurrent(st *model.State, c model.Credential, now time.Time) bool 
 // would let a concurrent credential revocation race with newly installed access.
 // All remote peer/account IO happens before entering this critical section.
 func (m *Manager) update(ctx context.Context, fn func(*model.State) error) error {
+	return m.updateWith(ctx, fn, m.Store.VPNAccessUpdate)
+}
+
+func (m *Manager) updateWith(ctx context.Context, fn func(*model.State) error, write func(context.Context, func(*model.State) error) error) error {
 	if m.stopped {
 		return ErrStopped
 	}
-	return m.commitWith(ctx, fn, func(fn func(*model.State) error) error { return m.Store.VPNUpdate(ctx, fn) })
+	return m.commitWith(ctx, fn, func(fn func(*model.State) error) error { return write(ctx, fn) })
 }
 
 func (m *Manager) commitWith(ctx context.Context, fn func(*model.State) error, write func(func(*model.State) error) error) error {
@@ -104,7 +108,7 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, peer string, 
 	}
 	p, e := m.Peers.Verify(ctx, peer)
 	if e != nil {
-		return result, e
+		return result, model.ControlFailure(e)
 	}
 	if e := m.mu.Lock(ctx); e != nil {
 		return result, e
@@ -113,7 +117,7 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, peer string, 
 	now := m.now()
 	fp := model.Hash(fmt.Sprintf("%s|%s|%s|%d|%t", c.UserID, c.DeviceID, peer, generation, replace))
 	opKey := model.Hash(c.UserID + ":" + key)
-	e = m.update(ctx, func(st *model.State) error {
+	e = m.updateWith(ctx, func(st *model.State) error {
 		// Authorization may have been revoked while reconciliation or peer lookup ran.
 		if !credentialCurrent(st, c, m.now()) {
 			return model.ErrUnauthorized
@@ -191,6 +195,8 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, peer string, 
 		st.Operations[opKey] = model.Operation{Fingerprint: fp, LeaseID: result.ID, ExpiresAt: now.Add(10 * time.Minute)}
 		st.Record(u.ID, "session.acquire", result.ID)
 		return nil
+	}, func(ctx context.Context, fn func(*model.State) error) error {
+		return m.Store.VPNAdmission(ctx, opKey, fn)
 	})
 	return result, e
 }
@@ -205,7 +211,7 @@ func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, gene
 	}
 	p, e := m.Peers.Verify(ctx, prior.PeerID)
 	if e != nil {
-		return result, e
+		return result, model.ControlFailure(e)
 	}
 	if e := m.mu.Lock(ctx); e != nil {
 		return result, e
@@ -374,7 +380,7 @@ func (m *Manager) Sweep(ctx context.Context) error {
 			return err
 		}
 	}
-	return m.update(ctx, func(st *model.State) error {
+	return m.updateWith(ctx, func(st *model.State) error {
 		now := m.now()
 		for k, o := range st.Operations {
 			if !now.Before(o.ExpiresAt) {
@@ -396,5 +402,5 @@ func (m *Manager) Sweep(ctx context.Context) error {
 			}
 		}
 		return nil
-	})
+	}, m.Store.VPNUpdate)
 }

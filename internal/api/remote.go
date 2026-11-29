@@ -123,14 +123,9 @@ func (s *Server) remoteRoutes(secured func(string, bool, http.HandlerFunc)) {
 			failure(w, e)
 			return
 		}
-		if s.Reconcile == nil {
+		if e = s.reconcile(r.Context()); e != nil {
 			s.rollbackRemote(r, v.Session.ID)
-			failure(w, remote.ErrUnavailable)
-			return
-		}
-		if e = s.Reconcile(r.Context()); e != nil {
-			s.rollbackRemote(r, v.Session.ID)
-			failure(w, remote.ErrUnavailable)
+			failure(w, e)
 			return
 		}
 		reply(w, 201, v)

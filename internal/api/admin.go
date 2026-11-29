@@ -12,11 +12,7 @@ import (
 
 func (s *Server) adminRoutes(secured func(string, bool, http.HandlerFunc)) {
 	secured("POST /netgo/v2/admin/reconcile", true, func(w http.ResponseWriter, r *http.Request) {
-		if s.Reconcile == nil {
-			failure(w, errors.New("coordinator unavailable"))
-			return
-		}
-		if e := s.Reconcile(r.Context()); e != nil {
+		if e := s.reconcile(r.Context()); e != nil {
 			failure(w, e)
 			return
 		}
@@ -28,11 +24,12 @@ func (s *Server) adminRoutes(secured func(string, bool, http.HandlerFunc)) {
 			failure(w, e)
 			return
 		}
-		monitor := s.Monitor
-		if monitor == nil {
-			monitor = diagnostics.NewMonitor()
+		page := AdminPageState{Users: adminUsers(st.Users, time.Now()), Resources: st.Resources, Devices: st.Devices, Leases: st.Leases, NextAfter: next}
+		if r.URL.Query().Get("section") == "resources" {
+			network := s.Config.Access()
+			page.Network = &network
 		}
-		reply(w, 200, AdminPageState{Users: adminUsers(st.Users, time.Now()), Resources: st.Resources, Devices: st.Devices, Leases: st.Leases, Revision: st.Revision, ObservedRevision: st.ObservedRevision, LastError: st.LastError, Runtime: monitor.Snapshot(s.Config, st), Network: s.Config.Access(), NextAfter: next})
+		reply(w, 200, page)
 	})
 	secured("GET /netgo/v2/admin/resources/choices", true, func(w http.ResponseWriter, r *http.Request) {
 		page, err := s.Store.ResourceChoices(r.Context(), r.URL.Query().Get("after"), r.URL.Query().Get("q"))

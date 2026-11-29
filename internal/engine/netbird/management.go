@@ -22,9 +22,13 @@ func (e *HTTPError) HTTPStatus() int { return e.Status }
 
 // A connection failure before GotConn cannot have changed upstream state. Once
 // a connection was obtained, treat the result as unknown even if writing failed.
-type RequestFailure struct{ connected bool }
+type RequestFailure struct {
+	connected bool
+	cause     error
+}
 
 func (e *RequestFailure) Error() string                 { return "management unavailable" }
+func (e *RequestFailure) Unwrap() error                 { return e.cause }
 func (e *RequestFailure) RequestMayHaveCommitted() bool { return e.connected }
 
 type Management struct {
@@ -69,7 +73,7 @@ func (m *Management) request(ctx context.Context, method, path string, in any) (
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &RequestFailure{connected: connected.Load()}
+		return nil, &RequestFailure{connected: connected.Load(), cause: err}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		resp.Body.Close()

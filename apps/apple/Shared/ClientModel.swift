@@ -34,7 +34,8 @@ struct SiteItem: Identifiable, Equatable {
     private func invalidate() { epoch &+= 1; clearHosts(); resources=[]; remoteReady=false; stopRemote() }
     private var remoteSuspended=false
     private var nextRemoteAttempt=Date.distantPast
-        func stopRemote(suspend:Bool=true) { if suspend {remoteSuspended=true};viewer.stop()
+    private func clearRemotePresentation() { transferFiles=[];remoteCapabilities=0 }
+    func stopRemote(suspend:Bool=true) { if suspend {remoteSuspended=true};viewer.stop();clearRemotePresentation()
 #if os(macOS)
         host.stop()
 #endif
@@ -64,7 +65,7 @@ struct SiteItem: Identifiable, Equatable {
         if !unattended {stopRemote();disableUnattendedAction?()}
     }}
     func shareDesktop() {
-        guard remoteReady,let request=remoteRequest else { return };remoteSuspended=false;viewer.stop();let site=selected
+        guard remoteReady,let request=remoteRequest else { return };remoteSuspended=false;viewer.stop();clearRemotePresentation();let site=selected
         host.start(site:site,unattended:unattended) { method,_,body,_,active in
             if method=="LOCAL_CONTEXT" { return try request("GET","/desktop/remote/context?site="+site,"",active) }
             return try request("POST","/desktop/remote/call",body,active)
@@ -83,9 +84,12 @@ struct SiteItem: Identifiable, Equatable {
     init() {
         sites = (UserDefaults.standard.stringArray(forKey:"sites") ?? []).compactMap { raw in guard let object = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any], let id = object["ID"] as? String else { return nil }; return SiteItem(id:id,name:object["Name"] as? String ?? id,raw:raw,importID:(UserDefaults.standard.dictionary(forKey:"siteImportIDs")?[id] as? String) ?? "",needsImport:UserDefaults.standard.stringArray(forKey:"pendingSites")?.contains(id) ?? false,trusted:UserDefaults.standard.stringArray(forKey:"trustedSites")?.contains(id) ?? false) }
         selected = UserDefaults.standard.string(forKey:"remoteSite") ?? sites.first?.id ?? ""
-        viewer.changed = { [weak self] text in Task { @MainActor in self?.message = text } }
-        viewer.event = { [weak self] value in Task { @MainActor in self?.exchangeEvent(value) } }
-        viewer.permissionsChanged = { [weak self] bits in Task { @MainActor in self?.remoteCapabilities=bits } }
+        viewer.changed = { [weak self] text in self?.message = text }
+        viewer.event = { [weak self] value,current in self?.exchangeEvent(value,current:current) }
+        viewer.permissionsChanged = { [weak self] bits in
+            self?.remoteCapabilities=bits
+            if bits == 0 { self?.transferFiles=[] }
+        }
 #if os(macOS)
         host.changed = { [weak self] text in Task { @MainActor in self?.message=text;if text.contains("系统设置") {self?.remoteSuspended=true} } }
 #endif
@@ -255,9 +259,22 @@ struct SiteItem: Identifiable, Equatable {
             default: return try request("POST","/desktop/remote/call",body,active)
             }
         }
+        clearRemotePresentation()
         viewer.start(site:selected,host:host.id,audio:remoteAudio,viewOnly:remoteViewOnly)
     }
-    private func exchangeEvent(_ value:[String:Any]) {
+    private func exchangeEvent(_ value:[String:Any],current:Bool) {
+        // Completion owns resource cleanup even after stop/site/host changes.
+        if value["done"] as? Bool == true {
+            if value["action"] as? String == "upload",value["path"] as? String == selectedUpload?.path {
+                selectedUpload?.stopAccessingSecurityScopedResource();selectedUpload=nil
+            }
+            if value["action"] as? String == "download", let path=value["path"] as? String, path==pendingDownload?.path {
+                if current && value["error"]==nil { lastDownload=pendingDownload }
+                else if let url=pendingDownload { downloads.discard(url) }
+                pendingDownload=nil
+            }
+        }
+        guard current else { return }
         if let error=value["error"] as? String { message="操作失败："+error }
         else if value["action"] as? String == "clipboard.get",let text=value["text"] as? String {
 #if os(macOS)
@@ -268,16 +285,6 @@ struct SiteItem: Identifiable, Equatable {
             message="已复制远端剪贴板"
         } else if let files=value["files"] as? [[String:Any]] { transferFiles=files.compactMap{$0["name"] as? String} }
         else if let bytes=value["bytes"] as? NSNumber,let size=value["size"] as? NSNumber { message="文件传输：\(bytes) / \(size) 字节" }
-        if value["done"] as? Bool == true {
-            if value["action"] as? String == "upload",value["path"] as? String == selectedUpload?.path {
-                selectedUpload?.stopAccessingSecurityScopedResource();selectedUpload=nil
-            }
-            if value["action"] as? String == "download", let path=value["path"] as? String, path==pendingDownload?.path {
-                if value["error"]==nil { lastDownload=pendingDownload }
-                else if let url=pendingDownload { downloads.discard(url) }
-                pendingDownload=nil
-            }
-        }
     }
     func sendClipboard() {
 #if os(macOS)

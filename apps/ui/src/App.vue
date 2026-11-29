@@ -17,6 +17,8 @@ const page = ref('overview'), alias = ref(''), password = ref(''), error = ref('
 const readError = ref('')
 const state = ref<AdminState>(emptyState())
 const pageReady = ref(false)
+const serverVersion = ref('')
+const independentPage = computed(() => ['sessions', 'remote'].includes(page.value))
 const initialPassword = ref('')
 const audit = ref<AuditPage>({events:[],next_before:0}), auditBefore = ref(0)
 const auditQuery = new LatestQuery(signal => admin.request<AuditPage>('/netgo/v2/admin/audit' + (auditBefore.value ? '?before=' + auditBefore.value : ''), 'GET', undefined, signal), value => { audit.value = value })
@@ -33,9 +35,12 @@ async function exportDiagnostics() {
   download(summary.runtime, 'netgo-diagnostics.json')
 }
 const listAfter = ref('')
-const stateQuery = new LatestQuery(signal => admin.request<Partial<AdminState>>(['overview', 'diagnostics', 'sessions', 'remote'].includes(page.value)
+const stateQuery = new LatestQuery(signal => admin.request<Partial<AdminState>>(['overview', 'diagnostics'].includes(page.value)
   ? '/netgo/v2/admin/summary'
-  : '/netgo/v2/admin/state?section=' + page.value + '&after=' + encodeURIComponent(listAfter.value), 'GET', undefined, signal), value => { state.value = { ...emptyState(), ...value }; pageReady.value = true })
+  : '/netgo/v2/admin/state?section=' + page.value + '&after=' + encodeURIComponent(listAfter.value), 'GET', undefined, signal), value => {
+    state.value = { ...emptyState(), ...value }; pageReady.value = true
+    if (value.runtime) serverVersion.value = value.runtime.version
+  })
 async function listPage(after = '') { listAfter.value = after; await refresh(true) }
 const users = computed(() => Object.values(state.value.users))
 const resources = computed(() => Object.values(state.value.resources))
@@ -47,12 +52,11 @@ async function action(fn: () => Promise<void>) {
   try { await fn(); return true } catch (e) { error.value = e instanceof Error ? e.message : String(e); if (logged.value && !admin.active) logout(); return false } finally { busy.value = false }
 }
 async function refresh(fresh = false) {
-  if (!logged.value) return
+  if (!logged.value || independentPage.value) return
   const version = ++refreshRevision
   if (fresh) { stateQuery.invalidate(); auditQuery.invalidate() }
   try {
-    await stateQuery.run()
-    if (page.value === 'diagnostics') await auditQuery.run()
+    await Promise.all([stateQuery.run(), ...(page.value === 'diagnostics' ? [auditQuery.run()] : [])])
     if (version === refreshRevision) readError.value = ''
   } catch (e) {
     if (!admin.active) logout()
@@ -68,7 +72,7 @@ async function login() {
 }
 function clearSession() {
   ++refreshRevision; readError.value = ''
-  pageReady.value = false
+  pageReady.value = false; serverVersion.value = ''
   stateQuery.invalidate(); auditQuery.invalidate()
   state.value = emptyState(); listAfter.value = ''; audit.value = { events: [], next_before: 0 }; auditBefore.value = 0
   notice.value = ''; initialPassword.value = ''; password.value = ''; error.value = ''; page.value = 'overview'
@@ -154,7 +158,7 @@ onUnmounted(() => { if (timer) clearInterval(timer); stateQuery.invalidate(); au
           <button :class="{ active: page === 'diagnostics' }" @click="page = 'diagnostics'">≡　诊断与审计</button>
         </template>
       </nav>
-      <div class="aside-bottom"><span class="dot"></span>本地身份 · 可选 VPS<small>NetGo {{ state.runtime?.version || '开发版' }}</small></div>
+      <div class="aside-bottom"><span class="dot"></span>本地身份 · 可选 VPS<small>NetGo {{ serverVersion || '开发版' }}</small></div>
     </aside>
     <main>
       <header><div><div class="eyebrow">LOCAL NETWORK CONTROL</div><h1>{{ page === 'overview' ? '管理你的局域网接入' : page === 'users' ? '账号与访问权限' : page === 'resources' ? '局域网资源' : page === 'sessions' ? '设备与在线会话' : page === 'remote' ? '远程桌面与授权' : '管理审计' }}</h1></div><button v-if="logged" class="secondary" @click="logout">退出管理</button><span v-else class="badge">Linux 控制台</span></header>
@@ -166,8 +170,8 @@ onUnmounted(() => { if (timer) clearInterval(timer); stateQuery.invalidate(); au
         <form @submit.prevent="login"><label>账号<input v-model="alias" required autocomplete="username"></label><label>密码<input v-model="password" type="password" required autocomplete="current-password"></label><button class="primary" :disabled="busy">登录管理控制台 →</button></form>
         <p class="muted">本次认证信息保存在浏览器内存，退出管理或关闭页面后清除。</p>
       </section>
-      <section v-else-if="!pageReady" class="card" role="status">
-        <p>{{ error ? '页面尚未加载，请重试。' : '正在加载页面…' }}</p>
+      <section v-else-if="!pageReady && !independentPage" class="card" role="status">
+        <p>{{ error || readError ? '页面尚未加载，请重试。' : '正在加载页面…' }}</p>
         <button v-if="error || readError" class="secondary" @click="action(() => refresh(true))">重新加载</button>
       </section>
       <template v-else-if="page === 'overview'">

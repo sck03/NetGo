@@ -9,7 +9,7 @@ import ListPager from './ListPager.vue'
 import UserPicker from './UserPicker.vue'
 const props = defineProps<{ request: AdminRequest; hosts: Host[]; hostId: string }>()
 const api = adminAPI((...args) => props.request(...args))
-const emit = defineEmits<{ 'update:hostId': [value: string]; changed: [] }>()
+const emit = defineEmits<{ 'update:hostId': [value: string]; changed: [grantID: string, revision?: number] }>()
 const selectedHost = computed(() => props.hosts.find(h => h.id === props.hostId))
 const availablePermissions = computed(() => permissions.filter(p => (selectedHost.value?.capabilities ?? 0) & p.bit))
 const page = ref<GrantPage>({ grants: [], users: {}, next_after: '' }), after = ref('')
@@ -55,24 +55,32 @@ async function change(write: () => Promise<Grant | undefined>, removedID?: strin
   if (busy.value) return false
   busy.value = true; ++revision; query.invalidate(); selection.invalidate(); actionError.value = ''; notice.value = ''
   let changed = false
-  const selected = props.hostId + ':' + form.value.user_id
+  const host = props.hostId, selected = form.value.user_id
   try {
     const saved = await write()
     changed = true
-    if (alive && selected === props.hostId + ':' + form.value.user_id) {
-      if (saved) { selectedGrant.value = saved; reloadGrant() }
-      else if (selectedGrant.value?.id === removedID) {
-        selectedGrant.value = undefined; reloadGrant()
+    if (alive && host === props.hostId) {
+      // Apply acknowledged writes even when the following list request fails.
+      if (saved) {
+        const index = page.value.grants.findIndex(grant => grant.id === saved.id)
+        if (index >= 0) page.value.grants[index] = saved
+        else if (!after.value) page.value.grants.unshift(saved)
+      } else page.value.grants = page.value.grants.filter(grant => grant.id !== removedID)
+      if (selected === form.value.user_id) {
+        if (saved) { selectedGrant.value = saved; reloadGrant() }
+        else if (selectedGrant.value?.id === removedID) {
+          selectedGrant.value = undefined; reloadGrant()
+        }
       }
+      notice.value = '桌面权限已更新，相关会话会按新权限处理。'
     }
-    if (alive) notice.value = '桌面权限已更新，相关会话会按新权限处理。'
+    if (alive) emit('changed', saved?.id ?? removedID ?? '', saved?.revision)
   }
   catch (e) { if (alive) actionError.value = e instanceof Error ? e.message : String(e) }
   finally {
     if (alive) {
       busy.value = false
       await refresh()
-      if (changed) emit('changed')
     }
   }
   return changed

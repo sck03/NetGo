@@ -1,5 +1,5 @@
 #include "remote_commands.hpp"
-#include <cassert>
+#include "test_check.hpp"
 #include <future>
 using namespace netgo::remote;
 using Json = nlohmann::json;
@@ -12,21 +12,21 @@ int main() {
     auto state = std::make_shared<int>(42);
     std::weak_ptr<int> lifetime = state;
     auto worker = std::make_unique<CommandWorker>([state, entered, wait](const Json&, const std::function<bool()>& active) {
-        entered->set_value(); wait.wait(); assert(*state == 42 && !active());
+        entered->set_value(); wait.wait(); CHECK(*state == 42 && !active());
         return Json{{"done", true}};
     }, [cleaned] { try { cleaned->set_value(); } catch (...) {} });
     state.reset();
-    assert(worker->submit({{"id", uint64_t(1)}, {"action", "file.list"}}));
-    assert(entered->get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(worker->submit({{"id", uint64_t(1)}, {"action", "file.list"}}));
+    CHECK(entered->get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     const auto start = std::chrono::steady_clock::now();
     worker.reset();
-    assert(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
-    assert(!lifetime.expired());
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+    CHECK(!lifetime.expired());
     release->set_value();
-    assert(done.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(done.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!lifetime.expired() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
-    assert(lifetime.expired());
+    CHECK(lifetime.expired());
 
     // Closing a filesystem handle may itself stall. Final resource destruction
     // must stay on the worker, including when its owner requested shutdown.
@@ -48,12 +48,12 @@ int main() {
         executed->set_value(); return Json();
     }, [] {});
     resource.reset();
-    assert(worker->submit({{"id", uint64_t(1)}}));
-    assert(executed->get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(worker->submit({{"id", uint64_t(1)}}));
+    CHECK(executed->get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     const auto closeStart = std::chrono::steady_clock::now();
     worker.reset();
-    assert(std::chrono::steady_clock::now() - closeStart < std::chrono::seconds(1));
-    assert(closing.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(std::chrono::steady_clock::now() - closeStart < std::chrono::seconds(1));
+    CHECK(closing.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     closeGate->set_value();
-    assert(closedFuture.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(closedFuture.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
 }

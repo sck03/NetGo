@@ -6,15 +6,10 @@ import ts from 'typescript'
 import { ref, computed } from 'vue'
 import { LatestQuery } from '../../packages/ui/query.ts'
 
-test('stopping a remote session remains visible when the following read fails', async () => {
+function remotePanel(request) {
   const source = fs.readFileSync(new URL('../../apps/ui/src/RemotePanel.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test={refresh,change,inventory,activeSessions,error,loadError};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
-  let offline = false, stop
-  const request = async (_, method) => {
-    if (method === 'DELETE') { offline = true; return {revoked:true} }
-    if (offline) throw Error('refresh failed')
-    return {hosts:[],users:{},sessions:[{id:'session',state:'active'}],next_after:''}
-  }
+  const code = ts.transpileModule(source + '\nexports.test={refresh,change,grantChanged,inventory,activeSessions,error,loadError};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  let stop
   const context = {exports:{},Error,defineProps:()=>({request}),document:{hidden:false},setInterval,clearInterval,setTimeout,clearTimeout,require(name) {
     if (name === 'vue') return {ref,computed,watch:()=>{},onMounted:()=>{},onUnmounted:callback=>{stop=callback}}
     if (name.endsWith('/query')) return {LatestQuery}
@@ -22,7 +17,16 @@ test('stopping a remote session remains visible when the following read fails', 
     return {}
   }}
   vm.runInNewContext(code, context)
-  const ui = context.exports.test
+  return {ui:context.exports.test,stop}
+}
+
+test('stopping a remote session remains visible when the following read fails', async () => {
+  let offline = false
+  const {ui,stop} = remotePanel(async (_, method) => {
+    if (method === 'DELETE') { offline = true; return {revoked:true} }
+    if (offline) throw Error('refresh failed')
+    return {hosts:[],users:{},sessions:[{id:'session',state:'active'}],next_after:''}
+  })
   try {
     await ui.refresh()
     assert.equal(ui.activeSessions.value.length, 1)
@@ -30,6 +34,24 @@ test('stopping a remote session remains visible when the following read fails', 
     assert.equal(ui.activeSessions.value.length, 0)
     assert.equal(ui.inventory.value.sessions[0].state, 'closed')
     assert.equal(ui.error.value, '')
+    assert.equal(ui.loadError.value, 'refresh failed')
+  } finally { stop() }
+})
+
+test('grant mutations fence old sessions but preserve unchanged grants during a read outage', async () => {
+  const {ui,stop} = remotePanel(async () => { throw Error('refresh failed') })
+  ui.inventory.value.sessions = [
+    {id:'old',grant_id:'g',policy_revision:1,state:'active'},
+    {id:'current',grant_id:'g',policy_revision:2,state:'active'},
+    {id:'other',grant_id:'other',policy_revision:1,state:'active'},
+  ]
+  try {
+    ui.grantChanged('g', 2)
+    await ui.refresh()
+    assert.deepEqual(Array.from(ui.activeSessions.value, s=>s.id), ['current','other'])
+    ui.grantChanged('g')
+    await ui.refresh()
+    assert.deepEqual(Array.from(ui.activeSessions.value, s=>s.id), ['other'])
     assert.equal(ui.loadError.value, 'refresh failed')
   } finally { stop() }
 })

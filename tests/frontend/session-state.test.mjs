@@ -11,7 +11,7 @@ import { ref, computed, watch, nextTick } from 'vue'
 
 function app() {
   const source = fs.readFileSync(new URL('../../apps/ui/src/App.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const context = { exports: {}, console, Error, setInterval, clearInterval, setTimeout, document: {hidden:false}, window: {confirm:()=>true}, require(name) {
     if (name==='vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:()=>{}}
     if(name.endsWith('/auth'))return {AdminSession}
@@ -55,6 +55,24 @@ test('navigation loads the selected page while an unrelated action is pending', 
   await pending
   assert.equal(ui.state.value.users.alice.id,'alice')
   ui.logout()
+})
+
+test('independent panels do not depend on summary and preserve the server version', async () => {
+  const ui = app(), requests = []
+  ui.admin.onActiveChange(true)
+  ui.admin.request = async path => { requests.push(path); return {runtime:{version:'test-version'}} }
+  await ui.refresh()
+  ui.admin.request = async path => { requests.push(path); throw Error('summary unavailable') }
+  for (const page of ['sessions', 'remote']) {
+    ui.page.value = page
+    await nextTick(); await ui.refresh()
+    assert.equal(ui.independentPage.value, true)
+    assert.equal(ui.readError.value, '')
+    assert.equal(ui.serverVersion.value, 'test-version')
+  }
+  assert.equal(requests.length, 1)
+  ui.logout()
+  assert.equal(ui.serverVersion.value, '')
 })
 
 test('a completed mutation supersedes a page query started while saving', async () => {

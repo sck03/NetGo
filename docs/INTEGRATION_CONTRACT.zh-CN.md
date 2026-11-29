@@ -212,3 +212,12 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 - Android 在会话 start 前绑定回调；资源清理始终按原会话执行，能力、文件列表和下载界面更新必须匹配当前会话。关闭回调只执行一次；组件销毁立即移除当前会话引用。
 - 存储查询、行写入、审计和 nonce 消费统一使用调用方 context。仅无请求来源的维护入口显式创建 Background；通用查询助手不再偷偷替换请求上下文。认证恢复和清理补偿保留各自独立、有界的提交期限。
 - 策略同步合并不得隐藏新注册 peer。仅复用在请求开始之后发起且成功的 peer 检查，元数据 revision、observed_revision 和错误状态仍须一致；定期漂移修复不被连接合并缓存跳过。
+
+## 2026-11-29 审查修复与精简契约
+
+- `AdminPageState` 只保留 users/resources/devices/leases/next_after，以及仅资源分页提供的可选 network；runtime、revision、observed_revision、last_error 统一从 summary 读取。Go 生成 TypeScript，旧开发版本不混用。设备/会话和远控页独立加载，不以 summary 成功为展示前提；侧栏版本在本次管理登录内保留，退出时清空。
+- 授权写入成功后立即应用服务端 GrantSummary 或删除结果，即使随后读取失败也不能显示已撤销的旧授权。父页面按 grant_id/policy_revision 移除失效会话；无变化的保存不关闭相同 revision 会话。草稿仅在相同主机/账号选择下更新，异步列表仍按查询代次接收。
+- peer 查询、VPN 获取/续租和 API 策略协调区分权限拒绝、取消及不可用；上游不可用返回 503 control_unavailable，取消返回 408 control_cancelled。远控协调失败仍先回滚新会话。底层错误保留取消原因和 RequestMayHaveCommitted，不据此自动重放结果未知的写入。
+- Go/Windows 维护先检查引擎，断开时恢复并等待下一轮确认 connected，然后才续租。原租约的过期判断和服务端 peer/身份/权限检查继续生效；恢复不能延长失效租约。
+- Apple 文件列表和能力属于当前查看会话，停止或切换时立即清空。回调在主线程通过代次检查后直接交付；旧会话完成事件仅回收自己的传输资源，不能改变新会话的消息、剪贴板、文件列表或下载展示。先前已完成的下载仍可由用户导出或删除。
+- VPNAccessUpdate 不加载准入幂等集合，VPNAdmission 仅加载当前 key；清扫、停机和失败关闭仍使用需要的完整集合。权限依赖、网关提交和路由 revision 更新保持同一写事务。

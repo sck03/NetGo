@@ -51,7 +51,11 @@ func fields(out *strings.Builder, t reflect.Type) {
 				optional = "?"
 			}
 		}
-		fmt.Fprintf(out, "  %s%s: %s\n", parts[0], optional, typeName(field.Type))
+		valueType := field.Type
+		if optional != "" && valueType.Kind() == reflect.Pointer {
+			valueType = valueType.Elem() // nil is omitted by encoding/json.
+		}
+		fmt.Fprintf(out, "  %s%s: %s\n", parts[0], optional, typeName(valueType))
 	}
 }
 
@@ -60,6 +64,8 @@ func typeName(t reflect.Type) string {
 		return "string"
 	}
 	switch t.Kind() {
+	case reflect.Pointer:
+		return "(" + typeName(t.Elem()) + " | null)"
 	case reflect.String:
 		return "string"
 	case reflect.Bool:

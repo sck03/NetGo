@@ -274,16 +274,19 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
      authLock.unlock();
      engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",selectedResources(lease.at("resources"),internet)}});
     }
-    if(Clock::now()-renewed>=std::chrono::seconds(30)||parseTime(lease.at("expires_at"))-transport->now()<std::chrono::seconds(40)){
-     lease=transport->call("POST","/netgo/v2/sessions/"+lease.at("id").get<std::string>()+"/renew",{{"Generation",gen}},seed,token);renewed=Clock::now();
-     engine("routes",{{"resources",selectedResources(lease.at("resources"),internet)}});
-     {std::lock_guard lock(mutex_);remoteContext_["lease"]=lease;}
-    }
+    // Recover an offline peer before renewal; the authority correctly refuses
+    // leases for disconnected peers. A new tick must observe it connected.
     auto data=engine("status");
     auto engineState=data.value("state","");
     if(engineState!="Connected"&&engineState!="connected"){
      engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",selectedResources(lease.at("resources"),internet)}});
      throw Error("engine_recovering");
+    }
+    if(transport->now()>=parseTime(lease.at("expires_at")))throw Error("lease_expired");
+    if(Clock::now()-renewed>=std::chrono::seconds(30)||parseTime(lease.at("expires_at"))-transport->now()<std::chrono::seconds(40)){
+     lease=transport->call("POST","/netgo/v2/sessions/"+lease.at("id").get<std::string>()+"/renew",{{"Generation",gen}},seed,token);renewed=Clock::now();
+     engine("routes",{{"resources",selectedResources(lease.at("resources"),internet)}});
+     {std::lock_guard lock(mutex_);remoteContext_["lease"]=lease;}
     }
     failed=0;
     auto path=data.value("path","negotiating");state(gen,!lease.at("resources").empty()&&path=="negotiating"?"negotiating":"connected","",{{"data",data},{"lease",lease},{"control",transport->kind()},{"control_candidate",transport->candidate()}});

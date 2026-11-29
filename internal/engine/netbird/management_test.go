@@ -41,3 +41,24 @@ func TestRequestFailureCertainty(t *testing.T) {
 		t.Fatal("custom transport certainty inferred without evidence", err)
 	}
 }
+
+func TestRequestCancellationPreservesCauseAndCertainty(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	management := Management{URL: server.URL, Client: server.Client()}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := management.Request(ctx, "POST", "/users", nil, nil)
+	var failure *RequestFailure
+	if !errors.Is(err, context.Canceled) || !errors.As(err, &failure) || failure.RequestMayHaveCommitted() {
+		t.Fatalf("cancelled unsent request lost cause/certainty: %v", err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err = management.Request(ctx, "POST", "/users", nil, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &failure) || !failure.RequestMayHaveCommitted() {
+		t.Fatalf("sent request timeout lost cause/uncertainty: %v", err)
+	}
+}

@@ -27,11 +27,7 @@ export type AdminPageState = {
   resources: Record<string, Resource>
   devices: Record<string, Device>
   leases: Record<string, Lease>
-  revision: number
-  observed_revision: number
-  last_error: string
-  runtime: RuntimeReport
-  network: Access
+  network?: Access
   next_after: string
 }
 export type AdminSummary = {

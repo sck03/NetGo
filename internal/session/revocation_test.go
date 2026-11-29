@@ -55,3 +55,30 @@ func TestRevokedCredentialCannotRenewOrReplayAcquire(t *testing.T) {
 		t.Fatal("revoked credential changed the gate")
 	}
 }
+
+func TestPeerFailureDoesNotBecomePermissionDenial(t *testing.T) {
+	for _, cause := range []error{errors.New("upstream failed"), context.Canceled, context.DeadlineExceeded, model.ErrForbidden, model.ErrNotFound} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			m, gate, credential, _ := fixture(t)
+			ctx := context.Background()
+			lease, err := m.Acquire(ctx, credential, "p1", 1, false, "initial")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Peers = peerLookup(func(context.Context, string) (Binding, error) { return Binding{}, cause })
+			calls := gate.calls
+			for _, run := range []func() (model.Lease, error){
+				func() (model.Lease, error) { return m.Acquire(ctx, credential, "p1", 2, true, "retry") },
+				func() (model.Lease, error) { return m.Renew(ctx, credential, lease.ID, 1) },
+			} {
+				_, err = run()
+				if !errors.Is(err, cause) || errors.Is(err, model.ErrControlUnavailable) != errors.Is(model.ControlFailure(cause), model.ErrControlUnavailable) {
+					t.Fatalf("upstream failure classification changed: %v", err)
+				}
+			}
+			if gate.calls != calls {
+				t.Fatal("unverified peer changed access")
+			}
+		})
+	}
+}

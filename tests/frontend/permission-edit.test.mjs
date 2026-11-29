@@ -81,7 +81,7 @@ test('saved grant remains authoritative when subsequent reads fail', async () =>
     if (offline) throw 'read unavailable'
     return { grants: [current], users: { u: 'User' }, next_after: '' }
   } }
-  const p = panel('RemoteGrants', props, 'form, editGrant, save, stale, notice, error, actionError, refresh, selectedGrant')
+  const p = panel('RemoteGrants', props, 'form, editGrant, save, stale, notice, error, actionError, refresh, selectedGrant, page')
   p.editGrant(current); await p.refresh()
   p.form.value.capabilities = 3
   p.form.value.expiry = '2030-01-01T12:00'
@@ -90,6 +90,8 @@ test('saved grant remains authoritative when subsequent reads fail', async () =>
   assert.equal(p.form.value.expiry, '2030-01-01T12:00')
   assert.equal(p.form.value.edit_token, 'saved')
   assert.equal(p.selectedGrant.value.active, true)
+  assert.equal(p.page.value.grants[0].capabilities, 3)
+  assert.equal(p.page.value.grants[0].edit_token, 'saved')
   assert.equal(p.stale.value, false)
   assert.ok(p.notice.value)
   assert.equal(p.error.value, 'read unavailable')
@@ -110,10 +112,11 @@ test('revocation clears selected grant without a successful refresh', async () =
     if (offline) throw 'read unavailable'
     return { grants: [grant], users: {}, next_after: '' }
   } }
-  const p = panel('RemoteGrants', props, 'form, editGrant, refresh, change, selectedGrant, stale')
+  const p = panel('RemoteGrants', props, 'form, editGrant, refresh, change, selectedGrant, stale, page')
   p.editGrant(grant); await p.refresh()
   assert.equal(await p.change(async () => { await props.request('/netgo/v2/admin/remote/grants/g', 'DELETE') }, 'g'), true)
   assert.equal(p.selectedGrant.value, undefined)
+  assert.equal(p.page.value.grants.length, 0)
   assert.equal(p.form.value.edit_token, '')
   assert.equal(p.stale.value, false)
 })
