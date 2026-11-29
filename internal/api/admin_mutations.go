@@ -7,6 +7,7 @@ import (
 	"netgo/internal/authorization"
 	"netgo/internal/model"
 	"slices"
+	"time"
 )
 
 func (s *Server) putUser(w http.ResponseWriter, r *http.Request) {
@@ -24,7 +25,7 @@ func (s *Server) putUser(w http.ResponseWriter, r *http.Request) {
 		failure(w, e)
 		return
 	}
-	reply(w, 200, u)
+	reply(w, 200, adminUser(u, time.Now()))
 }
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	var b accounts.NewUser
@@ -37,7 +38,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		failure(w, e)
 		return
 	}
-	reply(w, 201, created)
+	reply(w, 201, AdminCreated{User: adminUser(created.User, time.Now()), Password: created.Password})
 }
 func (s *Server) putResource(w http.ResponseWriter, r *http.Request) {
 	var v model.Resource

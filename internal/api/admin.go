@@ -32,7 +32,7 @@ func (s *Server) adminRoutes(secured func(string, bool, http.HandlerFunc)) {
 		if monitor == nil {
 			monitor = diagnostics.NewMonitor()
 		}
-		reply(w, 200, AdminPageState{Users: st.Users, Resources: st.Resources, Devices: st.Devices, Leases: st.Leases, Revision: st.Revision, ObservedRevision: st.ObservedRevision, LastError: st.LastError, Runtime: monitor.Snapshot(s.Config, st), Network: s.Config.Access(), NextAfter: next})
+		reply(w, 200, AdminPageState{Users: adminUsers(st.Users, time.Now()), Resources: st.Resources, Devices: st.Devices, Leases: st.Leases, Revision: st.Revision, ObservedRevision: st.ObservedRevision, LastError: st.LastError, Runtime: monitor.Snapshot(s.Config, st), Network: s.Config.Access(), NextAfter: next})
 	})
 	secured("GET /netgo/v2/admin/resources/choices", true, func(w http.ResponseWriter, r *http.Request) {
 		page, err := s.Store.ResourceChoices(r.Context(), r.URL.Query().Get("after"), r.URL.Query().Get("q"))

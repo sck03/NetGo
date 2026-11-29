@@ -25,7 +25,20 @@ type NativeInventory struct {
 
 // Hosts, live dependencies and generation watermark share one SQL snapshot.
 func (s *Store) RemoteInventory(ctx context.Context, c model.Credential, after string) (NativeInventory, error) {
-	if !validSearch(after, "") {
+	return s.remoteInventory(ctx, c, after, "")
+}
+
+// RemoteInventoryTarget uses an indexed lookup with the same discovery scope
+// and generation snapshot as a list page. It never enumerates preceding pages.
+func (s *Store) RemoteInventoryTarget(ctx context.Context, c model.Credential, host string) (NativeInventory, error) {
+	if host == "" {
+		return NativeInventory{}, errors.New("invalid_remote_page")
+	}
+	return s.remoteInventory(ctx, c, "", host)
+}
+
+func (s *Store) remoteInventory(ctx context.Context, c model.Credential, after, host string) (NativeInventory, error) {
+	if !validSearch(after, "") || !validSearch(host, "") {
 		return NativeInventory{}, errors.New("invalid_remote_page")
 	}
 	tx, err := s.reader.BeginTx(ctx, nil)
@@ -33,7 +46,7 @@ func (s *Store) RemoteInventory(ctx context.Context, c model.Credential, after s
 		return NativeInventory{}, err
 	}
 	defer tx.Rollback()
-	out, err := inventoryState(ctx, tx, c, after)
+	out, err := inventoryState(ctx, tx, c, after, host)
 	if err != nil {
 		return out, err
 	}

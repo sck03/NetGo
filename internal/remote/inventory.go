@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"netgo/internal/model"
+	"netgo/internal/store"
 	"sort"
 	"time"
 )
@@ -54,6 +55,18 @@ func (m *Manager) List(ctx context.Context, c model.Credential, after string) (I
 	if err != nil {
 		return Inventory{}, err
 	}
+	return m.nativeInventory(c, page)
+}
+
+func (m *Manager) Lookup(ctx context.Context, c model.Credential, host string) (Inventory, error) {
+	page, err := m.Store.RemoteInventoryTarget(ctx, c, host)
+	if err != nil {
+		return Inventory{}, err
+	}
+	return m.nativeInventory(c, page)
+}
+
+func (m *Manager) nativeInventory(c model.Credential, page store.NativeInventory) (Inventory, error) {
 	out, err := m.inventory(c, page.State, page.Generation, false)
 	if err != nil {
 		return out.Inventory, err

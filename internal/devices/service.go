@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"netgo/internal/authorization"
+	"netgo/internal/cleanup"
 	"netgo/internal/coordination"
 	"netgo/internal/model"
 	"netgo/internal/session"
@@ -75,7 +76,7 @@ func (s *Service) Delete(ctx context.Context, id string) (Result, error) {
 		return Result{Deleted: true}, nil
 	}
 	if err = s.cleanup(ctx, device); err != nil {
-		return Result{CleanupPending: true}, nil
+		return Result{CleanupPending: true, CleanupBlocked: cleanup.Blocked(err)}, nil
 	}
 	return Result{Deleted: true}, nil
 }
@@ -149,6 +150,7 @@ func (s *Service) cleanup(ctx context.Context, d model.Device) error {
 	return errors.Join(err, s.Store.DeviceCleanupUpdate(bookkeeping, d.ID, func(st *model.State) error {
 		if current, ok := st.Devices[d.ID]; ok && current.DeletePending && current.PeerID == d.PeerID {
 			current.CleanupRetry.Failed(s.now())
+			current.CleanupBlocked = cleanup.Blocked(err)
 			st.Devices[d.ID] = current
 		}
 		return nil

@@ -1,5 +1,5 @@
 import type { AdminRequest } from './contracts.ts'
-import type { Created, DeleteResult, GrantSummary, RemoteGrant, Resource, User } from './models.generated.ts'
+import type { AdminCreated, AdminUser, DeleteResult, GrantSummary, RemoteGrant, Resource } from './models.generated.ts'
 
 type GrantInput = Pick<RemoteGrant, 'user_id' | 'host_id' | 'capabilities' | 'edit_token'> & { expires_at?: string }
 
@@ -8,8 +8,11 @@ type GrantInput = Pick<RemoteGrant, 'user_id' | 'host_id' | 'capabilities' | 'ed
 export function adminAPI(request: AdminRequest) {
   const item = (kind: string, id: string) => '/netgo/v2/admin/' + kind + '/' + encodeURIComponent(id)
   return {
-    saveUser: (user: User) => request<User>(item('users', user.id), 'PUT', user),
-    createUser: (account: { Alias: string; Email: string; Name: string }) => request<Created>('/netgo/v2/admin/users', 'POST', account),
+    saveUser: (user: AdminUser) => {
+      const { status, ...input } = user
+      return request<AdminUser>(item('users', user.id), 'PUT', input)
+    },
+    createUser: (account: { Alias: string; Email: string; Name: string }) => request<AdminCreated>('/netgo/v2/admin/users', 'POST', account),
     deleteUser: (id: string) => request<DeleteResult>(item('users', id), 'DELETE'),
     saveResource: (resource: Resource) => request<Resource>(item('resources', resource.id), 'PUT', resource),
     deleteResource: (id: string) => request<{ deleted: boolean }>(item('resources', id), 'DELETE'),

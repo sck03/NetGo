@@ -9,7 +9,7 @@ import (
 
 // Native discovery loads page hosts and their live authorization dependencies.
 // Grant and session records stay internal to the separate admin APIs.
-func inventoryState(ctx context.Context, tx *sql.Tx, c model.Credential, after string) (NativeInventory, error) {
+func inventoryState(ctx context.Context, tx *sql.Tx, c model.Credential, after, host string) (NativeInventory, error) {
 	out := NativeInventory{Hosts: map[string]bool{}}
 	st, err := readContext(ctx, tx, 0)
 	out.State = st
@@ -20,7 +20,11 @@ func inventoryState(ctx context.Context, tx *sql.Tx, c model.Credential, after s
 		return out, err
 	}
 	admin := st.Users[c.UserID].Role == "admin"
-	err = readRowsContext(ctx, tx, "hosts", st.Hosts, `WHERE id>? AND (? OR id=? OR id IN (SELECT host_id FROM remote_grants WHERE user_id=?)) ORDER BY id LIMIT ?`, after, admin, c.DeviceID, c.UserID, adminPageSize+1)
+	if host != "" {
+		err = readRowsContext(ctx, tx, "hosts", st.Hosts, `WHERE id=? AND (? OR id=? OR id IN (SELECT host_id FROM remote_grants WHERE user_id=?))`, host, admin, c.DeviceID, c.UserID)
+	} else {
+		err = readRowsContext(ctx, tx, "hosts", st.Hosts, `WHERE id>? AND (? OR id=? OR id IN (SELECT host_id FROM remote_grants WHERE user_id=?)) ORDER BY id LIMIT ?`, after, admin, c.DeviceID, c.UserID, adminPageSize+1)
+	}
 	if err != nil {
 		return out, err
 	}

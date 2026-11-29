@@ -21,7 +21,7 @@ import org.json.JSONObject
     DisposableEffect(remote) {
         val session = remote
         videoRatio = session?.videoAspectRatio ?: (16f / 9f)
-        session?.videoSizeChanged = { videoRatio = it }
+        session?.videoSizeChanged = { if (remote === session) videoRatio = it }
         onDispose { session?.videoSizeChanged = null }
     }
     var input by remember(site, host) { mutableStateOf(TextFieldValue()) }
@@ -78,19 +78,40 @@ import org.json.JSONObject
             NetGoRuntime.message.value="传输未开始，连接尚未就绪，请重试"
         }
     }
-    LaunchedEffect(remote) { val session=remote;capabilities=session?.capabilities ?: 0;session?.capabilitiesChanged={ capabilities=it };session?.finished={ downloads.finish(); downloadPending=false; capabilities=0; if(uploadOwner===session){uploadPath?.delete();uploadPath=null;uploadOwner=null} };session?.event={ value ->
+    fun bindSession(session: NativeRemote) {
+        capabilities = 0
+        files = emptyList()
+        downloadPending = false
+        session.capabilitiesChanged = { if (remote === session) capabilities = it }
+        session.finished = {
+            // Resource cleanup belongs to the finishing session even after its
+            // surface is replaced. UI updates belong only to the current one.
+            downloads.finish()
+            if (uploadOwner === session) { uploadPath?.delete(); uploadPath = null; uploadOwner = null }
+            if (remote === session) { downloadPending = false; capabilities = 0 }
+        }
+        session.event = event@{ value ->
+        if (remote !== session) return@event
         if(value.has("error"))NetGoRuntime.message.value="操作失败："+value.optString("error")
         else if(value.optString("action")=="clipboard.get") { val manager=context.getSystemService(android.content.ClipboardManager::class.java);manager.setPrimaryClip(android.content.ClipData.newPlainText("NetGo",value.optString("text")));NetGoRuntime.message.value="已复制远端剪贴板" }
         else if(value.has("files")){val list=value.getJSONArray("files");files=(0 until list.length()).map { list.getJSONObject(it).getString("name") }}
         else if(value.has("bytes"))NetGoRuntime.message.value="传输："+value.optLong("bytes")+" / "+value.optLong("size")+" 字节"
         if(value.optBoolean("done")){if(value.optString("action")=="upload" && uploadOwner===session){uploadPath?.delete();uploadPath=null;uploadOwner=null};if(value.optString("action")=="download"){downloadPending=false;if(!value.has("error"))downloaded=java.io.File(value.getString("path"))}}
-    } }
+        }
+    }
 
-    DisposableEffect(site, host) { onDispose { pendingTransfer=null;downloads.dispose();remote?.stop();if(uploadOwner==null){uploadPath?.delete();uploadPath=null} } }
+    DisposableEffect(site, host) { onDispose { pendingTransfer=null;downloads.dispose();remote?.stop();remote=null;if(uploadOwner==null){uploadPath?.delete();uploadPath=null} } }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         AndroidView(modifier = Modifier.width(minOf(maxWidth, displayHeight * videoRatio)).aspectRatio(videoRatio).align(Alignment.Center), onRelease = { it.release() }, factory = { viewContext ->
             RemoteDisplay(viewContext, { activity.documentPickerActive }, { surface ->
-                NetGoRuntime.client?.let { remote = NativeRemote(site, host, surface, it, 1 or 8 or 16 or 32 or (if (viewOnly) 0 else 2) or (if (audio) 4 else 0)).apply { downloads.started(); finished={ downloads.finish() }; start() } }
+                NetGoRuntime.client?.let {
+                    val session = NativeRemote(site, host, surface, it, 1 or 8 or 16 or 32 or (if (viewOnly) 0 else 2) or (if (audio) 4 else 0))
+                    remote?.stop()
+                    remote = session
+                    bindSession(session)
+                    downloads.started()
+                    session.start()
+                }
             }, { remote })
         })
     }

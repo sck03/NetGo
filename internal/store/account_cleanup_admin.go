@@ -81,7 +81,7 @@ func (s *Store) ResolveAbsentCreation(ctx context.Context, item AccountCleanup) 
 		return model.ErrEditConflict
 	}
 	st.Record(authorization.Actor(ctx), "account.creation.resolve_absent", item.ID)
-	if err = appendAudit(tx, st.Audit); err != nil {
+	if err = appendAudit(ctx, tx, st.Audit); err != nil {
 		return err
 	}
 	return tx.Commit()

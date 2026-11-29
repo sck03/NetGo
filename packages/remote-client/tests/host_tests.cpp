@@ -137,7 +137,7 @@ struct Fixture {
         }
         if (path.find("heartbeat") != std::string::npos)
             return {{"ok", true}};
-        if (path == "/netgo/v2/remote")
+        if (path == "/netgo/v2/remote?host_id=host")
             return {{"next_generation", uint64_t(1)},
                     {"hosts", Json::array({{{"id", "host"},
                                             {"status", "ready"},

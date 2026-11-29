@@ -196,6 +196,10 @@ func TestNativeInventoryPagesAreBoundedAndKeepGeneration(t *testing.T) {
 	if len(seen) != 62 {
 		t.Fatalf("missing hosts: %d", len(seen))
 	}
+	target, err := f.m.Lookup(context.Background(), f.c, "native-060")
+	if err != nil || len(target.Hosts) != 1 || target.Hosts[0].ID != "native-060" || target.NextGeneration != a.Session.Generation+1 || target.NextAfter != "" {
+		t.Fatal("target lookup lost generation or loaded unrelated hosts", target, err)
+	}
 	if err := f.m.Store.Update(func(st *model.State) error {
 		u := st.Users[f.c.UserID]
 		u.Role = "user"
@@ -207,5 +211,19 @@ func TestNativeInventoryPagesAreBoundedAndKeepGeneration(t *testing.T) {
 	page, err := f.m.List(context.Background(), f.c, "")
 	if err != nil || len(page.Hosts) != 1 || page.Hosts[0].ID != "host" {
 		t.Fatalf("ungranted hosts leaked: %+v %v", page, err)
+	}
+	target, err = f.m.Lookup(context.Background(), f.c, "native-060")
+	if err != nil || len(target.Hosts) != 0 {
+		t.Fatal("ungranted target leaked", target, err)
+	}
+	target, err = f.m.Lookup(context.Background(), f.c, "host")
+	if err != nil || len(target.Hosts) != 1 || target.Hosts[0].AvailableCapabilities != 3 {
+		t.Fatal("granted target unavailable", target, err)
+	}
+	if err := f.m.Store.Update(func(st *model.State) error { delete(st.Credentials, f.c.TokenHash); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.Lookup(context.Background(), f.c, "host"); !errors.Is(err, model.ErrUnauthorized) {
+		t.Fatal("revoked credential accepted", err)
 	}
 }

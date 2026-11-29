@@ -35,7 +35,7 @@ type remoteConnection struct {
 	done                              chan struct{}
 }
 
-var remoteInventoryPath = regexp.MustCompile(`^/netgo/v2/remote(\?after=[A-Za-z0-9_-]{1,128})?$`)
+var remoteInventoryPath = regexp.MustCompile(`^/netgo/v2/remote(\?(after|host_id)=[A-Za-z0-9_-]{1,128})?$`)
 
 var remoteSessionPath = regexp.MustCompile(`^/netgo/v2/remote/sessions/[A-Za-z0-9_-]{22}(/(consume|renew))?$`)
 

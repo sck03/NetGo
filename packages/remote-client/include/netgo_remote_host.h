@@ -27,14 +27,16 @@ typedef struct ng_remote_host_options {
      * negative: platform failure (close session). A release must return 0. */
     int32_t (*input)(void *, const char *, size_t);
     void (*close)(void *);
-    /* Runs on the bounded command worker, concurrently with media callbacks.
-     * UI work must be marshalled to the platform UI thread. */
+    /* Runs on a separate, bounded-queue platform worker, concurrently with media.
+     * UI work must be marshalled to the platform UI thread and have a deadline;
+     * this callback is drained before returning from run. */
     int32_t (*clipboard)(void *, int32_t, const char *, size_t, char *, size_t, size_t *);
     void (*status)(void *, const char *);
 } ng_remote_host_options;
 int32_t ng_remote_host_create(const ng_remote_host_options *, ng_remote_host **);
-/* run joins all workers before returning. cancel requests shutdown; destroy
- * must be called only after run returns and no callbacks remain in flight. */
+/* run drains platform callbacks before returning. Filesystem tasks own their
+ * handles and authorization state; after a bounded wait they can finish without
+ * calling the host. destroy must only be called after run returns. */
 int32_t ng_remote_host_run(ng_remote_host *);
 void ng_remote_host_cancel(ng_remote_host *);
 void ng_remote_host_destroy(ng_remote_host *);

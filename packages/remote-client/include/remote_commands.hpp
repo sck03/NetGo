@@ -1,13 +1,9 @@
 #pragma once
-#include <atomic>
-#include <chrono>
+#include "remote_owned_worker.hpp"
 #include <cstdint>
-#include <condition_variable>
 #include <deque>
 #include <functional>
-#include <mutex>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <nlohmann/json.hpp>
 #ifdef _WIN32
@@ -18,120 +14,131 @@
 #endif
 
 namespace netgo::remote {
-// Started on first use, one bounded worker owns file/clipboard IO. Cancellation
-// invalidates both the executing command and queued work without losing replies.
+// Filesystem callbacks own their state and may outlive the media session.
+// Platform callbacks that borrow a host context explicitly select Session
+// lifetime and are drained before that context can be destroyed.
 class CommandWorker {
+public:
+    enum class Lifetime { Owned, Session };
+private:
     using Json = nlohmann::json;
     using Active = std::function<bool()>;
-    std::function<Json(const Json&, const Active&)> execute_;
-    std::function<void()> cleanup_;
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    struct Request { Json value; uint64_t generation; };
-    std::deque<Request> requests_;
-    std::deque<Json> results_;
-    std::atomic_bool stopped_{false}, finished_{true};
-    std::atomic_uint64_t generation_{0};
+    struct State {
+        std::function<Json(const Json&, const Active&)> execute;
+        std::function<void()> cleanup;
+        std::mutex mutex;
+        std::condition_variable wake;
+        struct Request { Json value; uint64_t generation; };
+        std::deque<Request> requests;
+        std::deque<Json> results;
+        std::atomic_bool stopped{false};
+        std::atomic_uint64_t generation{0};
+        bool cancel = false;
+        size_t outstanding = 0;
+        bool cancellationOutstanding = false;
 #ifdef _WIN32
-    std::atomic<HANDLE> ioThread_{nullptr};
+        HANDLE ioThread = nullptr; // Protected by mutex, including handle closure.
 #endif
-    bool cancel_ = false;
-    size_t outstanding_ = 0;
-    bool cancellationOutstanding_ = false;
-    std::thread thread_;
-    void cancelIO() {
+        void cancelIO() {
 #ifdef _WIN32
-        if (auto handle = ioThread_.load()) CancelSynchronousIo(handle);
+            if (ioThread) CancelSynchronousIo(ioThread);
 #endif
-    }
-    void run() {
+        }
+        void clean() noexcept { try { cleanup(); } catch (...) {} }
+        void run() {
 #ifdef _WIN32
-        ioThread_ = OpenThread(THREAD_TERMINATE, FALSE, GetCurrentThreadId());
+            { std::lock_guard lock(mutex); ioThread = OpenThread(THREAD_TERMINATE, FALSE, GetCurrentThreadId()); }
 #endif
-        for (;;) {
-            Request work;
-            bool cancel;
-            {
-                std::unique_lock lock(mutex_);
-                wake_.wait(lock, [&] { return stopped_ || cancel_ || !requests_.empty(); });
-                if (stopped_) break;
-                cancel = std::exchange(cancel_, false);
-                if (!requests_.empty()) { work = std::move(requests_.front()); requests_.pop_front(); }
-            }
-            if (cancel) cleanup_();
-            const auto& request = work.value;
-            if (request.is_null()) continue;
-            Json response = {{"id", request.at("id")}, {"_action", ""}};
             try {
-                response["_action"] = request.value("action", "");
-                auto active = [&] { return !stopped_ && generation_ == work.generation; };
-                if (!active()) throw std::runtime_error("remote_command_cancelled");
-                response["result"] = execute_(request, active);
-            }
-            catch (const std::exception& e) { cleanup_(); response["error"] = e.what(); }
-            std::lock_guard lock(mutex_);
-            if (!stopped_) results_.push_back(std::move(response));
+                for (;;) {
+                    Request work;
+                    bool cancelled;
+                    {
+                        std::unique_lock lock(mutex);
+                        wake.wait(lock, [&] { return stopped || cancel || !requests.empty(); });
+                        if (stopped) break;
+                        cancelled = std::exchange(cancel, false);
+                        if (!requests.empty()) { work = std::move(requests.front()); requests.pop_front(); }
+                    }
+                    if (cancelled) clean();
+                    if (work.value.is_null()) continue;
+                    Json response = {{"id", work.value.at("id")}, {"_action", ""}};
+                    try {
+                        response["_action"] = work.value.value("action", "");
+                        auto active = [&] { return !stopped && generation == work.generation; };
+                        if (!active()) throw std::runtime_error("remote_command_cancelled");
+                        response["result"] = execute(work.value, active);
+                        if (!active()) throw std::runtime_error("remote_command_cancelled");
+                    } catch (const std::exception& e) {
+                        clean();
+                        response.erase("result");
+                        response["error"] = e.what();
+                    }
+                    std::lock_guard lock(mutex);
+                    if (!stopped) results.push_back(std::move(response));
+                }
+            } catch (...) { stopped = true; }
+            clean();
+            // Destroy file handles on this thread before announcing completion.
+            // A stalled close must not move back onto the session thread.
+            execute = {};
+            cleanup = {};
+#ifdef _WIN32
+            std::lock_guard lock(mutex);
+            if (ioThread) CloseHandle(std::exchange(ioThread, nullptr));
+#endif
         }
-        cleanup_();
-        { std::lock_guard lock(mutex_); finished_ = true; }
-        wake_.notify_all();
-    }
+    };
+    std::shared_ptr<State> state_ = std::make_shared<State>();
+    OwnedWorker worker_;
+    Lifetime lifetime_;
 public:
-    CommandWorker(std::function<Json(const Json&, const Active&)> execute, std::function<void()> cleanup)
-        : execute_(std::move(execute)), cleanup_(std::move(cleanup)) {}
+    CommandWorker(std::function<Json(const Json&, const Active&)> execute, std::function<void()> cleanup,
+                  Lifetime lifetime = Lifetime::Owned) : lifetime_(lifetime) {
+        state_->execute = std::move(execute);
+        state_->cleanup = std::move(cleanup);
+    }
     ~CommandWorker() {
-        { std::lock_guard lock(mutex_); stopped_ = true; requests_.clear(); }
-        wake_.notify_one();
-        if (!thread_.joinable()) return;
-        while (!finished_) {
-            cancelIO();
-            std::unique_lock lock(mutex_);
-#ifdef _WIN32
-            // Repeat to cover the race between cancellation and entering IO.
-            wake_.wait_for(lock, std::chrono::milliseconds(20), [&] { return finished_.load(); });
-#else
-            wake_.wait(lock, [&] { return finished_.load(); });
-#endif
+        auto& s = *state_;
+        { std::lock_guard lock(s.mutex); s.stopped = true; s.requests.clear(); s.cancelIO(); }
+        s.wake.notify_one();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+        while (!worker_.finish(std::chrono::milliseconds(10)) &&
+               (lifetime_ == Lifetime::Session || std::chrono::steady_clock::now() < deadline)) {
+            std::lock_guard lock(s.mutex);
+            s.cancelIO();
         }
-        thread_.join();
-#ifdef _WIN32
-        if (auto handle = ioThread_.exchange(nullptr)) CloseHandle(handle);
-#endif
     }
     bool submit(Json request) {
-        if (!request.is_object() || !request.contains("id") || !request.at("id").is_number_unsigned())
-            return false;
-        std::lock_guard lock(mutex_);
+        if (!request.is_object() || !request.contains("id") || !request.at("id").is_number_unsigned()) return false;
+        auto& s = *state_;
+        std::lock_guard lock(s.mutex);
         const auto action = request.find("action");
         const bool cancellation = action != request.end() && action->is_string() && *action == "file.cancel";
-        // One reserved cancellation slot lets a timed-out full transfer window
-        // drain without treating disk backpressure as a media protocol failure.
-        if (stopped_ || (cancellation ? cancellationOutstanding_ || outstanding_ >= 9
-                                     : outstanding_ >= 8)) return false;
-        if (!thread_.joinable()) {
-            finished_ = false;
-            try { thread_ = std::thread([this] { run(); }); }
-            catch (...) { finished_ = true; throw; }
-        }
-        if (cancellation) { cancellationOutstanding_ = true; ++generation_; cancelIO(); }
-        requests_.push_back({std::move(request), generation_.load()});
-        ++outstanding_;
-        wake_.notify_one();
+        // A reserved cancellation slot drains a full transfer window.
+        if (s.stopped || (cancellation ? s.cancellationOutstanding || s.outstanding >= 9 : s.outstanding >= 8)) return false;
+        if (!worker_.start([state = state_] { state->run(); })) return false;
+        if (cancellation) { s.cancellationOutstanding = true; ++s.generation; s.cancelIO(); }
+        s.requests.push_back({std::move(request), s.generation.load()});
+        ++s.outstanding;
+        s.wake.notify_one();
         return true;
     }
     Json take() {
-        std::lock_guard lock(mutex_);
-        if (results_.empty()) return {};
-        auto result = std::move(results_.front()); results_.pop_front(); --outstanding_;
-        if (result.value("_action", "") == "file.cancel") cancellationOutstanding_ = false;
+        auto& s = *state_;
+        std::lock_guard lock(s.mutex);
+        if (s.results.empty()) return {};
+        auto result = std::move(s.results.front()); s.results.pop_front(); --s.outstanding;
+        if (result.value("_action", "") == "file.cancel") s.cancellationOutstanding = false;
         return result;
     }
     void cancel() {
-        std::lock_guard lock(mutex_);
-        cancel_ = true;
-        ++generation_;
-        cancelIO();
-        wake_.notify_one();
+        auto& s = *state_;
+        std::lock_guard lock(s.mutex);
+        s.cancel = true;
+        ++s.generation;
+        s.cancelIO();
+        s.wake.notify_one();
     }
 };
 }

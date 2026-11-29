@@ -244,8 +244,8 @@ struct Capture {
 };
 } // namespace
 
-Json inventory(const std::string &site, const std::function<bool()> &active) {
-    return remote::inventory([&](const std::string& path){return call(site, "GET", path, nullptr, {}, active);});
+Json inventory(const std::string &site, const std::string &after, const std::function<bool()> &active) {
+    return remote::inventoryPage([&](const std::string& path){return call(site, "GET", path, nullptr, {}, active);}, after);
 }
 
 std::string clipboardText(const std::optional<std::string> &value) {

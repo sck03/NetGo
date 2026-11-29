@@ -57,7 +57,21 @@ type User struct {
 }
 
 func (u User) Active(now time.Time) bool {
-	return !u.Disabled && !u.DeletePending && (u.ExpiresAt.IsZero() || now.Before(u.ExpiresAt))
+	return u.Status(now) == "active"
+}
+
+// Status uses server time and shares the same precedence as authorization.
+func (u User) Status(now time.Time) string {
+	if u.DeletePending {
+		return "deleting"
+	}
+	if u.Disabled {
+		return "disabled"
+	}
+	if !u.ExpiresAt.IsZero() && !now.Before(u.ExpiresAt) {
+		return "expired"
+	}
+	return "active"
 }
 
 type Resource struct {

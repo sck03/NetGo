@@ -22,5 +22,5 @@ struct Callbacks {
 std::string clipboardText(const std::optional<std::string> &value = std::nullopt);
 void host(const std::string &site, Callbacks callbacks);
 void view(const std::string &site, const std::string &host, uint32_t capabilities, Callbacks callbacks);
-Json inventory(const std::string &site, const std::function<bool()> &active = {});
+Json inventory(const std::string &site, const std::string &after, const std::function<bool()> &active = {});
 } // namespace netgo::desktop

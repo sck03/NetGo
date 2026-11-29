@@ -91,7 +91,7 @@ func TestSlowCleanupDoesNotBlockAnotherDevice(t *testing.T) {
 	}
 }
 func TestDeleteRevokesBeforeUpstreamAndRetries(t *testing.T) {
-	for _, code := range []int{404, 503} {
+	for _, code := range []int{404, 503, 400, 403, 409, 422} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			db, err := store.Open(":memory:")
 			if err != nil {
@@ -113,13 +113,23 @@ func TestDeleteRevokesBeforeUpstreamAndRetries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.CleanupPending != (code == 503) {
+			blocked := code != 404 && code != 503
+			if result.CleanupPending != (code != 404) || (result.CleanupBlocked != "") != blocked {
 				t.Fatal(result)
 			}
 			remote.status = 204
 			service.Now = func() time.Time { return time.Now().Add(time.Hour) }
 			if err = service.Retry(context.Background()); err != nil {
 				t.Fatal(err)
+			}
+			if blocked {
+				state, _ := db.View()
+				if state.Devices["d"].CleanupBlocked != "upstream_rejected" {
+					t.Fatal("permanent failure was automatically retried")
+				}
+				if result, err = service.Delete(context.Background(), "d"); err != nil || !result.Deleted {
+					t.Fatal("manual retry failed", result, err)
+				}
 			}
 			state, _ := db.View()
 			if len(state.Devices) != 0 {

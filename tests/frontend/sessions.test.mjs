@@ -8,7 +8,7 @@ import { LatestQuery } from '../../packages/ui/query.ts'
 
 function panel(request) {
   const source = fs.readFileSync(new URL('../../apps/ui/src/SessionPanel.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test={refresh,navigate,revoke,sessions,inventory,sessionAfter,deviceAfter,error,actionError};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const code = ts.transpileModule(source + '\nexports.test={refresh,navigate,revoke,sessions,inventory,sessionAfter,deviceAfter,error,actionError,notice};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
   let stop
   const context={exports:{},Error,defineProps:()=>({request}),setInterval,clearInterval,document:{hidden:false},require(name){
     if(name==='vue')return {ref,computed,onMounted:()=>{},onUnmounted:callback=>{stop=callback}}
@@ -19,6 +19,22 @@ function panel(request) {
   vm.runInNewContext(code,context)
   return {...context.exports.test,stop}
 }
+
+test('permanent cleanup rejection remains visible after a failed refresh', async () => {
+  let deleted = false
+  const ui = panel(async (_, method) => {
+    if (method === 'DELETE') { deleted = true; return { cleanup_pending: true, cleanup_blocked: 'upstream_rejected' } }
+    if (deleted) throw Error('offline')
+    return { devices: { d: { id: 'd', delete_pending: false } } }
+  })
+  await ui.refresh()
+  await ui.revoke('devices', 'd')
+  assert.equal(ui.inventory.value.devices.d.cleanup_blocked, 'upstream_rejected')
+  assert.equal(ui.inventory.value.devices.d.delete_pending, true)
+  assert.match(ui.notice.value, /手动重试/)
+  assert.doesNotMatch(ui.notice.value, /自动重试/)
+  ui.stop()
+})
 
 test('device and lease pages retain independent cursors and owner labels', async () => {
   const calls=[]

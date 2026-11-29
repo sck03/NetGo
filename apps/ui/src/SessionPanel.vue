@@ -49,10 +49,13 @@ async function revoke(kind: 'sessions' | 'devices', id: string) {
       for (const [key, lease] of Object.entries(sessions.value.leases)) {
         if (lease.device_id === id) delete sessions.value.leases[key]
       }
-      if (result.cleanup_pending && inventory.value.devices[id]) inventory.value.devices[id].delete_pending = true
+      if (result.cleanup_pending && inventory.value.devices[id]) {
+        inventory.value.devices[id].delete_pending = true
+        inventory.value.devices[id].cleanup_blocked = result.cleanup_blocked || ''
+      }
       else delete inventory.value.devices[id]
     }
-    notice.value = result.cleanup_pending ? '访问已撤销，上游暂不可用，后台将自动重试清理。' : '访问已撤销。'
+    notice.value = result.cleanup_blocked ? '访问已撤销，上游拒绝清理。请检查管理身份与权限后手动重试。' : result.cleanup_pending ? '访问已撤销，上游暂不可用，后台将自动重试清理。' : '访问已撤销。'
   } catch (e) { if (mounted) actionError.value = e instanceof Error ? e.message : String(e) }
   finally { if (mounted) { await refresh(); busy.value = false } }
 }

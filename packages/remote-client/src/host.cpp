@@ -7,7 +7,7 @@
 #include "netgo_remote_session_fence.hpp"
 #include "remote_transport.hpp"
 #include "remote_input.hpp"
-#include "remote_files.hpp"
+#include "remote_file_commands.hpp"
 #include "remote_commands.hpp"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -150,11 +150,17 @@ struct ng_remote_host {
     }
 };
 namespace {
+struct HostAuthority {
+    Watchdog watchdog;
+    SessionFence session;
+    bool authorized() { return watchdog.live() && session.live(); }
+};
 struct Monitor {
     ng_remote_host &host;
     std::string boot;
-    Watchdog watchdog;
-    SessionFence session;
+    std::shared_ptr<HostAuthority> authority = std::make_shared<HostAuthority>();
+    Watchdog& watchdog = authority->watchdog;
+    SessionFence& session = authority->session;
     std::atomic_bool stop = false;
     std::mutex snapshotMutex;
     std::string snapshotID;
@@ -238,11 +244,8 @@ uint32_t commandCapability(const std::string& action) {
                      : action == "file.cancel" ? NG_REMOTE_VIEW
                                                : NG_REMOTE_DOWNLOAD;
 }
-Json command(ng_remote_host &h, Gate &gate, Files *files, const Json &req, const Continue& active) {
+Json clipboard(ng_remote_host &h, const Json &req) {
     const auto action = req.at("action").get<std::string>();
-    const auto cap = commandCapability(action);
-    auto allowed = [&] { return active() && gate.check(cap); };
-    require(allowed(), "remote_command_forbidden");
     if (action == "clipboard.get" || action == "clipboard.set") {
         require(h.o.clipboard, "remote_clipboard_unavailable");
         auto text = req.value("text", std::string());
@@ -254,26 +257,6 @@ Json command(ng_remote_host &h, Gate &gate, Files *files, const Json &req, const
                     n <= output.size(),
                 "remote_clipboard_unavailable");
         return {{"text", std::string(output.data(), n)}};
-    }
-    require(files, "remote_files_unavailable");
-    if (action == "file.list")
-        return {{"files", files->list()}};
-    if (action == "file.begin")
-        return {{"token", files->begin(req.at("name"), req.at("size"))}, {"offset", 0}};
-    if (action == "file.write")
-        return {{"offset",
-                 files->write(req.at("token"), req.at("offset"), decode64(req.at("data"), file_chunk))}};
-    if (action == "file.commit") {
-        files->commit(req.at("token"), req.at("sha256"), allowed);
-        return {{"done", true}};
-    }
-    if (action == "file.open")
-        return files->open(req.at("name"));
-    if (action == "file.read")
-        return files->read(req.at("token"), req.at("offset"));
-    if (action == "file.cancel") {
-        files->cancel();
-        return {{"done", true}};
     }
     throw std::runtime_error("remote_invalid_command");
 }
@@ -343,7 +326,8 @@ void run(ng_remote_host &h) {
                             hello.at("ticket") == a.at("ticket"),
                         "remote_authorization_mismatch");
                 auto wire = decode(a.at("ticket"), NG_REMOTE_TICKET_SIZE);
-                Gate gate(a, ctx, publicKey, h.o.capabilities, h.o.unattended != 0, requested);
+                auto gateState = std::make_shared<Gate>(a, ctx, publicKey, h.o.capabilities, h.o.unattended != 0, requested);
+                auto& gate = *gateState;
                 auto result = ng_remote_gate_begin(gate.value, wire.data(), wire.size());
                 require(result == NG_REMOTE_OK || result == NG_REMOTE_CONSENT_REQUIRED,
                         "remote_ticket_invalid");
@@ -379,15 +363,24 @@ void run(ng_remote_host &h) {
                 require(h.o.open(h.o.context, s.at("capabilities"), &w, &height, &fps) == 0 && w >= 16 &&
                             w <= 4096 && height >= 16 && height <= 2160 && fps >= 1 && fps <= 60,
                         "remote_capture_unavailable");
-                std::unique_ptr<Files> files;
-                if (h.o.capabilities & (NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD))
-                    files = std::make_unique<Files>(utf8_path(h.directory));
-                CommandWorker commandWorker([&](const Json& request, const Continue& running) {
-                    auto authorized = [&] { return running() && monitor.authorized() && gate.check(); };
-                    auto result = command(h, gate, files.get(), request, authorized);
+                const bool fileAccess = h.o.capabilities & (NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD);
+                CommandWorker clipboardWorker([&](const Json& request, const Continue& running) {
+                    auto allowed = [&] { return running() && monitor.authorized() && gate.check(NG_REMOTE_CLIPBOARD); };
+                    require(allowed(), "remote_command_forbidden");
+                    auto result = clipboard(h, request);
+                    require(allowed(), "remote_command_forbidden");
+                    return result;
+                }, [] {}, CommandWorker::Lifetime::Session);
+                auto files = std::make_shared<FileCommands>(fileAccess ? h.directory : std::string());
+                CommandWorker commandWorker([files, gateState, authority = monitor.authority](const Json& request, const Continue& running) {
+                    const auto cap = commandCapability(request.at("action"));
+                    auto authorized = [&] { return running() && authority->authorized() && gateState->check(cap); };
+                    require(authorized(), "remote_command_forbidden");
+                    auto result = files->execute(request, authorized);
                     require(authorized(), "remote_closed");
                     return result;
-                }, [&] { if (files) files->cancel(); });
+                }, [files] { files->cancel(); });
+                files.reset(); // Only the worker owns filesystem resources now.
                 connection->send(message(Kind::accepted, {{"width", w},
                                                           {"height", height},
                                                           {"fps", fps},
@@ -419,16 +412,17 @@ void run(ng_remote_host &h) {
                             constexpr char release[] = R"({"type":"release"})";
                             require(h.o.input(h.o.context, release, sizeof(release)-1) == 0, "remote_input_unavailable");
                         }
-                        if (files && ((hadUpload && !gate.check(NG_REMOTE_UPLOAD)) ||
+                        if (fileAccess && ((hadUpload && !gate.check(NG_REMOTE_UPLOAD)) ||
                                       (hadDownload && !gate.check(NG_REMOTE_DOWNLOAD)))) commandWorker.cancel();
                     }
-                    if (files && monotonic_time_ms() - lastCommand > 30000) {
+                    if (fileAccess && monotonic_time_ms() - lastCommand > 30000) {
                         commandWorker.cancel();
                         lastCommand = monotonic_time_ms();
                     }
                     connection->flush();
-                    if (!connection->outputPending()) {
-                        auto response = commandWorker.take();
+                    for (auto* commands : {&commandWorker, &clipboardWorker}) {
+                        if (connection->outputPending()) break;
+                        auto response = commands->take();
                         if (!response.is_null()) {
                             require(monitor.authorized() && gate.check(), "remote_closed");
                             if (!gate.check(commandCapability(response.at("_action")))) {
@@ -473,7 +467,10 @@ void run(ng_remote_host &h) {
                             require(++commands <= command_rate_limit, "remote_command_rate_exceeded");
                             auto req = json(m);
                             require(req.contains("id") && req.at("id").is_number_unsigned(), "remote_invalid_command");
-                            require(commandWorker.submit(std::move(req)), "remote_command_busy");
+                            auto action = req.find("action");
+                            if (action != req.end() && action->is_string() && action->get_ref<const std::string&>().rfind("clipboard.", 0) == 0) {
+                                require(clipboardWorker.submit(std::move(req)), "remote_command_busy");
+                            } else require(commandWorker.submit(std::move(req)), "remote_command_busy");
                         } else
                             throw std::runtime_error("remote_unexpected_message");
                     }

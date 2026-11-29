@@ -37,10 +37,13 @@ ng uninstall --yes --purge      # 明确删除有归属标记的实例配置、�
 | `/var/lib/netgo-router` | 专用路由节点身份和配置 |
 | `/var/lib/netgo-caddy` | 网关运行数据 |
 | `/run/netgo-helper`、`/run/netgo-router` | 主机启动时重建的 IPC 目录 |
+| `/run/netgo-ddns` | 主机创建的 DDNS 地址输入目录，仅向 DDNS 容器只读挂载 |
 
 host 网络不使用 `ports:` 映射，也不在容器内设置主机 `net.*` sysctl。主机维护程序记录原有 IPv4 forwarding 值，应用受管网络规则，卸载时恢复。主机的 `netgo-container.service` 在 Docker 启动后重建 IPC、恢复网络及路由连接；容器内部不运行 systemd。
 
 就绪探测检查产品协议响应、已认证管理 API、路由节点连接和 helper IPC。它不代表实际 LAN、NAT、Relay 或远控媒体链路已经验收。
+
+文件模式 DDNS 使用 `examples/ddns-wan-file.json`。主机维护程序创建 `/run/netgo-ddns`，权限 0750、归属 root:991；受信地址采集程序以 root 原子写入 `wan1.ip`，文件采用 root:991、0640，使容器中的 UID/GID 991 可读且不能写入。Compose 内的 `AddressFile` 必须直接位于此目录，启动校验拒绝未挂载路径。目录在主机重启后重建，采集程序需要重新写入新鲜地址；缺失、过期或非法地址只记录错误并保持原 DNS，不发布猜测结果。默认服务管理 `/etc/netgo/ddns.json` 中的一个记录，多 WAN 的独立实例需要各自的配置和 RecordID。
 
 ## 升级、回滚与恢复
 

@@ -7,10 +7,12 @@ import org.json.JSONArray
 import org.netgo.runtime.mobile.Client
 import org.netgo.runtime.mobile.RemoteActivity
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Keep
 class NativeRemote(private val site: String, private val host: String, private val surface: Surface, private val controlClient: Client, private val requestedCapabilities: Int) : RemoteActivity {
     @Volatile private var active = true
+    private val closed = AtomicBoolean(false)
 	val isActive: Boolean get() = active
 	@Keep override fun controlActive(): Boolean = active
 	@Volatile var presenting = true
@@ -79,6 +81,7 @@ class NativeRemote(private val site: String, private val host: String, private v
         runCatching { audio?.close() }
     }
     @Keep fun onClosed() {
+        if (!closed.compareAndSet(false, true)) return
         active = false; capabilities = 0
         releaseMedia()
         surface.release()

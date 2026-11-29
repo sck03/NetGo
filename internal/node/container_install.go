@@ -269,7 +269,7 @@ func (m Manager) ContainerStart() error {
 }
 
 func (m Manager) containerRuntimeDirectories() error {
-	for _, path := range []string{"/run/netgo-router", "/run/netgo-helper"} {
+	for _, path := range []string{"/run/netgo-router", "/run/netgo-helper", "/run/netgo-ddns"} {
 		path = m.path(path)
 		if err := noLinks(path); err != nil {
 			return err

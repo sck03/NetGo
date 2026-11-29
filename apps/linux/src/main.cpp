@@ -39,13 +39,13 @@ struct State {
     GtkApplication *app = nullptr;
     GtkWidget *window = nullptr, *profiles = nullptr, *alias = nullptr, *password = nullptr,
               *notice = nullptr, *hosts = nullptr, *picture = nullptr, *connect = nullptr,
-              *remoteButton = nullptr;
+              *remoteButton = nullptr, *hostMore = nullptr;
     GtkIMContext *ime = nullptr;
     netgo::desktop_linux::ServiceSupervisor service;
     GtkWidget *internet = nullptr;
     GtkWidget *replace = nullptr, *viewOnly = nullptr, *audio = nullptr;
     GtkWidget *resources = nullptr;
-    std::string root, socket, site;
+    std::string root, socket, site, hostAfter;
     Json profileList = Json::array(), hostList = Json::array();
     std::atomic_bool alive = true, remoteActive = false, jobBusy = false, renderPending = false,
                      remoteStopping = false;
@@ -160,11 +160,39 @@ void task(std::function<void()> action) {
         state->jobBusy = false;
     });
 }
+void clearRemoteHosts() {
+    state->hostList = Json::array();
+    state->hostAfter.clear();
+    names(state->hosts, state->hostList, "name");
+    gtk_widget_set_sensitive(state->hostMore, FALSE);
+}
+void refreshRemoteHosts(bool more = false) {
+    if (state->site.empty() || state->remoteActive || state->jobBusy || (more && state->hostAfter.empty())) return;
+    auto version = state->epoch.current();
+    auto site = state->site;
+    auto previous = selected(state->hosts, state->hostList, "id");
+    task([version, site, previous, more, after = more ? state->hostAfter : std::string()] {
+        auto result = netgo::remote::inventoryPage([&](const std::string& path) {
+            return call("POST", "/desktop/remote/call", {{"site", site}, {"method", "GET"}, {"path", path}, {"body", nullptr}, {"idempotency", ""}});
+        }, after);
+        mainThread([result = std::move(result), version, site, previous, more] {
+            if (!state->alive || !state->epoch.matches(version) || state->site != site) return;
+            netgo::remote::mergeInventoryHosts(state->hostList, result, more);
+            state->hostAfter = result.value("next_after", "");
+            auto labels = state->hostList;
+            for (auto& host : labels) host["name"] = host.value("name", "") + " · " + host.value("status", "");
+            names(state->hosts, labels, "name");
+            for (size_t i = 0; i < state->hostList.size(); ++i)
+                if (state->hostList[i].value("id", "") == previous) gtk_drop_down_set_selected(GTK_DROP_DOWN(state->hosts), i);
+            gtk_widget_set_sensitive(state->hostMore, !state->hostAfter.empty());
+            if (state->hostList.empty()) status(state->hostAfter.empty() ? "暂无已授权主机；请确认对方已连接 VPN 并开启共享。" : "本页没有可连接主机，可继续加载更多。");
+        });
+    });
+}
 void disconnectNetwork() {
     state->suspended = true;
     state->epoch.advance();
-    state->hostList = Json::array();
-    names(state->hosts, state->hostList, "name");
+    clearRemoteHosts();
     if (state->cancelling.exchange(true))
         return;
     if (state->cancelJob.joinable())
@@ -678,6 +706,7 @@ void activate(GtkApplication *app, void *) {
                 status("请先结束远程桌面");
                 return;
             }
+            if (state->site != id) clearRemoteHosts();
             state->site = id;
             Json request = {
                 {"Site", state->site},
@@ -721,36 +750,13 @@ void activate(GtkApplication *app, void *) {
     auto hosts = gtk_button_new_with_label("更新远程主机");
     gtk_box_append(GTK_BOX(row), hosts);
     g_signal_connect(hosts, "clicked", callback(+[](GtkButton *, void *) {
-                         if (state->site.empty() || state->remoteActive)
-                             return;
-                         state->hostList = Json::array();
-                         names(state->hosts, state->hostList, "name");
-                         auto version = state->epoch.current();
-                         auto site = state->site;
-                         task([version, site] {
-                             auto result = netgo::remote::inventory([&](const std::string& path){ return call("POST", "/desktop/remote/call",
-                                                {{"site", site},
-                                                 {"method", "GET"},
-                                                 {"path", path},
-                                                 {"body", nullptr},
-                                                 {"idempotency", ""}}); });
-                             mainThread([result = std::move(result), version] {
-                                 if (!state->alive || !state->epoch.matches(version))
-                                     return;
-                                 state->hostList = Json::array();
-                                 for (auto host : result.at("hosts"))
-                                     if (host.value("available_capabilities", 0u) & NG_REMOTE_VIEW) {
-                                         host["name"] =
-                                             host.value("name", "") + " · " + host.value("status", "");
-                                         state->hostList.push_back(host);
-                                     }
-                                 names(state->hosts, state->hostList, "name");
-                                 if (state->hostList.empty())
-                                     status("暂无可连接的已授权主机；请确认对方已连接 VPN 并开启共享。");
-                             });
-                         });
+                         refreshRemoteHosts();
                      }),
                      nullptr);
+    state->hostMore = gtk_button_new_with_label("加载更多");
+    gtk_widget_set_sensitive(state->hostMore, FALSE);
+    gtk_box_append(GTK_BOX(row), state->hostMore);
+    g_signal_connect(state->hostMore, "clicked", callback(+[](GtkButton *, void *) { refreshRemoteHosts(true); }), nullptr);
     state->viewOnly = gtk_check_button_new_with_label("本次仅查看");
     gtk_box_append(GTK_BOX(row), state->viewOnly);
     state->audio = gtk_check_button_new_with_label("播放对方声音（主机支持时）");
@@ -1041,8 +1047,7 @@ void activate(GtkApplication *app, void *) {
                     if (!state->remoteActive)
                         status(value.value("state", "") + "  " + (snapshot.restoreError.empty() ? value.value("error", "") : snapshot.restoreError));
                     if (!value.value("remote_ready", false)) {
-                        state->hostList = Json::array();
-                        names(state->hosts, state->hostList, "name");
+                        clearRemoteHosts();
                     } else if (state->autoResume && !state->suspended && !state->remoteActive &&
                                value.value("site_id", "") == state->site &&
                                g_get_monotonic_time() >= state->nextShare) {

@@ -12,15 +12,15 @@ import (
 func accountCreation(ctx context.Context, id, alias, email string) func(*sql.Tx) (model.State, error) {
 	c := authorization.Credential(ctx)
 	return func(tx *sql.Tx) (model.State, error) {
-		st, err := read(tx, 0)
+		st, err := readContext(ctx, tx, 0)
 		if err == nil {
-			err = readRows(tx, "users", st.Users, "WHERE id IN (?,?) OR alias=lower(?) OR lower(json_extract(data,'$.email'))=lower(?)", id, c.UserID, alias, email)
+			err = readRowsContext(ctx, tx, "users", st.Users, "WHERE id IN (?,?) OR alias=lower(?) OR lower(json_extract(data,'$.email'))=lower(?)", id, c.UserID, alias, email)
 		}
 		if err == nil {
-			err = readRows(tx, "devices", st.Devices, "WHERE id=?", c.DeviceID)
+			err = readRowsContext(ctx, tx, "devices", st.Devices, "WHERE id=?", c.DeviceID)
 		}
 		if err == nil {
-			err = readRows(tx, "credentials", st.Credentials, "WHERE id=?", c.TokenHash)
+			err = readRowsContext(ctx, tx, "credentials", st.Credentials, "WHERE id=?", c.TokenHash)
 		}
 		return st, err
 	}
@@ -37,9 +37,9 @@ func (s *Store) AccountCreationUpdate(ctx context.Context, u model.User, fn func
 // Retry bookkeeping changes one tombstone only; revocation already committed.
 func (s *Store) UserCleanupUpdate(ctx context.Context, id string, fn func(*model.State) error) error {
 	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
-		st, err := read(tx, 0)
+		st, err := readContext(ctx, tx, 0)
 		if err == nil {
-			err = readRows(tx, "users", st.Users, "WHERE id=?", id)
+			err = readRowsContext(ctx, tx, "users", st.Users, "WHERE id=?", id)
 		}
 		return st, err
 	}, fn)
@@ -47,9 +47,9 @@ func (s *Store) UserCleanupUpdate(ctx context.Context, id string, fn func(*model
 
 func (s *Store) DeviceCleanupUpdate(ctx context.Context, id string, fn func(*model.State) error) error {
 	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
-		st, err := read(tx, 0)
+		st, err := readContext(ctx, tx, 0)
 		if err == nil {
-			err = readRows(tx, "devices", st.Devices, "WHERE id=?", id)
+			err = readRowsContext(ctx, tx, "devices", st.Devices, "WHERE id=?", id)
 		}
 		return st, err
 	}, fn)

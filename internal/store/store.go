@@ -125,11 +125,8 @@ func (s *Store) Close() error {
 func (s *Store) View() (model.State, error) { return s.view(allTables) }
 
 func (s *Store) view(tables scope) (model.State, error) {
-	return s.viewWith(func(tx *sql.Tx) (model.State, error) { return read(tx, tables) })
-}
-
-func (s *Store) viewWith(load func(*sql.Tx) (model.State, error)) (model.State, error) {
-	return s.viewWithContext(context.Background(), load)
+	ctx := context.Background()
+	return s.viewWithContext(ctx, func(tx *sql.Tx) (model.State, error) { return readContext(ctx, tx, tables) })
 }
 
 func (s *Store) viewWithContext(ctx context.Context, load func(*sql.Tx) (model.State, error)) (model.State, error) {
@@ -143,10 +140,6 @@ func (s *Store) viewWithContext(ctx context.Context, load func(*sql.Tx) (model.S
 		e = tx.Commit()
 	}
 	return st, e
-}
-
-func readRows[T any](tx *sql.Tx, table string, target map[string]T, where string, args ...any) error {
-	return readRowsContext(context.Background(), tx, table, target, where, args...)
 }
 
 func readRowsContext[T any](ctx context.Context, tx *sql.Tx, table string, target map[string]T, where string, args ...any) error {
@@ -168,10 +161,6 @@ func readRowsContext[T any](ctx context.Context, tx *sql.Tx, table string, targe
 		target[id] = item
 	}
 	return rows.Err()
-}
-
-func read(tx *sql.Tx, tables scope) (model.State, error) {
-	return readContext(context.Background(), tx, tables)
 }
 
 func readContext(ctx context.Context, tx *sql.Tx, tables scope) (model.State, error) {
@@ -206,10 +195,10 @@ func readContext(ctx context.Context, tx *sql.Tx, tables scope) (model.State, er
 
 // Save only changed rows; heartbeat/lease writes do not rewrite unrelated users,
 // devices or the bounded audit log. Table names are compile-time constants.
-func saveMap[T any](tx *sql.Tx, table string, before, after map[string]T) error {
+func saveMap[T any](ctx context.Context, tx *sql.Tx, table string, before, after map[string]T) error {
 	for id := range before {
 		if _, exists := after[id]; !exists {
-			if _, e := tx.Exec("DELETE FROM "+table+" WHERE id=?", id); e != nil {
+			if _, e := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE id=?", id); e != nil {
 				return e
 			}
 		}
@@ -222,7 +211,7 @@ func saveMap[T any](tx *sql.Tx, table string, before, after map[string]T) error 
 		if e != nil {
 			return e
 		}
-		if _, e = tx.Exec("INSERT INTO "+table+"(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", id, string(raw)); e != nil {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO "+table+"(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", id, string(raw)); e != nil {
 			return fmt.Errorf("%s: %w", table, e)
 		}
 	}
@@ -232,11 +221,8 @@ func saveMap[T any](tx *sql.Tx, table string, before, after map[string]T) error 
 func (s *Store) Update(fn func(*model.State) error) error { return s.update(allTables, fn) }
 
 func (s *Store) update(tables scope, fn func(*model.State) error) error {
-	return s.updateWith(func(tx *sql.Tx) (model.State, error) { return read(tx, tables) }, fn)
-}
-
-func (s *Store) updateWith(load func(*sql.Tx) (model.State, error), fn func(*model.State) error) error {
-	return s.updateWithContext(context.Background(), load, fn)
+	ctx := context.Background()
+	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) { return readContext(ctx, tx, tables) }, fn)
 }
 
 func (s *Store) updateWithContext(ctx context.Context, load func(*sql.Tx) (model.State, error), fn func(*model.State) error) error {
@@ -271,23 +257,25 @@ func (s *Store) updateWithContext(ctx context.Context, load func(*sql.Tx) (model
 		after.Revision++
 	}
 	for _, save := range []func() error{
-		func() error { return saveMap(tx, "users", before.Users, after.Users) },
-		func() error { return saveMap(tx, "resources", before.Resources, after.Resources) },
-		func() error { return saveMap(tx, "devices", before.Devices, after.Devices) },
-		func() error { return saveMap(tx, "vpn_leases", before.Leases, after.Leases) },
-		func() error { return saveMap(tx, "credentials", before.Credentials, after.Credentials) },
-		func() error { return saveMap(tx, "operation_keys", before.Operations, after.Operations) },
-		func() error { return saveMap(tx, "hosts", before.Hosts, after.Hosts) },
-		func() error { return saveMap(tx, "remote_grants", before.RemoteGrants, after.RemoteGrants) },
-		func() error { return saveRemoteSessions(tx, before.RemoteSessions, after.RemoteSessions) },
-		func() error { return saveMap(tx, "remote_operations", before.RemoteOperations, after.RemoteOperations) },
-		func() error { return appendAudit(tx, after.Audit) },
+		func() error { return saveMap(ctx, tx, "users", before.Users, after.Users) },
+		func() error { return saveMap(ctx, tx, "resources", before.Resources, after.Resources) },
+		func() error { return saveMap(ctx, tx, "devices", before.Devices, after.Devices) },
+		func() error { return saveMap(ctx, tx, "vpn_leases", before.Leases, after.Leases) },
+		func() error { return saveMap(ctx, tx, "credentials", before.Credentials, after.Credentials) },
+		func() error { return saveMap(ctx, tx, "operation_keys", before.Operations, after.Operations) },
+		func() error { return saveMap(ctx, tx, "hosts", before.Hosts, after.Hosts) },
+		func() error { return saveMap(ctx, tx, "remote_grants", before.RemoteGrants, after.RemoteGrants) },
+		func() error { return saveRemoteSessions(ctx, tx, before.RemoteSessions, after.RemoteSessions) },
+		func() error {
+			return saveMap(ctx, tx, "remote_operations", before.RemoteOperations, after.RemoteOperations)
+		},
+		func() error { return appendAudit(ctx, tx, after.Audit) },
 	} {
 		if e = save(); e != nil {
 			return e
 		}
 	}
-	if _, e = tx.Exec("UPDATE metadata SET revision=?,observed_revision=?,last_error=? WHERE id=1", after.Revision, after.ObservedRevision, after.LastError); e != nil {
+	if _, e = tx.ExecContext(ctx, "UPDATE metadata SET revision=?,observed_revision=?,last_error=? WHERE id=1", after.Revision, after.ObservedRevision, after.LastError); e != nil {
 		return e
 	}
 	return tx.Commit()
@@ -322,7 +310,7 @@ func (s *Store) ConsumeNonce(ctx context.Context, key string, now, expires time.
 		}
 		return model.ErrControlCapacity
 	}
-	result, e := tx.Exec("INSERT OR IGNORE INTO ticket_nonces(id,expires_ms) VALUES(?,?)", key, expires.UnixMilli())
+	result, e := tx.ExecContext(ctx, "INSERT OR IGNORE INTO ticket_nonces(id,expires_ms) VALUES(?,?)", key, expires.UnixMilli())
 	if e != nil {
 		return e
 	}

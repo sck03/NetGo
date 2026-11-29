@@ -6,6 +6,7 @@
 #include <commctrl.h>
 #include <windowsx.h>
 #include "remote_input.hpp"
+#include "remote_inventory.hpp"
 #include <mutex>
 #include <future>
 #include "netgo_remote.h"
@@ -20,7 +21,7 @@ namespace {
 constexpr UINT update = WM_APP + 51, ask = WM_APP + 52, done = WM_APP + 53, eventMessage = WM_APP + 54;
 HWND window = nullptr, list = nullptr, connectButton = nullptr, hostButton = nullptr, stopButton = nullptr,
      notice = nullptr;
-HWND refreshButton = nullptr, viewOnly = nullptr, audioOption = nullptr, fullButton = nullptr;
+HWND refreshButton = nullptr, moreButton = nullptr, viewOnly = nullptr, audioOption = nullptr, fullButton = nullptr;
 HWND unattendedOption = nullptr, exchangeButton = nullptr;
 bool unattendedMode = false;
 std::atomic_bool autoHosting = false;
@@ -32,7 +33,7 @@ WINDOWPLACEMENT placement{};
 LONG_PTR windowStyle = 0;
 UINT dpi = 96;
 HFONT font = nullptr;
-std::string selectedID;
+std::string selectedID, nextAfter;
 int scale(int value) { return MulDiv(value, int(dpi), 96); }
 void updateFont() {
     auto next =
@@ -41,7 +42,7 @@ void updateFont() {
     if (!next)
         return;
     for (auto child : {list, connectButton, hostButton, refreshButton, stopButton, viewOnly, audioOption,
-                       fullButton, notice, unattendedOption, exchangeButton})
+                       fullButton, notice, unattendedOption, exchangeButton, moreButton})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
     if (font)
         DeleteObject(font);
@@ -107,6 +108,7 @@ void layout() {
     }
     move(viewOnly, 12, 48, 110, 28);
     move(audioOption, 134, 48, 170, 28);
+    move(moreButton, 314, 48, 100, 28);
     move(fullButton, std::max(314, width - 162), 48, 150, 28);
     move(unattendedOption, 12, 80, 270, 28);
     move(exchangeButton, 300, 80, 180, 28);
@@ -293,7 +295,7 @@ void start(bool host, const std::string &id = {}) {
     composing = false;
     viewing = !host;
     for (auto control :
-         {connectButton, hostButton, list, refreshButton, viewOnly, audioOption, unattendedOption})
+         {connectButton, hostButton, list, refreshButton, moreButton, viewOnly, audioOption, unattendedOption})
         EnableWindow(control, FALSE);
     EnableWindow(stopButton, TRUE);
     postStatus(host ? "正在开启本机共享…" : "正在连接远程主机…");
@@ -314,7 +316,8 @@ void start(bool host, const std::string &id = {}) {
         PostMessageW(window, done, 0, 0);
     });
 }
-void refresh() {
+void refresh(bool more = false) {
+    if (more && nextAfter.empty()) return;
     if (busy.exchange(true))
         return;
     if (worker.joinable())
@@ -323,29 +326,24 @@ void refresh() {
     selectedID = previous.is_null() ? "" : previous.value("id", "");
     listing = true;
     running = true;
-    for (auto control : {connectButton, hostButton, list, refreshButton, viewOnly, audioOption})
+    for (auto control : {connectButton, hostButton, list, refreshButton, moreButton, viewOnly, audioOption})
         EnableWindow(control, FALSE);
     postStatus("正在刷新主机状态…");
-    worker = std::thread([] {
+    worker = std::thread([after = more ? nextAfter : std::string(), more] {
         try {
-            auto inventory = desktop::inventory(site, [] { return running.load(); });
+            auto inventory = desktop::inventory(site, after, [] { return running.load(); });
+            if (!running) throw Error("cancelled");
             {
                 std::lock_guard lock(mutex);
-                hosts = Json::array();
-                for (const auto &host : inventory.at("hosts"))
-                    if (host.value("available_capabilities", 0u) & NG_REMOTE_VIEW)
-                        hosts.push_back(host);
+                netgo::remote::mergeInventoryHosts(hosts, inventory, more);
+                nextAfter = inventory.value("next_after", "");
                 std::stable_sort(hosts.begin(), hosts.end(), [](const auto &a, const auto &b) {
                     return (a.value("status", "") == "ready") > (b.value("status", "") == "ready");
                 });
             }
-            postStatus(hosts.empty() ? "暂无已授权主机；请让对方开启共享，并由管理员授予桌面权限。"
+            postStatus(hosts.empty() ? (nextAfter.empty() ? "暂无已授权主机；请让对方开启共享，并由管理员授予桌面权限。" : "本页没有可连接主机，可继续加载更多。")
                                      : "选择主机开始远程协助；灰色连接按钮表示该主机暂不可连接。");
         } catch (const std::exception &e) {
-            {
-                std::lock_guard lock(mutex);
-                hosts = Json::array();
-            }
             postStatus(std::string("无法刷新主机，请检查 VPN 后重试：") + e.what());
         }
         PostMessageW(window, done, 0, 0);
@@ -462,6 +460,9 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                                    130, 28, h, reinterpret_cast<HMENU>(3), nullptr, nullptr);
         refreshButton = CreateWindowW(L"BUTTON", L"刷新", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 554, 8, 70, 28,
                                       h, reinterpret_cast<HMENU>(4), nullptr, nullptr);
+        moreButton = CreateWindowW(L"BUTTON", L"加载更多", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 314, 48, 100, 28,
+                                   h, reinterpret_cast<HMENU>(11), nullptr, nullptr);
+        EnableWindow(moreButton, FALSE);
         stopButton = CreateWindowW(L"BUTTON", L"停止", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 636, 8, 80, 28, h,
                                    reinterpret_cast<HMENU>(5), nullptr, nullptr);
         EnableWindow(stopButton, FALSE);
@@ -484,7 +485,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         dpi = GetDpiForWindow(h);
         updateFont();
         for (auto child : {list, connectButton, hostButton, refreshButton, stopButton, viewOnly, audioOption,
-                           fullButton, notice})
+                           fullButton, notice, moreButton})
             SetWindowTheme(child, L"Explorer", nullptr);
         return 0;
     }
@@ -511,6 +512,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             toggleFullscreen();
         else if (LOWORD(w) == 10)
             exchangeMenu();
+        else if (LOWORD(w) == 11 && !busy)
+            refresh(true);
         return 0;
     case eventMessage: {
         std::unique_ptr<Json> e(reinterpret_cast<Json *>(l));
@@ -616,6 +619,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         EnableWindow(fullButton, FALSE);
         for (auto control : {hostButton, list, refreshButton, unattendedOption})
             EnableWindow(control, TRUE);
+        EnableWindow(moreButton, !nextAfter.empty());
         selectionChanged(false);
         InvalidateRect(h, nullptr, TRUE);
         return 0;

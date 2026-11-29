@@ -91,7 +91,7 @@ func (s *Store) Audit(ctx context.Context, before int64, limit int) (AuditPage, 
 
 // Updates receive only newly appended events; audit history is never loaded into
 // policy transactions. Retention is enforced by SQLite after appending.
-func appendAudit(tx *sql.Tx, events []model.Event) error {
+func appendAudit(ctx context.Context, tx *sql.Tx, events []model.Event) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -100,15 +100,15 @@ func appendAudit(tx *sql.Tx, events []model.Event) error {
 		if e != nil {
 			return e
 		}
-		if _, e = tx.Exec("INSERT INTO audit_events(data) VALUES(?)", string(raw)); e != nil {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO audit_events(data) VALUES(?)", string(raw)); e != nil {
 			return e
 		}
 	}
-	_, e := tx.Exec("DELETE FROM audit_events WHERE sequence <= (SELECT coalesce(max(sequence),0)-10000 FROM audit_events)")
+	_, e := tx.ExecContext(ctx, "DELETE FROM audit_events WHERE sequence <= (SELECT coalesce(max(sequence),0)-10000 FROM audit_events)")
 	return e
 }
 
-func saveRemoteSessions(tx *sql.Tx, before, after map[string]model.RemoteSession) error {
+func saveRemoteSessions(ctx context.Context, tx *sql.Tx, before, after map[string]model.RemoteSession) error {
 	// SQLite partial unique indexes are immediate: release occupied hosts first.
 	for id, old := range before {
 		if next, ok := after[id]; ok && old.State != "closed" && next.State == "closed" {
@@ -116,12 +116,12 @@ func saveRemoteSessions(tx *sql.Tx, before, after map[string]model.RemoteSession
 			if e != nil {
 				return e
 			}
-			if _, e = tx.Exec("UPDATE remote_sessions SET data=? WHERE id=?", string(raw), id); e != nil {
+			if _, e = tx.ExecContext(ctx, "UPDATE remote_sessions SET data=? WHERE id=?", string(raw), id); e != nil {
 				return e
 			}
 		}
 	}
-	return saveMap(tx, "remote_sessions", before, after)
+	return saveMap(ctx, tx, "remote_sessions", before, after)
 }
 
 // Scopes keep high-frequency queries independent from unrelated domain tables.

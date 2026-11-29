@@ -7,6 +7,23 @@ import (
 	"time"
 )
 
+func TestContainerAddressFileMountBoundary(t *testing.T) {
+	for _, path := range []string{"", "/run/netgo-ddns/wan1.ip"} {
+		if err := (Config{AddressFile: path}).ValidateRuntime("compose"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/tmp/wan1.ip", "/run/netgo-ddns/../wan1.ip", "/run/netgo-ddns/sub/wan1.ip"} {
+		c := Config{AddressFile: path}
+		if c.ValidateRuntime("compose") == nil {
+			t.Fatal("unmounted path accepted", path)
+		}
+		if c.ValidateRuntime("") != nil {
+			t.Fatal("native address path rejected", path)
+		}
+	}
+}
+
 func TestRouterAddressFileIsAuthoritativeAndMustBeFresh(t *testing.T) {
 	c := fixture()
 	c.Witnesses = nil

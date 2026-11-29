@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"netgo/internal/authorization"
+	"netgo/internal/cleanup"
 	"netgo/internal/coordination"
 	"netgo/internal/model"
 	"netgo/internal/session"
@@ -172,12 +173,7 @@ func (s *Service) Delete(ctx context.Context, id string) (model.DeleteResult, er
 		return model.DeleteResult{Deleted: true}, nil
 	}
 	if err = s.cleanup(ctx, id); err != nil {
-		blocked := ""
-		var status interface{ HTTPStatus() int }
-		if errors.As(err, &status) && permanentCleanupFailure(status.HTTPStatus()) {
-			blocked = "upstream_rejected"
-		}
-		return model.DeleteResult{CleanupPending: true, CleanupBlocked: blocked}, nil
+		return model.DeleteResult{CleanupPending: true, CleanupBlocked: cleanup.Blocked(err)}, nil
 	}
 	return model.DeleteResult{Deleted: true}, nil
 }
@@ -230,11 +226,7 @@ func (s *Service) cleanup(ctx context.Context, id string) error {
 	return errors.Join(err, s.Store.UserCleanupUpdate(bookkeeping, id, func(st *model.State) error {
 		if u, ok := st.Users[id]; ok && u.DeletePending {
 			u.CleanupRetry.Failed(time.Now().UTC())
-			u.CleanupBlocked = ""
-			var status interface{ HTTPStatus() int }
-			if errors.As(err, &status) && permanentCleanupFailure(status.HTTPStatus()) {
-				u.CleanupBlocked = "upstream_rejected"
-			}
+			u.CleanupBlocked = cleanup.Blocked(err)
 			st.Users[id] = u
 		}
 		return nil
@@ -257,8 +249,4 @@ func (s *Service) Retry(ctx context.Context) error {
 		}
 	}
 	return err
-}
-
-func permanentCleanupFailure(status int) bool {
-	return status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusConflict || status == http.StatusUnprocessableEntity
 }

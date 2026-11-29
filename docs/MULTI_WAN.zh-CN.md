@@ -44,6 +44,8 @@ Linux 网卡在内网通常只看到路由器这一个默认网关。一次外�
 
 如果路由器不能直接更新所用 DNS provider，可使用 `examples/ddns-wan-file.json`：受信管理程序定期、原子地写入 `/run/netgo-ddns/wan1.ip`，内容只有该 WAN 的一个公网 IP。为其他线路使用独立文件、域名和 DNS RecordID。文件应位于受保护目录，由管理员管理，不允许组或其他用户写入。
 
+容器部署已将 `/run/netgo-ddns` 只读挂载到 DDNS 服务，输入路径必须直接位于该目录。安装器创建 root:991、0750 的目录，写入程序采用 root:991、0640 的文件；主机重启后重新采集。详见 [容器部署](CONTAINERS.zh-CN.md)；原生服务的绝对路径配置不受容器挂载范围限制。
+
 `AddressFile` 与 `Witnesses` 不能同时配置；文件默认超过 300 秒未更新即拒绝发布，保留原 DNS 记录并告警。私网、CGNAT、地址族错误或多地址文本均被拒绝。当前提供 Cloudflare DNS 更新适配；没有自动接管 H3C、抓取管理页面或推测各 WAN 地址。
 
 示例运行：`netgo-ddns --config /etc/netgo/ddns-wan1.json`。每个实例管理一个记录；由管理员配置相应服务实例。路由器直接管理 DDNS 时，不再启动会写同一记录的 Linux 实例。

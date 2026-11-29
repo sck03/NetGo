@@ -21,7 +21,7 @@ func main() {
 		os.Exit(1)
 	}
 	var c ddns.Config
-	if site.Decode(bytes.NewReader(b), &c) != nil || c.Validate() != nil {
+	if site.Decode(bytes.NewReader(b), &c) != nil || c.Validate() != nil || c.ValidateRuntime(os.Getenv("NETGO_RUNTIME")) != nil {
 		slog.Error("invalid DDNS configuration")
 		os.Exit(1)
 	}

@@ -20,9 +20,9 @@ func (s *Store) ResourceChoices(ctx context.Context, after, search string) (Reso
 		return page, errors.New("invalid_resource_page")
 	}
 	st, err := s.viewWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
-		st, err := read(tx, 0)
+		st, err := readContext(ctx, tx, 0)
 		if err == nil {
-			err = readRows(tx, "resources", st.Resources, "WHERE id>? AND instr(lower(coalesce(json_extract(data,'$.name'),'')||' '||coalesce(json_extract(data,'$.cidr'),'')),lower(?))>0 ORDER BY id LIMIT ?", after, strings.TrimSpace(search), adminPageSize+1)
+			err = readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id>? AND instr(lower(coalesce(json_extract(data,'$.name'),'')||' '||coalesce(json_extract(data,'$.cidr'),'')),lower(?))>0 ORDER BY id LIMIT ?", after, strings.TrimSpace(search), adminPageSize+1)
 		}
 		return st, err
 	})

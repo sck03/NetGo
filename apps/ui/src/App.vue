@@ -103,7 +103,7 @@ async function deleteUser(user: User) {
     const result = await api.deleteUser(user.id)
     stateQuery.invalidate()
     if (page.value === 'users') {
-      if (result.cleanup_pending) state.value.users[user.id] = { ...user, disabled: true, delete_pending: true, cleanup_blocked: result.cleanup_blocked }
+      if (result.cleanup_pending) state.value.users[user.id] = { ...user, status: 'deleting', disabled: true, delete_pending: true, cleanup_blocked: result.cleanup_blocked }
       else delete state.value.users[user.id]
     }
     await refresh(true); notice.value = result.cleanup_blocked ? '账号访问已撤销，上游拒绝清理。请检查管理身份与权限后手动重试。' : result.cleanup_pending ? '账号访问已撤销，等待上游清理，后台将自动重试。' : '账号及其设备已删除。'

@@ -123,7 +123,7 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 
 ## 2026-11-27 一致性补充
 
-- `GET /netgo/v2/remote?after=<cursor>` 返回最多 50 个 host、`next_after` 和 `next_generation`。空 cursor 读第一页，空 `next_after` 表示结束。各页基于独立 SQL 快照，不是跨页冻结快照；客户端要求 cursor 严格前进，最多 200 页。列表刷新与创建会话仍分别鉴权，不把列表当作授权缓存。
+- `GET /netgo/v2/remote?after=<cursor>` 返回最多 50 个 host、`next_after` 和 `next_generation`。空 cursor 读第一页，空 `next_after` 表示结束。各页基于独立 SQL 快照，不是跨页冻结快照；客户端要求 cursor 严格前进，每次用户操作只读取一页。列表刷新与创建会话仍分别鉴权，不把列表当作授权缓存。
 - 原生接口只返回 `{hosts,next_after,next_generation}`，移除未被客户端消费的 `grants` / `sessions`。管理员的主机和会话管理使用独立的 `/admin/remote/inventory`，授权使用 `/admin/remote/grants`。忙碌状态仍加载页内主机的活动会话及完整依赖后判定，不将授权记录作为客户端缓存。
 - Windows IPC 请求保持 1 MiB，响应与 HTTP/共享远控均为 4 MiB；超限明确返回 `ipc_response_too_large`，不再静默丢弃响应。分页正常返回远小于此上限。
 - 管理页普通请求可以并发，刷新凭据必须排空已开始的普通请求；刷新开始后新请求等待同一轮换结果。登出取消旧代请求，失败操作不自动重放。
@@ -187,7 +187,7 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 
 ## 写入响应与清理补充（2026-11-29）
 
-- PUT 账号/资源分别返回完整 User/Resource，POST 账号返回 Created（user、initial_password）。前端先采用响应中的 edit_revision/edit_token；后续列表失败只显示读取错误。DELETE 账号的 cleanup_pending 为 true 时，UI 保留禁用且待清理记录。
+- PUT 账号/资源分别返回完整 AdminUser/Resource，POST 账号返回 AdminCreated（user、initial_password），其中 user 同样为 AdminUser。AdminUser 在持久化 User 字段之外增加服务端计算的 status：active、expired、disabled、deleting；优先级与 User.Active 一致。前端只显示服务端状态，保存请求剔除只读 status；该字段不写入数据库。前端先采用响应中的 edit_revision/edit_token；后续列表失败只显示读取错误。DELETE 账号的 cleanup_pending 为 true 时，UI 保留 disabled、delete_pending、status=deleting 的记录。
 - PUT 远控授权返回 GrantSummary，与分页 grants 元素一致，包括服务端计算的 active。请求的 expires_at 可省略表示永久授权；客户端不以本机时间推导保存响应的有效性。
 - 控制连接池不自动重放已发送的签名，包括空体 GET；显式重试必须重新签名。该要求独立于写接口的幂等键。
 - EnrollmentUpdate 使用调用方 context；上游令牌已轮换后，CredentialUpdate 使用最多五秒的独立提交期限，以保存可恢复结果并重新核验撤权状态。
@@ -197,12 +197,18 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 
 `CleanupRetry` 与 `DeleteResult` 增加可选 `cleanup_blocked`，当前明确的上游永久拒绝值为 `upstream_rejected`。该状态表示本地访问已撤销、上游清理待管理员处理，后台不再自动排队；手动重试仍可执行。字段从 Go 契约生成到 TypeScript，管理页即时采用删除响应，并保留独立的后续读取错误。
 
+账号与设备共用 `internal/cleanup` 分类：上游 400/403/409/422 暂停自动清理，404 视作已清理，其他失败记录有界退避。设备页面在后续读取失败时仍显示本次删除的 cleanup_blocked，不继续承诺自动重试。补偿记录使用独立两秒期限，避免原请求取消后丢失重试状态。
+
 初始管理身份删除返回 `protected_management_identity`，前端显示解释。设备/会话撤销成功后，即使随后 GET 失败，也必须在现有页面移除对应有效会话；设备按删除结果移除或标记等待清理，远控会话标记 closed。
 
 
 ## 2026-11-29 生命周期与分页约束
 
 - iOS 系统隧道启动成功对应“业务连接已就绪 + 实际网络设置已完成”，不等同于异步 Connect 请求已受理。终态失败和启动超时结束扩展；短暂协商/恢复状态保持可恢复。
-- Apple/Android 主机列表每次只消费一页，用户选择加载更多；游标必须严格前进，旧请求不得覆盖切换站点或断开后的界面，追加失败保留已加载项。
+- Windows/Linux/Apple/Android 主机列表每次只消费一页，用户选择加载更多；游标必须严格前进，旧请求不得覆盖切换站点或断开后的界面，追加失败保留已加载项。共享 C++ 清单模块负责单页校验和按 ID 合并，平台仅负责展示与操作调度。
+- `GET /netgo/v2/remote?host_id=<id>` 返回与原生清单相同的 Inventory，但 hosts 至多一项且 next_after 为空；host_id 与 after 不可同时使用。查询使用主机主键索引、同一授权依赖和 generation 快照；普通账号不能查询未授权主机，管理员可查看但连接仍要求显式远控授权。共享查看器连接准备使用这个接口，不再回扫所有分页。Go/Windows 控制代理白名单同步支持此参数。
 - 文件 I/O 工作状态不得捕获界面或会话裸指针。会话退出有界等待，残留任务数量有界；晚到结果不能发送至已经撤销的会话。
+- 主机文件任务延迟打开交换目录，持有独立文件对象、门禁与授权状态，退出等待约 250 ms；取消、文件关闭和最终资源析构都留在文件线程内。OwnedWorker 全进程并发上限 16；任务恢复后释放容量。借用平台上下文的剪贴板回调使用独立队列，并在销毁上下文前排空，避免阻塞媒体轮询；它的完成仍受平台剪贴板回调期限约束，不能当作可安全分离的文件任务。
+- Android 在会话 start 前绑定回调；资源清理始终按原会话执行，能力、文件列表和下载界面更新必须匹配当前会话。关闭回调只执行一次；组件销毁立即移除当前会话引用。
+- 存储查询、行写入、审计和 nonce 消费统一使用调用方 context。仅无请求来源的维护入口显式创建 Background；通用查询助手不再偷偷替换请求上下文。认证恢复和清理补偿保留各自独立、有界的提交期限。
 - 策略同步合并不得隐藏新注册 peer。仅复用在请求开始之后发起且成功的 peer 检查，元数据 revision、observed_revision 和错误状态仍须一致；定期漂移修复不被连接合并缓存跳过。

@@ -81,6 +81,9 @@ services:
     <<: *runtime
     user: "991:991"
     command: [ddns]
+    volumes:
+      - /etc/netgo:/etc/netgo:ro
+      - /run/netgo-ddns:/run/netgo-ddns:ro
   netgo-haproxy:
     <<: *runtime
     user: "0:991"

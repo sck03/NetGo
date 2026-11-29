@@ -4,7 +4,26 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
 import * as vue from 'vue'
-import { parse } from '@vue/compiler-sfc'
+import { parse, compileScript } from '@vue/compiler-sfc'
+import { renderToString } from '@vue/server-renderer'
+import { adminAPI } from '../../packages/ui/admin-api.ts'
+
+test('account status renders the server decision and is omitted from mutation input', async () => {
+  const user = { id: 'expired', alias: 'user', name: 'User', resources: [], role: 'user', status: 'expired', expires_at: '2099-01-01T00:00:00Z', disabled: false, delete_pending: false }
+  const { descriptor } = parse(fs.readFileSync(new URL('../../apps/ui/src/UserPanel.vue', import.meta.url), 'utf8'))
+  const script = compileScript(descriptor, { id: 'account-status', inlineTemplate: true })
+  const context = { exports: {}, require: name => name === 'vue' ? vue : {} }
+  vm.runInNewContext(ts.transpileModule(script.content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
+  const html = await renderToString(vue.createSSRApp(context.exports.default, {
+    users: [user], resources: [], request: async () => ({}), busy: false, create: async () => true, save: async () => true, remove: async () => true,
+  }))
+  assert.match(html, /用户 · 已到期/)
+  assert.doesNotMatch(html, /用户 · 正常/)
+  let sent
+  const saved = await adminAPI(async (_, method, input) => { assert.equal(method, 'PUT'); sent = input; return user }).saveUser(user)
+  assert.equal('status' in sent, false)
+  assert.equal(saved.status, 'expired')
+})
 
 test('an open account editor detects a new revision without replacing the draft', async () => {
   const user = { id: 'u', alias: 'user', name: 'User', resources: ['nas'], edit_revision: 1, disabled: false }

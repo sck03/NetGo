@@ -47,7 +47,18 @@ func (s *Server) remoteRoutes(secured func(string, bool, http.HandlerFunc)) {
 		reply(w, 200, page)
 	})
 	register("GET /netgo/v2/remote", false, func(w http.ResponseWriter, r *http.Request) {
-		v, e := s.Remote.List(r.Context(), credential(r), r.URL.Query().Get("after"))
+		q := r.URL.Query()
+		var v remote.Inventory
+		var e error
+		if q.Has("host_id") {
+			if q.Has("after") || len(q["host_id"]) != 1 || q.Get("host_id") == "" {
+				reply(w, http.StatusBadRequest, map[string]string{"error": "invalid_remote_page"})
+				return
+			}
+			v, e = s.Remote.Lookup(r.Context(), credential(r), q.Get("host_id"))
+		} else {
+			v, e = s.Remote.List(r.Context(), credential(r), q.Get("after"))
+		}
 		if e != nil {
 			failure(w, e)
 			return

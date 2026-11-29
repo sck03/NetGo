@@ -19,12 +19,12 @@ import (
 )
 
 func TestRemoteInventoryCursorWhitelist(t *testing.T) {
-	for _, path := range []string{"/netgo/v2/remote", "/netgo/v2/remote?after=device_2-abc"} {
+	for _, path := range []string{"/netgo/v2/remote", "/netgo/v2/remote?after=device_2-abc", "/netgo/v2/remote?host_id=device_2-abc"} {
 		if !remoteAllowed("GET", path) {
 			t.Fatalf("valid page rejected: %s", path)
 		}
 	}
-	for _, path := range []string{"/netgo/v2/remote?after=", "/netgo/v2/remote?after=one&after=two", "/netgo/v2/remote?admin=true", "/netgo/v2/remote?after=../admin"} {
+	for _, path := range []string{"/netgo/v2/remote?after=", "/netgo/v2/remote?after=one&after=two", "/netgo/v2/remote?admin=true", "/netgo/v2/remote?after=../admin", "/netgo/v2/remote?host_id=", "/netgo/v2/remote?host_id=x&after=y", "/netgo/v2/remote?host_id=../admin"} {
 		if remoteAllowed("GET", path) {
 			t.Fatalf("invalid page accepted: %s", path)
 		}

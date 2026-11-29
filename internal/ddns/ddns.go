@@ -31,6 +31,15 @@ type Cloudflare struct {
 	WitnessClient *http.Client
 }
 
+// Container address input has one explicit, read-only bind mount. Fail early
+// for paths that the deployment cannot supply; freshness is checked each poll.
+func (c Config) ValidateRuntime(runtime string) error {
+	if runtime == "compose" && c.AddressFile != "" && filepath.ToSlash(filepath.Dir(filepath.Clean(c.AddressFile))) != "/run/netgo-ddns" {
+		return errors.New("container DDNS address file must be in /run/netgo-ddns")
+	}
+	return nil
+}
+
 func (c Config) Validate() error {
 	if c.Type != "A" && c.Type != "AAAA" {
 		return errors.New("DNS type must be A/AAAA")

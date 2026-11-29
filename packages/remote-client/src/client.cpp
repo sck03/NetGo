@@ -274,7 +274,7 @@ struct Monitor {
 void run(ng_remote_client &c) {
     auto ctx = c.call("CONTEXT", "");
     require(ctx.at("site_id") == c.site, "remote_site_mismatch");
-    auto inventory = netgo::remote::inventory([&](const std::string& path){return c.call("GET",path);},c.host);
+    auto inventory = netgo::remote::inventoryPage([&](const std::string& path){return c.call("GET",path);}, {}, c.host);
     uint32_t available = 0;
     bool found = false;
     for (const auto &h : inventory.at("hosts"))
