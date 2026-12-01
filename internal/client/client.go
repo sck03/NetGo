@@ -142,9 +142,6 @@ func (c *Controller) disconnectWithin(timeout time.Duration) error {
 	}
 	return err
 }
-func (c *Controller) Connect(id, alias, password string, replace bool) error {
-	return c.ConnectMode(id, alias, password, replace, false)
-}
 func (c *Controller) ConnectMode(id, alias, password string, replace, internet bool) error {
 	return c.connectMode(id, alias, password, replace, internet, false)
 }

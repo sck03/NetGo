@@ -18,6 +18,7 @@ type Status struct {
 	Lease            model.Lease        `json:"lease"`
 	Internet         bool               `json:"internet"`
 	RemoteReady      bool               `json:"remote_ready"`
+	RemoteActive     bool               `json:"remote_active"`
 	ProfilesRevision uint64             `json:"profiles_revision"`
 }
 
@@ -30,7 +31,10 @@ func (c *Controller) Status() Status {
 	defer c.mu.Unlock()
 	s := c.status
 	s.ProfilesRevision = c.profilesRevision
-	s.RemoteReady = c.remote != nil && c.remote.ctx.Err() == nil && c.remote.site == s.SiteID && s.Lease.ID != "" && (s.State == "connected" || s.State == "negotiating")
+	// Recovery blocks new sessions, but the active remote worker still owns its
+	// authorization watchdog. UI polling must not terminate that worker early.
+	s.RemoteActive = c.remote != nil && c.remote.ctx.Err() == nil && c.remote.site == s.SiteID && s.Lease.ID != "" && (s.State == "connected" || s.State == "negotiating" || s.State == "recovering")
+	s.RemoteReady = s.RemoteActive && s.State != "recovering"
 	if s.State == "" {
 		s.State = "disconnected"
 	}

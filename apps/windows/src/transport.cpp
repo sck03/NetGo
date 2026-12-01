@@ -207,8 +207,9 @@ Json Transport::requestAt(size_t index,const std::string& method,const std::stri
  link.used=Clock::now();
  if(response.status<200||response.status>=300) {
   auto v=Json::parse(response.body,nullptr,false);std::string e=v.is_object()?v.value("error","remote_rejected"):"remote_rejected";
-  if(!std::regex_match(e,std::regex(R"(^[a-zA-Z0-9_]{1,80}$)")))e="remote_rejected";
-  throw Error(e);
+  static const std::regex errorCode(R"(^[a-zA-Z0-9_]{1,80}$)");
+  if(!std::regex_match(e,errorCode))e="remote_rejected";
+  throw Error(e,response.retryAfter);
  }
  if(response.body.empty())return Json::object();
  return Json::parse(response.body);

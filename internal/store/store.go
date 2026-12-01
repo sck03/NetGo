@@ -12,7 +12,6 @@ import (
 	"netgo/internal/model"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"time"
 
@@ -195,7 +194,7 @@ func readContext(ctx context.Context, tx *sql.Tx, tables scope) (model.State, er
 
 // Save only changed rows; heartbeat/lease writes do not rewrite unrelated users,
 // devices or the bounded audit log. Table names are compile-time constants.
-func saveMap[T any](ctx context.Context, tx *sql.Tx, table string, before, after map[string]T) error {
+func saveMap[T interface{ Equal(T) bool }](ctx context.Context, tx *sql.Tx, table string, before, after map[string]T) error {
 	for id := range before {
 		if _, exists := after[id]; !exists {
 			if _, e := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE id=?", id); e != nil {
@@ -204,7 +203,7 @@ func saveMap[T any](ctx context.Context, tx *sql.Tx, table string, before, after
 		}
 	}
 	for id, item := range after {
-		if old, exists := before[id]; exists && reflect.DeepEqual(old, item) {
+		if old, exists := before[id]; exists && old.Equal(item) {
 			continue
 		}
 		raw, e := json.Marshal(item)
@@ -250,7 +249,7 @@ func (s *Store) updateWithContext(ctx context.Context, load func(*sql.Tx) (model
 	if e = model.AdvanceUserRevisions(&before, &after); e != nil {
 		return e
 	}
-	if reflect.DeepEqual(before, after) {
+	if before.Equal(after) {
 		return nil
 	}
 	if model.NetworkPolicyChanged(&before, &after) {

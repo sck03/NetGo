@@ -59,6 +59,14 @@ struct ClientView: View {
             HStack {
                 Button("退格") { if !model.viewer.key(8) { model.message="按键尚未发送，请重试" } }
                 Button("回车") { if !model.viewer.key(13) { model.message="按键尚未发送，请重试" } }
+#if os(iOS)
+                Menu("鼠标") {
+                    Button("右键") { mouseButton(2) }
+                    Button("中键") { mouseButton(3) }
+                    Button("向上滚动") { model.viewer.input(["type":"wheel","delta":120]) }
+                    Button("向下滚动") { model.viewer.input(["type":"wheel","delta":-120]) }
+                }
+#endif
             }.disabled(model.remoteCapabilities & 2 == 0)
         }
         .padding()
@@ -73,5 +81,10 @@ struct ClientView: View {
             Button("取消",role:.cancel) { model.cancelImport() }
             Button("确认管理员提供的配置") { model.approveImport() }
         } message: { Text("导入文件更改了站点地址或证书。请确认文件来自你的服务器管理员后继续。") }
+    }
+    private func mouseButton(_ button: Int) {
+        if !model.viewer.input([["type":"button","button":button,"down":true],["type":"button","button":button,"down":false]]) {
+            model.message="鼠标操作尚未发送，请重试"
+        }
     }
 }

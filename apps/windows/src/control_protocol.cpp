@@ -59,6 +59,13 @@ void HttpResponseReader::advance() {
                 auto key = lower(line.substr(0, colon)), value = lower(line.substr(colon + 1));
                 auto first = value.find_first_not_of(" \t\r"), last = value.find_last_not_of(" \t\r");
                 value = first == std::string::npos ? "" : value.substr(first, last - first + 1);
+                if (key == "retry-after") {
+                    // The control API emits delta seconds, independent of host clock skew.
+                    int seconds = 0;
+                    auto parsed = std::from_chars(value.data(), value.data() + value.size(), seconds);
+                    if (parsed.ec == std::errc() && parsed.ptr == value.data() + value.size() && seconds >= 0)
+                        retryAfter_ = std::chrono::seconds(seconds);
+                }
                 if (key == "connection" && value.find("close") != std::string::npos) reusable_ = false;
                 if (key == "transfer-encoding") {
                     if (chunked_ || value != "chunked") throw Error("unsupported_http_encoding");
@@ -138,9 +145,9 @@ void HttpResponseReader::advance() {
 }
 HttpResponse HttpResponseReader::finish(bool closed) {
     if (!complete() && !(closed && stage_ == Stage::eof)) throw Error("invalid_http_response");
-    if (chunked_) return {status_, std::move(decoded_)};
+    if (chunked_) return {status_, std::move(decoded_), retryAfter_};
     raw_.erase(0, bodyStart_);
-    return {status_, std::move(raw_)};
+    return {status_, std::move(raw_), retryAfter_};
 }
 HttpResponse decodeHttp(const std::string& raw) {
     HttpResponseReader reader;

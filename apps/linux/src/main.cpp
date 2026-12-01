@@ -64,7 +64,7 @@ struct State {
     ng_remote_host *host = nullptr;
     GtkWidget *unattended = nullptr, *files = nullptr;
     Json remoteFiles = Json::array();
-    bool smoke = false, loadingProfiles = false;
+    bool smoke = false, loadingProfiles = false, controlReady = false;
     bool restoreChecked = false, autoResume = false, suspended = false;
     std::optional<uint64_t> profilesRevision;
     int64_t nextRestore = 0, nextShare = 0;
@@ -161,13 +161,14 @@ void task(std::function<void()> action) {
     });
 }
 void clearRemoteHosts() {
+    state->controlReady = false;
     state->hostList = Json::array();
     state->hostAfter.clear();
     names(state->hosts, state->hostList, "name");
     gtk_widget_set_sensitive(state->hostMore, FALSE);
 }
 void refreshRemoteHosts(bool more = false) {
-    if (state->site.empty() || state->remoteActive || state->jobBusy || (more && state->hostAfter.empty())) return;
+    if (!state->controlReady || state->site.empty() || state->remoteActive || state->jobBusy || (more && state->hostAfter.empty())) return;
     auto version = state->epoch.current();
     auto site = state->site;
     auto previous = selected(state->hosts, state->hostList, "id");
@@ -270,6 +271,7 @@ void stopRemote() {
     state->inputs.clear();
 }
 void view(std::string host) {
+    if (!state->controlReady) { status("网络尚未就绪，请稍后重试"); return; }
     state->suspended = true;
     if (state->remoteStopping || state->remoteActive.exchange(true))
         return;
@@ -436,6 +438,7 @@ void submit(const Json &value) {
 }
 using netgo::desktop_linux::configureStartup;
 void shareDesktop() {
+    if (!state->controlReady) { status("网络尚未就绪，请稍后重试"); return; }
     state->suspended = false;
     if (state->site.empty() || state->remoteStopping || state->remoteActive.exchange(true))
         return;
@@ -1046,9 +1049,10 @@ void activate(GtkApplication *app, void *) {
                     gtk_label_set_text(GTK_LABEL(state->resources), resources.c_str());
                     if (!state->remoteActive)
                         status(value.value("state", "") + "  " + (snapshot.restoreError.empty() ? value.value("error", "") : snapshot.restoreError));
-                    if (!value.value("remote_ready", false)) {
+                    state->controlReady = value.value("remote_ready", false) && value.value("site_id", "") == state->site;
+                    if (!value.value("remote_active", false)) {
                         clearRemoteHosts();
-                    } else if (state->autoResume && !state->suspended && !state->remoteActive &&
+                    } else if (state->controlReady && state->autoResume && !state->suspended && !state->remoteActive &&
                                value.value("site_id", "") == state->site &&
                                g_get_monotonic_time() >= state->nextShare) {
                         state->nextShare = g_get_monotonic_time() + 30000000;

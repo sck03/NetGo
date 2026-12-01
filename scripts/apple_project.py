@@ -58,7 +58,7 @@ def create(platform,output,native,framework=None,resources=(),selected_version=N
             # Xcode's generated-plist settings only support selected keys;
             # merge an explicit plist so the full SemVer survives packaging.
             app_info=output/(name+'-Info.plist')
-            app_info.write_bytes(plistlib.dumps({'NetGoBuildVersion':app_version}))
+            app_info.write_bytes(plistlib.dumps({'NetGoBuildVersion':app_version, **({'UIApplicationSupportsIndirectInputEvents':True} if platform=='iOS' else {})}))
             settings['INFOPLIST_FILE']=str(app_info)
         if platform=='macOS':settings.update(SDKROOT='macosx',MACOSX_DEPLOYMENT_TARGET='14.0',OTHER_LDFLAGS=['-lc++','-lcurl','-framework','Security','-framework','CoreFoundation','-framework','ServiceManagement','-framework','ScreenCaptureKit','-framework','VideoToolbox','-framework','ApplicationServices','-framework','AppKit','-framework','CoreMedia','-framework','CoreVideo'],INFOPLIST_KEY_NSPrincipalClass='NSApplication')
         else:

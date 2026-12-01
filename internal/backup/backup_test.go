@@ -11,19 +11,38 @@ import (
 
 func TestEncryptedRoundtripTamperAndWrongPassword(t *testing.T) {
 	pass := []byte("a-long-test-password")
-	b, e := Encrypt([]byte("sensitive configuration"), pass)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "config"), []byte("sensitive configuration"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "snapshot.netgo")
+	if err := Create(path, []string{root}, pass); err != nil {
+		t.Fatal(err)
+	}
+	plain, e := Read(path, pass)
 	if e != nil {
 		t.Fatal(e)
 	}
-	plain, e := Decrypt(b, pass)
-	if e != nil || string(plain) != "sensitive configuration" {
+	restored := filepath.Join(t.TempDir(), "restored")
+	if e = Restore(plain, restored); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = Decrypt(b, []byte("wrong password")); e == nil {
+	config, e := os.ReadFile(filepath.Join(restored, "root-000", "config"))
+	if e != nil || string(config) != "sensitive configuration" {
+		t.Fatalf("snapshot content: %q, %v", config, e)
+	}
+	if _, e = Read(path, []byte("wrong password")); e == nil {
 		t.Fatal("wrong password accepted")
 	}
+	b, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
 	b[len(b)-1] ^= 1
-	if _, e = Decrypt(b, pass); e == nil {
+	if e = os.WriteFile(path, b, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = Read(path, pass); e == nil {
 		t.Fatal("tampering accepted")
 	}
 }

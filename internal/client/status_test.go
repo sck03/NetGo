@@ -16,7 +16,7 @@ func connectedStatus() Status {
 
 func assertInactive(t *testing.T, s Status, state string, generation uint64) {
 	t.Helper()
-	if s.State != state || s.Generation != generation || s.SiteID != "" || s.Control != "" || s.ControlCandidate != "" || s.Internet || s.RemoteReady || s.Data != (netbird.DataStatus{}) || s.Lease.ID != "" || len(s.Lease.Resources) != 0 {
+	if s.State != state || s.Generation != generation || s.SiteID != "" || s.Control != "" || s.ControlCandidate != "" || s.Internet || s.RemoteReady || s.RemoteActive || s.Data != (netbird.DataStatus{}) || s.Lease.ID != "" || len(s.Lease.Resources) != 0 {
 		t.Fatalf("inactive status retained connection data: %+v", s)
 	}
 }

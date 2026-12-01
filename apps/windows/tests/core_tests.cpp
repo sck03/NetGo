@@ -203,6 +203,7 @@ int main(int argc,char** argv){
   auto body=std::string("{}"),message=signedMessage("POST","/netgo/v2/sessions","123","nonce",body,"token");
   require(message=="POST\n/netgo/v2/sessions\n123\nnonce\n"+sha256(body)+"\n"+sha256("token"),"request signing format");
   require(decodeHttp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").body=="{}","content length");
+  require(decodeHttp("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 2\r\n\r\n{}").retryAfter==std::chrono::seconds(60),"refresh retry delay");
   require(decodeHttp("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n").body=="{}","chunked response");
   rejects([]{decodeHttp("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}");},"truncated body");
   rejects([]{decodeHttp("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n{}\r\n0\r\n\r\n");},"truncated chunk");

@@ -56,17 +56,7 @@ func seal(plain, password []byte) ([]byte, []byte, error) {
 	header := append(append(append([]byte{}, magic...), salt...), nonce...)
 	return header, g.Seal(plain[:0], nonce, plain, header), nil
 }
-func Encrypt(plain, password []byte) ([]byte, error) {
-	copy := append([]byte{}, plain...)
-	defer clear(copy)
-	header, body, err := seal(copy, password)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(body)
-	return append(header, body...), nil
-}
-func decrypt(data, password []byte, consume bool) ([]byte, error) {
+func decrypt(data, password []byte) ([]byte, error) {
 	if len(data) < len(magic)+16+12+16 || !bytes.HasPrefix(data, magic) {
 		return nil, errors.New("invalid backup")
 	}
@@ -76,17 +66,12 @@ func decrypt(data, password []byte, consume bool) ([]byte, error) {
 		return nil, err
 	}
 	n := off + 16 + g.NonceSize()
-	var dst []byte
-	if consume {
-		dst = data[n:n]
-	}
-	out, err := g.Open(dst, data[off+16:n], data[n:], data[:n])
+	out, err := g.Open(data[n:n], data[off+16:n], data[n:], data[:n])
 	if err != nil {
 		return nil, errors.New("wrong password or damaged backup")
 	}
 	return out, nil
 }
-func Decrypt(data, password []byte) ([]byte, error) { return decrypt(data, password, false) }
 func Archive(roots []string) ([]byte, error) {
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)

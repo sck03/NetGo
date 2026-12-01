@@ -64,9 +64,6 @@ func (c *Client) Profiles() (string, error) {
 	return string(b), err
 }
 func (c *Client) Status() string { b, _ := json.Marshal(c.controller.Status()); return string(b) }
-func (c *Client) Connect(site, alias, password string, replace bool) error {
-	return c.controller.Connect(site, alias, password, replace)
-}
 func (c *Client) ConnectMode(site, alias, password string, replace, internet bool) error {
 	return c.controller.ConnectMode(site, alias, password, replace, internet)
 }

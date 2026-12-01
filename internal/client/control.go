@@ -78,7 +78,7 @@ func (r *Remote) Refresh(ctx context.Context, refreshToken string) (identity.Res
 				return result, nil
 			}
 		}
-		if terminalControlError(err) || ctx.Err() != nil {
+		if terminalControlError(err) || ctx.Err() != nil || err.Error() == "rate_limited" {
 			break
 		}
 	}
@@ -132,7 +132,11 @@ func (r *Remote) call(ctx context.Context, method, path string, in, out any, key
 		if v.Error == "" {
 			v.Error = fmt.Sprintf("HTTP_%d", res.StatusCode)
 		}
-		return errors.New(v.Error)
+		now := time.Now()
+		if r.Now != nil {
+			now = r.Now()
+		}
+		return &controlError{code: v.Error, retryAfter: retryAfter(res.Header.Get("Retry-After"), now)}
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(out)

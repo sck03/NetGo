@@ -1,7 +1,5 @@
 package model
 
-import "reflect"
-
 // AdvanceUserRevisions also covers dependency cleanup and password/device
 // administration, so an old editor cannot restore removed access.
 func AdvanceUserRevisions(before, after *State) error {
@@ -11,7 +9,7 @@ func AdvanceUserRevisions(before, after *State) error {
 			continue
 		}
 		user.EditRevision = old.EditRevision
-		if !reflect.DeepEqual(old, user) {
+		if !old.Equal(user) {
 			if old.EditRevision == ^uint64(0) {
 				return ErrEditConflict
 			}

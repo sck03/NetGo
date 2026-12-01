@@ -5,8 +5,8 @@ import AppKit
 
 // The wire protocol uses virtual key codes; platform scan codes stay here.
 enum RemoteKeys {
-    static func event(_ code: Int,down: Bool) -> [String:Any] {
-        ["type":"key","code":code,"down":down,"extended":[33,34,35,36,37,38,39,40,45,46,91,92,111,163,165].contains(code)]
+    static func event(_ code: Int,down: Bool, keypadEnter: Bool = false) -> [String:Any] {
+        ["type":"key","code":code,"down":down,"extended":keypadEnter || [33,34,35,36,37,38,39,40,45,46,91,92,111,144,163,165].contains(code)]
     }
     static func hid(_ code: Int) -> Int? {
         if (4...29).contains(code) { return code-4+65 }

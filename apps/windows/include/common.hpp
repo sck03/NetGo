@@ -25,7 +25,11 @@ inline constexpr size_t maxJson = 1024 * 1024;
 inline constexpr size_t maxResponseJson = 4 * maxJson;
 // A bounded profile plus a projected route policy; mirrored by netgo-rpc.
 inline constexpr size_t maxEngineRequest = 2 * maxJson;
-struct Error : std::runtime_error { using std::runtime_error::runtime_error; };
+struct Error : std::runtime_error {
+ using std::runtime_error::runtime_error;
+ std::chrono::seconds retryAfter{};
+ Error(const std::string& message, std::chrono::seconds retry):std::runtime_error(message),retryAfter(retry){}
+};
 struct Handle {
  HANDLE value = nullptr;
  explicit Handle(HANDLE h = nullptr): value(h) {}

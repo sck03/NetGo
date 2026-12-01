@@ -150,6 +150,8 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	lastRenew := time.Now()
+	var refreshAt time.Time
+	refreshFailed := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -157,6 +159,12 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 		case <-tick.C:
 			if !selector.Now().Before(lease.ExpiresAt) {
 				return errors.New("lease_expired")
+			}
+			if !selector.Now().Before(auth.ExpiresAt) {
+				return model.ErrUnauthorized
+			}
+			if refreshFailed && selector.Now().Before(refreshAt) {
+				continue
 			}
 			check, done := context.WithTimeout(ctx, 8*time.Second)
 			e = selector.Recover(check)
@@ -166,17 +174,30 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 				c.set(gen, func(s *Status) { s.State = "recovering"; s.Error = e.Error() })
 				continue
 			}
-			if auth.ExpiresAt.Sub(selector.Now()) < 2*time.Minute && auth.RefreshToken != "" {
+			if auth.ExpiresAt.Sub(selector.Now()) < 2*time.Minute && auth.RefreshToken != "" && !selector.Now().Before(refreshAt) {
 				var renewed identity.Result
 				if renewed, e = remote.Refresh(ctx, auth.RefreshToken); e != nil {
 					if terminalControlError(e) {
 						return e
 					}
+					delay := 5 * time.Second
+					var failure *controlError
+					if errors.As(e, &failure) {
+						delay = max(delay, failure.retryAfter)
+					}
+					refreshAt = selector.Now().Add(delay)
+					refreshFailed = true
 					c.set(gen, func(s *Status) { s.State = "recovering"; s.Error = "authentication_refresh_failed" })
 					continue
 				}
+				refreshAt = nextRefresh(selector.Now(), auth.ExpiresAt, renewed.ExpiresAt)
+				refreshFailed = false
+				tokenChanged := renewed.IDToken != auth.IDToken
 				auth = renewed
-				if e = restoreEngine(renewed.IDToken); e != nil {
+				if tokenChanged {
+					e = restoreEngine(renewed.IDToken)
+				}
+				if e != nil {
 					c.set(gen, func(s *Status) { s.State = "recovering"; s.Error = e.Error() })
 					continue
 				}

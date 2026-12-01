@@ -8,7 +8,7 @@ import { LatestQuery } from '../../packages/ui/query.ts'
 
 function panel(request) {
   const source = fs.readFileSync(new URL('../../apps/ui/src/SessionPanel.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test={refresh,navigate,revoke,sessions,inventory,sessionAfter,deviceAfter,error,actionError,notice};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const code = ts.transpileModule(source + '\nexports.test={refresh,navigate,revoke,sessions,inventory,sessionAfter,deviceAfter,error:computed(()=>sessionError.value||deviceError.value),sessionLoaded,deviceLoaded,busy,actionError,notice};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
   let stop
   const context={exports:{},Error,defineProps:()=>({request}),setInterval,clearInterval,document:{hidden:false},require(name){
     if(name==='vue')return {ref,computed,onMounted:()=>{},onUnmounted:callback=>{stop=callback}}
@@ -19,6 +19,38 @@ function panel(request) {
   vm.runInNewContext(code,context)
   return {...context.exports.test,stop}
 }
+
+test('first partial failure keeps successful sessions visible and actionable', async () => {
+  let offline = true
+  const ui = panel(async (path, method) => {
+    if (method === 'DELETE') return {deleted:true}
+    if (path.includes('section=devices') && offline) throw Error('devices offline')
+    return {leases:{lease:{id:'lease',device_id:'device'}}}
+  })
+  await ui.refresh()
+  assert.equal(ui.sessionLoaded.value, true)
+  assert.equal(ui.deviceLoaded.value, false)
+  assert.equal(ui.busy.value, false)
+  assert.equal(ui.sessions.value.leases.lease.id, 'lease')
+  offline = false
+  await ui.navigate('devices', '')
+  assert.equal(ui.deviceLoaded.value, true)
+  assert.equal(ui.sessionLoaded.value, true)
+  assert.equal(ui.error.value, '')
+  ui.stop()
+})
+
+test('navigating devices does not swallow an in-flight session failure', async () => {
+  const pending = Promise.withResolvers()
+  const ui = panel(path=>path.includes('section=sessions') ? pending.promise : Promise.resolve({}))
+  const refresh = ui.refresh()
+  await ui.navigate('devices','next')
+  pending.reject(Error('sessions offline'))
+  await refresh
+  assert.equal(ui.deviceLoaded.value,true)
+  assert.equal(ui.error.value,'sessions offline')
+  ui.stop()
+})
 
 test('permanent cleanup rejection remains visible after a failed refresh', async () => {
   let deleted = false

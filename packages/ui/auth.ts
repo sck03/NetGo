@@ -1,5 +1,6 @@
 import type { User } from './models.generated'
 import { RequestError } from './errors.ts'
+import { nextRefresh, retryDelay } from './auth-refresh.ts'
 type AuthResult = { token: string; refresh_token?: string; expires_at: string; user: User }
 type Health = { site_id: string; server_unix: number; protocol: number; capabilities: string[] }
 const enc = new TextEncoder()
@@ -27,6 +28,8 @@ export class AdminSession {
   private token = ''
   private refreshToken = ''
   private expiresAt = 0
+  private refreshAt = 0
+  private refreshFailure: unknown = null
   private generation = 0
   private refreshing: Promise<void> | null = null
   private requests = new Set<Promise<unknown>>()
@@ -66,7 +69,7 @@ export class AdminSession {
         if (response.status === 401 && token === this.token && key === this.key) {
           if (generation === this.generation && token === this.token && key === this.key) this.logout()
         }
-        throw new RequestError(result.error, response.status)
+        throw new RequestError(result.error, response.status, retryDelay(response.headers.get('Retry-After'), this.now()))
       }
       return result as T
     } catch (error) {
@@ -91,7 +94,17 @@ export class AdminSession {
       if (generation !== this.generation) throw Error('管理登录已取消')
       this.token = fresh.token
       this.refreshToken = fresh.refresh_token || ''
+      this.refreshAt = nextRefresh(this.now(), this.expiresAt, Date.parse(fresh.expires_at))
       this.expiresAt = Date.parse(fresh.expires_at)
+      this.refreshFailure = null
+    }).catch(error => {
+      if (generation === this.generation) {
+        // A lost response may have committed the rotation. Keep requests behind
+        // the recovery barrier until the same refresh has succeeded.
+        this.refreshFailure = error
+        this.refreshAt = this.now() + Math.max(5000, error instanceof RequestError ? error.retryAfter : 0)
+      }
+      throw error
     }).finally(() => { if (this.refreshing === pending) this.refreshing = null })
     this.refreshing = pending
     return pending
@@ -99,12 +112,17 @@ export class AdminSession {
 
   async request<T = unknown>(path: string, method = 'GET', input?: unknown, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted()
+    if (this.token && this.now() >= this.expiresAt) {
+      this.logout()
+      throw Error('管理登录已到期，请重新登录')
+    }
     const generation = this.generation
     if (this.refreshing) {
       await this.refreshing
-    } else if (this.token && this.refreshToken && this.expiresAt - this.now() < 120000) {
+    } else if (this.token && this.refreshToken && this.expiresAt - this.now() < 120000 && this.now() >= this.refreshAt) {
       await this.refresh()
     }
+    if (this.refreshFailure) throw this.refreshFailure
     if (generation !== this.generation) throw Error('管理登录已取消')
     const pending = this.send<T>(path, method, input, signal)
     const requests = this.requests
@@ -154,6 +172,8 @@ export class AdminSession {
     this.token = ''
     this.refreshToken = ''
     this.expiresAt = 0
+    this.refreshAt = 0
+    this.refreshFailure = null
     this.key = null
     this.serverTime = this.observedAt = 0
     this.onActiveChange(false)

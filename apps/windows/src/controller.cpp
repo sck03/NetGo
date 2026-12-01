@@ -1,4 +1,5 @@
 #include "connection.hpp"
+#include "connection_policy.hpp"
 #include "ui_preferences.hpp"
 #include <algorithm>
 #include <openssl/rand.h>
@@ -39,7 +40,13 @@ Controller::Controller(std::filesystem::path root,bool engineEnabled):root_(std:
  status_["generation"]=generation_;
 }
 Controller::~Controller(){try{disconnect();}catch(...){}}
-Json Controller::status(){std::lock_guard lock(mutex_);auto result=status_;auto name=result.value("state","");result["remote_ready"]=remoteReady_&&!cancel_&&(name=="connected"||name=="negotiating");return result;}
+Json Controller::status(){
+ std::lock_guard lock(mutex_);
+ auto result=status_;auto name=result.value("state","");
+ const bool active=remoteReady_&&!cancel_&&remoteActiveState(name);
+ result["remote_active"]=active;result["remote_ready"]=active&&name!="recovering";
+ return result;
+}
 void Controller::state(uint64_t gen,const std::string& name,const std::string& error,const Json& fields) {
  std::lock_guard lock(mutex_);if(gen!=generation_)return;
  if(status_.value("state","")!=name||status_.value("error","")!=error){
@@ -207,10 +214,7 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
    if(!job||job->abandoned)return;
    try{
     check();auto method=job->request.value("method",""),path=job->request.value("path","");
-    bool allowed=(method=="GET"&&std::regex_match(path,std::regex(R"(^/netgo/v2/remote(\?(after|host_id)=[A-Za-z0-9_-]{1,128})?$)")))||(method=="PUT"&&path=="/netgo/v2/remote/host")||(method=="POST"&&(path=="/netgo/v2/remote/host/heartbeat"||path=="/netgo/v2/remote/sessions"));
-    allowed=allowed||((method=="POST"||method=="DELETE")&&std::regex_match(path,std::regex(method=="POST"?R"(^/netgo/v2/remote/sessions/[A-Za-z0-9_-]{22}/(consume|renew)$)":R"(^/netgo/v2/remote/sessions/[A-Za-z0-9_-]{22}$)")));
-    allowed=allowed||(method=="GET"&&std::regex_match(path,std::regex(R"(^/netgo/v2/remote/sessions/[A-Za-z0-9_-]{22}$)")));
-    if(!allowed)throw Error("remote_invalid_operation");
+    if(!remoteAllowed(method,path))throw Error("remote_invalid_operation");
     std::shared_lock authLock(authMutex, std::defer_lock);
     while (!authLock.try_lock_for(std::chrono::milliseconds(25))) {
      check();
@@ -235,13 +239,18 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
    }
   });
   auto renewed=Clock::now();int failed=0;
+  std::chrono::system_clock::time_point refreshAt{};
+  bool refreshFailed=false;
   while(!cancel_) {
    for(int i=0;i<25&&!cancel_;++i)Sleep(200);
    check();
    if(transport->now()>=parseTime(lease.at("expires_at")))throw Error("lease_expired");
+   if(transport->now()>=authExpires)throw Error("unauthorized");
+   if(refreshFailed&&transport->now()<refreshAt)continue;
    try{
     transport->recover();check();
-    if(authExpires-transport->now()<std::chrono::minutes(2)&&!refresh.empty()){
+    if(authExpires-transport->now()<std::chrono::minutes(2)&&!refresh.empty()&&transport->now()>=refreshAt){
+     refreshFailed=true;
      std::unique_lock authLock(authMutex, std::defer_lock);
      const auto refreshDeadline = Clock::now() + std::chrono::seconds(4);
      while (!authLock.try_lock_for(std::chrono::milliseconds(25))) {
@@ -261,18 +270,21 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
        break;
       } catch (const Error& e) {
        const std::string error = e.what();
-       if (attempt || cancel_ || error == "unauthorized" || error == "forbidden" || error == "not_found" || Clock::now() >= refreshDeadline) throw;
+       if (attempt || cancel_ || error == "unauthorized" || error == "forbidden" || error == "not_found" || error == "rate_limited" || Clock::now() >= refreshDeadline) throw;
       }
      }
      auto nextToken = authNew.at("token").get<std::string>();
      auto nextRefresh = authNew.value("refresh_token", "");
      auto nextJWT = authNew.at("id_token").get<std::string>();
      auto nextExpiry = parseTime(authNew.at("expires_at"));
+     refreshAt=nextAuthRefresh(transport->now(),authExpires,nextExpiry);
+     const bool tokenChanged=jwt!=nextJWT;
      wipe(token); wipe(refresh); wipe(jwt);
      token = std::move(nextToken); refresh = std::move(nextRefresh); jwt = std::move(nextJWT); authExpires = nextExpiry;
      refreshPending = false;
+     refreshFailed = false;
      authLock.unlock();
-     engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",selectedResources(lease.at("resources"),internet)}});
+     if(tokenChanged){engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",selectedResources(lease.at("resources"),internet)}});}
     }
     // Recover an offline peer before renewal; the authority correctly refuses
     // leases for disconnected peers. A new tick must observe it connected.
@@ -294,6 +306,7 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
     std::string error=e.what();
     if(error=="unauthorized"||error=="forbidden"||error=="not_found"||error=="lease_expired"||error=="session_conflict")throw;
     state(gen,"recovering",error);++failed;
+    if(refreshFailed)refreshAt=transport->now()+std::max(std::chrono::seconds(5),e.retryAfter);
     // Bounded backoff remains below the server lease deadline.
     for(int i=0;i<std::min(failed,4)*5&&!cancel_;++i)Sleep(200);
    }

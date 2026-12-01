@@ -25,11 +25,11 @@ struct ScreenView: NSViewRepresentable {
         }
         private var heldModifiers = Set<UInt16>()
         override func keyDown(with event: NSEvent) {
-            if let code = RemoteKeys.mac[event.keyCode] { viewer?.input(RemoteKeys.event(code,down:true)) }
+            if let code = RemoteKeys.mac[event.keyCode] { viewer?.input(RemoteKeys.event(code,down:true,keypadEnter:event.keyCode == 76)) }
             else if let text = event.characters, !text.isEmpty { viewer?.input(["type":"text","text":text]) }
         }
         override func keyUp(with event: NSEvent) {
-            if let code = RemoteKeys.mac[event.keyCode] { viewer?.input(RemoteKeys.event(code,down:false)) }
+            if let code = RemoteKeys.mac[event.keyCode] { viewer?.input(RemoteKeys.event(code,down:false,keypadEnter:event.keyCode == 76)) }
         }
         override func flagsChanged(with event: NSEvent) {
             guard let code = RemoteKeys.mac[event.keyCode], let flag = RemoteKeys.modifiers[event.keyCode] else { return }
@@ -66,29 +66,8 @@ struct ScreenView: UIViewRepresentable {
     let viewer: RemoteViewer
     func makeUIView(context: Context) -> Screen { let value = Screen(); value.viewer = viewer; value.layer.addSublayer(viewer.media.layer); return value }
     func updateUIView(_ view: Screen,context: Context) { view.viewer = viewer }
-    final class Screen: UIView {
-        var viewer: RemoteViewer?
+    final class Screen: RemoteTouchInput {
         override func layoutSubviews() { super.layoutSubviews(); viewer?.media.layer.frame = bounds }
-        override var canBecomeFirstResponder: Bool { true }
-        override func touchesBegan(_ touches: Set<UITouch>,with event: UIEvent?) { becomeFirstResponder(); send(touches,down:true) }
-        override func pressesBegan(_ presses: Set<UIPress>,with event: UIPressesEvent?) { keys(presses,down:true) }
-        override func pressesEnded(_ presses: Set<UIPress>,with event: UIPressesEvent?) { keys(presses,down:false) }
-        override func pressesCancelled(_ presses: Set<UIPress>,with event: UIPressesEvent?) { viewer?.input(["type":"release"]) }
-        override func resignFirstResponder() -> Bool { viewer?.input(["type":"release"]); return super.resignFirstResponder() }
-        private func keys(_ presses: Set<UIPress>,down: Bool) {
-            for press in presses {
-                guard let key=press.key else { continue }
-                if let code=RemoteKeys.hid(Int(key.keyCode.rawValue)) { viewer?.input(RemoteKeys.event(code,down:down)) }
-                else if down && !key.characters.isEmpty { viewer?.input(["type":"text","text":key.characters]) }
-            }
-        }
-        override func touchesMoved(_ touches: Set<UITouch>,with event: UIEvent?) { send(touches,down:nil) }
-        override func touchesEnded(_ touches: Set<UITouch>,with event: UIEvent?) { send(touches,down:false) }
-        override func touchesCancelled(_ touches: Set<UITouch>,with event: UIEvent?) { viewer?.input(["type":"release"]) }
-        private func send(_ touches: Set<UITouch>,down: Bool?) {
-            guard let touch = touches.first else { return }; let point = touch.location(in:self)
-            viewer?.pointer(x:point.x,y:point.y,viewWidth:bounds.width,viewHeight:bounds.height,down:down)
-        }
     }
 }
 #endif

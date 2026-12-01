@@ -2,10 +2,60 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { AdminSession, validateHealth } from '../../packages/ui/auth.ts'
+import { nextRefresh, retryDelay } from '../../packages/ui/auth-refresh.ts'
+import { readFileSync } from 'node:fs'
 const enc = new TextEncoder()
 const unb64 = s => Buffer.from(s, 'base64url')
 const sha = s => createHash('sha256').update(s).digest('hex')
 const health = { protocol: 2, site_id: 'site', server_unix: Math.floor(Date.now()/1000), capabilities: ['native-auth-v1','device-signature-v1','leases-v1','profile-revision-v1','admin-v1','diagnostics-v1'] }
+test('refresh scheduling follows the shared native contract', () => {
+  const fixture = JSON.parse(readFileSync(new URL('../contracts/connection.json', import.meta.url)))
+  for (const c of fixture.refresh) assert.equal(nextRefresh(c.now*1000,c.previous*1000,c.expires*1000),c.next*1000,c.name)
+  assert.equal(retryDelay('60',0),60000)
+  assert.equal(retryDelay('invalid',0),0)
+})
+
+test('an account deadline does not rotate once per management request', async t => {
+  const fixture = server(t), upstream = globalThis.fetch
+  globalThis.fetch = async (path, options) => {
+    const response = await upstream(path, options)
+    if (!path.endsWith('/exchange') && !path.endsWith('/refresh')) return response
+    const body = await response.json()
+    body.expires_at = new Date(fixture.serverTime()*1000+90000).toISOString()
+    return new Response(JSON.stringify(body))
+  }
+  const session = new AdminSession()
+  await session.login('site','admin','password')
+  for (let i=0;i<20;i++) await session.request('/netgo/v2/admin/state')
+  assert.equal(fixture.paths.filter(p=>p.endsWith('/refresh')).length,1)
+  assert.equal(fixture.paths.filter(p=>p.endsWith('/admin/state')).length,20)
+})
+
+test('rate limited rotation honors Retry-After and fences business reads', async t => {
+  server(t)
+  const upstream = globalThis.fetch, original = globalThis.performance
+  let clock = 0, attempts = 0, reads = 0
+  Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>clock}})
+  t.after(()=>Object.defineProperty(globalThis,'performance',{configurable:true,value:original}))
+  globalThis.fetch = async (path, options) => {
+    if (path.endsWith('/refresh')) {
+      attempts++
+      if (attempts===1) return new Response(JSON.stringify({error:'rate_limited'}),{status:429,headers:{'Retry-After':'10'}})
+      return new Response(JSON.stringify({token:'renewed',refresh_token:'refresh',expires_at:new Date(Date.now()+3600000).toISOString()}))
+    }
+    if (path.endsWith('/admin/state')) { reads++;return new Response('{}') }
+    return upstream(path,options)
+  }
+  const session = new AdminSession()
+  await session.login('site','admin','password')
+  await assert.rejects(session.request('/netgo/v2/admin/state'), e=>e.code==='rate_limited')
+  clock = 9999
+  await assert.rejects(session.request('/netgo/v2/admin/state'), e=>e.code==='rate_limited')
+  assert.equal(attempts,1);assert.equal(reads,0)
+  clock = 10000
+  await session.request('/netgo/v2/admin/state')
+  assert.equal(attempts,2);assert.equal(reads,1)
+})
 test('page cancellation aborts fetch without clearing the management identity', async t => {
   server(t)
   const session = new AdminSession()

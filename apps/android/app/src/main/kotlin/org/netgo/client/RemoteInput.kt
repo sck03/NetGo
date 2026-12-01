@@ -87,7 +87,7 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
     fun key(event: KeyEvent): Boolean {
         if (session()?.capabilities?.and(2) != 2 || (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP)) return false
         val code = remoteKey(event.keyCode) ?: return false
-        val extended = code in 33..40 || code == 45 || code == 46 || code == 91 || code == 92 || code == 163 || code == 165 || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        val extended = code in 33..40 || code == 45 || code == 46 || code == 91 || code == 92 || code == 111 || code == 144 || code == 163 || code == 165 || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
         if (!send(JSONObject().put("type", "key").put("code", code).put("extended", extended).put("down", event.action == KeyEvent.ACTION_DOWN))) {
             release()
             NetGoRuntime.message.value = "按键尚未发送，请重试"
@@ -99,6 +99,15 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
 internal fun remoteKey(code: Int): Int? = when (code) {
     in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 65 + code - KeyEvent.KEYCODE_A
     in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> 48 + code - KeyEvent.KEYCODE_0
+    in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> 96 + code - KeyEvent.KEYCODE_NUMPAD_0
+    KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> 106
+    KeyEvent.KEYCODE_NUMPAD_ADD -> 107
+    KeyEvent.KEYCODE_NUMPAD_COMMA -> 108
+    KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> 109
+    KeyEvent.KEYCODE_NUMPAD_DOT -> 110
+    KeyEvent.KEYCODE_NUMPAD_DIVIDE -> 111
+    KeyEvent.KEYCODE_NUM_LOCK -> 144
+    KeyEvent.KEYCODE_NUMPAD_EQUALS -> 187
     in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> 112 + code - KeyEvent.KEYCODE_F1
     KeyEvent.KEYCODE_DEL -> 8
     KeyEvent.KEYCODE_TAB -> 9

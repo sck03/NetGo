@@ -36,7 +36,11 @@ object NetGoRuntime {
     private val visible = MutableStateFlow(false)
     private val starting = AtomicLong()
     fun setVisible(value: Boolean) { visible.value = value }
-    suspend fun ready(): Client = withTimeout(15000) { while (client == null) delay(50); client!! }
+    suspend fun ready(): Client = withTimeoutOrNull(15000) {
+        var value = client
+        while (value == null) { delay(50); value = client }
+        value
+    } ?: error("客户端初始化超时，请重试连接")
     fun execute(action: suspend (Client) -> Unit): Job {
         val version = epoch.get()
         return scope.launch {
@@ -51,14 +55,14 @@ object NetGoRuntime {
             var profilesRevision = -1L
             while (isActive && client === value) {
                 combine(visible, running) { shown, active -> shown || active }.first { it }
+                val version=epoch.get()
                 try {
-                    val version=epoch.get()
                     val next = JSONObject(value.status())
                     if (client === value && version == epoch.get()) {
                         status.value = next
                         val state = next.optString("state")
                         if (starting.get() == 0L && (state == "disconnected" || state == "failed")) running.value = false
-                        if (!next.optBoolean("remote_ready")) { clearHosts() }
+                        if (!next.optBoolean("remote_active")) { clearHosts(); NativeRemote.stopCurrent() }
                         val revision = next.optLong("profiles_revision")
                         if (profilesRevision != revision) {
                             refreshProfiles(value)
@@ -66,7 +70,12 @@ object NetGoRuntime {
                         }
                     }
                 } catch (error: CancellationException) { throw error }
-                catch (_: Exception) { if (client === value) { clearHosts(); status.value = JSONObject().put("state", "disconnected") } }
+                catch (error: Exception) {
+                    if (client === value && version == epoch.get()) {
+                        status.value = JSONObject(status.value.toString()).put("remote_ready", false)
+                        message.value = error.message ?: "暂时无法读取连接状态"
+                    }
+                }
                 delay(2000)
             }
         }
@@ -109,7 +118,6 @@ object NetGoRuntime {
     fun loadMoreHosts() = loadHosts(true)
     @Synchronized private fun loadHosts(more: Boolean) {
         if (hostsLoading.value || !status.value.optBoolean("remote_ready") || (more && !hostsHaveMore.value)) return
-        if (!more) clearHosts()
         val site = selectedSite; val version = epoch.get(); val request = hostRequest.incrementAndGet()
         val after = if (more) hostAfter else ""
         hostsLoading.value = true
@@ -119,7 +127,7 @@ object NetGoRuntime {
                 val page = RemoteHostPage.parse(client.remoteCall(site, "GET", path, "", "", null), after)
                 synchronized(this) {
                     if (version == epoch.get() && request == hostRequest.get() && this.client === client) {
-                        hosts.value = (hosts.value + page.hosts).distinctBy { it.id }
+                        hosts.value = ((if (more) hosts.value else emptyList()) + page.hosts).distinctBy { it.id }
                         hostAfter = page.after; hostsHaveMore.value = page.after.isNotEmpty()
                         if (hosts.value.isEmpty()) message.value = if (page.after.isEmpty()) "暂无已授权主机" else "本页暂无可观看主机，可继续加载"
                     }

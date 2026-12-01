@@ -103,7 +103,7 @@ func Read(path string, password []byte) ([]byte, error) {
 		clear(data)
 		return nil, errors.New("backup changed while reading")
 	}
-	plain, err := decrypt(data, password, true)
+	plain, err := decrypt(data, password)
 	if err != nil {
 		clear(data)
 	}

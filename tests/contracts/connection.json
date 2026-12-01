@@ -1,0 +1,35 @@
+{
+  "refresh": [
+    {"name":"clipped account", "now":0, "previous":90, "expires":90, "next":60},
+    {"name":"final clipped refresh", "now":60, "previous":90, "expires":90, "next":90},
+    {"name":"extended credential", "now":0, "previous":90, "expires":3600, "next":3480},
+    {"name":"short credential", "now":0, "previous":60, "expires":119, "next":30},
+    {"name":"deadline shortened", "now":10, "previous":90, "expires":35, "next":35},
+    {"name":"account extended near expiry", "now":60, "previous":90, "expires":300, "next":180},
+    {"name":"expired response", "now":100, "previous":90, "expires":90, "next":90}
+  ],
+  "states": [
+    {"state":"connected", "active":true, "ready":true},
+    {"state":"negotiating", "active":true, "ready":true},
+    {"state":"recovering", "active":true, "ready":false},
+    {"state":"authenticating", "active":false, "ready":false},
+    {"state":"disconnecting", "active":false, "ready":false},
+    {"state":"disconnected", "active":false, "ready":false},
+    {"state":"failed", "active":false, "ready":false}
+  ],
+  "paths": [
+    {"method":"GET", "path":"/netgo/v2/remote", "allow":true},
+    {"method":"GET", "path":"/netgo/v2/remote?after=next_1", "allow":true},
+    {"method":"GET", "path":"/netgo/v2/remote?host_id=host-1", "allow":true},
+    {"method":"GET", "path":"/netgo/v2/remote?after=a&host_id=b", "allow":false},
+    {"method":"PUT", "path":"/netgo/v2/remote/host", "allow":true},
+    {"method":"POST", "path":"/netgo/v2/remote/host/heartbeat", "allow":true},
+    {"method":"POST", "path":"/netgo/v2/remote/sessions", "allow":true},
+    {"method":"GET", "path":"/netgo/v2/remote/sessions/abcdefghijklmnopqrstuv", "allow":true},
+    {"method":"DELETE", "path":"/netgo/v2/remote/sessions/abcdefghijklmnopqrstuv", "allow":true},
+    {"method":"POST", "path":"/netgo/v2/remote/sessions/abcdefghijklmnopqrstuv/renew", "allow":true},
+    {"method":"POST", "path":"/netgo/v2/remote/sessions/abcdefghijklmnopqrstuv/consume", "allow":true},
+    {"method":"GET", "path":"/netgo/v2/remote/sessions/abcdefghijklmnopqrstuv/renew", "allow":false},
+    {"method":"POST", "path":"/netgo/v2/admin/users", "allow":false}
+  ]
+}

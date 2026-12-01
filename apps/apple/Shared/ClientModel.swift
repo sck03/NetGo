@@ -31,7 +31,7 @@ struct SiteItem: Identifiable, Equatable {
     private var refreshing = false
     private var profilesRevision: UInt64?
     private var connectionSummary = ""
-    private func invalidate() { epoch &+= 1; clearHosts(); resources=[]; remoteReady=false; stopRemote() }
+    private func invalidate() { epoch &+= 1; clearHosts(); resources=[]; connected=false; remoteReady=false; stopRemote() }
     private var remoteSuspended=false
     private var nextRemoteAttempt=Date.distantPast
     private func clearRemotePresentation() { transferFiles=[];remoteCapabilities=0 }
@@ -198,12 +198,15 @@ struct SiteItem: Identifiable, Equatable {
                 if knownProfiles == revision { profiles=nil } else { profiles=try? request("GET","/desktop/profiles","") }
                 Task { @MainActor in
                     guard let self=self else{return}; self.refreshing=false; guard version==self.epoch else{return}
-                    self.connected=object["state"] as? String == "connected"
+                    let state = object["state"] as? String ?? "disconnected"
+                    self.connected = !["disconnected", "failed", "disconnecting"].contains(state)
                     self.remoteReady=object["remote_ready"] as? Bool == true
-                    let summary=self.connected ? "已连接" : ((object["error"] as? String).flatMap{$0.isEmpty ? nil : $0} ?? "未连接")
+                    let summary = (object["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? ["connected":"已连接", "negotiating":"正在建立网络路径", "recovering":"正在恢复连接", "authenticating":"正在登录", "disconnecting":"正在断开"][state]
+                        ?? (self.connected ? "正在连接" : "未连接")
                     if summary != self.connectionSummary { self.connectionSummary=summary;self.message=summary }
                     self.resources=((object["lease"] as? [String:Any])?["resources"] as? [[String:Any]] ?? []).map{($0["name"] as? String ?? "") + " · " + ($0["cidr"] as? String ?? "")}
-                    if !self.remoteReady { self.clearHosts(); self.resources=[]; self.stopRemote(suspend:false) }
+                    if object["remote_active"] as? Bool != true { self.clearHosts(); self.resources=[]; self.stopRemote(suspend:false) }
 #if os(macOS)
                     if self.unattended && !self.remoteSuspended && Date()>=self.nextRemoteAttempt {
                         if self.remoteReady,object["site_id"] as? String == self.selected,!self.host.isRunning {
@@ -216,12 +219,14 @@ struct SiteItem: Identifiable, Equatable {
 #endif
                     if let profiles=profiles,self.synchronizeProfiles(Data(profiles.utf8)) {self.profilesRevision=revision}
                 }
-            } catch { Task { @MainActor in guard let self=self else{return};self.refreshing=false;if version==self.epoch {self.connected=false;self.remoteReady=false;self.clearHosts();self.resources=[];self.stopRemote(suspend:false)} } }
+            } catch { Task { @MainActor in
+                guard let self=self else{return}; self.refreshing=false
+                if version==self.epoch { self.remoteReady=false; self.message="暂时无法读取连接状态" }
+            } }
         }
     }
     func loadHosts(more: Bool = false) {
         guard remoteReady, let request = request, !hostsLoading, !more || hostsHaveMore else { return }
-        if !more { clearHosts() }
         hostEpoch &+= 1
         let version = epoch, query = hostEpoch, site = selected, after = more ? hostAfter : ""
         hostsLoading = true
@@ -230,8 +235,9 @@ struct SiteItem: Identifiable, Equatable {
                 let page = try RemoteHostPage.load(site: site, after: after, request: request)
                 Task { @MainActor in
                     guard let self = self, version == self.epoch, query == self.hostEpoch else { return }
-                    let known = Set(self.hosts.map { $0.id })
-                    self.hosts += page.items.filter { !known.contains($0.id) }
+                    let previous = more ? self.hosts : []
+                    let known = Set(previous.map { $0.id })
+                    self.hosts = previous + page.items.filter { !known.contains($0.id) }
                     self.hostAfter = page.after
                     self.hostsHaveMore = !page.after.isEmpty
                     self.hostsLoading = false
