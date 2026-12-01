@@ -27,7 +27,8 @@ inline bool valid_input(const InputEvent& event) {
  if (type == "button") return event.size() == 3 && integer("button", 1, 3) && boolean("down");
  if (type == "key") return event.size() == 3 + event.count("extended") && integer("code", 1, 255) && boolean("down") && boolean("extended", true);
  if (type == "wheel") return event.size() == 2 + event.count("horizontal") && integer("delta", -1200, 1200) && boolean("horizontal", true);
- if (type != "text" || event.size() != 2 || !event.contains("text") || !event["text"].is_string()) return false;
+ if (type != "text" || event.size() != 2 + event.count("id") || !event.contains("text") || !event["text"].is_string()) return false;
+ if (event.contains("id") && (!event["id"].is_number_unsigned() || event["id"].get<std::uint64_t>() == 0)) return false;
  const auto& text = event["text"].get_ref<const std::string&>();
  return !text.empty() && text.size() <= input_text_limit && text.find('\0') == std::string::npos;
 }

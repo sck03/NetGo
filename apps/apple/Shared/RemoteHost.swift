@@ -50,7 +50,7 @@ final class RemoteHost {
             }
             o.open = { ctx,caps,w,h,fps in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();return ng_apple_host_media_open(host.media,caps,w,h,fps) }
             o.poll = { ctx,kind,out,capacity,length in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();return ng_apple_host_media_poll(host.media,kind,out,capacity,length) }
-            o.input = { ctx,text,size in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();return ng_apple_host_media_input(host.media,text,size) }
+            o.input = { ctx,text,size,active,activity in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();return ng_apple_host_media_input(host.media,text,size,active,activity) }
             o.close = { ctx in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();ng_apple_host_media_close(host.media) }
             o.clipboard=ng_apple_host_clipboard
             o.status = { ctx,code in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();let value=String(cString:code!);let messages=["remote_host_waiting":"桌面共享已开启，等待本机确认连接","remote_host_unattended":"无人值守共享已开启，仅接受站点授权账号","remote_host_connected":"正在共享桌面","remote_host_stopped":"桌面共享已停止"];let hint = ng_apple_host_capabilities(0) & 2 == 0 && value != "remote_host_stopped" ? "；仅查看，允许辅助功能后重新共享可启用键鼠" : "";host.report((messages[value] ?? value)+hint) }

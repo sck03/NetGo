@@ -205,7 +205,7 @@ void run(jlong handle, std::shared_ptr<Session> s) {
     o.event = [](void *p, const char *text) {
         auto &s = *static_cast<Session *>(p);
         Env env(s.vm);
-        if (!env.value || !s.active)
+        if (!env.value)
             return;
         auto id = method(env.value, s, "onEvent", "([B)V");
         auto size = std::strlen(text);

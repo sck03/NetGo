@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <iterator>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -359,8 +360,12 @@ void run(ng_remote_client &c) {
         netgo::remote::CommandPacer commandPacer;
         netgo::remote::VideoFlow videoFlow;
         Message m;
-        bool pendingVideo = false;
+        bool pendingVideo = false, inputPending = false;
+        std::uint64_t inputStarted = 0;
+        netgo::remote::InputQueue stagedInput;
         while (monitor.live() && gate.check()) {
+            require(!inputPending || netgo::remote::monotonic_time_ms() - inputStarted < 8000,
+                    "remote_input_result_timeout");
             auto renewal = monitor.take();
             if (!renewal.is_null()) {
                 auto bytes = decode(renewal.at("ticket"), NG_REMOTE_TICKET_SIZE);
@@ -381,7 +386,36 @@ void run(ng_remote_client &c) {
                     require(events.is_array(), "remote_invalid_input");
                     if (!events.empty()) {
                         require(netgo::remote::valid_input_batch(events), "remote_invalid_input");
+                        auto afterRelease = events.begin();
+                        for (auto it = events.begin(); it != events.end(); ++it)
+                            if (it->at("type") == "release") afterRelease = std::next(it);
+                        if (afterRelease != events.begin()) {
+                            // Focus loss interrupts executing text without another
+                            // acknowledgement. Later events retain their atomic batch.
+                            connection.enqueue(Message{Kind::input_release, {}});
+                            stagedInput.clear();
+                            events.erase(events.begin(), afterRelease);
+                        }
+                        if (!events.empty() && !stagedInput.push_batch(events)) {
+                            // Preserve atomic key pairs from platform queues. On
+                            // overflow release instead of applying a partial pair.
+                            stagedInput.clear();
+                            connection.enqueue(Message{Kind::input_release, {}});
+                            for (const auto& event : events) if (event.at("type") == "text" && c.options.event) {
+                                Json rejected{{"action", "input"}, {"type", "text"}, {"done", true}, {"error", "remote_input_interrupted"}};
+                                if (event.contains("id")) rejected["id"] = event["id"];
+                                auto text = rejected.dump();
+                                c.options.event(c.options.context, text.c_str());
+                            }
+                        }
+                    }
+                }
+                if (!inputPending && !connection.outputPending()) {
+                    auto events = stagedInput.take();
+                    if (!events.empty()) {
                         connection.enqueue(message(Kind::input, events));
+                        inputPending = true;
+                        inputStarted = netgo::remote::monotonic_time_ms();
                     }
                 }
             }
@@ -413,6 +447,18 @@ void run(ng_remote_client &c) {
                 require(gate.check(NG_REMOTE_AUDIO) && c.options.audio &&
                             c.options.audio(c.options.context, m.body.data(), m.body.size()) == 0,
                         "remote_audio_unavailable");
+            } else if (m.kind == Kind::input_result) {
+                auto results = json(m);
+                require(inputPending && results.is_array() && results.size() <= netgo::remote::input_event_limit,
+                        "remote_invalid_input_result");
+                inputPending = false;
+                for (const auto& result : results) {
+                    require(result.is_object() && result.value("action", "") == "input", "remote_invalid_input_result");
+                    if (c.options.event) {
+                        auto text = result.dump();
+                        c.options.event(c.options.context, text.c_str());
+                    }
+                }
             } else if (m.kind == Kind::response)
                 c.exchange.receive(json(m));
             else

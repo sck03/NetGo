@@ -35,7 +35,7 @@ struct SiteItem: Identifiable, Equatable {
     private var remoteSuspended=false
     private var nextRemoteAttempt=Date.distantPast
     private var transferEpoch: UInt64 = 0
-    private func clearRemotePresentation() { transferEpoch &+= 1;transferFiles=[];remoteCapabilities=0 }
+    private func clearRemotePresentation() { transferEpoch &+= 1;transferFiles=[];remoteCapabilities=0;textInput.reset() }
     func stopRemote(suspend:Bool=true) { if suspend {remoteSuspended=true};viewer.stop();clearRemotePresentation()
 #if os(macOS)
         host.stop()
@@ -50,6 +50,7 @@ struct SiteItem: Identifiable, Equatable {
 	@Published var confirmTrust = false
 	private var pendingImport: Data?
     let viewer = RemoteViewer()
+    let textInput = RemoteTextInput()
     @Published var transferFiles:[String] = []
     @Published var remoteCapabilities: UInt32 = 0
     @Published var remoteViewOnly = false
@@ -81,20 +82,39 @@ struct SiteItem: Identifiable, Equatable {
     var restoreAction: (() -> Void)?
     var disableUnattendedAction: (() -> Void)?
     private var timer: Timer?
+    private var visible = true
+
+    func setVisible(_ value: Bool) {
+        visible = value
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: value ? 2 : 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshIfNeeded() }
+        }
+        if value { refresh() }
+    }
+
+    private func refreshIfNeeded() {
+        var backgroundNeeded = connected || remoteCapabilities != 0
+#if os(macOS)
+        backgroundNeeded = backgroundNeeded || unattended || host.isRunning
+#endif
+        if visible || backgroundNeeded { refresh() }
+    }
 
     init() {
         sites = (UserDefaults.standard.stringArray(forKey:"sites") ?? []).compactMap { raw in guard let object = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any], let id = object["ID"] as? String else { return nil }; return SiteItem(id:id,name:object["Name"] as? String ?? id,raw:raw,importID:(UserDefaults.standard.dictionary(forKey:"siteImportIDs")?[id] as? String) ?? "",needsImport:UserDefaults.standard.stringArray(forKey:"pendingSites")?.contains(id) ?? false,trusted:UserDefaults.standard.stringArray(forKey:"trustedSites")?.contains(id) ?? false) }
         selected = UserDefaults.standard.string(forKey:"remoteSite") ?? sites.first?.id ?? ""
         viewer.changed = { [weak self] text in self?.message = text }
+        textInput.changed = { [weak self] text in self?.message = text }
         viewer.event = { [weak self] value,current in self?.exchangeEvent(value,current:current) }
         viewer.permissionsChanged = { [weak self] bits in
             self?.remoteCapabilities=bits
-            if bits == 0 { self?.transferFiles=[] }
+            if bits == 0 { self?.transferFiles=[]; self?.textInput.reset() }
         }
 #if os(macOS)
         host.changed = { [weak self] text in Task { @MainActor in self?.message=text;if text.contains("系统设置") {self?.remoteSuspended=true} } }
 #endif
-        timer = Timer.scheduledTimer(withTimeInterval: 2,repeats: true) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+        setVisible(true)
     }
     private var importGeneration: UInt64 = 0
     func importSite(from url: URL) {
@@ -282,6 +302,7 @@ struct SiteItem: Identifiable, Equatable {
             }
         }
         guard current else { return }
+        if value["action"] as? String == "input" { textInput.receive(value); return }
         if let error=value["error"] as? String { message="操作失败："+error }
         else if value["action"] as? String == "clipboard.get",let text=value["text"] as? String {
 #if os(macOS)

@@ -10,17 +10,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.io.File
 
-// One owner for the native session, decoder surface and transfer files. Views
-// attach/detach presentation; they cannot destroy a session during recreation.
+// Owns the native session, surface and in-progress transfer reservations. Finished
+// downloads belong to the application store, independently of the viewer.
 internal class RemoteSessionState(
     val context: Context, val site: String, val host: String,
     private val viewOnly: Boolean, private val audio: Boolean
 ) : AutoCloseable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    val downloads = RemoteDownloads(context.cacheDir)
+    val downloads = RemoteDownloads.shared(context)
+    val textInput = RemoteTextInput(scope)
     var remote by mutableStateOf<NativeRemote?>(null)
         private set
     var videoRatio by mutableFloatStateOf(16f / 9f)
@@ -33,9 +36,8 @@ internal class RemoteSessionState(
     var uploadPath by mutableStateOf<File?>(null)
     var uploadOwner: NativeRemote? = null
     var importing by mutableStateOf(false)
-    var downloaded by mutableStateOf<File?>(null)
     var downloadPending by mutableStateOf(false)
-    var exporting by mutableStateOf(false)
+    private var downloadPath: File? = null
     var texture: SurfaceTexture? = null
         private set
     private var presentationOwner: Any? = null
@@ -53,11 +55,11 @@ internal class RemoteSessionState(
                 NativeRemote.viewerCapabilitiesNative(viewOnly, audio))
             remote = session
             session.videoSizeChanged = { videoRatio = it }
-            session.capabilitiesChanged = { capabilities = it }
+            session.capabilitiesChanged = { capabilities = it; if (it and 2 == 0) textInput.reset() }
             session.event = ::receive
             session.finished = {
                 finished = true
-                downloads.finish()
+                downloadPath?.let { downloads.finish(it, false) }; downloadPath = null
                 if (uploadOwner === session) {
                     uploadPath?.delete(); uploadPath = null; uploadOwner = null
                 }
@@ -65,7 +67,6 @@ internal class RemoteSessionState(
                 capabilities = 0
                 releaseTextureIfUnused()
             }
-            downloads.started()
             session.start()
         }
         remote?.presenting = true
@@ -80,7 +81,15 @@ internal class RemoteSessionState(
     }
 
     private fun receive(value: JSONObject) {
+        if (value.optBoolean("done") && value.optString("action") == "download") {
+            downloadPath?.takeIf { it.absolutePath == value.optString("path") }?.let {
+                downloads.finish(it, !value.has("error"))
+                downloadPath = null
+                downloadPending = false
+            }
+        }
         if (closed) return
+        if (value.optString("action") == "input") { textInput.receive(value); return }
         when {
             value.has("error") -> NetGoRuntime.message.value = "操作失败：" + value.optString("error")
             value.optString("action") == "clipboard.get" -> {
@@ -98,11 +107,25 @@ internal class RemoteSessionState(
         if (value.optBoolean("done")) {
             when (value.optString("action")) {
                 "upload" -> { uploadPath?.delete(); uploadPath = null; uploadOwner = null }
-                "download" -> {
-                    downloadPending = false
-                    if (!value.has("error")) downloaded = File(value.getString("path"))
-                }
             }
+        }
+    }
+
+    fun download(name: String) {
+        if (closed || downloadPending) return
+        downloadPending = true
+        scope.launch {
+            try {
+                downloads.prepare(name) { file ->
+                    if (!closed && remote?.command(JSONObject().put("action", "download")
+                            .put("name", name).put("path", file.absolutePath)) == true) {
+                        downloadPath = file
+                        true
+                    } else false
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { NetGoRuntime.message.value = error.message ?: "无法准备下载文件" }
+            finally { downloadPending = downloadPath != null }
         }
     }
 
@@ -118,7 +141,7 @@ internal class RemoteSessionState(
         closed = true
         pendingTransfer = null
         scope.cancel()
-        downloads.dispose()
+        textInput.reset()
         if (uploadOwner == null) { uploadPath?.delete(); uploadPath = null }
         remote?.stop()
         // Otherwise onClosed releases the texture after the native worker drains.

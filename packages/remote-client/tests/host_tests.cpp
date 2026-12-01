@@ -49,6 +49,7 @@ struct Fixture {
     std::atomic_uint opened = 0, closed = 0, consents = 0, events = 0, renewals = 0;
     std::atomic_bool inputSent = false;
     std::atomic_uint inputReleases = 0;
+    std::atomic_bool inputFailureReported = false;
     bool denied = false, unattended = false;
     std::string clipboard = "initial", failure, hostStatus;
     std::filesystem::path root;
@@ -285,9 +286,10 @@ int main() {
                 ++f.closed;
                 f.mediaOpen = false;
             };
-            h.input = [](void *p, const char *text, size_t size) -> int32_t {
+            h.input = [](void *p, const char *text, size_t size, int32_t (*active)(void *), void *activity) -> int32_t {
                 auto &f = *static_cast<Context *>(p)->f;
                 if (Json::parse(text, text + size).at("type") == "release") { ++f.inputReleases; return 0; }
+                check(active(activity), "input authorization");
                 return 1; // A platform-unsupported key must not terminate video/commands.
             };
             h.clipboard = [](void *p, int32_t set, const char *text, size_t size, char *out, size_t cap,
@@ -362,7 +364,11 @@ int main() {
                 o.event = [](void *p, const char *text) {
                     auto &f = *static_cast<Context *>(p)->f;
                     try {
-                        f.event(Json::parse(text));
+                        auto event = Json::parse(text);
+                        if (event.value("action", "") == "input") {
+                            check(event.value("error", "") == "remote_input_unsupported", "input failure feedback");
+                            f.inputFailureReported = true;
+                        } else f.event(event);
                     } catch (const std::exception &e) {
                         f.failure = e.what();
                         f.live = false;
@@ -388,6 +394,7 @@ int main() {
                 check(!f.completed && f.opened == 0 && result == NG_REMOTE_CLIENT_FAILED, "denied capture");
             else {
                 check(f.inputReleases > 0, "unsupported key did not release held input");
+                check(f.inputFailureReported, "unsupported key was not reported to viewer");
                 check(f.completed && f.renewals >= 2 && f.events == 5 && f.opened == 1, "authenticated exchange");
                 check(std::filesystem::file_size(f.root / "viewer" / "download.txt") == 30,
                       "download integrity");

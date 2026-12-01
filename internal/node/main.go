@@ -139,6 +139,28 @@ func Main(role string, args []string) error {
 	if err := os.MkdirAll(m.base(), 0755); err != nil {
 		return err
 	}
+	// Download and verify into an isolated staging directory before taking the
+	// maintenance lock. Only publication and service changes need serialization.
+	if action == "install" {
+		if *source != "" && *packageFile != "" {
+			return errors.New("安装来源参数冲突")
+		}
+		if *source == "" {
+			var staged string
+			var cleanup func()
+			var err error
+			if *packageFile != "" {
+				staged, cleanup, err = stagePackage(*packageFile, *packageSHA)
+			} else {
+				staged, cleanup, err = m.releasePackage(*version)
+			}
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			*source = staged
+		}
+	}
 	unlock, err := lock(filepath.Join(m.base(), ".install.lock"))
 	if err != nil {
 		return errors.New("另一个安装或维护操作正在运行")
@@ -170,20 +192,6 @@ func Main(role string, args []string) error {
 	case "container-upgrade", "container-rollback":
 		return m.ChangeContainer(action, *image, *output)
 	case "install":
-		if *source == "" {
-			var cleanup func()
-			if *packageFile != "" {
-				*source, cleanup, err = stagePackage(*packageFile, *packageSHA)
-			} else {
-				*source, cleanup, err = m.releasePackage(*version)
-			}
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-		} else if *packageFile != "" {
-			return errors.New("安装来源参数冲突")
-		}
 		if err = m.Install(*source); err != nil {
 			return err
 		}

@@ -18,6 +18,7 @@ internal suspend fun stageRemoteUpload(context: Context, uri: Uri, accept: (File
     val file = File(File(context.cacheDir, "remote-upload"), UUID.randomUUID().toString() + ".bin")
     var handedOff = false
     try {
+        RemoteDownloads.shared(context).ready()
         val name = withContext(Dispatchers.IO) {
             val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null

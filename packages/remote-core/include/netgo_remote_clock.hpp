@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 namespace netgo::remote {
-// Implemented by the platform transport adapter; includes suspend duration.
+// Core platform clock, independent of transport/TLS; includes suspend duration.
 std::uint64_t monotonic_time_ms() noexcept;
 // Anchor only to the authenticated control response, never a media peer or the
 // local wall clock. Charge the entire request duration, conservatively reducing

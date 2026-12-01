@@ -1,4 +1,5 @@
 #include "remote_runtime.hpp"
+#include "remote_input_feedback.hpp"
 #include "ui_preferences.hpp"
 #include "remote_process.hpp"
 #include "display_layout.hpp"
@@ -520,10 +521,15 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         std::unique_ptr<Json> e(reinterpret_cast<Json *>(l));
         try {
             if (e->contains("error")) {
+                if (e->value("action", "") == "input") {
+                    postStatus(netgo::remote::input_feedback(e->at("error").get<std::string>()));
+                    return 0;
+                }
                 postStatus("操作失败：" + e->at("error").get<std::string>());
                 return 0;
             }
             auto action = e->value("action", "");
+            if (action == "input") return 0;
             if (action == "clipboard.get") {
                 desktop::clipboardText(e->at("text").get<std::string>());
                 postStatus("已复制远端剪贴板");

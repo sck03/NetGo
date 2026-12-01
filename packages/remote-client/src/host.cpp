@@ -7,6 +7,7 @@
 #include "netgo_remote_session_fence.hpp"
 #include "remote_transport.hpp"
 #include "remote_input.hpp"
+#include "remote_input_dispatch.hpp"
 #include "remote_file_commands.hpp"
 #include "remote_commands.hpp"
 #include <openssl/evp.h>
@@ -390,6 +391,13 @@ void run(ng_remote_host &h) {
                 uint32_t idleWait = 0;
                 uint64_t appliedSequence = gate.offer(a.at("ticket"));
                 uint64_t pendingRenewal = 0;
+                InputDispatch input;
+                auto applyInput = [&](const Json& event, std::function<bool()>& active) {
+                    require(h.o.input, "remote_input_unavailable");
+                    auto text = event.dump();
+                    return h.o.input(h.o.context, text.data(), text.size(),
+                        [](void* p) -> int32_t { return (*static_cast<std::function<bool()>*>(p))() ? 1 : 0; }, &active);
+                };
                 while (monitor.authorized() && gate.check()) {
                     // Control IO belongs to Monitor. Capture/input continue using
                     // the old, bounded ticket while a fresh authorization arrives.
@@ -407,8 +415,8 @@ void run(ng_remote_host &h) {
                         appliedSequence = fresh.at("session").at("sequence").get<uint64_t>();
                         if (pendingRenewal <= appliedSequence) pendingRenewal = 0;
                         if (hadInput && !gate.check(NG_REMOTE_INPUT) && h.o.input) {
-                            constexpr char release[] = R"({"type":"release"})";
-                            require(h.o.input(h.o.context, release, sizeof(release)-1) == 0, "remote_input_unavailable");
+                            std::function<bool()> release = [] { return true; };
+                            require(applyInput(Json{{"type", "release"}}, release) == 0, "remote_input_unavailable");
                         }
                         if (fileAccess && ((hadUpload && !gate.check(NG_REMOTE_UPLOAD)) ||
                                       (hadDownload && !gate.check(NG_REMOTE_DOWNLOAD)))) commandWorker.cancel();
@@ -439,23 +447,13 @@ void run(ng_remote_host &h) {
                             auto update = json(m);
                             auto sequence = gate.offer(update.at("ticket"));
                             if (sequence > appliedSequence) pendingRenewal = sequence;
+                        } else if (m.kind == Kind::input_release) {
+                            require(m.body.empty(), "remote_invalid_input");
+                            input.interrupt();
+                            std::function<bool()> release = [] { return true; };
+                            require(applyInput(Json{{"type", "release"}}, release) == 0, "remote_input_unavailable");
                         } else if (m.kind == Kind::input) {
-                            auto events = json(m);
-                            require(valid_input_batch(events), "remote_invalid_input");
-                            for (const auto &event : events) {
-                                require(monitor.authorized() && gate.check(NG_REMOTE_INPUT),
-                                        "remote_input_forbidden");
-                                auto text = event.dump();
-                                require(h.o.input, "remote_input_unavailable");
-                                auto result = h.o.input(h.o.context, text.data(), text.size());
-                                require(result >= 0, "remote_input_unavailable");
-                                if (result > 0) {
-                                    constexpr char release[] = "{\"type\":\"release\"}";
-                                    require(h.o.input(h.o.context, release, sizeof(release) - 1) == 0,
-                                            "remote_input_unavailable");
-                                    break;
-                                }
-                            }
+                            input.submit(json(m));
                         } else if (m.kind == Kind::command) {
                             lastCommand = monotonic_time_ms();
                             if (lastCommand - commandWindow >= 1000) {
@@ -471,6 +469,15 @@ void run(ng_remote_host &h) {
                             } else require(commandWorker.submit(std::move(req)), "remote_command_busy");
                         } else
                             throw std::runtime_error("remote_unexpected_message");
+                    }
+                    if (!connection->outputPending()) {
+                        auto result = input.step(applyInput, [&] { return monitor.authorized() && gate.check(NG_REMOTE_INPUT); });
+                        if (!result.is_null()) {
+                            connection->enqueue(message(Kind::input_result, result));
+                            // A small acknowledgement must not skip capture on every
+                            // keystroke when the socket is already writable.
+                            connection->flush();
+                        }
                     }
                     idleWait = 0;
                     if (connection->outputPending()) {

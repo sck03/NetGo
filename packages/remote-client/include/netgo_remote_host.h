@@ -4,7 +4,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_HOST_ABI 2u
+#define NG_REMOTE_HOST_ABI 3u
+enum { NG_REMOTE_INPUT_APPLIED = 0, NG_REMOTE_INPUT_UNSUPPORTED = 1,
+       NG_REMOTE_INPUT_PENDING = 2, NG_REMOTE_INPUT_INTERRUPTED = 3 };
 typedef struct ng_remote_host ng_remote_host;
 /* The caller owns the OS permission UI and persistent unattended preference.
  * A host is visible, cancellable, tied to an authenticated VPN and has one
@@ -23,9 +25,13 @@ typedef struct ng_remote_host_options {
     /* poll returns one H.264 Annex B or audio packet; zero bytes means no packet.
      * It must return in <=100 ms. kind 5=video, 10=PCM audio. */
     int32_t (*poll)(void *, uint32_t *, uint8_t *, size_t, size_t *);
-    /* 0: applied; positive: unsupported event (release held input, keep video);
-     * negative: platform failure (close session). A release must return 0. */
-    int32_t (*input)(void *, const char *, size_t);
+    /* Called on the media thread. Yield with PENDING after a short slice; the
+     * exact event is retried before later events. active covers authorization,
+     * cancellation and the total batch deadline; never retain it past return.
+     * release clears pending work and held keys even when active is false.
+     * Other positive results release held input and notify the viewer.
+     * Negative is a platform failure. A release must return APPLIED. */
+    int32_t (*input)(void *, const char *, size_t, int32_t (*active)(void *), void *);
     void (*close)(void *);
     /* Runs on a separate, bounded-queue platform worker, concurrently with media.
      * UI work must be marshalled to the platform UI thread and have a deadline;

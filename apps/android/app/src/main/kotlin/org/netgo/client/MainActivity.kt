@@ -114,5 +114,6 @@ class MainActivity : ComponentActivity() {
         model.remote?.let { session ->
             key(session) { RemoteScreen(session) { model.closeRemote() } }
         }
+        RemoteDownloadsView(remember { RemoteDownloads.shared(context) }, context as MainActivity)
     } }
 }

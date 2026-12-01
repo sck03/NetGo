@@ -1,5 +1,6 @@
 #include "netgo_remote_scroll.hpp"
 #include "host.hpp"
+#include "remote_input_sequence.hpp"
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
 #include <gst/gst.h>
@@ -158,6 +159,7 @@ struct HostPlatform::Impl {
     GstElement *pipeline = nullptr, *sink = nullptr;
     std::set<KeySym> keys;
     std::set<unsigned> buttons;
+    netgo::remote::InputSequence<KeySym> textInput;
     uint32_t caps = 0;
     Impl() {
         gst_init(nullptr, nullptr);
@@ -306,7 +308,7 @@ struct HostPlatform::Impl {
         auto result = g_dbus_connection_call_sync(bus, "org.freedesktop.portal.Desktop",
                                                   "/org/freedesktop/portal/desktop",
                                                   "org.freedesktop.portal.RemoteDesktop", method, parameters,
-                                                  nullptr, G_DBUS_CALL_FLAGS_NONE, 100, nullptr, nullptr);
+                                                  nullptr, G_DBUS_CALL_FLAGS_NONE, 25, nullptr, nullptr);
         require(result, "remote_input_unavailable");
         g_variant_unref(result);
     }
@@ -342,16 +344,12 @@ struct HostPlatform::Impl {
             buttons.erase(b);
     }
     void release() noexcept {
+        textInput.clear();
         wheel.reset();
-        try {
-            auto held = keys;
-            for (auto k : held)
-                injectKey(k, false);
-            auto pressed = buttons;
-            for (auto b : pressed)
-                button(b, false);
-        } catch (...) {
-        }
+        auto held = keys;
+        for (auto k : held) { try { injectKey(k, false); } catch (...) {} }
+        auto pressed = buttons;
+        for (auto b : pressed) { try { button(b, false); } catch (...) {} }
         keys.clear();
         buttons.clear();
     }
@@ -474,21 +472,22 @@ bool HostPlatform::poll(uint8_t *out, size_t cap, size_t &length) {
     gst_sample_unref(sample);
     return length == size;
 }
-void HostPlatform::input(const Json &e) {
+int32_t HostPlatform::input(const Json &e, const std::function<bool()> &active) {
     auto &p = *impl_;
     auto type = e.at("type").get<std::string>();
     if (type == "release") {
         p.release();
-        return;
+        return NG_REMOTE_INPUT_APPLIED;
     }
+    if (!active()) return NG_REMOTE_INPUT_INTERRUPTED;
     if (type == "key") {
         auto code = e.at("code").get<unsigned>();
         p.injectKey(code == 13 && e.value("extended", false) ? XK_KP_Enter : key(code), e.at("down"));
-        return;
+        return NG_REMOTE_INPUT_APPLIED;
     }
     if (type == "button") {
         p.button(e.at("button"), e.at("down"));
-        return;
+        return NG_REMOTE_INPUT_APPLIED;
     }
     if (type == "move") {
         double x = e.at("x").get<unsigned>() * double(p.sourceWidth - 1) / 65535,
@@ -500,7 +499,7 @@ void HostPlatform::input(const Json &e) {
             XTestFakeMotionEvent(p.display, p.screen, int(x), int(y), CurrentTime);
             XFlush(p.display);
         }
-        return;
+        return NG_REMOTE_INPUT_APPLIED;
     }
     if (type == "wheel") {
         auto delta = e.at("delta").get<int>();
@@ -513,14 +512,17 @@ void HostPlatform::input(const Json &e) {
             const int steps = p.wheel.consume(delta, horizontal);
             unsigned button = horizontal ? (steps > 0 ? 6 : 7) : (steps > 0 ? 4 : 5);
             for (int i = 0; i < std::abs(steps); ++i) {
+                if (!active()) return NG_REMOTE_INPUT_INTERRUPTED;
                 XTestFakeButtonEvent(p.display, button, True, CurrentTime);
                 XTestFakeButtonEvent(p.display, button, False, CurrentTime);
             }
             XFlush(p.display);
         }
-        return;
+        return NG_REMOTE_INPUT_APPLIED;
     }
     if (type == "text") {
+        if (p.textInput.pending())
+            return p.textInput.step([&](KeySym key, bool down) { p.injectKey(key, down); }, active);
         auto text = e.at("text").get<std::string>();
         require(g_utf8_validate(text.data(), gssize(text.size()), nullptr), "remote_invalid_text");
         // Preflight the active X11 layout so uppercase/punctuation are never
@@ -530,6 +532,7 @@ void HostPlatform::input(const Json &e) {
         XkbStateRec state{};
         if (!p.wayland) require(XkbGetState(p.display, XkbUseCoreKbd, &state) == Success, "remote_input_unavailable");
         for (const char *v = text.c_str(); *v; v = g_utf8_next_char(v)) {
+            if (!active()) return NG_REMOTE_INPUT_INTERRUPTED;
             auto u = g_utf8_get_char(v);
             KeySym k = u < 0x100 ? u : (0x01000000 | u);
             bool shift = false;
@@ -544,16 +547,14 @@ void HostPlatform::input(const Json &e) {
                 if (plain != k && shifted != k) throw UnsupportedInput();
                 shift = plain != k;
             }
-            sequence.emplace_back(k, shift);
+            if (shift) sequence.emplace_back(XK_Shift_L, true);
+            sequence.emplace_back(k, true);
+            sequence.emplace_back(k, false);
+            if (shift) sequence.emplace_back(XK_Shift_L, false);
         }
         p.release();
-        for (auto [k, shift] : sequence) {
-            if (shift) p.injectKey(XK_Shift_L, true);
-            p.injectKey(k, true);
-            p.injectKey(k, false);
-            if (shift) p.injectKey(XK_Shift_L, false);
-        }
-        return;
+        p.textInput.assign(std::move(sequence));
+        return p.textInput.step([&](KeySym key, bool down) { p.injectKey(key, down); }, active);
     }
     throw std::runtime_error("remote_invalid_input");
 }

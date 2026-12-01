@@ -15,10 +15,6 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <netinet/tcp.h>
-#include <time.h>
-#if defined(__APPLE__)
-#include <mach/mach_time.h>
-#endif
 #if defined(__linux__)
 #include <pthread.h>
 #include <signal.h>
@@ -32,31 +28,6 @@
 #include <utility>
 
 namespace netgo::remote {
-std::uint64_t monotonic_time_ms() noexcept {
-#ifdef _WIN32
-    return GetTickCount64();
-#elif defined(__APPLE__)
-    static const auto scale = []() {
-        mach_timebase_info_data_t value{};
-        mach_timebase_info(&value);
-        return value;
-    }();
-    if (!scale.denom || !scale.numer)
-        return UINT64_MAX;
-    auto ticks = mach_continuous_time(), whole = ticks / scale.denom;
-    if (whole > UINT64_MAX / scale.numer)
-        return UINT64_MAX;
-    auto nanos = whole * scale.numer, part = (ticks % scale.denom) * scale.numer / scale.denom;
-    if (part > UINT64_MAX - nanos)
-        return UINT64_MAX;
-    return (nanos + part) / 1000000;
-#else
-    timespec now{};
-    if (clock_gettime(CLOCK_BOOTTIME, &now) != 0 || now.tv_sec < 0)
-        return UINT64_MAX;
-    return std::uint64_t(now.tv_sec) * 1000 + std::uint64_t(now.tv_nsec) / 1000000;
-#endif
-}
 namespace {
 using Clock = std::chrono::steady_clock;
 struct SignalGuard {
@@ -252,7 +223,7 @@ struct Connection::Impl {
     void checkOutput(Kind type, std::size_t size) const {
         permission(allowed);
         auto kind = static_cast<std::uint32_t>(type);
-        require(kind >= 1 && kind <= 12 && size <= max_message, "remote_invalid_message");
+        require(kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::input_release) && size <= max_message, "remote_invalid_message");
         require(type == Kind::video || size <= 65536, "remote_invalid_message");
         require(output.size() < 64 && outputBytes + size + 12 <= 2 * max_message,
                 "remote_output_backpressure");
@@ -360,7 +331,7 @@ void Connection::authorize(Continue allowed) {
 void Connection::send(const Message &message) {
     require(impl_->output.empty(), "remote_output_pending");
     auto kind = static_cast<std::uint32_t>(message.kind);
-    require(kind >= 1 && kind <= 12 && message.body.size() <= max_message, "remote_invalid_message");
+    require(kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::input_release) && message.body.size() <= max_message, "remote_invalid_message");
     require(message.kind == Kind::video || message.body.size() <= 65536, "remote_invalid_message");
     auto deadline = Clock::now() + std::chrono::seconds(3);
     std::array<std::uint8_t, 12> header{'N', 'G', 'R', '2'};
@@ -467,7 +438,7 @@ bool Connection::receive(Message &message, std::uint32_t idle_ms) {
             p.headerBytes += n;
             if (p.headerBytes == p.header.size()) {
                 auto kind = get(p.header.data() + 4), size = get(p.header.data() + 8);
-                require(std::memcmp(p.header.data(), "NGR2", 4) == 0 && kind >= 1 && kind <= 12 &&
+                require(std::memcmp(p.header.data(), "NGR2", 4) == 0 && kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::input_release) &&
                             size <= max_message,
                         "remote_invalid_message");
                 require(kind == static_cast<std::uint32_t>(Kind::video) || size <= 65536,

@@ -9,7 +9,7 @@ import UIKit
 struct ClientView: View {
     @ObservedObject var model: ClientModel
     @State private var importing = false
-    @State private var text = ""
+    @Environment(\.scenePhase) private var scenePhase
     @State private var uploading = false
     var body: some View {
         VStack(spacing: 12) {
@@ -48,11 +48,7 @@ struct ClientView: View {
             RemoteDownloadsView(store: model.downloads)
             ScreenView(viewer:model.viewer).frame(minHeight:180).background(.black)
             HStack {
-                TextField("发送文字",text:$text).textFieldStyle(.roundedBorder).disabled(model.remoteCapabilities & 2 == 0)
-                Button("发送") {
-                    if model.viewer.input(["type":"text","text":text]) { text = "" }
-                    else { model.message = "文字尚未发送，连接或输入队列繁忙，请重试" }
-                }.disabled(model.remoteCapabilities & 2 == 0 || text.isEmpty || text.utf8.count > RemoteViewer.textLimit)
+                RemoteTextField(input: model.textInput, viewer: model.viewer, enabled: model.remoteCapabilities & 2 != 0)
                 Button("停止远控") { model.stopRemote() }
             }
             Text("每次最多 \(RemoteViewer.textLimit) UTF-8 字节，超限请分段发送").font(.caption)
@@ -70,6 +66,9 @@ struct ClientView: View {
             }.disabled(model.remoteCapabilities & 2 == 0)
         }
         .padding()
+        .onAppear { model.setVisible(scenePhase == .active) }
+        .onDisappear { model.setVisible(false) }
+        .onChange(of: scenePhase) { _, value in model.setVisible(value == .active) }
         .fileImporter(isPresented:$importing,allowedContentTypes:uploading ? [.item]:[.json],allowsMultipleSelection:false) { result in
             do {
                 guard let url=try result.get().first else {return}

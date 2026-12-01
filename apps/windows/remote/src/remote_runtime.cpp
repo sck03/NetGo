@@ -348,11 +348,13 @@ void host(const std::string &site, Callbacks cb) {
             return -1;
         }
     };
-    o.input = [](void *p, const char *json, size_t size) -> int32_t {
+    o.input = [](void *p, const char *json, size_t size, int32_t (*active)(void *), void *activity) -> int32_t {
         try {
             auto& h = *static_cast<Host *>(p);
-            if (h.captureLost != Clock::time_point{}) return 0;
-            h.capture->input.apply(Json::parse(json, json + size));
+            auto event = Json::parse(json, json + size);
+            if (h.captureLost != Clock::time_point{} && event.at("type") != "release") return NG_REMOTE_INPUT_INTERRUPTED;
+            if (event.at("type") != "release" && !active(activity)) return NG_REMOTE_INPUT_INTERRUPTED;
+            h.capture->input.apply(event);
             return 0;
         } catch (...) {
             return -1;
@@ -578,6 +580,8 @@ void view(const std::string &site, const std::string &hostID, uint32_t capabilit
                 text = "远程桌面已结束";
             else if (text == "remote_decoder_unavailable")
                 text = "当前系统无法解码此远程画面";
+            else if (text == "remote_input_result_timeout")
+                text = "对方未返回输入结果，连接已结束；请检查远端后再重试";
             b.cb.status(std::move(text));
         } catch (...) {
         }

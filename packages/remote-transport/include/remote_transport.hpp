@@ -21,7 +21,9 @@ enum class Kind : std::uint32_t {
     ping,
     audio,
     command,
-    response
+    response,
+    input_result,
+    input_release
 };
 struct Message {
     Kind kind{};

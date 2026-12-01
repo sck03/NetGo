@@ -16,6 +16,7 @@
 #include <thread>
 #include <mutex>
 #include "remote_input.hpp"
+#include "remote_input_feedback.hpp"
 #include "input_mapping.hpp"
 #include "remote_dialogs.hpp"
 using netgo::desktop_linux::virtualKey;
@@ -29,7 +30,6 @@ using netgo::desktop_linux::extendedKey;
 #include "netgo_remote_host.h"
 #include "remote_files.hpp"
 #include "connection_snapshot.hpp"
-#include <future>
 #include <X11/Xlib.h>
 
 using netgo::desktop_linux::Frame;
@@ -372,6 +372,10 @@ void view(std::string host) {
                     if (!state->alive || state->remoteVersion != version)
                         return;
                     if (e.contains("error")) {
+                        if (e.value("action", "") == "input") {
+                            status(netgo::remote::input_feedback(e.at("error").get<std::string>()));
+                            return;
+                        }
                         status("操作失败：" + e.at("error").get<std::string>());
                         return;
                     }
@@ -396,6 +400,7 @@ void view(std::string host) {
                    : std::string(code) == "remote_host_busy"        ? "对方正在使用远程桌面，请稍后刷新"
                    : std::string(code) == "remote_host_unavailable" ? "对方暂不可连接，请检查 VPN 和桌面共享"
                    : std::string(code) == "remote_view_forbidden"   ? "当前账号没有观看权限"
+                   : std::string(code) == "remote_input_result_timeout" ? "对方未返回输入结果，连接已结束；请检查远端后再重试"
                                                                     : code);
         };
         ng_remote_client *client = nullptr;
@@ -498,10 +503,10 @@ void shareDesktop() {
                 *kind = 5;
                 return static_cast<HostContext *>(p)->media.poll(out, capacity, *length) ? 0 : -1;
             };
-            o.input = [](void *p, const char *data, size_t size) -> int32_t {
+            o.input = [](void *p, const char *data, size_t size, int32_t (*active)(void *), void *activity) -> int32_t {
                 try {
-                    static_cast<HostContext *>(p)->media.input(Json::parse(data, data + size));
-                    return 0;
+                    return static_cast<HostContext *>(p)->media.input(Json::parse(data, data + size),
+                        [&] { return active(activity) != 0; });
                 } catch (const netgo::desktop_linux::UnsupportedInput &) {
                     return 1;
                 } catch (...) { return -1; }

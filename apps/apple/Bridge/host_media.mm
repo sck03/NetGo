@@ -3,6 +3,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include "HostMedia.h"
+#include "netgo_remote_host.h"
 #include "netgo_remote_scroll.hpp"
 #include "remote_platform_request.hpp"
 #include <memory>
@@ -430,7 +431,8 @@ extern "C" int32_t ng_apple_host_media_poll(void *p, uint32_t *kind, uint8_t *ou
     h.packets.pop_front();
     return 0;
 }
-extern "C" int32_t ng_apple_host_media_input(void *p, const char *text, size_t size) {
+extern "C" int32_t ng_apple_host_media_input(void *p, const char *text, size_t size,
+                                             int32_t (*active)(void *), void *activity) {
     try {
         auto &h = *static_cast<HostMedia *>(p);
         auto e = nlohmann::json::parse(text, text + size);
@@ -439,6 +441,7 @@ extern "C" int32_t ng_apple_host_media_input(void *p, const char *text, size_t s
             h.release();
             return 0;
         }
+        if (!active || !active(activity)) return NG_REMOTE_INPUT_INTERRUPTED;
         if (type == "key") {
             auto code = key(e.at("code"));
             if (e.at("code") == 13 && e.value("extended", false)) code = 76;
@@ -490,8 +493,9 @@ extern "C" int32_t ng_apple_host_media_input(void *p, const char *text, size_t s
             auto event = CGEventCreateMouseEvent(nullptr,
                                                  h.buttons.count(1)   ? kCGEventLeftMouseDragged
                                                  : h.buttons.count(2) ? kCGEventRightMouseDragged
+                                                 : h.buttons.count(3) ? kCGEventOtherMouseDragged
                                                                       : kCGEventMouseMoved,
-                                                 h.point, kCGMouseButtonLeft);
+                                                 h.point, h.buttons.count(3) ? kCGMouseButtonCenter : kCGMouseButtonLeft);
             CGEventPost(kCGHIDEventTap, event);
             CFRelease(event);
             return 0;

@@ -33,7 +33,13 @@ class NativeRemote(private val site: String, private val host: String, private v
         if (!accepted) NetGoRuntime.message.value = "操作尚未提交，连接不可用或任务队列已满"
         return accepted
     }
-    @Keep fun onEvent(bytes:ByteArray) { if(active) runCatching { val value=JSONObject(bytes.toString(Charsets.UTF_8));android.os.Handler(android.os.Looper.getMainLooper()).post { if(active) event?.invoke(value) } } }
+    @Keep fun onEvent(bytes: ByteArray) {
+        runCatching {
+            val value = JSONObject(bytes.toString(Charsets.UTF_8))
+            val completion = value.optBoolean("done") && value.optString("action") in listOf("upload", "download")
+            main.post { if (active || completion) event?.invoke(value) }
+        }
+    }
     private external fun startNative(site: String, host: String, capabilities: Int): Long
     private external fun cancelNative(handle: Long)
     private external fun inputNative(handle: Long, json: ByteArray): Boolean
@@ -82,7 +88,19 @@ class NativeRemote(private val site: String, private val host: String, private v
         if (active) decoder?.write(bytes, stamp) ?: -1 else -1
     } catch (_: Exception) { -1 }
     @Keep fun onAudio(bytes: ByteArray): Boolean = active && sound?.write(bytes) == true
-    @Keep fun onStatus(code: String) { if (active) NetGoRuntime.message.value = when (code) { "remote_connected" -> if (audioUnavailable) "远程桌面已连接（声音不可用）" else "远程桌面已连接"; "remote_waiting_consent" -> "等待主机确认…"; "remote_host_busy" -> "对方正在使用远程桌面，请稍后刷新"; "remote_host_unavailable" -> "对方暂不可连接，请检查 VPN 和桌面共享"; "remote_view_forbidden" -> "当前账号没有观看权限"; "remote_decoder_stalled" -> "画面处理持续繁忙，连接已结束，请重试"; "remote_decoder_failed" -> "无法解码远程画面，连接已结束"; else -> code } }
+    @Keep fun onStatus(code: String) {
+        if (active) NetGoRuntime.message.value = when (code) {
+            "remote_connected" -> if (audioUnavailable) "远程桌面已连接（声音不可用）" else "远程桌面已连接"
+            "remote_waiting_consent" -> "等待主机确认…"
+            "remote_host_busy" -> "对方正在使用远程桌面，请稍后刷新"
+            "remote_host_unavailable" -> "对方暂不可连接，请检查 VPN 和桌面共享"
+            "remote_view_forbidden" -> "当前账号没有观看权限"
+            "remote_decoder_stalled" -> "画面处理持续繁忙，连接已结束，请重试"
+            "remote_decoder_failed" -> "无法解码远程画面，连接已结束"
+            "remote_input_result_timeout" -> "对方未返回输入结果，连接已结束；请检查远端后再重试"
+            else -> code
+        }
+    }
     private fun releaseMedia() {
         val codec = decoder; decoder = null
         val audio = sound; sound = null

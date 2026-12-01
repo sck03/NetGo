@@ -55,7 +55,10 @@ typedef struct ng_remote_client_options {
     int32_t (*video)(void *context, const uint8_t *h264, size_t size, int64_t time_100ns);
     int32_t (*audio)(void *context, const uint8_t *pcm, size_t size);
     void (*status)(void *context, const char *code);
-    /* Clipboard/list/progress/completion events, on the viewer worker. */
+    /* Clipboard/list/progress/completion and input results, on the viewer worker.
+     * input: {action:"input",type:"text"|...,id?:uint,done:true,error?:code}.
+     * Text may supply a positive id; clear UI text only after its success result.
+     * Interrupted input can be partial and must never be automatically replayed. */
     void (*event)(void *context, const char *json);
     void (*tick)(void *context);
 } ng_remote_client_options;
