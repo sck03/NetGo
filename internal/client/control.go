@@ -139,7 +139,14 @@ func (r *Remote) call(ctx context.Context, method, path string, in, out any, key
 		return &controlError{code: v.Error, retryAfter: retryAfter(res.Header.Get("Retry-After"), now)}
 	}
 	if out != nil {
-		return json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(out)
+		err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(out)
+		// A successful status with a lost/truncated body has an unknown result.
+		// The caller may recover it with its original operation key, re-signing
+		// each attempt. Other JSON errors remain terminal protocol failures.
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return errors.New("control_unreachable")
+		}
+		return err
 	}
 	return nil
 }

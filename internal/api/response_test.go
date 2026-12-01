@@ -1,0 +1,41 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"netgo/internal/model"
+	"os"
+	"testing"
+)
+
+func TestConflictResponsePreservesDomain(t *testing.T) {
+	data, err := os.ReadFile("../../tests/contracts/errors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contracts []struct {
+		Code   string
+		Status int
+	}
+	if err = json.Unmarshal(data, &contracts); err != nil {
+		t.Fatal(err)
+	}
+	domains := map[string]error{"account_conflict": model.ErrAccountConflict, "session_conflict": model.ErrConflict, "edit_conflict": model.ErrEditConflict}
+	for _, contract := range contracts {
+		code, ok := domains[contract.Code]
+		if !ok {
+			t.Fatalf("unmapped domain error: %s", contract.Code)
+		}
+		w := httptest.NewRecorder()
+		failure(w, fmt.Errorf("operation: %w", code))
+		var body map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusConflict || w.Code != contract.Status || body["error"] != contract.Code {
+			t.Fatalf("domain error lost: %d %v", w.Code, body)
+		}
+	}
+}

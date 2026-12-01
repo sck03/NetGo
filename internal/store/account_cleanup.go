@@ -44,7 +44,7 @@ func (s *Store) ReserveAccountCreation(ctx context.Context, item AccountCleanup)
 	}
 	n, err := result.RowsAffected()
 	if err == nil && n == 0 {
-		return model.ErrConflict
+		return model.ErrAccountConflict
 	}
 	return err
 }
@@ -66,7 +66,7 @@ func (s *Store) ResolveAccountCreation(item AccountCleanup, id string) error {
 	}
 	n, err := result.RowsAffected()
 	if err == nil && n != 1 {
-		return model.ErrConflict
+		return model.ErrAccountConflict
 	}
 	return err
 }

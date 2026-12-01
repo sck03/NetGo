@@ -94,7 +94,7 @@ func TestCreateCompensationSurvivesRestartAndProtectsCommittedUsers(t *testing.T
 	if _, err = db.User(t.Context(), "committed"); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.ReserveAccountCreation(t.Context(), store.AccountCleanup{ID: "committed"}); !errors.Is(err, model.ErrConflict) {
+	if err = db.ReserveAccountCreation(t.Context(), store.AccountCleanup{ID: "committed"}); !errors.Is(err, model.ErrAccountConflict) {
 		t.Fatal("existing account ownership claimed", err)
 	}
 }

@@ -18,7 +18,7 @@ func (s *Service) ManageCreation(ctx context.Context, id string, confirmedAbsent
 	}
 	release, ok := s.work.Try("created:"+id, "alias:"+strings.ToLower(item.Alias), "email:"+strings.ToLower(item.Email))
 	if !ok {
-		return model.ErrConflict
+		return model.ErrAccountConflict
 	}
 	defer release()
 	state, err := s.Store.AccountCreationView(ctx, item.Alias, item.Email)

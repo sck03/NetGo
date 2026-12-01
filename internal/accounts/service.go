@@ -13,7 +13,6 @@ import (
 	"netgo/internal/session"
 	"netgo/internal/site"
 	"netgo/internal/store"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -37,7 +36,7 @@ type Created struct {
 func unique(st *model.State, alias, email string) error {
 	for _, u := range st.Users {
 		if strings.EqualFold(u.Alias, alias) || strings.EqualFold(u.Email, email) {
-			return model.ErrConflict
+			return model.ErrAccountConflict
 		}
 	}
 	return nil
@@ -90,7 +89,7 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 			return errors.New("alias_immutable")
 		}
 		if old.DeletePending || u.DeletePending {
-			return model.ErrConflict
+			return model.ErrAccountConflict
 		}
 		if u.EditRevision != old.EditRevision {
 			return model.ErrEditConflict
@@ -117,7 +116,7 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 			}
 		}
 		u.AuthRevision = old.AuthRevision
-		if reflect.DeepEqual(old, u) {
+		if old.Equal(u) {
 			return nil
 		}
 		if old.EditRevision == ^uint64(0) {

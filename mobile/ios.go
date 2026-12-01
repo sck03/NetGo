@@ -244,6 +244,9 @@ func (b *iosBackend) Routes(ctx context.Context, resources []model.Resource) err
 		if len(found) == len(wanted) {
 			for n := 0; n < routes.Size(); n++ {
 				r := routes.Get(n)
+				if r.Selected == wanted[r.Network] {
+					continue
+				}
 				if wanted[r.Network] {
 					err = node.SelectRoute(r.ID)
 				} else {

@@ -11,6 +11,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var interfaceName = ""
     private var lifecycle: TunnelLifecycle?
     private var statusTimer: DispatchSourceTimer?
+    private lazy var networkUpdates = TunnelNetworkUpdates(apply: { [weak self] value, done in
+        self?.apply(value, completion: done)
+    }, completed: { [weak self] error in
+        guard let self = self, !self.requests.isClosed else { return }
+        if let error = error { self.lifecycle?.fail(error) }
+        else { self.lifecycle?.networkApplied() }
+    })
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         queue.async { [self] in
@@ -18,6 +25,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             lifecycle = TunnelLifecycle(completion: completionHandler) { [weak self] error in
                 guard let self = self else { return }
                 self.requests.close()
+                self.networkUpdates.close()
                 self.statusTimer?.cancel()
                 self.statusTimer = nil
                 self.monitor.cancel()
@@ -61,10 +69,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         bridge.applyNetwork = { [weak self] ip, _, dns, routes in
             self?.queue.async { [weak self] in
                 guard let self = self, !self.requests.isClosed else { return }
-                self.apply(ip, dns: dns, routes: routes)
+                self.networkUpdates.request(TunnelNetworkConfiguration(address: ip, dns: dns, routes: routes))
             }
         }
-        monitor.pathUpdateHandler = { [weak self] path in self?.bridge.networkAvailable(path.status == .satisfied) }
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self = self, !self.requests.isClosed else { return }
+            if path.status == .satisfied { self.networkUpdates.invalidate() }
+            self.bridge.networkAvailable(path.status == .satisfied)
+        }
         monitor.start(queue: queue)
         let result = bridge.startRoot(root.path, profile: profile, alias: alias, password: password,
             importProfile: (options["import"] as? NSNumber)?.boolValue ?? false,
@@ -90,24 +102,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         statusTimer = timer
         timer.resume()
     }
-    private func apply(_ address: String,dns: String,routes: String) {
-        let parts = address.split(separator:"/"); guard parts.count == 2, let bits = Int(parts[1]), bits > 0, bits <= 32 else { lifecycle?.fail(TunnelLifecycle.error("无效 VPN 地址")); return }
+    private func apply(_ value: TunnelNetworkConfiguration, completion: @escaping (Error?) -> Void) {
+        let parts = value.address.split(separator:"/"); guard parts.count == 2, let bits = Int(parts[1]), bits > 0, bits <= 32 else { completion(TunnelLifecycle.error("无效 VPN 地址")); return }
         let mask = UInt32.max << (32-bits), maskText = [24,16,8,0].map { String((mask >> $0) & 255) }.joined(separator:".")
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress:"127.0.0.1")
         settings.ipv4Settings = NEIPv4Settings(addresses:[String(parts[0])],subnetMasks:[maskText]); settings.mtu = 1280
         var values = [NEIPv4Route(destinationAddress:String(parts[0]),subnetMask:maskText)]
-        for value in routes.split(separator:";") {
+        for value in value.routes {
             let fields = value.split(separator:"/"); guard fields.count == 2, let prefix = Int(fields[1]), prefix >= 0, prefix <= 32 else { continue }
             let mask = prefix == 0 ? UInt32(0) : UInt32.max << (32-prefix), text = [24,16,8,0].map { String((mask >> $0) & 255) }.joined(separator:".")
             values.append(NEIPv4Route(destinationAddress:String(fields[0]),subnetMask:text))
         }
         settings.ipv4Settings?.includedRoutes = values
-        if let data = dns.data(using:.utf8), let object = try? JSONSerialization.jsonObject(with:data) as? [String:Any], let servers = object["Servers"] as? [String], !servers.isEmpty { settings.dnsSettings = NEDNSSettings(servers:servers); settings.dnsSettings?.matchDomains = [""] }
+        if !value.dns.isEmpty { settings.dnsSettings = NEDNSSettings(servers: value.dns); settings.dnsSettings?.matchDomains = [""] }
         setTunnelNetworkSettings(settings) { [weak self] error in
             self?.queue.async { [weak self] in
                 guard let self = self, !self.requests.isClosed else { return }
-                if let error = error { self.lifecycle?.fail(error) }
-                else { self.lifecycle?.networkApplied() }
+                completion(error)
             }
         }
     }
@@ -133,6 +144,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         bridge.cancel()
         queue.async { [self] in
             statusTimer?.cancel()
+            networkUpdates.close()
             statusTimer = nil
             lifecycle?.stop()
             lifecycle = nil

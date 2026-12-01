@@ -144,7 +144,8 @@ void HttpResponseReader::advance() {
     }
 }
 HttpResponse HttpResponseReader::finish(bool closed) {
-    if (!complete() && !(closed && stage_ == Stage::eof)) throw Error("invalid_http_response");
+    if (!complete() && !(closed && stage_ == Stage::eof))
+        throw Error(closed ? "control_unreachable" : "invalid_http_response");
     if (chunked_) return {status_, std::move(decoded_), retryAfter_};
     raw_.erase(0, bodyStart_);
     return {status_, std::move(raw_), retryAfter_};

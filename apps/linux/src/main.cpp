@@ -359,7 +359,11 @@ void view(std::string host) {
         };
         o.audio = [](void *p, const uint8_t* bytes, size_t size) -> int32_t {
             auto& playback = static_cast<ViewerContext *>(p)->audio;
-            return playback && playback->push(bytes, size) ? 0 : -1;
+            if (!playback) return -1;
+            const bool wasAvailable = playback->available();
+            if (!playback->push(bytes, size)) return -1;
+            if (wasAvailable && !playback->available()) status("音频设备不可用，继续显示画面");
+            return 0;
         };
         o.event = [](void *p, const char *text) {
             try {
@@ -386,8 +390,9 @@ void view(std::string host) {
             } catch (...) {
             }
         };
-        o.status = [](void *, const char *code) {
-            status(std::string(code) == "remote_connected"          ? "远程桌面已连接"
+        o.status = [](void *p, const char *code) {
+            const auto& playback = static_cast<ViewerContext *>(p)->audio;
+            status(std::string(code) == "remote_connected"          ? (playback && !playback->available() ? "远程桌面已连接（声音不可用）" : "远程桌面已连接")
                    : std::string(code) == "remote_waiting_consent"  ? "等待主机确认…"
                    : std::string(code) == "remote_host_busy"        ? "对方正在使用远程桌面，请稍后刷新"
                    : std::string(code) == "remote_host_unavailable" ? "对方暂不可连接，请检查 VPN 和桌面共享"

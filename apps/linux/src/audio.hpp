@@ -12,6 +12,7 @@ public:
     AudioPlayer(const AudioPlayer&) = delete;
     AudioPlayer& operator=(const AudioPlayer&) = delete;
     bool push(const uint8_t* bytes, size_t size);
+    bool available() const noexcept { return bool(impl); }
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

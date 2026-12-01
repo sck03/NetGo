@@ -25,7 +25,7 @@ func (s *Service) findCreated(ctx context.Context, email, name string) (string, 
 			continue
 		}
 		if u.ID == "" || id != "" || name != "" && u.Name != name {
-			return "", model.ErrConflict
+			return "", model.ErrAccountConflict
 		}
 		id = u.ID
 	}

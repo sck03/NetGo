@@ -75,7 +75,7 @@ func TestBlockedCreateAllowsRevocationAndRechecksActor(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("slow create blocked another account revocation")
 	}
-	if _, err = service.Create(context.Background(), NewUser{Alias: "NEW", Email: "other@example.test"}); !errors.Is(err, model.ErrConflict) {
+	if _, err = service.Create(context.Background(), NewUser{Alias: "NEW", Email: "other@example.test"}); !errors.Is(err, model.ErrAccountConflict) {
 		t.Fatal("duplicate reservation", err)
 	}
 	if err = db.Update(func(st *model.State) error { delete(st.Credentials, credential.TokenHash); return nil }); err != nil {

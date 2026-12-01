@@ -33,7 +33,7 @@ func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 	}
 	release, ok := s.work.Try("alias:"+strings.ToLower(b.Alias), "email:"+strings.ToLower(b.Email))
 	if !ok {
-		return result, model.ErrConflict
+		return result, model.ErrAccountConflict
 	}
 	defer release()
 	state, err := s.Store.AccountCreationView(ctx, b.Alias, b.Email)
@@ -58,14 +58,14 @@ func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 	if id, err := s.findCreated(ctx, b.Email, ""); err != nil {
 		return result, err
 	} else if id != "" {
-		return result, model.ErrConflict
+		return result, model.ErrAccountConflict
 	}
 	intent := store.AccountCleanup{ID: model.ID(), Alias: b.Alias, Email: b.Email, Name: b.Name, Pending: true, CreatedAt: time.Now().UTC(), Status: "checking"}
 	// Another service process must not reconcile a live request. HTTP clients
 	// have bounded deadlines; this grace period also covers shutdown and restart.
 	intent.CleanupAfter = time.Now().UTC().Add(10 * time.Minute)
 	if err := s.Store.ReserveAccountCreation(ctx, intent); err != nil {
-		if errors.Is(err, model.ErrConflict) {
+		if errors.Is(err, model.ErrAccountConflict) {
 			return result, errors.New("account_creation_pending")
 		}
 		return result, err
@@ -91,11 +91,11 @@ func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 	// under a database or session lock.
 	finish, ok := s.work.Try("created:" + upstream.ID)
 	if !ok {
-		return result, model.ErrConflict
+		return result, model.ErrAccountConflict
 	}
 	defer finish()
 	if err := s.Store.ResolveAccountCreation(intent, upstream.ID); err != nil {
-		if errors.Is(err, model.ErrConflict) {
+		if errors.Is(err, model.ErrAccountConflict) {
 			return result, err
 		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -113,7 +113,7 @@ func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 			return err
 		}
 		if _, exists := st.Users[u.ID]; exists {
-			return model.ErrConflict
+			return model.ErrAccountConflict
 		}
 		if err := authorization.CheckAdmin(ctx, st); err != nil {
 			return err

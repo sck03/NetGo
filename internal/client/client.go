@@ -78,6 +78,8 @@ func (c *Controller) importProfile(p site.Profile, replaceTrust bool) error {
 				return e
 			}
 		}
+	} else if !os.IsNotExist(e) {
+		return e
 	}
 	return c.saveProfile(p)
 }

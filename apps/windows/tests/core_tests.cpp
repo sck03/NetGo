@@ -206,6 +206,8 @@ int main(int argc,char** argv){
   require(decodeHttp("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 2\r\n\r\n{}").retryAfter==std::chrono::seconds(60),"refresh retry delay");
   require(decodeHttp("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n").body=="{}","chunked response");
   rejects([]{decodeHttp("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}");},"truncated body");
+  try { decodeHttp("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}"); require(false,"missing truncated response error"); }
+  catch(const Error& error) { require(std::string(error.what())=="control_unreachable","lost response must permit operation recovery"); }
   rejects([]{decodeHttp("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n{}\r\n0\r\n\r\n");},"truncated chunk");
   for(const auto& header:{"Content-Length: 2junk","Content-Length: +2","Content-Length: 2\r\nContent-Length: 2","Content-Length: 2\r\nTransfer-Encoding: chunked","Transfer-Encoding: notchunked"}){
    rejects([&]{decodeHttp(std::string("HTTP/1.1 200 OK\r\n")+header+"\r\n\r\n{}");},"ambiguous response framing");

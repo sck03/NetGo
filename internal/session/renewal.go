@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"netgo/internal/gateway"
 	"netgo/internal/model"
-	"reflect"
 	"sort"
 )
 
@@ -23,7 +22,7 @@ func (m *Manager) refreshLease(ctx context.Context, next model.Lease) (bool, err
 	old := m.applied[i]
 	identity := next
 	identity.ExpiresAt = old.ExpiresAt
-	if !reflect.DeepEqual(old, identity) {
+	if !old.Equal(identity) {
 		return false, nil
 	}
 	before, err := json.Marshal(old)

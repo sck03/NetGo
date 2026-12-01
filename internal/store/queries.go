@@ -119,6 +119,8 @@ func saveRemoteSessions(ctx context.Context, tx *sql.Tx, before, after map[strin
 			if _, e = tx.ExecContext(ctx, "UPDATE remote_sessions SET data=? WHERE id=?", string(raw), id); e != nil {
 				return e
 			}
+			// The complete row is persisted; avoid a second write in saveMap.
+			before[id] = next
 		}
 	}
 	return saveMap(ctx, tx, "remote_sessions", before, after)

@@ -20,6 +20,7 @@ var (
 	ErrUnauthorized       = errors.New("unauthorized")
 	ErrForbidden          = errors.New("forbidden")
 	ErrConflict           = errors.New("session_conflict")
+	ErrAccountConflict    = errors.New("account_conflict")
 	ErrNotFound           = errors.New("not_found")
 	ErrEditConflict       = errors.New("edit_conflict")
 	ErrControlUnavailable = errors.New("control_unavailable")

@@ -52,6 +52,9 @@ func failure(w http.ResponseWriter, e error) {
 	case errors.Is(e, gateway.ErrCapacity):
 		status = 503
 		code = "gateway_capacity_exceeded"
+	case errors.Is(e, model.ErrAccountConflict):
+		status = http.StatusConflict
+		code = model.ErrAccountConflict.Error()
 	case errors.Is(e, model.ErrConflict):
 		status = 409
 		code = "session_conflict"

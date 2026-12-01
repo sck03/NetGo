@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"netgo/internal/controlpath"
@@ -20,6 +21,25 @@ import (
 	"testing"
 	"time"
 )
+
+func TestImportRejectsUnreadableExistingProfile(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		c := &Controller{Root: t.TempDir()}
+		path := filepath.Join(c.Root, "site.json")
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		p := site.Profile{ID: "site", Name: "Site", Protocol: 2, ConfigRevision: 1, GatewayIP: "100.96.0.1", Origin: "https://site.example", Candidates: []site.Candidate{{ID: "lan", Kind: "direct", Address: "site.example:443"}}}
+		err := c.importProfile(p, trusted)
+		var fileError *os.PathError
+		if !errors.As(err, &fileError) || fileError.Op != "read" {
+			t.Fatalf("must return the original read error, trusted=%v: %v", trusted, err)
+		}
+		if c.Status().ProfilesRevision != 0 {
+			t.Fatal("failed import changed profile revision")
+		}
+	}
+}
 
 func TestAuthenticatedProfileSyncProbesBeforePersisting(t *testing.T) {
 	public, private, _ := ed25519.GenerateKey(rand.Reader)

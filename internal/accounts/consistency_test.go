@@ -86,7 +86,7 @@ func TestCreateDoesNotDeletePreexistingUpstreamIdentity(t *testing.T) {
 	}))
 	defer up.Close()
 	service := Service{Store: db, Management: &netbird.Management{URL: up.URL, Client: up.Client()}}
-	if _, err = service.Create(context.Background(), NewUser{Alias: "new", Email: "NEW@example.test"}); !errors.Is(err, model.ErrConflict) {
+	if _, err = service.Create(context.Background(), NewUser{Alias: "new", Email: "NEW@example.test"}); !errors.Is(err, model.ErrAccountConflict) {
 		t.Fatal(err)
 	}
 }

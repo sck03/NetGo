@@ -1,5 +1,6 @@
 #include "remote_inventory.hpp"
 #include "remote_control.hpp"
+#include "remote_acquire.hpp"
 #include "remote_scheduling.hpp"
 #include "remote_video_flow.hpp"
 #include "netgo_remote_client.h"
@@ -295,10 +296,18 @@ void run(ng_remote_client &c) {
     require(next != inventory.end() && next->is_number_unsigned(), "remote_generation_invalid");
     auto generation = next->get<uint64_t>();
     require(generation > 0 && generation <= uint64_t(INT64_MAX), "remote_generation_invalid");
-    auto requestedAt = netgo::remote::monotonic_time_ms();
-    auto a = c.call("POST", std::string(base) + "/sessions",
-                    {{"host_id", c.host}, {"generation", generation}, {"capabilities", requested}},
-                    encode(nonce.data(), nonce.size()));
+    const auto operationKey = encode(nonce.data(), nonce.size());
+    const Json request = {{"host_id", c.host}, {"generation", generation}, {"capabilities", requested}};
+    uint64_t requestedAt = 0;
+    auto a = netgo::remote::acquire_with_retry([&] {
+        requestedAt = netgo::remote::monotonic_time_ms();
+        return c.call("POST", std::string(base) + "/sessions", request, operationKey);
+    }, [&] { return c.active(); }, [&](unsigned delay) {
+        const auto until = Clock::now() + std::chrono::milliseconds(delay);
+        while (c.active() && Clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        return c.active();
+    });
     auto session = a.at("session").at("id").get<std::string>();
     try {
         require(a.at("session").at("host_id") == c.host, "remote_host_mismatch");

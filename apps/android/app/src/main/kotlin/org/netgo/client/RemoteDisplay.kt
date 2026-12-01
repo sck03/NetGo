@@ -3,19 +3,15 @@ package org.netgo.client
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.view.KeyEvent
-import android.view.Surface
 import android.view.TextureView
 
-// The native session owns the decoder; the view owns its presentation surface.
-// A document picker temporarily detaches presentation without revoking consent.
+// Presentation attaches to a session-owned surface across Activity recreation.
 internal class RemoteDisplay(
     context: Context,
-    private val picking: () -> Boolean,
-    private val start: (Surface) -> Unit,
-    private val session: () -> NativeRemote?
+    private val state: RemoteSessionState
 ) : TextureView(context), TextureView.SurfaceTextureListener {
-    private var retained: SurfaceTexture? = null
-    private val input = RemoteInput(this, session)
+    private val owner = Any()
+    private val input = RemoteInput(this) { state.remote }
     init {
         surfaceTextureListener = this
         isFocusableInTouchMode = true
@@ -26,20 +22,17 @@ internal class RemoteDisplay(
     override fun dispatchKeyEvent(event: KeyEvent): Boolean = input.key(event) || super.dispatchKeyEvent(event)
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) { super.onWindowFocusChanged(hasWindowFocus); if (!hasWindowFocus) input.release() }
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-        val saved = retained
-        if (saved != null && saved !== texture) setSurfaceTexture(saved)
-        retained = null
-        if (session()?.isActive == true) session()?.presenting = true
-        else start(Surface(saved ?: texture))
+        val saved = state.attach(owner, texture)
+        if (saved !== texture) setSurfaceTexture(saved)
     }
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
         input.release()
-        session()?.presenting = false
-        if (picking() && session()?.isActive == true) { retained = texture; return false }
-        session()?.stop()
-        return true
+        state.detach(owner)
+        // The session releases its texture after both presentation and native
+        // decoding have detached. TextureView must never release it itself.
+        return false
     }
     override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {}
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
-    fun release() { session()?.stop(); retained?.release(); retained = null }
+    fun release() { input.release(); state.detach(owner) }
 }

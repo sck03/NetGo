@@ -1,0 +1,5 @@
+[
+  {"code":"account_conflict","status":409},
+  {"code":"session_conflict","status":409},
+  {"code":"edit_conflict","status":409}
+]

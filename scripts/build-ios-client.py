@@ -31,6 +31,8 @@ def main():
     run([tests/'tunnel-requests'],env=env)
     run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/iOS/TunnelLifecycle.swift',ROOT/'apps/apple/tests/TunnelLifecycleTests.swift','-o',tests/'tunnel-lifecycle'],env=env)
     run([tests/'tunnel-lifecycle'],env=env)
+    run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/iOS/TunnelNetworkUpdates.swift',ROOT/'apps/apple/tests/TunnelNetworkUpdatesTests.swift','-o',tests/'tunnel-network'],env=env)
+    run([tests/'tunnel-network'],env=env)
     archive=native(args.sdk,'arm64','17.0',env)
     version='v0.0.0-20260816165457-f98cc9b3c733'
     run(['go','install','golang.org/x/mobile/cmd/gomobile@'+version],env=env)

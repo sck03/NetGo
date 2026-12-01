@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"netgo/internal/model"
-	"reflect"
 	"time"
 )
 
@@ -75,7 +74,7 @@ func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, clo
 	next, ok := st.Leases[id]
 	identity := next
 	identity.ExpiresAt, identity.Resources = lease.ExpiresAt, lease.Resources
-	if !ok || len(st.Leases) != 1 || !reflect.DeepEqual(identity, lease) {
+	if !ok || len(st.Leases) != 1 || !identity.Equal(lease) {
 		return model.ErrForbidden
 	}
 	raw, err := json.Marshal(next)

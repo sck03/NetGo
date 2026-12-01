@@ -9,7 +9,7 @@ import (
 	"netgo/internal/gateway"
 	"netgo/internal/model"
 	"netgo/internal/store"
-	"reflect"
+	"slices"
 	"sort"
 	"time"
 )
@@ -86,7 +86,7 @@ func (m *Manager) commitWith(ctx context.Context, fn func(*model.State) error, w
 			return e
 		}
 		sort.Slice(leases, func(i, j int) bool { return leases[i].ID < leases[j].ID })
-		if !m.lastApply.IsZero() && m.now().Sub(m.lastApply) < time.Minute && reflect.DeepEqual(m.applied, leases) {
+		if !m.lastApply.IsZero() && m.now().Sub(m.lastApply) < time.Minute && slices.EqualFunc(m.applied, leases, model.Lease.Equal) {
 			return nil
 		}
 		touched = true

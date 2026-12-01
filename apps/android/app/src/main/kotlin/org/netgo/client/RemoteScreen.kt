@@ -14,32 +14,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-@Composable internal fun RemoteScreen(site: String, host: String, viewOnly: Boolean, audio: Boolean, close: () -> Unit) {
-    var remote by remember(site, host) { mutableStateOf<NativeRemote?>(null) }
-    var videoRatio by remember(site, host) { mutableFloatStateOf(16f / 9f) }
+@Composable internal fun RemoteScreen(state: RemoteSessionState, onClose: () -> Unit) = with(state) {
     val displayHeight = LocalConfiguration.current.screenHeightDp.dp * 0.6f
-    DisposableEffect(remote) {
-        val session = remote
-        videoRatio = session?.videoAspectRatio ?: (16f / 9f)
-        session?.videoSizeChanged = { if (remote === session) videoRatio = it }
-        onDispose { session?.videoSizeChanged = null }
-    }
     var input by remember(site, host) { mutableStateOf(TextFieldValue()) }
     val textLimit = remember { NativeRemote.textLimitNative() }
-    val context=androidx.compose.ui.platform.LocalContext.current
-    val scope=rememberCoroutineScope()
-    var pendingTransfer by remember { mutableStateOf<JSONObject?>(null) }
-    var uploadPath by remember { mutableStateOf<java.io.File?>(null) }
-    var uploadOwner by remember { mutableStateOf<NativeRemote?>(null) }
-    var importing by remember { mutableStateOf(false) }
-    var downloaded by remember { mutableStateOf<java.io.File?>(null) }
-    var downloadPending by remember { mutableStateOf(false) }
-    var exporting by remember { mutableStateOf(false) }
-    val downloads = remember(site, host) { RemoteDownloads(context.cacheDir) }
-    var files by remember { mutableStateOf<List<String>>(emptyList()) }
     var showFiles by remember { mutableStateOf(false) }
-    var capabilities by remember { mutableStateOf(0) }
-    val activity = context as MainActivity
+    val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
     val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         activity.documentPickerActive = false
         val file=downloaded
@@ -78,41 +58,9 @@ import org.json.JSONObject
             NetGoRuntime.message.value="传输未开始，连接尚未就绪，请重试"
         }
     }
-    fun bindSession(session: NativeRemote) {
-        capabilities = 0
-        files = emptyList()
-        downloadPending = false
-        session.capabilitiesChanged = { if (remote === session) capabilities = it }
-        session.finished = {
-            // Resource cleanup belongs to the finishing session even after its
-            // surface is replaced. UI updates belong only to the current one.
-            downloads.finish()
-            if (uploadOwner === session) { uploadPath?.delete(); uploadPath = null; uploadOwner = null }
-            if (remote === session) { downloadPending = false; capabilities = 0 }
-        }
-        session.event = event@{ value ->
-        if (remote !== session) return@event
-        if(value.has("error"))NetGoRuntime.message.value="操作失败："+value.optString("error")
-        else if(value.optString("action")=="clipboard.get") { val manager=context.getSystemService(android.content.ClipboardManager::class.java);manager.setPrimaryClip(android.content.ClipData.newPlainText("NetGo",value.optString("text")));NetGoRuntime.message.value="已复制远端剪贴板" }
-        else if(value.has("files")){val list=value.getJSONArray("files");files=(0 until list.length()).map { list.getJSONObject(it).getString("name") }}
-        else if(value.has("bytes"))NetGoRuntime.message.value="传输："+value.optLong("bytes")+" / "+value.optLong("size")+" 字节"
-        if(value.optBoolean("done")){if(value.optString("action")=="upload" && uploadOwner===session){uploadPath?.delete();uploadPath=null;uploadOwner=null};if(value.optString("action")=="download"){downloadPending=false;if(!value.has("error"))downloaded=java.io.File(value.getString("path"))}}
-        }
-    }
-
-    DisposableEffect(site, host) { onDispose { pendingTransfer=null;downloads.dispose();remote?.stop();remote=null;if(uploadOwner==null){uploadPath?.delete();uploadPath=null} } }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         AndroidView(modifier = Modifier.width(minOf(maxWidth, displayHeight * videoRatio)).aspectRatio(videoRatio).align(Alignment.Center), onRelease = { it.release() }, factory = { viewContext ->
-            RemoteDisplay(viewContext, { activity.documentPickerActive }, { surface ->
-                NetGoRuntime.client?.let {
-                    val session = NativeRemote(site, host, surface, it, 1 or 8 or 16 or 32 or (if (viewOnly) 0 else 2) or (if (audio) 4 else 0))
-                    remote?.stop()
-                    remote = session
-                    bindSession(session)
-                    downloads.started()
-                    session.start()
-                }
-            }, { remote })
+            RemoteDisplay(viewContext, state)
         })
     }
     OutlinedTextField(input, enabled = capabilities and 2 != 0, onValueChange = { value ->
@@ -134,5 +82,5 @@ import org.json.JSONObject
         OutlinedButton(onClick={remote?.command(JSONObject().put("action","cancel"));if(pendingTransfer!=null){uploadPath?.delete();uploadPath=null};pendingTransfer=null}) { Text("取消传输") }
     }
     downloaded?.let { file -> OutlinedButton(enabled=!exporting,onClick={activity.openDocument { export.launch(file.name) }}) { Text("导出已下载文件") }; OutlinedButton(enabled=!exporting,onClick={file.delete();downloaded=null}) { Text("丢弃下载") } }
-    OutlinedButton(onClick = { remote?.stop(); close() }) { Text("结束远程桌面") }
+    OutlinedButton(onClick = onClose) { Text("结束远程桌面") }
 }
