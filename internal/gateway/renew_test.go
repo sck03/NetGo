@@ -69,3 +69,36 @@ func TestRenewDeltaOnlyChangesTargetAndRepairsExpiredMembership(t *testing.T) {
 		t.Fatal("expired membership resurrected without fence", ok, err)
 	}
 }
+
+func TestMetadataDoesNotInvalidateGatewayMembership(t *testing.T) {
+	now := time.Now()
+	cleared := 0
+	n := &NFT{Interface: "wt0", LANInterface: "eth0", Overlay: "100.96.0.0/16", Now: func() time.Time { return now },
+		Run: func(context.Context, string) error { return nil }, Conntrack: func(context.Context, string) error { cleared++; return nil }}
+	l := model.Lease{ID: "a", IP: "100.96.0.2", ExpiresAt: now.Add(time.Minute), Resources: []model.Resource{
+		{ID: "nas", Name: "NAS", EditToken: "old", CIDR: "192.168.1.2/32", Protocol: "tcp", Ports: []uint16{80, 443}, Enabled: true},
+	}}
+	if err := n.Apply(t.Context(), []model.Lease{l}); err != nil {
+		t.Fatal(err)
+	}
+	l.Resources[0].Name, l.Resources[0].EditToken = "Renamed", "new"
+	l.Resources[0].Ports = []uint16{443, 80, 443}
+	if ok, err := n.Renew(t.Context(), l); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	// Full repair must use the same policy identity as the delta path.
+	n.lastFull = now.Add(-time.Minute)
+	if err := n.Apply(t.Context(), []model.Lease{l}); err != nil {
+		t.Fatal(err)
+	}
+	if cleared != 1 {
+		t.Fatal("metadata cleared connections", cleared)
+	}
+	l.Resources[0].Ports = []uint16{443}
+	if err := n.Apply(t.Context(), []model.Lease{l}); err != nil {
+		t.Fatal(err)
+	}
+	if cleared != 2 {
+		t.Fatal("authority change skipped cleanup", cleared)
+	}
+}

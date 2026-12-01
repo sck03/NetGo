@@ -508,11 +508,11 @@ void shareDesktop() {
             };
             o.close = [](void *p) { static_cast<HostContext *>(p)->media.close(); };
             o.clipboard = [](void *, int32_t set, const char *text, size_t size, char *out, size_t capacity,
-                             size_t *length) -> int32_t {
+                             size_t *length, int32_t (*active)(void *), void *activity) -> int32_t {
                 try {
                     auto value = netgo::desktop_linux::remoteClipboard(
                         [] { return GTK_WINDOW(state->window); }, mainThread,
-                        [] { return state->alive && state->remoteActive; }, set != 0, std::string(text, size));
+                        [active, activity] { return active(activity) != 0; }, set != 0, std::string(text, size));
                     if (value.size() > capacity)
                         return -1;
                     std::copy(value.begin(), value.end(), out);

@@ -119,7 +119,7 @@ struct Fixture {
     }
     Json control(bool host, const std::string &method, const std::string &path, const char *body) {
         // Exercise both server-query delay and an already-captured response arriving late.
-        if (host && !unattended && method == "GET" && path.find("/sessions/") != std::string::npos && renewals > 0)
+        if (host && !unattended && path.find("heartbeat") != std::string::npos && renewals > 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(400));
         if (!host && method == "GET" && path.find("/sessions/") != std::string::npos)
             std::this_thread::sleep_for(std::chrono::milliseconds(60));
@@ -135,8 +135,17 @@ struct Fixture {
             registered = registration.at("enabled").get<bool>();
             return registration;
         }
-        if (path.find("heartbeat") != std::string::npos)
-            return {{"ok", true}};
+        if (path.find("heartbeat") != std::string::npos) {
+            const auto request = Json::parse(body);
+            auto snapshot = authorization;
+            lock.unlock();
+            if (host && unattended && renewals > 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            if (!request.value("session_id", "").empty() && !snapshot.is_null() &&
+                snapshot.at("session").value("state", "") != "closed")
+                return {{"authorization", snapshot}};
+            return Json::object();
+        }
         if (path == "/netgo/v2/remote?host_id=host")
             return {{"next_generation", uint64_t(1)},
                     {"hosts", Json::array({{{"id", "host"},
@@ -173,8 +182,6 @@ struct Fixture {
         }
         auto snapshot = authorization;
         lock.unlock();
-        if (host && unattended && method == "GET" && path.find("/sessions/") != std::string::npos && renewals > 0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(400));
         return snapshot;
     }
     void submit(const Json &j) {
@@ -284,7 +291,8 @@ int main() {
                 return 1; // A platform-unsupported key must not terminate video/commands.
             };
             h.clipboard = [](void *p, int32_t set, const char *text, size_t size, char *out, size_t cap,
-                             size_t *n) -> int32_t {
+                             size_t *n, int32_t (*active)(void *), void *activity) -> int32_t {
+                if (!active(activity)) return -1;
                 auto &f = *static_cast<Context *>(p)->f;
                 if (set)
                     f.clipboard.assign(text, size);

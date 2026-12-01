@@ -9,6 +9,8 @@ extern "C" {
 /* Shared viewer intent, intersected with the host grant during acquisition.
  * View-only permits VIEW and optional AUDIO, never input or data exchange. */
 uint32_t ng_remote_viewer_capabilities(int32_t view_only, int32_t audio);
+/* True only for a negotiated viewing session without any interaction right. */
+int32_t ng_remote_capabilities_view_only(uint32_t capabilities);
 /* UTF-8 byte length and portable basename rules, before staging file IO. */
 int32_t ng_remote_file_name_valid(const char *name, size_t size);
 /* Video callbacks never wait for display capacity. RETRY means the packet was

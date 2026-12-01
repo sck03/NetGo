@@ -125,7 +125,7 @@ func TestLifecycleAndSignedBindings(t *testing.T) {
 		t.Fatal(e)
 	}
 	f.now = f.now.Add(10 * time.Second)
-	if e = f.m.Heartbeat(context.Background(), f.h, f.boot); e != nil {
+	if _, e = f.m.Heartbeat(context.Background(), f.h, f.boot, ""); e != nil {
 		t.Fatal(e)
 	}
 	renewed, e := f.m.Renew(context.Background(), f.c, a.Session.ID, 1)

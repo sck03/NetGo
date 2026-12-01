@@ -2,7 +2,7 @@
 
 Date: 2026-11-26. Status: implemented; physical-device acceptance pending.
 
-The existing VPN identity, signed short-lived ticket, TLS pin and exporter possession proof remain the authority. A shared host executor owns registration, consent, consumption, renewals and cancellation. Native adapters own OS resources, and never receive the device private key. A fresh transport key is registered on each host start. The viewer ABI is 2; the host ABI is 1. Old registration payloads without transport_key are rejected.
+The existing VPN identity, signed short-lived ticket, TLS pin and exporter possession proof remain the authority. A shared host executor owns registration, consent, consumption, renewals and cancellation. Native adapters own OS resources, and never receive the device private key. A fresh transport key is registered on each host start. As of 2026-12-01, the viewer ABI is 3 and the host ABI is 2; the host clipboard callback receives a command authorization probe whose context is valid only until that callback returns. Old registration payloads without transport_key are rejected.
 
 GPU encoding follows the surface-based design used by mature streaming systems. Windows passes D3D11 NV12 surfaces to an asynchronous hardware MFT; macOS passes ScreenCaptureKit pixel buffers to VideoToolbox. Resource queues have hard limits and preserve reference-frame ordering. Linux delegates codec negotiation to installed GStreamer plugins; zero-copy negotiation across every Linux driver is not claimed.
 

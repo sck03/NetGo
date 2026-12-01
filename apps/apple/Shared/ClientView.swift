@@ -42,10 +42,10 @@ struct ClientView: View {
                         Button("刷新列表") { model.viewer.command(["action":"file.list"]) }
                         ForEach(model.transferFiles,id: \.self) { name in Button(name) { model.download(name) } }
                     }.disabled(model.remoteCapabilities & 32 == 0)
-                    Button("取消传输") { model.viewer.command(["action":"cancel"]) }.disabled(model.remoteCapabilities == 0)
-                    if let url=model.lastDownload { ShareLink("导出已下载文件",item:url); Button("删除此下载") { model.discardDownload() } }
+                    Button("取消传输") { model.cancelTransfer() }.disabled(model.remoteCapabilities == 0)
                 }
             }
+            RemoteDownloadsView(store: model.downloads)
             ScreenView(viewer:model.viewer).frame(minHeight:180).background(.black)
             HStack {
                 TextField("发送文字",text:$text).textFieldStyle(.roundedBorder).disabled(model.remoteCapabilities & 2 == 0)

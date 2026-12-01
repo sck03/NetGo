@@ -33,15 +33,11 @@ type Authorization struct {
 
 // verifyPeers runs outside SQLite transactions; the transaction rechecks all
 // identity/lease values against the authenticated result before issuing a grant.
-func (m *Manager) verifyPeers(ctx context.Context, c model.Credential, host string) (map[string]session.Binding, error) {
+func (m *Manager) verifyPeers(ctx context.Context, c model.Credential, host string, st *model.State) (map[string]session.Binding, error) {
 	if m.Peers == nil {
 		return nil, ErrUnavailable
 	}
-	st, e := m.Store.RemoteTargetView(ctx, c, "", host)
-	if e != nil {
-		return nil, e
-	}
-	if e = current(&st, c, m.now()); e != nil {
+	if e := current(st, c, m.now()); e != nil {
 		return nil, e
 	}
 	out := map[string]session.Binding{}
@@ -73,7 +69,11 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, req Request, 
 	if req.Generation == 0 || req.Generation > math.MaxInt64 || !capabilities(req.Capabilities) || len(key) < 16 || len(key) > 128 || req.HostID == c.DeviceID {
 		return out, errors.New("invalid_remote_request")
 	}
-	peers, e := m.verifyPeers(ctx, c, req.HostID)
+	st, e := m.Store.RemoteTargetView(ctx, c, "", req.HostID)
+	if e != nil {
+		return out, e
+	}
+	peers, e := m.verifyPeers(ctx, c, req.HostID, &st)
 	if e != nil {
 		return out, e
 	}

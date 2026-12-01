@@ -112,11 +112,6 @@ int32_t control(void *context, const char *action, const char *path, const char 
                      "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B");
     if (!id || !healthy(env.value))
         return -1;
-    if (video) {
-        auto readiness = env.value->CallIntMethod(s.object, s.videoReadyMethod);
-        if (!healthy(env.value)) return -1;
-        if (readiness != NG_REMOTE_VIDEO_ACCEPTED) return readiness;
-    }
     auto a = env.value->NewStringUTF(action), p = env.value->NewStringUTF(path),
          b = env.value->NewStringUTF(body), k = env.value->NewStringUTF(key);
     auto result = static_cast<jbyteArray>(env.value->CallObjectMethod(s.object, id, a, p, b, k));
@@ -165,6 +160,11 @@ int32_t packet(Session &s, const char *name, const uint8_t *bytes, size_t size, 
     auto id = video ? s.videoMethod : s.audioMethod;
     if (!id || !healthy(env.value))
         return -1;
+    if (video) {
+        const auto readiness = env.value->CallIntMethod(s.object, s.videoReadyMethod);
+        if (!healthy(env.value)) return NG_REMOTE_VIDEO_FAILED;
+        if (readiness != NG_REMOTE_VIDEO_ACCEPTED) return readiness;
+    }
     auto data = env.value->NewByteArray(jsize(size));
     if (!data)
         return -1;

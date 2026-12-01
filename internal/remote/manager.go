@@ -129,25 +129,6 @@ func closeHost(st *model.State, id, actor string, now time.Time) {
 	}
 }
 
-func (m *Manager) Heartbeat(ctx context.Context, c model.Credential, boot string) error {
-	return m.Store.RemoteTargetUpdate(ctx, c, "", c.DeviceID, func(st *model.State) error {
-		now := m.now()
-		if e := current(st, c, now); e != nil {
-			return e
-		}
-		h, ok := st.Hosts[c.DeviceID]
-		if !ok || h.Boot != boot || !h.Enabled {
-			return ErrUnavailable
-		}
-		if _, ok := activeLease(st, c.DeviceID, now); !ok {
-			return ErrUnavailable
-		}
-		h.LastSeen = now
-		st.Hosts[h.ID] = h
-		return nil
-	})
-}
-
 func (m *Manager) Grant(ctx context.Context, c model.Credential, g model.RemoteGrant) (GrantSummary, error) {
 	if !capabilities(g.Capabilities) {
 		return GrantSummary{}, errors.New("invalid_remote_capabilities")
@@ -355,7 +336,7 @@ func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, sequ
 	if !ok || r.ControllerID != c.DeviceID {
 		return out, model.ErrForbidden
 	}
-	peers, e := m.verifyPeers(ctx, c, r.HostID)
+	peers, e := m.verifyPeers(ctx, c, r.HostID, &st)
 	if e != nil {
 		return out, e
 	}

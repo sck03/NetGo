@@ -173,25 +173,22 @@ struct Monitor {
                   while (live()) {
                       auto next = monotonic_time_ms() + 3000;
                       try {
-                          host.call("POST", std::string(base) + "/host/heartbeat", {{"boot", boot}});
+                          const auto s = session.snapshot();
+                          const auto sent = monotonic_time_ms();
+                          auto reply = host.call("POST", std::string(base) + "/host/heartbeat",
+                                                 {{"boot", boot}, {"session_id", s.second}});
                           if (!live())
                               break;
-                          auto s = session.snapshot();
                           if (!s.second.empty()) {
-                              try {
-                                  auto sent = monotonic_time_ms();
-                                  auto a = host.call("GET", std::string(base) + "/sessions/" + s.second);
-                                  if (a.at("session").value("state", "") == "closed")
-                                      session.reject(s);
-                                  else {
-                                      std::lock_guard lock(snapshotMutex);
-                                      snapshotID = s.second;
-                                      snapshot = std::move(a);
-                                      observed = sent;
-                                  }
-                              } catch (const std::exception& error) {
-                                  if (netgo::remote::transient_control(error)) throw;
+                              auto a = reply.find("authorization");
+                              if (a == reply.end() || !a->is_object() || a->at("session").value("id", "") != s.second ||
+                                  a->at("session").value("state", "") == "closed") {
                                   session.reject(s);
+                              } else {
+                                  std::lock_guard lock(snapshotMutex);
+                                  snapshotID = s.second;
+                                  snapshot = std::move(*a);
+                                  observed = sent;
                               }
                           }
                           if (!watchdog.refresh())
@@ -244,7 +241,7 @@ uint32_t commandCapability(const std::string& action) {
                      : action == "file.cancel" ? NG_REMOTE_VIEW
                                                : NG_REMOTE_DOWNLOAD;
 }
-Json clipboard(ng_remote_host &h, const Json &req) {
+Json clipboard(ng_remote_host &h, const Json &req, Continue active) {
     const auto action = req.at("action").get<std::string>();
     if (action == "clipboard.get" || action == "clipboard.set") {
         require(h.o.clipboard, "remote_clipboard_unavailable");
@@ -253,7 +250,8 @@ Json clipboard(ng_remote_host &h, const Json &req) {
         std::array<char, 8192> output{};
         size_t n = 0;
         require(h.o.clipboard(h.o.context, action == "clipboard.set", text.data(), text.size(), output.data(),
-                              output.size(), &n) == 0 &&
+                              output.size(), &n, [](void *p) -> int32_t { return (*static_cast<const Continue *>(p))(); },
+                              &active) == 0 &&
                     n <= output.size(),
                 "remote_clipboard_unavailable");
         return {{"text", std::string(output.data(), n)}};
@@ -367,7 +365,7 @@ void run(ng_remote_host &h) {
                 CommandWorker clipboardWorker([&](const Json& request, const Continue& running) {
                     auto allowed = [&] { return running() && monitor.authorized() && gate.check(NG_REMOTE_CLIPBOARD); };
                     require(allowed(), "remote_command_forbidden");
-                    auto result = clipboard(h, request);
+                    auto result = clipboard(h, request, allowed);
                     require(allowed(), "remote_command_forbidden");
                     return result;
                 }, [] {}, CommandWorker::Lifetime::Session);

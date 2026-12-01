@@ -1,13 +1,15 @@
+import { RemoteCapability as cap } from './models.generated.ts'
+
 export const remotePermissions = [
-  { bit: 1, name: '观看' }, { bit: 2, name: '键鼠输入' }, { bit: 4, name: '音频' },
-  { bit: 8, name: '剪贴板' }, { bit: 16, name: '上传' }, { bit: 32, name: '下载' },
+  { bit: cap.view, name: '观看' }, { bit: cap.input, name: '键鼠输入' }, { bit: cap.audio, name: '音频' },
+  { bit: cap.clipboard, name: '剪贴板' }, { bit: cap.upload, name: '上传' }, { bit: cap.download, name: '下载' },
 ]
 export function hostStatusLabel(status: string): string {
   return ({ ready: '可连接', busy: '正在使用', offline: '主机失联', disabled: '共享已关闭', vpn_offline: 'VPN 未连接' } as Record<string, string>)[status] ?? '状态未知'
 }
 export function remoteCapabilities(selected: number, supported: number): number {
-  if (!Number.isInteger(selected) || !Number.isInteger(supported) || !(supported & 1)) return 0
-  return (selected | 1) & supported & 63
+  if (!Number.isInteger(selected) || !Number.isInteger(supported) || !(supported & cap.view)) return 0
+  return (selected | cap.view) & supported & cap.all
 }
 
 export function expiryInput(iso: string): string {

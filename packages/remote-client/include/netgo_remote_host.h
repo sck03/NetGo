@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_HOST_ABI 1u
+#define NG_REMOTE_HOST_ABI 2u
 typedef struct ng_remote_host ng_remote_host;
 /* The caller owns the OS permission UI and persistent unattended preference.
  * A host is visible, cancellable, tied to an authenticated VPN and has one
@@ -29,8 +29,11 @@ typedef struct ng_remote_host_options {
     void (*close)(void *);
     /* Runs on a separate, bounded-queue platform worker, concurrently with media.
      * UI work must be marshalled to the platform UI thread and have a deadline;
-     * this callback is drained before returning from run. */
-    int32_t (*clipboard)(void *, int32_t, const char *, size_t, char *, size_t, size_t *);
+     * this callback is drained before returning from run. active checks the
+     * current session/command authorization and may only be called until the
+     * callback returns. Queued UI work must own its inputs and honor cancellation. */
+    int32_t (*clipboard)(void *, int32_t, const char *, size_t, char *, size_t, size_t *,
+                         int32_t (*active)(void *), void *active_context);
     void (*status)(void *, const char *);
 } ng_remote_host_options;
 int32_t ng_remote_host_create(const ng_remote_host_options *, ng_remote_host **);

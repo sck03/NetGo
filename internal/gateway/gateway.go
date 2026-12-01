@@ -185,7 +185,7 @@ func leaseMemberships(leases []model.Lease, now time.Time) (map[string]string, e
 		if lease.ExpiresAt.Sub(now) < time.Second {
 			continue
 		}
-		b, err := json.Marshal(lease.Resources)
+		b, err := json.Marshal(model.ResourcePolicies(lease.Resources))
 		if err != nil {
 			return nil, err
 		}

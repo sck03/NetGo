@@ -73,6 +73,9 @@ func BenchmarkVPNMutationScopes(b *testing.B) {
 	}{
 		{"FullReplaySet", db.VPNUpdate},
 		{"AccessMutation", db.VPNAccessUpdate},
+		{"AccountMetadata", func(ctx context.Context, fn func(*model.State) error) error {
+			return db.UserMetadataUpdate(ctx, "1", credential, fn)
+		}},
 		{"SingleAdmissionKey", func(ctx context.Context, fn func(*model.State) error) error {
 			return db.VPNAdmission(ctx, credential, "0", fn)
 		}},

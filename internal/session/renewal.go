@@ -20,9 +20,7 @@ func (m *Manager) refreshLease(ctx context.Context, next model.Lease) (bool, err
 		return false, nil
 	}
 	old := m.applied[i]
-	identity := next
-	identity.ExpiresAt = old.ExpiresAt
-	if !old.Equal(identity) {
+	if !old.SameAccess(next) {
 		return false, nil
 	}
 	before, err := json.Marshal(old)

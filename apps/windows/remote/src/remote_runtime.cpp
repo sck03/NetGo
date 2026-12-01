@@ -23,10 +23,7 @@
 
 namespace netgo::desktop {
 namespace {
-using remote::Kind;
-using Bytes = std::vector<unsigned char>;
 constexpr unsigned fps = 20;
-constexpr char base[] = "/netgo/v2/remote";
 Json call(const std::string &site, const std::string &method, const std::string &path,
           const Json &body = nullptr, const std::string &idem = {},
           const std::function<bool()> &active = {}) {
@@ -368,11 +365,12 @@ void host(const std::string &site, Callbacks cb) {
         h.source.reset();
     };
     o.clipboard = [](void *, int32_t set, const char *text, size_t size, char *output, size_t capacity,
-                     size_t *length) -> int32_t {
+                     size_t *length, int32_t (*active)(void *), void *activity) -> int32_t {
         try {
+            if (!active(activity)) return -1;
             auto value =
                 clipboardText(set ? std::optional<std::string>(std::string(text, size)) : std::nullopt);
-            if (value.size() > capacity)
+            if (!active(activity) || value.size() > capacity)
                 return -1;
             std::copy(value.begin(), value.end(), output);
             *length = value.size();
@@ -538,6 +536,12 @@ void view(const std::string &site, const std::string &hostID, uint32_t capabilit
         try {
             auto &b = *static_cast<Bridge *>(p);
             b.decoder->decode(bytes, size, stamp, [&](const video::FrameView& decoded) {
+                if (b.cb.displayActive && !b.cb.displayActive()) {
+                    // Keep decoding reference frames, but avoid pixel conversion,
+                    // UI wakeups and spare display surfaces while minimized.
+                    for (auto& frame : b.frames) if (frame.use_count() == 1) frame.reset();
+                    return;
+                }
                 for (auto& frame : b.frames) {
                     if (!frame) frame = std::make_shared<Frame>();
                     if (frame.use_count() != 1) continue;

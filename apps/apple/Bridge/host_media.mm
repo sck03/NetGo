@@ -4,6 +4,8 @@
 #import <ApplicationServices/ApplicationServices.h>
 #include "HostMedia.h"
 #include "netgo_remote_scroll.hpp"
+#include "remote_platform_request.hpp"
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <mutex>
@@ -536,35 +538,45 @@ extern "C" void ng_apple_host_media_close(void *p) {
         static_cast<HostMedia *>(p)->close();
 }
 extern "C" int32_t ng_apple_host_clipboard(void *, int32_t set, const char *text, size_t size, char *output,
-                                           size_t capacity, size_t *length) {
+                                           size_t capacity, size_t *length, int32_t (*active)(void *), void *activity) {
     @autoreleasepool {
-        __block int result = -1;
+        using Result = std::pair<int32_t, std::string>;
+        auto request = std::make_shared<netgo::remote::PlatformRequest<Result>>([active, activity] { return active(activity) != 0; });
+        if (!request->available()) return -1;
+        const std::string input(text, size);
         auto work = ^{
+          if (!request->begin()) return;
+          Result result{-1, {}};
+          @try {
           NSPasteboard *board = NSPasteboard.generalPasteboard;
           if (set) {
-              NSString *value = [[NSString alloc] initWithBytes:text
-                                                         length:size
+              NSString *value = [[NSString alloc] initWithBytes:input.data()
+                                                         length:input.size()
                                                        encoding:NSUTF8StringEncoding];
               if (value) {
                   [board clearContents];
-                  result = [board setString:value forType:NSPasteboardTypeString] ? 0 : -1;
-                  *length = 0;
+                  result.first = [board setString:value forType:NSPasteboardTypeString] ? 0 : -1;
               }
           } else {
               NSData *value =
                   [[board stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding];
               if (value.length <= capacity) {
                   if (value.length)
-                      std::memcpy(output, value.bytes, value.length);
-                  *length = value.length;
-                  result = 0;
+                      result.second.assign(static_cast<const char *>(value.bytes), value.length);
+                  result.first = 0;
               }
           }
+          } @catch (NSException *exception) { (void)exception; result.first = -1; }
+          request->finish(std::move(result));
         };
         if (NSThread.isMainThread)
             work();
         else
-            dispatch_sync(dispatch_get_main_queue(), work);
-        return result;
+            dispatch_async(dispatch_get_main_queue(), work);
+        const auto result = request->wait(std::chrono::seconds(2));
+        if (!result || result->first != 0) return -1;
+        std::memcpy(output, result->second.data(), result->second.size());
+        *length = result->second.size();
+        return 0;
     }
 }

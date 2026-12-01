@@ -78,17 +78,19 @@ func (s *Server) remoteRoutes(secured func(string, bool, http.HandlerFunc)) {
 	})
 	register("POST /netgo/v2/remote/host/heartbeat", false, func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			Boot string `json:"boot"`
+			Boot      string `json:"boot"`
+			SessionID string `json:"session_id"`
 		}
 		if e := body(w, r, &b); e != nil {
 			failure(w, e)
 			return
 		}
-		if e := s.Remote.Heartbeat(r.Context(), credential(r), b.Boot); e != nil {
+		v, e := s.Remote.Heartbeat(r.Context(), credential(r), b.Boot, b.SessionID)
+		if e != nil {
 			failure(w, e)
 			return
 		}
-		reply(w, 200, map[string]bool{"ok": true})
+		reply(w, 200, v)
 	})
 	register("PUT /netgo/v2/admin/remote/grants", true, func(w http.ResponseWriter, r *http.Request) {
 		var b model.RemoteGrant

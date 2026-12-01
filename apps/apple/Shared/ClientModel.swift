@@ -34,7 +34,8 @@ struct SiteItem: Identifiable, Equatable {
     private func invalidate() { epoch &+= 1; clearHosts(); resources=[]; connected=false; remoteReady=false; stopRemote() }
     private var remoteSuspended=false
     private var nextRemoteAttempt=Date.distantPast
-    private func clearRemotePresentation() { transferFiles=[];remoteCapabilities=0 }
+    private var transferEpoch: UInt64 = 0
+    private func clearRemotePresentation() { transferEpoch &+= 1;transferFiles=[];remoteCapabilities=0 }
     func stopRemote(suspend:Bool=true) { if suspend {remoteSuspended=true};viewer.stop();clearRemotePresentation()
 #if os(macOS)
         host.stop()
@@ -53,9 +54,9 @@ struct SiteItem: Identifiable, Equatable {
     @Published var remoteCapabilities: UInt32 = 0
     @Published var remoteViewOnly = false
     @Published var remoteAudio = true
-    @Published var lastDownload:URL?
     private var selectedUpload:URL?
-    private let downloads = RemoteDownloads()
+    let downloads = RemoteDownloads()
+    private var preparingDownload = false
     private var pendingDownload:URL?
 #if os(macOS)
     let host = RemoteHost()
@@ -275,7 +276,7 @@ struct SiteItem: Identifiable, Equatable {
                 selectedUpload?.stopAccessingSecurityScopedResource();selectedUpload=nil
             }
             if value["action"] as? String == "download", let path=value["path"] as? String, path==pendingDownload?.path {
-                if current && value["error"]==nil { lastDownload=pendingDownload }
+                if current && value["error"]==nil { downloads.refresh() }
                 else if let url=pendingDownload { downloads.discard(url) }
                 pendingDownload=nil
             }
@@ -302,14 +303,20 @@ struct SiteItem: Identifiable, Equatable {
     }
     func upload(_ url:URL) { guard selectedUpload==nil else { message="请等待当前上传完成或取消";return };_ = url.startAccessingSecurityScopedResource();selectedUpload=url;if !viewer.command(["action":"upload","path":url.path,"name":url.lastPathComponent]) { url.stopAccessingSecurityScopedResource();selectedUpload=nil;message="远程连接不可用或任务队列已满" } }
     func download(_ name:String) {
-        guard pendingDownload==nil else { message="请等待当前下载完成或取消";return }
-        do {
-            let url=try downloads.destination(name)
-            if viewer.command(["action":"download","name":name,"path":url.path]) { pendingDownload=url }
-            else { downloads.discard(url);message="远程连接不可用或任务队列已满" }
-        } catch { message=error.localizedDescription }
+        guard pendingDownload==nil && !preparingDownload else { message="请等待当前下载完成或取消";return }
+        preparingDownload = true
+        let version = transferEpoch
+        Task {
+            defer { preparingDownload = false }
+            do {
+                let url = try await downloads.destination(name)
+                guard transferEpoch == version, remoteCapabilities & 32 != 0 else { downloads.discard(url); return }
+                if viewer.command(["action":"download","name":name,"path":url.path]) { pendingDownload=url }
+                else { downloads.discard(url);message="远程连接不可用或任务队列已满" }
+            } catch { if transferEpoch == version { message=error.localizedDescription } }
+        }
     }
-    func discardDownload() { if let url=lastDownload { downloads.discard(url);lastDownload=nil } }
+    func cancelTransfer() { transferEpoch &+= 1; _ = viewer.command(["action":"cancel"]) }
     private func operation(_ method: String,_ path: String,_ body: String) {
         let version=epoch
         guard let request = request else { return }

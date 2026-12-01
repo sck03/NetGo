@@ -75,39 +75,23 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 	if !site.ValidID(u.Alias) || (u.Role != "admin" && u.Role != "user") || u.MaxDevices < 1 || u.MaxDevices > 100 || u.MaxSessions < 1 || u.MaxSessions > 100 {
 		return u, errors.New("invalid user")
 	}
+	u.Resources = slices.Clone(u.Resources)
+	slices.Sort(u.Resources)
+	u.Resources = slices.Compact(u.Resources)
+	if saved, handled, err := s.updateMetadata(ctx, u); handled || err != nil {
+		return saved, err
+	}
 	e := s.Sessions.EditUser(ctx, u.ID, func(st *model.State) error {
-		if err := authorization.CheckAdmin(ctx, st); err != nil {
+		old, err := validateEdit(ctx, st, u)
+		if err != nil {
 			return err
 		}
-		old, ok := st.Users[u.ID]
-		if !ok || old.Email != u.Email {
-			return model.ErrNotFound
-		}
-		// Login names key the protected device identity on every native client.
-		// Display names may change; login names are immutable.
-		if u.Alias != old.Alias {
-			return errors.New("alias_immutable")
-		}
-		if old.DeletePending || u.DeletePending {
-			return model.ErrAccountConflict
-		}
-		if u.EditRevision != old.EditRevision {
-			return model.ErrEditConflict
-		}
 		u.CleanupRetry = old.CleanupRetry
-		seen := map[string]bool{}
-		resources := make([]string, 0, len(u.Resources))
 		for _, id := range u.Resources {
 			if _, ok := st.Resources[id]; !ok {
 				return errors.New("unknown resource")
 			}
-			if !seen[id] {
-				seen[id] = true
-				resources = append(resources, id)
-			}
 		}
-		u.Resources = resources
-		slices.Sort(u.Resources)
 		old.Resources = slices.Clone(old.Resources)
 		slices.Sort(old.Resources)
 		if old.Role == "admin" && !permanentAdmin(u) {

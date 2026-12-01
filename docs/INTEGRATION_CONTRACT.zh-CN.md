@@ -259,3 +259,14 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 - Profile 使用 ASCII/IP/Punycode 与明确数字端口，禁止原始 Unicode 域名和非法括号 IPv6；浏览器 Origin 的 IDNA 比较是独立用途。Go 与 Windows 共用 tests/contracts/profiles.json，新增输入边界随同契约更新。
 - VPNAdmission 加载全部网关租约及其账号、活动远控依赖、当前身份、账号资源和本次幂等键。不能为减少读取而省略其他活动租约账号，不能将 Gate.Apply 移出事务围栏。账号/设备删除等完整所有权事务保持独立。
 - 账号和资源页刷新保持草稿/冲突/分页边界；远控授权响应已包含选中项时复用，缺少选中项时必须通过定向查询区分其他页、删除和未创建。
+
+## 访问策略、心跳与平台任务（2026-12-01，基线 ce7de9f）
+
+- `model.ResourcePolicies` 是网关访问指纹的统一投影，只包含 ID/CIDR/protocol/ports/enabled，端口和资源顺序规范化。`Lease.SameAccess` 保留租约、用户、设备、peer、地址和 generation 身份检查，忽略期限及展示元数据。名称/edit_token 变化后的续租与完整规则修复都不得清除 conntrack；真实访问变化仍使用关闭、清理、重开的提交保护。
+- `POST /netgo/v2/remote/host/heartbeat` 请求为 `{boot,session_id}`，无活动会话时 session_id 为空。响应可带 `authorization`，其形状与当前会话查询一致；缺失表示主机必须退休该会话。心跳在同一写事务里检查当前主机身份、boot、VPN 租约和完整会话依赖，验证发生在更新 LastSeen 之前，失效会话关闭后不能由后续心跳复活。查看器的首次握手/序列恢复仍可使用会话查询。
+- 主机每轮只提交上述心跳，共享监控器使用请求开始的单调时刻记录授权新鲜度，仍保持原 3 秒轮询和 6 秒本地失联检测。请求 nonce 仍持久化，SQLite 的 FULL 同步和撤权边界保持；不增加跨轮授权缓存。
+- 账号显示元数据使用 `accounts/metadata.go` 和 `store/UserMetadataUpdate`：只读取目标账号及提交管理员身份，在事务里再次检查管理员凭据与 edit_revision。只有名称变化走此路径，权限、资源、限额和期限变化回到完整 VPN 依赖事务。两个路径共享编辑校验，不允许客户端覆盖服务端拥有的字段。
+- 主机 C ABI 升为 2；clipboard 回调追加当前命令授权探针及上下文。探针只在回调返回前有效，平台不得将裸上下文留给迟到任务。Linux/macOS 使用 `PlatformRequest`，任务拥有输入和结果，每种结果类型在进程内最多保留 16 个请求，销毁后才释放名额。排队执行前检查授权，回调等待最多 2 秒；取消后释放探针并忽略迟到结果。已经进入操作系统的同步剪贴板调用不承诺强制中断。
+- Windows“仅观看”选项在具有观看能力时可选；文案通过共享 `ng_remote_capabilities_view_only` 判断，含剪贴板/文件权限时不能标为仅观看。管理网页的六项能力位从 Go ticket 常量生成；界面文案继续留在 UI 层。
+- Windows 查看器最小化后仍解码压缩参考帧，跳过 BGRA 转换、显示消息并释放空闲帧池槽；恢复后使用下一解码帧显示，不丢弃压缩参考链。
+- Apple `RemoteDownloads` 管理持久下载记录与后台文件 IO，刷新请求合并为串行扫描；`RemoteDownloadsView` 负责折叠清单、分批显示、导出和删除确认。只显示 UUID 下载目录中的已完成常规文件，隐藏传输临时文件；取消传输、切换会话或停止时尚未提交的下载准备任务失效。

@@ -18,6 +18,7 @@ struct Callbacks {
     bool unattended = false;
     std::function<std::vector<Json>()> commands;
     std::function<void(Json)> event;
+    std::function<bool()> displayActive;
 };
 std::string clipboardText(const std::optional<std::string> &value = std::nullopt);
 void host(const std::string &site, Callbacks callbacks);

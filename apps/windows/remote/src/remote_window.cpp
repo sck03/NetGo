@@ -75,7 +75,7 @@ HRESULT CALLBACK consentTimer(HWND dialog, UINT event, WPARAM elapsed, LPARAM, L
     return S_OK;
 }
 void postStatus(std::string value) {
-    if (viewing && (activeCaps & NG_REMOTE_VIEW) && !(activeCaps & NG_REMOTE_INPUT))
+    if (viewing && ng_remote_capabilities_view_only(activeCaps))
         value += "（仅观看）";
     {
         std::lock_guard lock(mutex);
@@ -149,7 +149,7 @@ void selectionChanged(bool explain) {
     auto caps = host.is_null() ? 0 : host.value("available_capabilities", 0u);
     EnableWindow(connectButton,
                  !busy && !host.is_null() && host.value("status", "") == "ready" && (caps & NG_REMOTE_VIEW));
-    EnableWindow(viewOnly, !busy && (caps & NG_REMOTE_INPUT));
+    EnableWindow(viewOnly, !busy && (caps & NG_REMOTE_VIEW));
     EnableWindow(audioOption, !busy && (caps & NG_REMOTE_AUDIO));
     if (explain && !host.is_null())
         postStatus(host.value("name", "") + " · " + hostLabel(host) +
@@ -226,6 +226,7 @@ void queue(Json value) {
     if (!inputs.push(std::move(value))) postStatus("输入队列繁忙或内容超限，请重试");
 }
 desktop::Callbacks callbacks() {
+    const auto target = window;
     return {[] { return running.load(); },
             postStatus,
             [](std::shared_ptr<const desktop::Frame> value) {
@@ -271,7 +272,8 @@ desktop::Callbacks callbacks() {
                 auto p = new Json(std::move(value));
                 if (!PostMessageW(window, eventMessage, 0, reinterpret_cast<LPARAM>(p)))
                     delete p;
-            }};
+            },
+            [target] { return IsWindowVisible(target) && !IsIconic(target); }};
 }
 void start(bool host, const std::string &id = {}) {
     if (busy.exchange(true))

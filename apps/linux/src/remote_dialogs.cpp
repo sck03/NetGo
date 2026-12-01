@@ -1,7 +1,7 @@
 #include "remote_dialogs.hpp"
+#include "remote_platform_request.hpp"
 #include <atomic>
 #include <chrono>
-#include <future>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -14,20 +14,23 @@ struct DialogReply {
     ~DialogReply() { g_object_unref(cancel); }
     void stop() { expired = true; g_cancellable_cancel(cancel); }
 };
-struct ClipboardReply : DialogReply { std::promise<std::string> value; };
+struct ClipboardReply : DialogReply {
+    netgo::remote::PlatformRequest<std::string> request;
+    explicit ClipboardReply(DialogActive active) : request(std::move(active)) {}
+};
 struct ConsentReply : DialogReply { std::atomic_bool done = false, allowed = false; };
 }
 
 std::string remoteClipboard(WindowProvider window, MainDispatch dispatch, DialogActive active,
                             bool set, const std::string &text) {
-    auto reply = std::make_shared<ClipboardReply>();
-    auto future = reply->value.get_future();
-    dispatch([reply, window, active, set, text] {
-        if (reply->expired || !active()) { reply->value.set_value(""); return; }
+    auto reply = std::make_shared<ClipboardReply>(std::move(active));
+    if (!reply->request.available()) throw std::runtime_error("remote_command_busy");
+    dispatch([reply, window, set, text] {
+        if (!reply->request.begin()) return;
         auto clip = gdk_display_get_clipboard(gtk_widget_get_display(GTK_WIDGET(window())));
         if (set) {
             gdk_clipboard_set_text(clip, text.c_str());
-            reply->value.set_value("");
+            reply->request.finish("");
             return;
         }
         gdk_clipboard_read_text_async(clip, reply->cancel,
@@ -39,19 +42,14 @@ std::string remoteClipboard(WindowProvider window, MainDispatch dispatch, Dialog
                 std::string value = text ? text : "";
                 g_free(text);
                 if (error) g_error_free(error);
-                (*reply)->value.set_value(std::move(value));
+                (*reply)->request.finish(std::move(value));
             }, new std::shared_ptr<ClipboardReply>(reply));
     });
-    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (active() && std::chrono::steady_clock::now() < until) {
-        if (future.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready) {
-            auto out = future.get();
-            if (out.size() > 8192) throw std::runtime_error("remote_clipboard_too_large");
-            return out;
-        }
-    }
+    auto out = reply->request.wait(std::chrono::seconds(2));
     reply->stop();
-    throw std::runtime_error(active() ? "remote_clipboard_timeout" : "remote_closed");
+    if (!out) throw std::runtime_error("remote_clipboard_timeout");
+    if (out->size() > 8192) throw std::runtime_error("remote_clipboard_too_large");
+    return std::move(*out);
 }
 
 bool requestConsent(WindowProvider window, MainDispatch dispatch, DialogActive active,

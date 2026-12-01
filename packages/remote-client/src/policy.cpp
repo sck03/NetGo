@@ -34,6 +34,11 @@ extern "C" uint32_t ng_remote_viewer_capabilities(int32_t view_only, int32_t aud
     return NG_REMOTE_VIEW | (audio ? uint32_t(NG_REMOTE_AUDIO) : 0u) | (view_only ? 0u : interaction);
 }
 
+extern "C" int32_t ng_remote_capabilities_view_only(uint32_t capabilities) {
+    const auto passive = ng_remote_viewer_capabilities(1, 1);
+    return (capabilities & NG_REMOTE_VIEW) && !(capabilities & ~passive);
+}
+
 extern "C" int32_t ng_remote_file_name_valid(const char *name, size_t size) {
     return name && valid_name(std::string_view(name, size));
 }
