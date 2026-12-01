@@ -10,6 +10,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+internal class InvalidRemoteFileName : IllegalArgumentException()
+
 // The caller receives ownership only after the cancellable IO boundary. The
 // outer finally also handles a result discarded by withContext cancellation.
 internal suspend fun stageRemoteUpload(context: Context, uri: Uri, accept: (File, String) -> Unit) {
@@ -20,7 +22,7 @@ internal suspend fun stageRemoteUpload(context: Context, uri: Uri, accept: (File
             val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
             } ?: "upload.bin"
-            require(name.isNotBlank() && name.length <= 180 && !name.contains('/') && !name.contains('\\'))
+            if (!NativeRemote.fileNameValidNative(name.toByteArray(Charsets.UTF_8))) throw InvalidRemoteFileName()
             require(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
             context.contentResolver.openInputStream(uri)!!.use { source ->
                 file.outputStream().use { out ->

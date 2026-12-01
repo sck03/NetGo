@@ -10,6 +10,7 @@
 #include <mutex>
 #include <future>
 #include "netgo_remote.h"
+#include "netgo_remote_client.h"
 #include <imm.h>
 #include <uxtheme.h>
 #include <commdlg.h>
@@ -277,7 +278,9 @@ void start(bool host, const std::string &id = {}) {
         return;
     if (worker.joinable())
         worker.join();
-    auto caps = uint32_t(NG_REMOTE_VIEW | NG_REMOTE_CLIPBOARD | NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD);
+    const auto caps = ng_remote_viewer_capabilities(
+        SendMessageW(viewOnly, BM_GETCHECK, 0, 0) == BST_CHECKED,
+        SendMessageW(audioOption, BM_GETCHECK, 0, 0) == BST_CHECKED);
     unattendedMode = SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) == BST_CHECKED;
     if (host) autoHosting = unattendedMode;
     {
@@ -285,10 +288,6 @@ void start(bool host, const std::string &id = {}) {
         commands.clear();
         remoteFiles = Json::array();
     }
-    if (SendMessageW(viewOnly, BM_GETCHECK, 0, 0) != BST_CHECKED)
-        caps |= NG_REMOTE_INPUT;
-    if (SendMessageW(audioOption, BM_GETCHECK, 0, 0) == BST_CHECKED)
-        caps |= NG_REMOTE_AUDIO;
     running = true;
     receiving = false;
     activeCaps = 0;

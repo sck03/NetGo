@@ -4,7 +4,6 @@
 #include <openssl/rand.h>
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <stdexcept>
 #ifdef _WIN32
 #include <windows.h>
@@ -109,22 +108,6 @@ std::filesystem::path utf8_path(const std::string &s) {
 std::string path_text(const fs::path &p) {
     auto s = p.u8string();
     return std::string(reinterpret_cast<const char *>(s.data()), s.size());
-}
-bool valid_file_name(const std::string &s) {
-    if (s.empty() || s.size() > 180 || s.front() == '.' || s.back() == '.' || s.back() == ' ')
-        return false;
-    for (unsigned char c : s)
-        if (c < 32 || c == 127 || std::string("<>:\"/\\|?*").find(char(c)) != std::string::npos)
-            return false;
-    auto stem = s.substr(0, s.find('.'));
-    for (char &c : stem)
-        c = char(std::toupper(static_cast<unsigned char>(c)));
-    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL")
-        return false;
-    if (stem.size() == 4 && (stem.substr(0, 3) == "COM" || stem.substr(0, 3) == "LPT") && stem[3] >= '0' &&
-        stem[3] <= '9')
-        return false;
-    return true;
 }
 struct Files::Impl {
     fs::path root;

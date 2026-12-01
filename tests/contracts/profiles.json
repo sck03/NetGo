@@ -28,6 +28,16 @@
     {"name":"invalid gateway","old":{},"next":{"ConfigRevision":3,"GatewayIP":"not-an-ip"},"accept":false},
     {"name":"missing gateway","old":{},"next":{"ConfigRevision":3,"GatewayIP":""},"accept":false},
     {"name":"IPv6 gateway unsupported","old":{},"next":{"ConfigRevision":3,"GatewayIP":"::1"},"accept":false},
-    {"name":"invalid CA","old":{},"next":{"ConfigRevision":3,"CA":"not-a-certificate"},"accept":false}
+    {"name":"invalid CA","old":{},"next":{"ConfigRevision":3,"CA":"not-a-certificate"},"accept":false},
+    {"name":"Unicode origin must use punycode","old":{"Origin":"https://控制.example"},"next":{"ConfigRevision":3,"Origin":"https://控制.example"},"accept":false},
+    {"name":"Unicode candidate must use punycode","old":{},"next":{"ConfigRevision":3,"Candidates":[{"ID":"wan2","Kind":"direct","Address":"控制.example:443"}]},"accept":false},
+    {"name":"punycode candidate accepted","old":{},"next":{"ConfigRevision":3,"Candidates":[{"ID":"wan2","Kind":"direct","Address":"xn--xcrz83b.example:443"}]},"accept":true},
+    {"name":"signed port","old":{},"next":{"ConfigRevision":3,"Candidates":[{"ID":"wan","Kind":"direct","Address":"wan.example:+443"}]},"accept":false},
+    {"name":"oversized zero-padded port","old":{},"next":{"ConfigRevision":3,"Candidates":[{"ID":"wan","Kind":"direct","Address":"wan.example:000443"}]},"accept":false},
+    {"name":"candidate query character","old":{},"next":{"ConfigRevision":3,"Candidates":[{"ID":"wan","Kind":"direct","Address":"wan.example?bad:443"}]},"accept":false},
+    {"name":"malformed bracketed IPv6","old":{},"next":{"ConfigRevision":3,"Candidates":[{"ID":"wan","Kind":"direct","Address":"[abcd]:443"}]},"accept":false},
+    {"name":"IPv6 endpoint","old":{},"next":{"ConfigRevision":3,"Candidates":[{"ID":"wan","Kind":"direct","Address":"[2001:db8::1]:443"}]},"accept":true},
+    {"name":"malformed IPv6 origin","old":{"Origin":"https://[abcd]"},"next":{"ConfigRevision":3,"Origin":"https://[abcd]"},"accept":false},
+    {"name":"punycode authority","old":{"Origin":"https://xn--xcrz83b.example"},"next":{"ConfigRevision":3,"Origin":"https://xn--xcrz83b.example:10443"},"accept":true}
   ]
 }

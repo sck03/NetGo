@@ -22,11 +22,14 @@ const label = (bits: number) => permissions.filter(p => bits & p.bit).map(p => p
 const base = () => '/netgo/v2/admin/remote/grants?host_id=' + encodeURIComponent(props.hostId)
 const query = new LatestQuery(signal => props.request<GrantPage>(base() + '&after=' + encodeURIComponent(after.value), 'GET', undefined, signal), value => { page.value = value })
 const selection = new LatestQuery(signal => props.request<GrantPage>(base() + '&user_id=' + encodeURIComponent(form.value.user_id), 'GET', undefined, signal), value => {
-  selectedGrant.value = value.grants[0]
-  selectedLabel.value = value.users[form.value.user_id] || ''
+  acceptSelection(value.grants[0], value.users[form.value.user_id] || '')
+})
+function acceptSelection(grant: Grant | undefined, label: string) {
+  selectedGrant.value = grant
+  selectedLabel.value = label
   if (!selectionReady.value) reloadGrant()
   selectionReady.value = true
-})
+}
 let alive = true, revision = 0, timer: ReturnType<typeof setInterval> | undefined
 function reloadGrant() {
   form.value.capabilities = remoteCapabilities(selectedGrant.value?.capabilities ?? 1, selectedHost.value?.capabilities ?? 0)
@@ -38,7 +41,15 @@ async function refresh() {
   const version = ++revision
   loading.value = true
   try {
-    await Promise.all([query.run(), form.value.user_id ? selection.run() : Promise.resolve()])
+    await query.run()
+    if (!alive || version !== revision) return
+    if (form.value.user_id) {
+      const grant = page.value.grants.find(g => g.user_id === form.value.user_id)
+      if (grant) {
+        selection.invalidate()
+        acceptSelection(grant, page.value.users[form.value.user_id] || '')
+      } else await selection.run()
+    }
     if (alive && version === revision) error.value = ''
   }
   catch (e) { if (alive && version === revision) error.value = e instanceof Error ? e.message : String(e) }

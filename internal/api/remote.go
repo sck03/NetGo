@@ -1,12 +1,10 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"netgo/internal/model"
 	"netgo/internal/remote"
 	"strconv"
-	"time"
 )
 
 func (s *Server) remoteRoutes(secured func(string, bool, http.HandlerFunc)) {
@@ -124,7 +122,9 @@ func (s *Server) remoteRoutes(secured func(string, bool, http.HandlerFunc)) {
 			return
 		}
 		if e = s.reconcile(r.Context()); e != nil {
-			s.rollbackRemote(r, v.Session.ID)
+			// Keep this bounded issued reservation for the same operation to retry.
+			// No ticket is returned until policy application succeeds. Revocation,
+			// authorization changes and expiry still make subsequent retries fail.
 			failure(w, e)
 			return
 		}
@@ -177,11 +177,4 @@ func (s *Server) remoteRoutes(secured func(string, bool, http.HandlerFunc)) {
 		}
 		reply(w, 200, map[string]bool{"revoked": true})
 	})
-}
-
-// Compensation has its own bounded lifetime after the request is cancelled.
-func (s *Server) rollbackRemote(r *http.Request, id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = s.Remote.Revoke(ctx, r.Context().Value(credKey).(model.Credential), id)
 }

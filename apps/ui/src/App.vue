@@ -14,7 +14,8 @@ import type { User, AdminState, AuditPage, AdminRequest } from '../../../package
 import { emptyState } from '../../../packages/ui/contracts'
 import type { Resource } from '../../../packages/ui/resources'
 const page = ref('overview'), alias = ref(''), password = ref(''), error = ref(''), notice = ref(''), busy = ref(false), logged = ref(false)
-const readError = ref('')
+const readError = ref(''), readLoading = ref(false)
+let lastStateRefresh = 0
 const state = ref<AdminState>(emptyState())
 const pageReady = ref(false)
 const serverVersion = ref('')
@@ -39,6 +40,7 @@ const stateQuery = new LatestQuery(signal => admin.request<Partial<AdminState>>(
   ? '/netgo/v2/admin/summary'
   : '/netgo/v2/admin/state?section=' + page.value + '&after=' + encodeURIComponent(listAfter.value), 'GET', undefined, signal), value => {
     state.value = { ...emptyState(), ...value }; pageReady.value = true
+    lastStateRefresh = Date.now()
     if (value.runtime) serverVersion.value = value.runtime.version
   })
 async function listPage(after = '') { listAfter.value = after; await refresh(true) }
@@ -48,12 +50,14 @@ async function action(fn: () => Promise<void>) {
   if (busy.value) return false
   stateQuery.invalidate()
   ++refreshRevision
+  readLoading.value = false
   busy.value = true; error.value = ''; notice.value = ''; initialPassword.value = ''
   try { await fn(); return true } catch (e) { error.value = e instanceof Error ? e.message : String(e); if (logged.value && !admin.active) logout(); return false } finally { busy.value = false }
 }
 async function refresh(fresh = false) {
   if (!logged.value || independentPage.value) return
   const version = ++refreshRevision
+  readLoading.value = true
   if (fresh) { stateQuery.invalidate(); auditQuery.invalidate() }
   try {
     await Promise.all([stateQuery.run(), ...(page.value === 'diagnostics' ? [auditQuery.run()] : [])])
@@ -61,7 +65,13 @@ async function refresh(fresh = false) {
   } catch (e) {
     if (!admin.active) logout()
     else if (version === refreshRevision) readError.value = e instanceof Error ? e.message : String(e)
-  }
+  } finally { if (version === refreshRevision) readLoading.value = false }
+}
+function refreshVisible() {
+  if (!document.hidden && !busy.value) void refresh()
+}
+function pollState() {
+  if (['overview', 'diagnostics'].includes(page.value) || Date.now() - lastStateRefresh >= 30000) refreshVisible()
 }
 async function login() {
   await action(async () => {
@@ -72,6 +82,7 @@ async function login() {
 }
 function clearSession() {
   ++refreshRevision; readError.value = ''
+  readLoading.value = false; lastStateRefresh = 0
   pageReady.value = false; serverVersion.value = ''
   stateQuery.invalidate(); auditQuery.invalidate()
   state.value = emptyState(); listAfter.value = ''; audit.value = { events: [], next_before: 0 }; auditBefore.value = 0
@@ -140,8 +151,17 @@ function download(value: unknown, name: string) {
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 watch(page, () => { initialPassword.value = ''; pageReady.value = false; readError.value = ''; stateQuery.invalidate(); auditQuery.invalidate(); listAfter.value = ''; state.value = emptyState(); if (logged.value) void refresh() })
-onMounted(() => { timer = setInterval(() => { if (!document.hidden && !busy.value && ['overview','diagnostics'].includes(page.value)) void refresh() }, 5000) })
-onUnmounted(() => { if (timer) clearInterval(timer); stateQuery.invalidate(); auditQuery.invalidate(); admin.logout() })
+onMounted(() => {
+  timer = setInterval(pollState, 5000)
+  document.addEventListener('visibilitychange', refreshVisible)
+  window.addEventListener('focus', refreshVisible)
+})
+onUnmounted(() => {
+  if (timer) clearInterval(timer)
+  document.removeEventListener('visibilitychange', refreshVisible)
+  window.removeEventListener('focus', refreshVisible)
+  stateQuery.invalidate(); auditQuery.invalidate(); admin.logout()
+})
 </script>
 <template>
   <div class="shell">
@@ -164,6 +184,10 @@ onUnmounted(() => { if (timer) clearInterval(timer); stateQuery.invalidate(); au
       <header><div><div class="eyebrow">LOCAL NETWORK CONTROL</div><h1>{{ page === 'overview' ? '管理你的局域网接入' : page === 'users' ? '账号与访问权限' : page === 'resources' ? '局域网资源' : page === 'sessions' ? '设备与在线会话' : page === 'remote' ? '远程桌面与授权' : '管理审计' }}</h1></div><button v-if="logged" class="secondary" @click="logout">退出管理</button><span v-else class="badge">Linux 控制台</span></header>
       <div v-if="error" class="alert error" role="alert">{{ error }}</div><div v-if="logged && notice" class="alert" role="status">{{ notice }}</div>
       <div v-if="readError && readError !== error" class="alert error" role="alert">{{ readError }}</div>
+      <div v-if="logged && ['users', 'resources'].includes(page)" class="panel-heading">
+        <p class="muted">列表会自动更新，未保存的编辑会保留。</p>
+        <button class="secondary" :disabled="busy || readLoading" @click="refresh(true)">{{ readLoading ? '刷新中…' : '刷新列表' }}</button>
+      </div>
       <div v-if="logged && initialPassword" class="alert" role="status">初始密码（仅本次显示）：<code>{{ initialPassword }}</code> <button class="secondary" @click="initialPassword = ''">已保存，隐藏密码</button></div>
       <section v-if="!logged" class="card login-card">
         <div class="eyebrow">ADMIN ACCESS</div><h2>登录站点管理</h2><p>使用这台 Linux 上的管理员账号。</p>

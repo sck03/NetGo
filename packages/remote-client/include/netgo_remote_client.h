@@ -6,6 +6,11 @@
 extern "C" {
 #endif
 #define NG_REMOTE_CLIENT_ABI 3u
+/* Shared viewer intent, intersected with the host grant during acquisition.
+ * View-only permits VIEW and optional AUDIO, never input or data exchange. */
+uint32_t ng_remote_viewer_capabilities(int32_t view_only, int32_t audio);
+/* UTF-8 byte length and portable basename rules, before staging file IO. */
+int32_t ng_remote_file_name_valid(const char *name, size_t size);
 /* Video callbacks never wait for display capacity. RETRY means the packet was
  * not accepted: the core retains and retries the exact packet and timestamp,
  * while servicing input, renewal and cancellation. No later video is delivered

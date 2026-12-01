@@ -50,7 +50,7 @@ internal class RemoteSessionState(
             val client = NetGoRuntime.client ?: return output
             started = true
             val session = NativeRemote(site, host, Surface(output), client,
-                1 or 8 or 16 or 32 or (if (viewOnly) 0 else 2) or (if (audio) 4 else 0))
+                NativeRemote.viewerCapabilitiesNative(viewOnly, audio))
             remote = session
             session.videoSizeChanged = { videoRatio = it }
             session.capabilitiesChanged = { capabilities = it }

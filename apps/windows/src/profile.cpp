@@ -10,13 +10,18 @@ Address address(const std::string& s) {
  static const std::regex r(R"(^(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9_.-]+):([0-9]{1,5})$)");
  std::smatch m;if(!std::regex_match(s,m,r))throw Error("invalid_candidate");
  int p=std::stoi(m[2]);if(p<1||p>65535)throw Error("invalid_candidate");
- std::string host=m[1];if(host.front()=='[')host=host.substr(1,host.size()-2);return {host,static_cast<unsigned short>(p)};
+ std::string host=m[1];
+ if(host.front()=='['){
+  host=host.substr(1,host.size()-2);in6_addr ip{};
+  if(InetPtonA(AF_INET6,host.c_str(),&ip)!=1)throw Error("invalid_candidate");
+ }
+ return {host,static_cast<unsigned short>(p)};
 }
 std::string originHost(const std::string& s) {
  static const std::regex r(R"(^https://(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(:[0-9]{1,5})?$)");
  std::smatch m;if(!std::regex_match(s,m,r))throw Error("invalid_https_origin");
- if(m[2].matched)address(m[1].str()+m[2].str());
- std::string host=m[1];if(host.front()=='[')host=host.substr(1,host.size()-2);std::transform(host.begin(),host.end(),host.begin(),[](unsigned char c){return char(std::tolower(c));});return host;
+ auto host=address(m[1].str()+(m[2].matched?m[2].str():":443")).host;
+ std::transform(host.begin(),host.end(),host.begin(),[](unsigned char c){return char(std::tolower(c));});return host;
 }
 void validateProfile(const Json& p) {
  static const std::vector<std::string> allowed={"Protocol","ConfigRevision","ID","Name","Origin","Candidates","CA","GatewayPeerID","GatewayIP","LocalRelay","AuxiliaryRelay","InternetDNS"};

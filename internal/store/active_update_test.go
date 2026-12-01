@@ -84,6 +84,9 @@ func TestActiveUpdatesPreserveHistoryAndInvalidateRoutes(t *testing.T) {
 func TestVPNMutationScopesPreserveUnrelatedReplayKeys(t *testing.T) {
 	s, c := renewalFixture(t)
 	if err := s.Update(func(st *model.State) error {
+		// Gateway admission must retain unrelated active lease owners even when
+		// they do not participate in any remote session.
+		st.Leases["199"] = model.Lease{ID: "199", UserID: "199", DeviceID: "199", ExpiresAt: time.Now().Add(time.Minute)}
 		st.Credentials["route-auth"] = st.Credentials["0"]
 		remote := st.RemoteSessions["remote"]
 		remote.ControllerAuth = "route-auth"
@@ -97,6 +100,9 @@ func TestVPNMutationScopesPreserveUnrelatedReplayKeys(t *testing.T) {
 	}
 	before, _ := s.View()
 	if err := s.VPNAdmission(context.Background(), c, "selected", func(st *model.State) error {
+		if len(st.Users) != 3 || st.Users["199"].ID != "199" || len(st.Devices) != 2 || len(st.Resources) != 1 || len(st.Leases) != 3 {
+			t.Fatal("admission loaded inactive identities or lost gateway dependencies")
+		}
 		if len(st.Credentials) != 2 || st.Credentials[c.TokenHash].UserID != c.UserID || len(model.RemoteRoutes(*st)) != 1 {
 			t.Fatal("admission loaded unrelated credentials or lost caller")
 		}

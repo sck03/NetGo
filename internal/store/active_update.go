@@ -18,14 +18,23 @@ func (s *Store) VPNAccessUpdate(ctx context.Context, fn func(*model.State) error
 	return s.activeUpdate(ctx, allTables&^(operations|remoteSessions|remoteOperations), fn)
 }
 
-// Admission needs the live routing graph, its authentication dependencies and
-// the caller's replay key. Unrelated credentials stay on disk.
+// Admission needs all leases for the gateway, their owners, the active remote
+// graph and the caller's resources/replay key. Inactive identities stay on disk.
 func (s *Store) VPNAdmission(ctx context.Context, c model.Credential, key string, fn func(*model.State) error) error {
 	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
-		st, err := readActive(ctx, tx, allTables&^(credentials|operations|remoteSessions|remoteOperations))
+		st, err := readActive(ctx, tx, leases)
 		if err == nil {
-			err = readRowsContext(ctx, tx, "credentials", st.Credentials, `WHERE id=? OR id IN (
-				SELECT json_extract(data,'$.controller_auth') FROM remote_sessions WHERE state IN ('issued','active'))`, c.TokenHash)
+			err = remoteDependencies(ctx, tx, &st, c)
+		}
+		if err == nil {
+			owners := make([]string, 0, len(st.Leases))
+			for _, lease := range st.Leases {
+				owners = append(owners, lease.UserID)
+			}
+			err = readIDs(ctx, tx, "users", st.Users, "id", owners)
+		}
+		if err == nil {
+			err = readIDs(ctx, tx, "resources", st.Resources, "id", st.Users[c.UserID].Resources)
 		}
 		if err == nil {
 			err = readRowsContext(ctx, tx, "operation_keys", st.Operations, "WHERE id=?", key)

@@ -36,6 +36,8 @@ import org.json.JSONObject
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
+            } catch (_: InvalidRemoteFileName) {
+                NetGoRuntime.message.value = "文件名不受支持，请缩短或重命名后重试；不能以点开头或包含特殊字符"
             } catch (_: Exception) {
                 NetGoRuntime.message.value = "无法读取文件，单文件上限 1 GiB"
             } finally { importing = false }

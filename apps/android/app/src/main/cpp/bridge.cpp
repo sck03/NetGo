@@ -9,6 +9,23 @@
 #include <unordered_map>
 #include "remote_input.hpp"
 #include <cstring>
+#include <array>
+
+extern "C" JNIEXPORT jint JNICALL Java_org_netgo_client_NativeRemote_00024Companion_viewerCapabilitiesNative(
+    JNIEnv *, jobject, jboolean viewOnly, jboolean audio) {
+    return jint(ng_remote_viewer_capabilities(viewOnly, audio));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_00024Companion_fileNameValidNative(
+    JNIEnv *env, jobject, jbyteArray name) {
+    if (!name) return JNI_FALSE;
+    const auto size = env->GetArrayLength(name);
+    if (size <= 0 || size > 180) return JNI_FALSE;
+    std::array<char, 180> value{};
+    env->GetByteArrayRegion(name, 0, size, reinterpret_cast<jbyte *>(value.data()));
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    return ng_remote_file_name_valid(value.data(), size) ? JNI_TRUE : JNI_FALSE;
+}
 
 namespace {
 using Json = nlohmann::json;

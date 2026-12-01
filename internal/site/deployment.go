@@ -102,7 +102,7 @@ func (a Auxiliary) Validate() error {
 			return errors.New("443 auxiliary requires public control, Relay and tunnel port 443")
 		}
 		if strings.EqualFold(r.Hostname(), a.TunnelHost) {
-			return errors.New("Relay and tunnel SNI must differ")
+			return errors.New("relay and tunnel SNI must differ")
 		}
 	} else if relayPort == a.PublicControlPort() || relayPort == a.PublicTunnelPort() || a.PublicControlPort() == a.PublicTunnelPort() {
 		return errors.New("diagnostic auxiliary TCP listeners must use distinct ports")

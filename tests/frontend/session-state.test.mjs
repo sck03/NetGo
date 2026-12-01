@@ -11,8 +11,9 @@ import { ref, computed, watch, nextTick } from 'vue'
 
 function app() {
   const source = fs.readFileSync(new URL('../../apps/ui/src/App.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const context = { exports: {}, console, Error, setInterval, clearInterval, setTimeout, document: {hidden:false}, window: {confirm:()=>true}, require(name) {
+  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion,pollState,refreshVisible};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const clock = {now: Date.now()}, document = {hidden:false}
+  const context = { exports: {}, console, Error, Date: class extends Date { static now() { return clock.now } }, setInterval, clearInterval, setTimeout, document, window: {confirm:()=>true}, require(name) {
     if (name==='vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:()=>{}}
     if(name.endsWith('/auth'))return {AdminSession}
     if(name.endsWith('/query'))return {LatestQuery}
@@ -22,8 +23,31 @@ function app() {
     return {}
   }}
   vm.runInNewContext(code,context)
-  return context.exports.test
+  return {...context.exports.test, clock, document}
 }
+
+test('account polling refreshes aged state, pauses in the background, and refreshes on focus', async () => {
+  const ui = app()
+  ui.admin.onActiveChange(true)
+  let revision = 1, reads = 0
+  ui.admin.request = async () => { reads++; return {users:{u:{id:'u',status:revision === 1 ? 'active' : 'expired',edit_revision:revision}}} }
+  ui.page.value = 'users'; await nextTick(); await ui.refresh()
+  const initialReads = reads
+  ui.pollState(); await Promise.resolve()
+  assert.equal(reads, initialReads)
+  revision = 2; ui.clock.now += 31000; ui.document.hidden = true
+  ui.pollState(); await Promise.resolve()
+  assert.equal(reads, initialReads)
+  ui.document.hidden = false
+  ui.pollState(); await ui.refresh()
+  assert.equal(reads, initialReads + 1)
+  assert.equal(ui.state.value.users.u.status, 'expired')
+  ui.refreshVisible(); await ui.refresh()
+  assert.equal(reads, initialReads + 2)
+  ui.busy.value = true; ui.refreshVisible(); await Promise.resolve()
+  assert.equal(reads, initialReads + 2)
+  ui.logout()
+})
 
 test('logout clears the one-time password and every page observes session invalidation', async () => {
   const ui=app()

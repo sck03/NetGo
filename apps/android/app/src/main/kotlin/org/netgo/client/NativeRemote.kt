@@ -102,6 +102,8 @@ class NativeRemote(private val site: String, private val host: String, private v
     companion object {
         init { System.loadLibrary("netgo-remote-jni") }
         external fun textLimitNative(): Int
+        external fun viewerCapabilitiesNative(viewOnly: Boolean, audio: Boolean): Int
+        external fun fileNameValidNative(name: ByteArray): Boolean
         private val current = AtomicReference<NativeRemote?>(null)
         fun stopCurrent() { current.getAndSet(null)?.stop() }
         fun releaseCurrentInput() { current.get()?.send(JSONObject().put("type", "release")) }

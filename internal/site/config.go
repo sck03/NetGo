@@ -69,6 +69,11 @@ type Auxiliary struct {
 
 var ident = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
 
+// Match the native profile parser's wire grammar; DNS A-labels are portable
+// across TLS, OS resolvers and all clients without changing trust identities.
+var profileOrigin = regexp.MustCompile(`^https://(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(:[0-9]{1,5})?$`)
+var candidateAddress = regexp.MustCompile(`^(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9_.-]+):[0-9]{1,5}$`)
+
 func ValidID(s string) bool { return ident.MatchString(s) }
 func Decode(r io.Reader, dst any) error {
 	b, err := io.ReadAll(io.LimitReader(r, (1<<20)+1))
@@ -127,6 +132,11 @@ func (p Profile) validate(requireGateway bool) error {
 	if _, err := HTTPSOrigin(p.Origin); err != nil {
 		return err
 	}
+	// Profiles are a cross-platform wire contract. Browser-origin comparison
+	// supports IDNA, but stored TLS/dial identities must use ASCII A-labels.
+	if !profileOrigin.MatchString(p.Origin) {
+		return errors.New("profile origin must use an ASCII or punycode hostname and numeric port")
+	}
 	if len(p.Candidates) == 0 || len(p.Candidates) > 8 {
 		return errors.New("1..8 candidates required")
 	}
@@ -142,8 +152,13 @@ func (p Profile) validate(requireGateway bool) error {
 		}
 		direct = direct || c.Kind == "direct"
 		h, port, e := net.SplitHostPort(c.Address)
-		if e != nil || h == "" || port == "" || strings.ContainsAny(h, "/\\\n\r\t \";") {
-			return errors.New("candidate must be host:port")
+		if e != nil || !candidateAddress.MatchString(c.Address) {
+			return errors.New("candidate must use an ASCII or punycode hostname and numeric port")
+		}
+		if strings.HasPrefix(c.Address, "[") {
+			if ip, err := netip.ParseAddr(h); err != nil || !ip.Is6() {
+				return errors.New("invalid candidate IPv6 address")
+			}
 		}
 		n, e := strconv.Atoi(port)
 		if e != nil || n < 1 || n > 65535 {
@@ -231,7 +246,7 @@ func (c Config) Validate() error {
 		return errors.New("client Internet DNS must match the bypass DNS")
 	}
 	if !c.Bypass.Enabled && len(c.Site.InternetDNS) != 0 {
-		return errors.New("Internet DNS requires enabled bypass")
+		return errors.New("internet DNS requires enabled bypass")
 	}
 	return c.Deployment.Validate(c.Site.Origin)
 }

@@ -295,8 +295,7 @@ void view(std::string host) {
         o.abi_version = NG_REMOTE_CLIENT_ABI;
         o.site_id = site.c_str();
         o.host_id = host.c_str();
-        o.capabilities = NG_REMOTE_VIEW | NG_REMOTE_CLIPBOARD | NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD |
-            (viewOnly ? 0 : NG_REMOTE_INPUT) | (audio ? NG_REMOTE_AUDIO : 0);
+        o.capabilities = ng_remote_viewer_capabilities(viewOnly, audio);
         o.active = [](void *) -> int32_t { return state->alive && state->remoteActive ? 1 : 0; };
         o.control = [](void* p, const char* method, const char* path, const char* body, const char* key,
                        char* output, size_t capacity, size_t* length) -> int32_t {

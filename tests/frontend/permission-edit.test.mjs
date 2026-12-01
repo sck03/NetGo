@@ -50,6 +50,26 @@ test('grant refresh detects changes without overwriting draft authority or expir
   current = undefined; await p.refresh(); assert.equal(p.stale.value, true)
 })
 
+test('selected grant reuses a fresh visible page and falls back after pagination or deletion', async () => {
+  let current = { id:'g', user_id:'u', host_id:'h', capabilities:3, edit_token:'first' }
+  let listed = true
+  const paths = []
+  const props = {hosts:[{id:'h',capabilities:3}],hostId:'h',request:async path => {
+    paths.push(path)
+    return {grants:current && (listed || path.includes('user_id=u')) ? [current] : [],users:{u:'User'},next_after:'cursor'}
+  }}
+  const p = panel('RemoteGrants', props, 'editGrant,refresh,form,selectedGrant,stale')
+  p.editGrant(current); await p.refresh()
+  assert.equal(paths.some(path => path.includes('user_id=')), false)
+  p.form.value.capabilities = 1
+  listed = false; await p.refresh()
+  assert.equal(paths.at(-1).includes('user_id=u'), true)
+  assert.equal(p.form.value.capabilities, 1)
+  current = undefined; await p.refresh()
+  assert.equal(p.selectedGrant.value, undefined)
+  assert.equal(p.stale.value, true)
+})
+
 test('grant polling clears read failures and preserves action failures', async () => {
   let offline = true
   const props = { hosts: [{id:'h',capabilities:3}], hostId:'h', request: async (_, method) => {
