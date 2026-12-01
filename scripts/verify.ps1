@@ -14,8 +14,9 @@ $Output=[IO.Path]::GetFullPath($Output)
 if(Test-Path -LiteralPath $Output){throw 'Verification output must be a new directory'}
 New-Item -ItemType Directory -Path $Output|Out-Null
 $checks=[Collections.Generic.List[object]]::new()
+. (Join-Path $PSScriptRoot 'project-environment.ps1') -NoApply
 $saved=@{}
-foreach($name in @('PATH','GOOS','GOARCH','CGO_ENABLED','CC','GOCACHE','GOPATH','GOMODCACHE','GOTMPDIR','TEMP','TMP','npm_config_cache')){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
+foreach($name in @('PATH','GOOS','GOARCH','CGO_ENABLED','CC') + @((Get-NetGoProjectEnvironment).Keys)){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 function Run-Check([string]$Name,[scriptblock]$Action){
  $log=Join-Path $Output ($Name+'.txt')
  $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -38,7 +39,7 @@ function Check-Command { if($LASTEXITCODE -ne 0){throw "Command failed ($LASTEXI
 $success=$false
 try {
  $env:PATH=(Join-Path $root '.tools/go/bin')+';'+(Join-Path $root '.tools/node-v26.13.1-win-x64')+';'+(Join-Path $Toolchain 'bin')+';'+$env:PATH
- . (Join-Path $PSScriptRoot 'project-environment.ps1')
+ Set-NetGoProjectEnvironment
  Remove-Item Env:GOOS -ErrorAction SilentlyContinue
  Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
  $env:CGO_ENABLED='1';$env:CC=Join-Path $Toolchain 'bin/gcc.exe'

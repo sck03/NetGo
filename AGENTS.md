@@ -1,0 +1,19 @@
+# Project-local development files
+
+- Keep generated test data, temporary databases, test executables, probe scripts,
+  logs, screenshots, dependency caches and downloaded development tools inside
+  this checkout. On this workstation the project is `E:\NetGo`; do not create
+  these files in the system C: drive or the OS default temporary directory.
+- On Windows, run targeted commands through `scripts/run-local.ps1`, or source
+  `scripts/project-environment.ps1` in the same PowerShell process before running
+  the command. Child processes must inherit that environment. Do not override it
+  with paths outside the project.
+- Put ad hoc tests and their outputs under `.cache/tests/<task>/`, shared caches
+  and temporary data under `.cache/toolchain/`, and downloaded tools under
+  `.tools/`. Use explicit project-local output paths for logs and screenshots.
+  These directories are ignored by Git; keep reusable test source in `tests/`.
+- Change only process-local environment variables. Do not redirect the user's
+  global TEMP, profile, installed runtimes or shared system toolchains.
+- For requested manual cleanup, move reviewed unused artifacts to a directory
+  under `.cache/manual-cleanup/` and provide its exact path. Leave final deletion
+  to the user; do not run `clean-workspace.ps1 -Apply` for this workflow.

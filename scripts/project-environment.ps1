@@ -1,15 +1,33 @@
-function Set-NetGoProjectEnvironment {
+param([switch]$NoApply)
+
+function Get-NetGoProjectEnvironment {
     $taskRoot=Split-Path -Parent $PSScriptRoot
     $taskCache=Join-Path $taskRoot '.cache\toolchain'
-    $env:GOCACHE=Join-Path $taskCache 'go-build'
-    $env:GOPATH=Join-Path $taskCache 'go'
-    $env:GOMODCACHE=Join-Path $env:GOPATH 'pkg\mod'
-    $env:GOTMPDIR=Join-Path $taskCache 'tmp'
-    $env:TEMP=$env:GOTMPDIR
-    $env:TMP=$env:GOTMPDIR
-    $env:npm_config_cache=Join-Path $taskCache 'npm-cache'
-    foreach($taskPath in @($env:GOCACHE,$env:GOMODCACHE,$env:GOTMPDIR,$env:npm_config_cache)){
-        [IO.Directory]::CreateDirectory($taskPath)|Out-Null
+    $taskTemporary=Join-Path $taskCache 'tmp'
+    [ordered]@{
+        GOCACHE=Join-Path $taskCache 'go-build'
+        GOPATH=Join-Path $taskCache 'go'
+        GOMODCACHE=Join-Path $taskCache 'go\pkg\mod'
+        GOBIN=Join-Path $taskRoot '.tools\bin'
+        GOTMPDIR=$taskTemporary
+        TEMP=$taskTemporary
+        TMP=$taskTemporary
+        TMPDIR=$taskTemporary
+        npm_config_cache=Join-Path $taskCache 'npm-cache'
+        PIP_CACHE_DIR=Join-Path $taskCache 'pip-cache'
+        PYTHONPYCACHEPREFIX=Join-Path $taskCache 'python-cache'
+        GRADLE_USER_HOME=Join-Path $taskCache 'gradle'
+        ANDROID_USER_HOME=Join-Path $taskCache 'android-user'
     }
 }
-Set-NetGoProjectEnvironment
+
+function Set-NetGoProjectEnvironment {
+    $taskEnvironment=Get-NetGoProjectEnvironment
+    foreach($taskPath in @($taskEnvironment.Values | Sort-Object -Unique)){
+        [IO.Directory]::CreateDirectory($taskPath)|Out-Null
+    }
+    foreach($taskName in $taskEnvironment.Keys){
+        [Environment]::SetEnvironmentVariable($taskName,$taskEnvironment[$taskName],'Process')
+    }
+}
+if(-not $NoApply){Set-NetGoProjectEnvironment}

@@ -7,12 +7,27 @@
 使用锁定工具链安装依赖后，开发代理需要明确的站点来源。后端 HTTP 服务保持监听 `127.0.0.1:8081`，将 `NETGO_SITE_ORIGIN` 设为后端 `Site.Origin` 对应的规范 HTTPS 来源（域名小写，默认 443 省略，无末尾斜杠）：
 
 ```powershell
+. ./scripts/project-environment.ps1
 npm ci
 $env:NETGO_SITE_ORIGIN = 'https://site.example:10443'
 npm run dev
 ```
 
 代理只将本地开发页面自身的 Origin 映射为上述来源，不改写外部网页来源，也不关闭服务端来源校验。生产构建 `npm run build` 不需要此变量；构建产物位于 `internal/webui/dist`，Go 编译嵌入该目录，推送源码后 CI 会重新构建。
+
+## 本地测试与缓存位置
+
+本机项目位于 `E:\NetGo`。测试数据、临时数据库、测试程序、探针、日志、截图和新下载的开发工具都放在项目内，不写入 C 盘系统临时目录。Windows 下单次命令统一从以下入口运行；参数直接传给目标程序，只执行指定检查：
+
+```powershell
+./scripts/run-local.ps1 go test ./internal/model
+./scripts/run-local.ps1 node --test tests/frontend/errors.test.mjs
+./scripts/run-local.ps1 python -B -m unittest discover -s tests/tools -p test_archive.py
+```
+
+该入口从项目根运行命令，优先使用已准备好的项目内工具链，并将 `TEMP`、`TMP`、`TMPDIR`、Go、npm、pip、Python 字节码、Gradle 和 Android 用户缓存统一到 `.cache/toolchain/`，Go 安装工具放入 `.tools/bin/`。退出后恢复调用进程的环境和当前目录，不修改用户或系统环境变量。连续手动操作也可先执行 `. ./scripts/project-environment.ps1`；每个新终端都需要执行一次。不要绕过该环境直接使用操作系统的默认临时目录。
+
+临时测试源码、测试程序与日志使用 `.cache/tests/<任务名>/`，截图也显式输出到该目录；依赖工具使用 `.tools/`。这两个根目录已被 Git 忽略。已安装的共享 Python、编译器等可以照常调用，生成的数据仍受上述项目内路径约束。手动清理暂存目录使用 `.cache/manual-cleanup/`，避免把待删除文件重新散落到项目外。
 
 ## 工作区清理
 
@@ -22,7 +37,7 @@ npm run dev
 
 本地体积清理：在 Windows 项目根运行 `scripts/clean-workspace.ps1` 预览，追加 `-Apply` 执行。默认清除可重建的依赖与构建缓存；`-IncludeTestData` 增加安装器实验样例和旧清理统计；`-IncludeSDK` 增加 Android NDK、平台和构建工具，保留命令行管理器和许可。`-IncludeToolchains` 进一步移除项目内 Go、版本化 Node、完整 Android SDK，以及可重新下载的原生 JSON/OpenSSL/Wintun 依赖。各选项仅影响脚本允许清单，父子目录会去重，并检查路径归属、目录联接和使用中的构建进程。
 
-完整清理示例：`./scripts/clean-workspace.ps1 -Apply -IncludeSDK -IncludeTestData -IncludeToolchains`。执行后先按 `upstream/versions.lock.json` 准备所需 Go/Node，再用 `npm ci` 恢复 Web 依赖。原生和 Android 构建脚本会重新下载相关依赖，需可用网络；已清除 AAR 时不要使用 `--skip-bind`。运行引擎、身份、站点配置、数据库、项目签名文件和嵌入服务器的当前 Web 页面均不属于自动清理范围；不要把安装目录或运行数据放入工具链目录。
+完整清理示例：`./scripts/clean-workspace.ps1 -Apply -IncludeSDK -IncludeTestData -IncludeToolchains`。本工作区按用户约定只预览并集中搬移到 `.cache/manual-cleanup/`，不执行 `-Apply`，最终由用户手动删除。清理后先按 `upstream/versions.lock.json` 准备所需 Go/Node，再用 `./scripts/run-local.ps1 npm ci` 恢复 Web 依赖。原生和 Android 构建脚本会重新下载相关依赖，需可用网络；已清除 AAR 时不要使用 `--skip-bind`。运行引擎、身份、站点配置、数据库、项目签名文件和嵌入服务器的当前 Web 页面均不属于自动清理范围；不要把安装目录或运行数据放入工具链目录。
 
 脚本不会跨目录联接清理外部内容，`-SkipLinked` 可跳过这些入口。旧审查副本若位于系统临时目录，须先确认没有运行中的构建或服务、没有独有 Git 工作、没有有效站点数据，再按明确的目录清单删除；先移除依赖联接本身，不能沿链接递归删除未知目录。不要按 `*.db` 或截图扩展名全盘清理。
 
