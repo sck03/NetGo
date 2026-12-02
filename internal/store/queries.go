@@ -146,9 +146,9 @@ const allTables = users | resources | devices | leases | credentials | operation
 
 func (s *Store) PolicyView(ctx context.Context) (model.State, error) {
 	return s.viewWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
-		st, err := readContext(ctx, tx, users|resources|devices|leases|credentials|hosts|grants)
-		if err == nil {
-			err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state IN ('issued','active')")
+		st, err := readActive(ctx, tx, users|resources)
+		if err == nil && len(st.RemoteSessions) != 0 {
+			err = remoteDependencies(ctx, tx, &st, model.Credential{})
 		}
 		return st, err
 	})

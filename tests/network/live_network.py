@@ -237,8 +237,7 @@ def main():
         outsider=check('create_unprivileged_user',lambda:create_user('b'))
         for protocol,ports in (('tcp',[18080,18083]),('udp',[18081])):
             resource={'id':'vpn'+suffix+protocol,'name':'Isolated '+protocol,'cidr':TARGET+'/32','protocol':protocol,'ports':ports,'enabled':True}
-            resources.append(resource)
-            check('create_'+protocol+'_resource',lambda r=resource:admin.call('/netgo/v2/admin/resources/'+r['id'],'PUT',r))
+            resources.append(check('create_'+protocol+'_resource',lambda:admin.save_resource(resource)))
         owner['user']['resources']=[r['id'] for r in resources];owner['user']['max_devices']=10
         check('assign_only_authorized_resources',lambda:admin.save_user(owner['user']))
         for label,number in (('a',241),('b',242),('c',243)):
@@ -261,8 +260,7 @@ def main():
         check('second_user_without_resources_cannot_acquire_a_lease',lambda:b.connect(outsider['user']['alias'],outsider['initial_password'],expected='forbidden'))
         check('unprivileged_user_cannot_reach_lan',lambda:b.probe(success=False))
         isolated={'id':'vpn'+suffix+'other','name':'Other user isolated TCP','cidr':TARGET+'/32','protocol':'tcp','ports':[18082],'enabled':True}
-        resources.append(isolated)
-        check('create_distinct_second_user_resource',lambda:admin.call('/netgo/v2/admin/resources/'+isolated['id'],'PUT',isolated))
+        resources.append(check('create_distinct_second_user_resource',lambda:admin.save_resource(isolated)))
         outsider['user']['resources']=[isolated['id']]
         check('assign_only_second_user_resource',lambda:admin.save_user(outsider['user']))
         check('second_user_authorized_connection',lambda:b.connect(outsider['user']['alias'],outsider['initial_password']))
@@ -306,7 +304,7 @@ while True:
             # Freeze both product processes, preserving the actual kernel timeout;
             # a graceful stop would revoke immediately and would not test expiry.
             c.product.kill();c.product.wait(timeout=5)
-            live=admin.admin_items('sessions','leases')[replacement['lease']['id']]
+            live=admin.active_sessions()[replacement['lease']['id']]
             expiry=datetime.fromisoformat(live['expires_at'].replace('Z','+00:00')).timestamp()
             frozen=True
             command(['systemctl','kill','--kill-whom=main','--signal=STOP','netgo-server','netgo-helper'])
@@ -337,10 +335,10 @@ while True:
             try:check('cleanup_'+client.name,client.close)
             except BaseException:failed=True
         for item in users:
-            try:check('delete_'+item['user']['alias'],lambda user=item['user']:admin.call('/netgo/v2/admin/users/'+user['id'],'DELETE'))
+            try:check('delete_'+item['user']['alias'],lambda:admin.delete_user(item['user']))
             except BaseException:failed=True
         for resource in resources:
-            try:check('delete_'+resource['id'],lambda r=resource:admin.call('/netgo/v2/admin/resources/'+r['id'],'DELETE'))
+            try:check('delete_'+resource['id'],lambda:admin.delete_resource(resource))
             except BaseException:failed=True
         try:check('host_dns_preserved',lambda:require(hashlib.sha256(Path('/etc/resolv.conf').read_bytes()).hexdigest()==dns_before,'host DNS changed during namespace test'))
         except BaseException:failed=True

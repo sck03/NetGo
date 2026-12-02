@@ -1,5 +1,7 @@
 # Linux native client
 
+Status polling and UI commands share one service worker. A user command can replace a queued poll or run immediately after an in-flight read. The connect action consumes the password after it reserves the command slot. Disconnect uses its independent cancellation path.
+
 GTK 4.10+ UI, the per-user Go connection service, shared C ABI host/viewer and
 bounded clipboard/file exchange. Device keys and login secrets remain in the
 connection service; user IPC uses an owner-checked mode 0600 Unix socket.

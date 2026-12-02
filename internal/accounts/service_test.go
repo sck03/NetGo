@@ -147,7 +147,10 @@ func TestDeleteFailureIsRevokedAndRetryable(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
 	defer up.Close()
 	s := Service{Store: db, Sessions: &session.Manager{Store: db, Gate: gate{}}, Management: &netbird.Management{URL: up.URL, Client: up.Client()}}
-	if result, err := s.Delete(context.Background(), "u"); err != nil || !result.CleanupPending {
+	if _, err := s.Delete(t.Context(), "u", 1); !errors.Is(err, model.ErrEditConflict) {
+		t.Fatal("stale account delete", err)
+	}
+	if result, err := s.Delete(context.Background(), "u", 0); err != nil || !result.CleanupPending {
 		t.Fatal("missing pending cleanup", result, err)
 	}
 	st, _ := db.View()
@@ -155,7 +158,7 @@ func TestDeleteFailureIsRevokedAndRetryable(t *testing.T) {
 		t.Fatal("delete failure kept access")
 	}
 	status = http.StatusNotFound
-	if _, e = s.Delete(context.Background(), "u"); e != nil {
+	if _, e = s.Delete(context.Background(), "u", st.Users["u"].EditRevision); e != nil {
 		t.Fatal(e)
 	}
 	st, _ = db.View()
@@ -210,7 +213,7 @@ func TestPermanentCleanupFailureWaitsForManualRetry(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
 	defer upstream.Close()
 	service := Service{Store: db, Sessions: &session.Manager{Store: db, Gate: gate{}}, Management: &netbird.Management{URL: upstream.URL, Client: upstream.Client()}}
-	result, err := service.Delete(context.Background(), "u")
+	result, err := service.Delete(context.Background(), "u", 0)
 	if err != nil || result.CleanupBlocked != "upstream_rejected" {
 		t.Fatal(result, err)
 	}

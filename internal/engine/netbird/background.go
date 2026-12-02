@@ -12,7 +12,7 @@ import (
 func (r *Reconciler) Run(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	var nextVerify, retryAt time.Time
+	var retryAt time.Time
 	backoff := 5 * time.Second
 	for {
 		select {
@@ -23,14 +23,7 @@ func (r *Reconciler) Run(ctx context.Context) {
 				continue
 			}
 			check, cancel := context.WithTimeout(ctx, 20*time.Second)
-			state, err := r.Store.Revision(check)
-			if err == nil && state.Desired == state.Observed && now.Before(nextVerify) {
-				cancel()
-				continue
-			}
-			if err == nil {
-				err = r.Apply(check)
-			}
+			err := r.applyLatest(check, scheduledSync)
 			cancel()
 			if err != nil {
 				slog.Warn("network reconciliation pending")
@@ -39,7 +32,6 @@ func (r *Reconciler) Run(ctx context.Context) {
 			} else {
 				backoff = 5 * time.Second
 				retryAt = time.Time{}
-				nextVerify = time.Now().Add(time.Minute)
 			}
 		}
 	}

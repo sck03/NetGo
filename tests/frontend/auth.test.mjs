@@ -72,6 +72,19 @@ test('page cancellation aborts fetch without clearing the management identity', 
   session.logout()
 })
 
+for (const endpoint of ['/complete', '/admin/state']) test(`current 401 from ${endpoint} preserves the server error`, async t => {
+  server(t)
+  const upstream = globalThis.fetch
+  globalThis.fetch = (path, options) => path.endsWith(endpoint)
+    ? Promise.resolve(Response.json({error:'unauthorized'}, {status:401, headers:{'Retry-After':'2'}}))
+    : upstream(path, options)
+  const session = new AdminSession()
+  const login = session.login('site','admin','password')
+  const request = endpoint === '/complete' ? login : login.then(() => session.request('/netgo/v2/admin/state'))
+  await assert.rejects(request, e => e.code === 'unauthorized' && e.status === 401 && e.retryAfter === 2000 && /身份验证/.test(e.message))
+  assert.equal(session.active,false)
+})
+
 function server(t, role = 'admin', clockOffset = 0) {
   const original = globalThis.fetch
   const wallNow = Date.now
@@ -243,7 +256,7 @@ test('rejected credentials cancel a queued rotation without a deadlock', async t
  Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>clock}})
  t.after(()=>Object.defineProperty(globalThis,'performance',{configurable:true,value:original}))
  const session=new AdminSession();await session.login('site','admin','password')
- const slow=session.request('/netgo/v2/admin/slow');const rejected=assert.rejects(slow,/取消/);await slowStarted;clock=2000
+ const slow=session.request('/netgo/v2/admin/slow');const rejected=assert.rejects(slow,e=>e.code==='unauthorized' && e.status===401);await slowStarted;clock=2000
  const fresh=assert.rejects(session.request('/netgo/v2/admin/state'),/取消/)
  rejectOld(new Response(JSON.stringify({error:'unauthorized'}),{status:401}))
  await Promise.all([fresh,rejected])

@@ -186,13 +186,16 @@ func (m *Manager) Grant(ctx context.Context, c model.Credential, g model.RemoteG
 	return GrantSummary{RemoteGrant: g, Active: grantActive(g, m.now())}, err
 }
 
-func (m *Manager) DeleteGrant(ctx context.Context, c model.Credential, id string) error {
+func (m *Manager) DeleteGrant(ctx context.Context, c model.Credential, id, token string) error {
 	return m.Store.RemoteGrantUpdate(ctx, c, model.RemoteGrant{ID: id}, func(st *model.State) error {
 		if e := current(st, c, m.now()); e != nil {
 			return e
 		}
 		if st.Users[c.UserID].Role != "admin" {
 			return model.ErrForbidden
+		}
+		if token == "" || st.RemoteGrants[id].EditToken != token {
+			return model.ErrEditConflict
 		}
 		delete(st.RemoteGrants, id)
 		for key, r := range st.RemoteSessions {

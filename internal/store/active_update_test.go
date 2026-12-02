@@ -10,6 +10,37 @@ import (
 	"time"
 )
 
+func TestScopedEditsKeepGateAndRemoteOwners(t *testing.T) {
+	s, c := renewalFixture(t)
+	before, err := s.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.VPNResourceUpdate(t.Context(), c, "2", func(st *model.State) error {
+		if len(st.Users) != 3 || len(st.Resources) != 1 || len(st.Leases) != 2 || len(model.RemoteRoutes(*st)) != 1 {
+			t.Fatal("resource scope omitted an owner or loaded inactive rows")
+		}
+		delete(st.Resources, "2")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.VPNUserEdit(t.Context(), c, "0", []string{"3"}, func(st *model.State) error {
+		if len(st.Credentials) != 1 || len(st.Resources) != 1 || len(st.Leases) != 2 || len(model.RemoteRoutes(*st)) != 1 {
+			t.Fatal("account scope omitted authority or loaded inactive rows")
+		}
+		return st.InvalidateUser("0")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.View()
+	if err != nil || len(after.Users["2"].Resources) != 0 || after.Users["2"].EditRevision != before.Users["2"].EditRevision+1 || len(after.Credentials) != 199 || len(model.RemoteRoutes(after)) != 0 || after.Revision != before.Revision+2 {
+		t.Fatal("ownership or policy revision lost", err)
+	}
+}
+
 func TestActiveUpdatesPreserveHistoryAndInvalidateRoutes(t *testing.T) {
 	for _, policy := range []bool{false, true} {
 		t.Run(fmt.Sprint(policy), func(t *testing.T) {

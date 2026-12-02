@@ -24,9 +24,10 @@ const initialPassword = ref('')
 const audit = ref<AuditPage>({events:[],next_before:0}), auditBefore = ref(0)
 const auditQuery = new LatestQuery(signal => admin.request<AuditPage>('/netgo/v2/admin/audit' + (auditBefore.value ? '?before=' + auditBefore.value : ''), 'GET', undefined, signal), value => { audit.value = value })
 async function auditPage(before = 0) { auditQuery.invalidate(); auditBefore.value=before; await auditQuery.run() }
-const admin = new AdminSession(active => {
+const admin = new AdminSession((active, reason) => {
   logged.value = active
   if (!active) clearSession()
+  if (reason) error.value = reason.message
 })
 let timer: ReturnType<typeof setInterval> | undefined, refreshRevision = 0
 const request: AdminRequest = (path, method, body, signal) => admin.request(path, method, body, signal)
@@ -63,7 +64,7 @@ async function refresh(fresh = false) {
     await Promise.all([stateQuery.run(), ...(page.value === 'diagnostics' ? [auditQuery.run()] : [])])
     if (version === refreshRevision) readError.value = ''
   } catch (e) {
-    if (!admin.active) logout()
+    if (!admin.active && logged.value) logout()
     else if (version === refreshRevision) readError.value = e instanceof Error ? e.message : String(e)
   } finally { if (version === refreshRevision) readLoading.value = false }
 }
@@ -89,16 +90,17 @@ function clearSession() {
   notice.value = ''; initialPassword.value = ''; password.value = ''; error.value = ''; page.value = 'overview'
 }
 function logout() { admin.logout() }
+async function checkedEdit<T>(write: Promise<T>): Promise<T> {
+  try { return await write } catch (e) {
+    if (e instanceof RequestError && e.code === 'edit_conflict') await refresh(true)
+    throw e
+  }
+}
 async function saveUser(u: User) {
   return action(async () => {
-    try {
-      const saved = await api.saveUser(u)
-      stateQuery.invalidate()
-      if (page.value === 'users') state.value.users[saved.id] = saved
-    } catch (e) {
-      if (e instanceof RequestError && e.code === 'edit_conflict') await refresh(true)
-      throw e
-    }
+    const saved = await checkedEdit(api.saveUser(u))
+    stateQuery.invalidate()
+    if (page.value === 'users') state.value.users[saved.id] = saved
     await refresh(true); notice.value = '账号设置已保存；权限变更需重新连接，仅修改显示名称不影响已有连接。'
   })
 }
@@ -115,7 +117,7 @@ async function createUser(account: { Alias: string; Email: string; Name: string 
 async function deleteUser(user: User) {
   if (!window.confirm('删除账号 ' + user.alias + ' 及其设备登记？所有连接将被撤销。')) return false
   return action(async () => {
-    const result = await api.deleteUser(user.id)
+    const result = await checkedEdit(api.deleteUser(user))
     stateQuery.invalidate()
     if (page.value === 'users') {
       if (result.cleanup_pending) state.value.users[user.id] = { ...user, status: 'deleting', disabled: true, delete_pending: true, cleanup_blocked: result.cleanup_blocked }
@@ -126,20 +128,15 @@ async function deleteUser(user: User) {
 }
 async function saveResource(resource: Resource) {
   return action(async () => {
-    try {
-      const saved = await api.saveResource(resource)
-      stateQuery.invalidate()
-      if (page.value === 'resources') state.value.resources[saved.id] = saved
-    } catch (e) {
-      if (e instanceof RequestError && e.code === 'edit_conflict') await refresh(true)
-      throw e
-    }
+    const saved = await checkedEdit(api.saveResource(resource))
+    stateQuery.invalidate()
+    if (page.value === 'resources') state.value.resources[saved.id] = saved
     await refresh(true); notice.value = '资源已保存，服务会自动应用策略；请到账号与权限中勾选此资源。'
   })
 }
 async function deleteResource(resource: Resource) {
   return action(async () => {
-    await api.deleteResource(resource.id)
+    await checkedEdit(api.deleteResource(resource))
     stateQuery.invalidate()
     delete state.value.resources[resource.id]
     await refresh(true); notice.value = '资源已删除，服务会自动更新策略。'

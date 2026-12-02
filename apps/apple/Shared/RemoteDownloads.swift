@@ -14,20 +14,39 @@ struct RemoteDownload: Identifiable, Sendable {
     @Published private(set) var items: [RemoteDownload] = []
     @Published private(set) var loading = false
     @Published private(set) var error = ""
-    private let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("NetGo Downloads", isDirectory: true)
+    private let root: URL
+    private var pending: URL?
+    private var preparing = false
     private var revision: UInt64 = 0
 
+    init(root: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("NetGo Downloads", isDirectory: true)) {
+        self.root = root
+    }
+
     func destination(_ name: String) async throws -> URL {
+        guard pending == nil, !preparing else {
+            throw NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "请等待当前下载完成或取消"])
+        }
         guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"),
               !name.contains("\\"), !name.contains(":"), !name.contains("\0"), name.utf8.count <= 180 else {
             throw NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "无效的远端文件名"])
         }
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        return try await Task.detached {
+        preparing = true
+        defer { preparing = false }
+        let url = try await Task.detached {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             return folder.appendingPathComponent(name)
         }.value
+        pending = url
+        return url
+    }
+
+    func finish(path: String, succeeded: Bool) {
+        guard let url = pending, url.path == path else { return }
+        pending = nil
+        if succeeded { refresh() } else { discard(url) }
     }
 
     func refresh() {

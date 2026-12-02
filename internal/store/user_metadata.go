@@ -7,7 +7,7 @@ import (
 )
 
 // UserMetadataUpdate loads only the edited account and the committing admin.
-// Its caller may change display metadata; authority edits use VPNAccessUpdate.
+// Its caller may change display metadata. Authority edits use VPNUserEdit.
 func (s *Store) UserMetadataUpdate(ctx context.Context, id string, c model.Credential, fn func(*model.State) error) error {
 	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
 		st, err := readContext(ctx, tx, 0)

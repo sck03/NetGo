@@ -4,6 +4,7 @@
 #include "client.hpp"
 #include "frame_presenter.hpp"
 #include "operation_epoch.hpp"
+#include "control_jobs.hpp"
 #include "startup.hpp"
 #include "service.hpp"
 #include "remote_actions.hpp"
@@ -47,11 +48,12 @@ struct State {
     GtkWidget *resources = nullptr;
     std::string root, socket, site, hostAfter;
     Json profileList = Json::array(), hostList = Json::array();
-    std::atomic_bool alive = true, remoteActive = false, jobBusy = false, renderPending = false,
+    std::atomic_bool alive = true, remoteActive = false, renderPending = false,
                      remoteStopping = false;
     std::atomic_uint64_t remoteVersion = 0;
     std::atomic_bool forgetUnattended = false;
-    std::thread job, remote, cancelJob;
+    netgo::desktop_linux::ControlJobs jobs;
+    std::thread remote, cancelJob;
     netgo::desktop_linux::OperationEpoch epoch;
     std::atomic_bool cancelling = false;
     std::mutex mutex;
@@ -72,8 +74,7 @@ struct State {
     ~State() {
         alive = false;
         remoteActive = false;
-        if (job.joinable())
-            job.join();
+        jobs.stop();
         if (remote.joinable())
             remote.join();
         if (cancelJob.joinable())
@@ -136,14 +137,9 @@ void prepareNetwork() {
     if (netgo::desktop_linux::ensureNetwork()) state->service.restart();
     waitForService();
 }
-void task(std::function<void()> action) {
-    if (state->cancelling || state->jobBusy.exchange(true)) {
-        status("当前操作尚未完成，可随时断开连接");
-        return;
-    }
-    if (state->job.joinable())
-        state->job.join();
-    state->job = std::thread([action = std::move(action)] {
+using Work = netgo::desktop_linux::ControlJobs::Work;
+Work guarded(Work action) {
+    return [action = std::move(action)] {
         try {
             action();
         } catch (const std::exception &e) {
@@ -157,8 +153,14 @@ void task(std::function<void()> action) {
                 status(e.what());
             }
         }
-        state->jobBusy = false;
-    });
+    };
+}
+template<class Prepare> void command(Prepare prepare) {
+    if (state->cancelling || !state->jobs.command([&] { return guarded(prepare()); }))
+        status("当前操作尚未完成，可随时断开连接");
+}
+void task(Work action) {
+    command([&] { return std::move(action); });
 }
 void clearRemoteHosts() {
     state->controlReady = false;
@@ -168,7 +170,7 @@ void clearRemoteHosts() {
     gtk_widget_set_sensitive(state->hostMore, FALSE);
 }
 void refreshRemoteHosts(bool more = false) {
-    if (!state->controlReady || state->site.empty() || state->remoteActive || state->jobBusy || (more && state->hostAfter.empty())) return;
+    if (!state->controlReady || state->site.empty() || state->remoteActive || (more && state->hostAfter.empty())) return;
     auto version = state->epoch.current();
     auto site = state->site;
     auto previous = selected(state->hosts, state->hostList, "id");
@@ -718,26 +720,29 @@ void activate(GtkApplication *app, void *) {
                 status("请先结束远程桌面");
                 return;
             }
-            if (state->site != id) clearRemoteHosts();
-            state->site = id;
-            Json request = {
-                {"Site", state->site},
-                {"Alias", gtk_editable_get_text(GTK_EDITABLE(state->alias))},
-                {"Password", gtk_editable_get_text(GTK_EDITABLE(state->password))},
-                {"Replace", bool(gtk_check_button_get_active(GTK_CHECK_BUTTON(state->replace)))},
-                {"Internet", bool(gtk_check_button_get_active(GTK_CHECK_BUTTON(state->internet)))},
-                {"Remember", bool(gtk_check_button_get_active(GTK_CHECK_BUTTON(state->unattended)))}};
-            state->autoResume = request.at("Remember");
-            state->suspended = false;
-            gtk_editable_set_text(GTK_EDITABLE(state->password), "");
-            auto version = state->epoch.advance();
-            task([request = std::move(request), version] {
-                prepareNetwork();
-                if (!state->epoch.matches(version))
-                    return;
-                call("POST", "/desktop/connect", request);
-                if (!state->epoch.matches(version))
-                    call("POST", "/desktop/disconnect");
+            command([&] {
+                if (state->site != id) clearRemoteHosts();
+                state->site = id;
+                Json request = {
+                    {"Site", state->site},
+                    {"Alias", gtk_editable_get_text(GTK_EDITABLE(state->alias))},
+                    {"Password", gtk_editable_get_text(GTK_EDITABLE(state->password))},
+                    {"Replace", bool(gtk_check_button_get_active(GTK_CHECK_BUTTON(state->replace)))},
+                    {"Internet", bool(gtk_check_button_get_active(GTK_CHECK_BUTTON(state->internet)))},
+                    {"Remember", bool(gtk_check_button_get_active(GTK_CHECK_BUTTON(state->unattended)))}};
+                state->autoResume = request.at("Remember");
+                state->suspended = false;
+                gtk_editable_set_text(GTK_EDITABLE(state->password), "");
+                auto version = state->epoch.advance();
+                return [request = std::move(request), version] {
+                    if (!state->epoch.matches(version)) return;
+                    prepareNetwork();
+                    if (!state->epoch.matches(version))
+                        return;
+                    call("POST", "/desktop/connect", request);
+                    if (!state->epoch.matches(version))
+                        call("POST", "/desktop/disconnect");
+                };
             });
         }),
         nullptr);
@@ -801,7 +806,7 @@ void activate(GtkApplication *app, void *) {
                          if (!enabled) {
                              stopRemote();
                              state->forgetUnattended = true;
-                             if (!state->jobBusy)
+                             if (state->jobs.idle())
                                  task([] {});
                          }
                      }),
@@ -1012,7 +1017,7 @@ void activate(GtkApplication *app, void *) {
                 state->timer = 0;
                 return G_SOURCE_REMOVE;
             }
-            if (state->jobBusy || state->cancelling)
+            if (!state->jobs.idle() || state->cancelling)
                 return G_SOURCE_CONTINUE;
             bool initial = !state->restoreChecked;
             bool resume = state->autoResume && !state->suspended;
@@ -1021,7 +1026,7 @@ void activate(GtkApplication *app, void *) {
                 state->nextRestore = g_get_monotonic_time() + 30000000;
             auto version = state->epoch.current();
             auto knownProfiles = state->profilesRevision;
-            task([initial, resume, retry, version, knownProfiles] {
+            state->jobs.poll(guarded([initial, resume, retry, version, knownProfiles] {
                 if (!state->service.ensure(state->root, state->socket)) {
                     status("正在恢复连接服务…");
                     return;
@@ -1068,7 +1073,7 @@ void activate(GtkApplication *app, void *) {
                         shareDesktop();
                     }
                 });
-            });
+            }));
             return G_SOURCE_CONTINUE;
         },
         nullptr);
@@ -1102,8 +1107,7 @@ int main(int argc, char **argv) {
     stopRemote();
     if (state->timer)
         g_source_remove(state->timer);
-    if (state->job.joinable())
-        state->job.join();
+    state->jobs.stop();
     if (state->remote.joinable())
         state->remote.join();
     if (state->cancelJob.joinable())

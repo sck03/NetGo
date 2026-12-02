@@ -1,4 +1,5 @@
 const messages: Record<string, string> = {
+  unauthorized: '身份验证失败，请核对账号和密码后重新登录。',
   account_conflict: '账号信息发生冲突。请检查用户名、邮箱是否已存在，或刷新账号状态后重试。',
   session_conflict: '连接状态发生冲突。请刷新连接列表，确认已有连接后重试。',
   edit_conflict: '内容已被其他操作修改。请载入最新设置，核对后保存。',

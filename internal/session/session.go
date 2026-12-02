@@ -303,12 +303,12 @@ func (m *Manager) MutateUser(ctx context.Context, user string, fn func(*model.St
 
 // EditUser shares the same commit fence as revocation, but preserves leases when
 // the account service changes metadata without advancing its authority revision.
-func (m *Manager) EditUser(ctx context.Context, user string, fn func(*model.State) error) error {
+func (m *Manager) EditUser(ctx context.Context, user string, resources []string, fn func(*model.State) error) error {
 	if err := m.mu.Lock(ctx); err != nil {
 		return err
 	}
 	defer m.mu.Unlock()
-	return m.update(ctx, func(st *model.State) error {
+	return m.updateWith(ctx, func(st *model.State) error {
 		before := st.Users[user].AuthRevision
 		if err := fn(st); err != nil {
 			return err
@@ -321,6 +321,8 @@ func (m *Manager) EditUser(ctx context.Context, user string, fn func(*model.Stat
 			}
 		}
 		return nil
+	}, func(ctx context.Context, fn func(*model.State) error) error {
+		return m.Store.VPNUserEdit(ctx, authorization.Credential(ctx), user, resources, fn)
 	})
 }
 func (m *Manager) MutateResource(ctx context.Context, resource string, fn func(*model.State) error) error {
@@ -328,7 +330,7 @@ func (m *Manager) MutateResource(ctx context.Context, resource string, fn func(*
 		return err
 	}
 	defer m.mu.Unlock()
-	return m.update(ctx, func(st *model.State) error {
+	return m.updateWith(ctx, func(st *model.State) error {
 		before, existed := st.Resources[resource]
 		if err := fn(st); err != nil {
 			return err
@@ -346,6 +348,8 @@ func (m *Manager) MutateResource(ctx context.Context, resource string, fn func(*
 			}
 		}
 		return nil
+	}, func(ctx context.Context, fn func(*model.State) error) error {
+		return m.Store.VPNResourceUpdate(ctx, authorization.Credential(ctx), resource, fn)
 	})
 }
 func (m *Manager) MutateDevice(ctx context.Context, device string, fn func(*model.State) error) error {

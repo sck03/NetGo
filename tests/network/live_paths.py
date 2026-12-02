@@ -63,10 +63,9 @@ def main():
         user = created['user']
         for protocol, ports in (('tcp',[18080]),('udp',[18081])):
             resource = {'id':'path'+suffix+protocol,'name':'Path lab '+protocol,'cidr':'198.19.240.2/32','protocol':protocol,'ports':ports,'enabled':True}
-            admin.call('/netgo/v2/admin/resources/'+resource['id'], 'PUT', resource)
-            resources.append(resource['id'])
+            resources.append(admin.save_resource(resource))
         count = 10 if args.mode == 'concurrency' else 1
-        user.update(resources=resources, max_devices=count, max_sessions=count)
+        user.update(resources=[r['id'] for r in resources], max_devices=count, max_sessions=count)
         check('grant_bounded_lab_resources_and_session_limit', lambda: admin.save_user(user))
         for index in range(count):
             client = Client(chr(ord('a')+index), 241+index, args.output, profile)
@@ -130,8 +129,9 @@ def main():
             states=check('ten_authorized_sessions_with_bounded_login_rate_retry',connect_all)
             check('ten_distinct_verified_peer_identities',lambda:require(len({state['lease']['peer_id'] for state in states})==count,'clients shared a peer identity'))
             def active():
-                leases=admin.admin_items('sessions','leases')
-                require(sum(lease['user_id']==user['id'] for lease in leases.values())==count,'active lease count differs')
+                leases=admin.active_sessions()
+                expected={state['lease']['id'] for state in states}
+                require(len(expected)==count and expected.issubset(leases),'active lease set differs')
             check('ten_current_server_authorized_sessions',active)
             def all_payloads():
                 with ThreadPoolExecutor(max_workers=count) as pool:
@@ -152,12 +152,12 @@ def main():
                 failed=True
         if user:
             try:
-                check('delete_path_test_user',lambda:admin.call('/netgo/v2/admin/users/'+user['id'],'DELETE'))
+                check('delete_path_test_user',lambda:admin.delete_user(user))
             except BaseException:
                 failed=True
-        for rid in resources:
+        for resource in resources:
             try:
-                check('delete_resource_'+rid,lambda key=rid:admin.call('/netgo/v2/admin/resources/'+key,'DELETE'))
+                check('delete_resource_'+resource['id'],lambda:admin.delete_resource(resource))
             except BaseException:
                 failed=True
         try:

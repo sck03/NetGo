@@ -3,9 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
-	"netgo/internal/authorization"
 	"netgo/internal/diagnostics"
-	"netgo/internal/model"
 	"strconv"
 	"time"
 )
@@ -24,10 +22,18 @@ func (s *Server) adminRoutes(secured func(string, bool, http.HandlerFunc)) {
 			failure(w, e)
 			return
 		}
-		page := AdminPageState{Users: adminUsers(st.Users, time.Now()), Resources: st.Resources, Devices: st.Devices, Leases: st.Leases, NextAfter: next}
+		page := AdminPageState{Users: adminUsers(st.Users, time.Now()), Resources: st.Resources, Devices: st.Devices, NextAfter: next}
 		if r.URL.Query().Get("section") == "resources" {
 			network := s.Config.Access()
 			page.Network = &network
+		}
+		reply(w, 200, page)
+	})
+	secured("GET /netgo/v2/admin/sessions", true, func(w http.ResponseWriter, r *http.Request) {
+		page, err := s.Store.AdminSessions(r.Context(), r.URL.Query().Get("after"), time.Now())
+		if err != nil {
+			failure(w, err)
+			return
 		}
 		reply(w, 200, page)
 	})
@@ -83,21 +89,7 @@ func (s *Server) adminRoutes(secured func(string, bool, http.HandlerFunc)) {
 	secured("DELETE /netgo/v2/admin/users/{id}", true, s.deleteUser)
 	secured("DELETE /netgo/v2/admin/devices/{id}", true, s.deleteDevice)
 	secured("PUT /netgo/v2/admin/resources/{id}", true, s.putResource)
-	secured("DELETE /netgo/v2/admin/resources/{id}", true, func(w http.ResponseWriter, r *http.Request) {
-		e := s.Sessions.MutateResource(r.Context(), r.PathValue("id"), func(st *model.State) error {
-			if err := authorization.CheckAdmin(r.Context(), st); err != nil {
-				return err
-			}
-			delete(st.Resources, r.PathValue("id"))
-			st.Record(authorization.Actor(r.Context()), "resource.delete", r.PathValue("id"))
-			return nil
-		})
-		if e != nil {
-			failure(w, e)
-			return
-		}
-		reply(w, 200, map[string]bool{"deleted": true})
-	})
+	secured("DELETE /netgo/v2/admin/resources/{id}", true, s.deleteResource)
 	secured("DELETE /netgo/v2/admin/sessions/{id}", true, func(w http.ResponseWriter, r *http.Request) {
 		if e := s.Sessions.Revoke(r.Context(), "admin", r.PathValue("id")); e != nil {
 			failure(w, e)

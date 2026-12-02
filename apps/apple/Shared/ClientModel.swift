@@ -28,7 +28,9 @@ struct SiteItem: Identifiable, Equatable {
     @Published var resources: [String] = []
     private var epoch: UInt64 = 0
     private var hostEpoch: UInt64 = 0
-    private var refreshing = false
+    private var refreshEpoch: UInt64?
+    var systemPhase: (() -> SystemTunnelPhase)?
+    private var lastSystemPhase: SystemTunnelPhase?
     private var profilesRevision: UInt64?
     private var connectionSummary = ""
     private func invalidate() { epoch &+= 1; clearHosts(); resources=[]; connected=false; remoteReady=false; stopRemote() }
@@ -56,9 +58,8 @@ struct SiteItem: Identifiable, Equatable {
     @Published var remoteViewOnly = false
     @Published var remoteAudio = true
     private var selectedUpload:URL?
+    private var uploadScoped = false
     let downloads = RemoteDownloads()
-    private var preparingDownload = false
-    private var pendingDownload:URL?
 #if os(macOS)
     let host = RemoteHost()
     @Published var unattended=UserDefaults.standard.bool(forKey:"remoteUnattended") { didSet {
@@ -208,8 +209,26 @@ struct SiteItem: Identifiable, Equatable {
     }
     func disconnect() { invalidate(); connected=false; if let disconnectAction = disconnectAction { disconnectAction() } else { operation("POST","/desktop/disconnect","{}") } }
     func refresh() {
-        guard let request = request, !refreshing else { return }
-        refreshing=true; let version=epoch; let knownProfiles=profilesRevision
+        if let phase = systemPhase?() {
+            if lastSystemPhase != phase {
+                let continuing = lastSystemPhase?.acceptsStatus == true && phase.acceptsStatus
+                lastSystemPhase = phase
+                if continuing {
+                    // Fence replies during path recovery while the viewer keeps its session.
+                    epoch &+= 1
+                    hostsLoading = false
+                    remoteReady = false
+                } else { invalidate() }
+                connectionSummary = phase.message
+                message = connectionSummary
+                connected = phase != .offline
+                if phase == .offline { profilesRevision = nil }
+            }
+            guard phase.acceptsStatus else { return }
+        }
+        guard let request, refreshEpoch != epoch else { return }
+        let version = epoch, knownProfiles = profilesRevision
+        refreshEpoch = version
         DispatchQueue.global(qos:.utility).async { [weak self] in
             do {
                 let raw = try request("GET","/desktop/status","")
@@ -218,16 +237,17 @@ struct SiteItem: Identifiable, Equatable {
                 let profiles: String?
                 if knownProfiles == revision { profiles=nil } else { profiles=try? request("GET","/desktop/profiles","") }
                 Task { @MainActor in
-                    guard let self=self else{return}; self.refreshing=false; guard version==self.epoch else{return}
+                    guard let self, self.finishRefresh(version) else { return }
                     let state = object["state"] as? String ?? "disconnected"
-                    self.connected = !["disconnected", "failed", "disconnecting"].contains(state)
-                    self.remoteReady=object["remote_ready"] as? Bool == true
-                    let summary = (object["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    let recovering = self.lastSystemPhase == .recovering
+                    self.connected = recovering || !["disconnected", "failed", "disconnecting"].contains(state)
+                    self.remoteReady = !recovering && object["remote_ready"] as? Bool == true
+                    let summary = recovering ? SystemTunnelPhase.recovering.message : (object["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                         ?? ["connected":"已连接", "negotiating":"正在建立网络路径", "recovering":"正在恢复连接", "authenticating":"正在登录", "disconnecting":"正在断开"][state]
                         ?? (self.connected ? "正在连接" : "未连接")
                     if summary != self.connectionSummary { self.connectionSummary=summary;self.message=summary }
                     self.resources=((object["lease"] as? [String:Any])?["resources"] as? [[String:Any]] ?? []).map{($0["name"] as? String ?? "") + " · " + ($0["cidr"] as? String ?? "")}
-                    if object["remote_active"] as? Bool != true { self.clearHosts(); self.resources=[]; self.stopRemote(suspend:false) }
+                    if object["remote_active"] as? Bool != true { self.clearHosts(); self.stopRemote(suspend:false) }
 #if os(macOS)
                     if self.unattended && !self.remoteSuspended && Date()>=self.nextRemoteAttempt {
                         if self.remoteReady,object["site_id"] as? String == self.selected,!self.host.isRunning {
@@ -241,10 +261,19 @@ struct SiteItem: Identifiable, Equatable {
                     if let profiles=profiles,self.synchronizeProfiles(Data(profiles.utf8)) {self.profilesRevision=revision}
                 }
             } catch { Task { @MainActor in
-                guard let self=self else{return}; self.refreshing=false
-                if version==self.epoch { self.remoteReady=false; self.message="暂时无法读取连接状态" }
+                guard let self, self.finishRefresh(version) else { return }
+                self.remoteReady = false
+                self.connectionSummary = ""
+                self.message = "暂时无法读取连接状态"
             } }
         }
+    }
+    private func finishRefresh(_ version: UInt64) -> Bool {
+        guard refreshEpoch == version else { return false }
+        refreshEpoch = nil
+        guard version == epoch else { return false }
+        if systemPhase?() != lastSystemPhase { refresh(); return false }
+        return true
     }
     func loadHosts(more: Bool = false) {
         guard remoteReady, let request = request, !hostsLoading, !more || hostsHaveMore else { return }
@@ -292,13 +321,11 @@ struct SiteItem: Identifiable, Equatable {
     private func exchangeEvent(_ value:[String:Any],current:Bool) {
         // Completion owns resource cleanup even after stop/site/host changes.
         if value["done"] as? Bool == true {
-            if value["action"] as? String == "upload",value["path"] as? String == selectedUpload?.path {
-                selectedUpload?.stopAccessingSecurityScopedResource();selectedUpload=nil
+            if value["action"] as? String == "upload", let url = selectedUpload, value["path"] as? String == url.path {
+                finishUpload(url)
             }
-            if value["action"] as? String == "download", let path=value["path"] as? String, path==pendingDownload?.path {
-                if current && value["error"]==nil { downloads.refresh() }
-                else if let url=pendingDownload { downloads.discard(url) }
-                pendingDownload=nil
+            if value["action"] as? String == "download", let path = value["path"] as? String {
+                downloads.finish(path: path, succeeded: value["error"] == nil)
             }
         }
         guard current else { return }
@@ -322,18 +349,30 @@ struct SiteItem: Identifiable, Equatable {
 #endif
         viewer.command(["action":"clipboard.set","text":text])
     }
-    func upload(_ url:URL) { guard selectedUpload==nil else { message="请等待当前上传完成或取消";return };_ = url.startAccessingSecurityScopedResource();selectedUpload=url;if !viewer.command(["action":"upload","path":url.path,"name":url.lastPathComponent]) { url.stopAccessingSecurityScopedResource();selectedUpload=nil;message="远程连接不可用或任务队列已满" } }
+    func upload(_ url: URL) {
+        guard selectedUpload == nil else { message = "请等待当前上传完成或取消"; return }
+        uploadScoped = url.startAccessingSecurityScopedResource()
+        selectedUpload = url
+        if !viewer.command(["action":"upload", "path":url.path, "name":url.lastPathComponent]) {
+            finishUpload(url)
+            message = "远程连接不可用或任务队列已满"
+        }
+    }
+    private func finishUpload(_ url: URL) {
+        if uploadScoped { url.stopAccessingSecurityScopedResource() }
+        uploadScoped = false
+        selectedUpload = nil
+    }
     func download(_ name:String) {
-        guard pendingDownload==nil && !preparingDownload else { message="请等待当前下载完成或取消";return }
-        preparingDownload = true
         let version = transferEpoch
         Task {
-            defer { preparingDownload = false }
             do {
                 let url = try await downloads.destination(name)
-                guard transferEpoch == version, remoteCapabilities & 32 != 0 else { downloads.discard(url); return }
-                if viewer.command(["action":"download","name":name,"path":url.path]) { pendingDownload=url }
-                else { downloads.discard(url);message="远程连接不可用或任务队列已满" }
+                guard transferEpoch == version, remoteCapabilities & 32 != 0 else { downloads.finish(path: url.path, succeeded: false); return }
+                if !viewer.command(["action":"download","name":name,"path":url.path]) {
+                    downloads.finish(path: url.path, succeeded: false)
+                    message = "远程连接不可用或任务队列已满"
+                }
             } catch { if transferEpoch == version { message=error.localizedDescription } }
         }
     }

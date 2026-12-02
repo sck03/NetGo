@@ -22,8 +22,8 @@ export function validateHealth(value: unknown, expectedSite = '') {
 }
 
 export class AdminSession {
-  private readonly onActiveChange: (active: boolean) => void
-  constructor(onActiveChange: (active: boolean) => void = () => {}) { this.onActiveChange = onActiveChange }
+  private readonly onActiveChange: (active: boolean, reason?: RequestError) => void
+  constructor(onActiveChange: (active: boolean, reason?: RequestError) => void = () => {}) { this.onActiveChange = onActiveChange }
   private key: CryptoKeyPair | null = null
   private token = ''
   private refreshToken = ''
@@ -39,10 +39,10 @@ export class AdminSession {
   private now() { return this.serverTime ? this.serverTime + performance.now() - this.observedAt : Date.now() }
   get active() { return !!this.token && !!this.key }
 
-  private async send<T = unknown>(path: string, method: string, input?: unknown, signal?: AbortSignal): Promise<T> {
+  private async send<T = unknown>(path: string, method: string, input?: unknown, signal?: AbortSignal, generation = this.generation): Promise<T> {
     signal?.throwIfAborted()
     if (!path.startsWith('/netgo/v2/') || path.includes('#') || path.includes('\n')) throw Error('无效的管理请求')
-    const generation = this.generation
+    if (generation !== this.generation) throw Error('管理登录已取消')
     const token = this.token, key = this.key
     const body = input === undefined ? '' : JSON.stringify(input)
     const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-NetGo-Protocol': '2' }
@@ -66,14 +66,12 @@ export class AdminSession {
       const result = await response.json()
       if (generation !== this.generation) throw Error('管理登录已取消')
       if (!response.ok) {
-        if (response.status === 401 && token === this.token && key === this.key) {
-          if (generation === this.generation && token === this.token && key === this.key) this.logout()
-        }
         throw new RequestError(result.error, response.status, retryDelay(response.headers.get('Retry-After'), this.now()))
       }
       return result as T
     } catch (error) {
       if (generation !== this.generation) throw Error('管理登录已取消')
+      if (error instanceof RequestError && error.status === 401 && token && token === this.token && key === this.key) this.logout(error)
       throw error
     } finally {
       clearTimeout(timeout)
@@ -133,7 +131,8 @@ export class AdminSession {
   async login(siteID: string, alias: string, password: string) {
     this.logout()
     const generation = this.generation
-    const health = await this.send<Health>('/netgo/v2/health', 'GET')
+    const send = <T = unknown>(path: string, method: string, input?: unknown) => this.send<T>(path, method, input, undefined, generation)
+    const health = await send<Health>('/netgo/v2/health', 'GET')
     siteID = validateHealth(health, siteID)
     if (generation !== this.generation) throw Error('管理登录已取消')
     this.serverTime = health.server_unix * 1000; this.observedAt = performance.now()
@@ -144,12 +143,12 @@ export class AdminSession {
     const publicKey = b64(new Uint8Array(await crypto.subtle.exportKey('raw', key.publicKey)))
     const begin = { client_type:'admin',site_id: siteID, public_key: publicKey, wireguard_key: btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))), challenge: b64(await digest(verifier)) }
     try {
-      const tx = await this.send<{ id: string; nonce: string }>('/netgo/v2/auth/transactions', 'POST', begin)
+      const tx = await send<{ id: string; nonce: string }>('/netgo/v2/auth/transactions', 'POST', begin)
       const proof = ['netgo-native-v1', siteID, tx.id, tx.nonce].join('\n')
       const sign = async (s: string) => b64(new Uint8Array(await crypto.subtle.sign('Ed25519', key.privateKey, enc.encode(s))))
-      await this.send('/netgo/v2/auth/transactions/' + tx.id + '/complete', 'POST', { Alias: alias, Password: password, Signature: await sign(proof) })
+      await send('/netgo/v2/auth/transactions/' + tx.id + '/complete', 'POST', { Alias: alias, Password: password, Signature: await sign(proof) })
       password = ''
-      const result = await this.send<AuthResult>('/netgo/v2/auth/transactions/' + tx.id + '/exchange', 'POST', { Verifier: verifier, Signature: await sign(proof + '\nexchange\n' + verifier) })
+      const result = await send<AuthResult>('/netgo/v2/auth/transactions/' + tx.id + '/exchange', 'POST', { Verifier: verifier, Signature: await sign(proof + '\nexchange\n' + verifier) })
       if (generation !== this.generation) throw Error('管理登录已取消')
       if (result.user.role !== 'admin') throw Error('此账号没有管理权限')
       this.token = result.token
@@ -163,7 +162,7 @@ export class AdminSession {
     }
   }
 
-  logout() {
+  logout(reason?: RequestError) {
     this.generation++
     for (const controller of this.pending) controller.abort()
     this.pending.clear()
@@ -176,6 +175,6 @@ export class AdminSession {
     this.refreshFailure = null
     this.key = null
     this.serverTime = this.observedAt = 0
-    this.onActiveChange(false)
+    this.onActiveChange(false, reason)
   }
 }

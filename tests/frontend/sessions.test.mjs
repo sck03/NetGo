@@ -25,13 +25,13 @@ test('first partial failure keeps successful sessions visible and actionable', a
   const ui = panel(async (path, method) => {
     if (method === 'DELETE') return {deleted:true}
     if (path.includes('section=devices') && offline) throw Error('devices offline')
-    return {leases:{lease:{id:'lease',device_id:'device'}}}
+    return {sessions:[{id:'lease',device_id:'device'}],next_after:''}
   })
   await ui.refresh()
   assert.equal(ui.sessionLoaded.value, true)
   assert.equal(ui.deviceLoaded.value, false)
   assert.equal(ui.busy.value, false)
-  assert.equal(ui.sessions.value.leases.lease.id, 'lease')
+  assert.equal(ui.sessions.value.sessions[0].id, 'lease')
   offline = false
   await ui.navigate('devices', '')
   assert.equal(ui.deviceLoaded.value, true)
@@ -42,7 +42,7 @@ test('first partial failure keeps successful sessions visible and actionable', a
 
 test('navigating devices does not swallow an in-flight session failure', async () => {
   const pending = Promise.withResolvers()
-  const ui = panel(path=>path.includes('section=sessions') ? pending.promise : Promise.resolve({}))
+  const ui = panel(path=>path.includes('/sessions?') ? pending.promise : Promise.resolve({}))
   const refresh = ui.refresh()
   await ui.navigate('devices','next')
   pending.reject(Error('sessions offline'))
@@ -54,9 +54,10 @@ test('navigating devices does not swallow an in-flight session failure', async (
 
 test('permanent cleanup rejection remains visible after a failed refresh', async () => {
   let deleted = false
-  const ui = panel(async (_, method) => {
+  const ui = panel(async (path, method) => {
     if (method === 'DELETE') { deleted = true; return { cleanup_pending: true, cleanup_blocked: 'upstream_rejected' } }
     if (deleted) throw Error('offline')
+    if (path.includes('/sessions?')) return { sessions: [], next_after: '' }
     return { devices: { d: { id: 'd', delete_pending: false } } }
   })
   await ui.refresh()
@@ -73,16 +74,16 @@ test('device and lease pages retain independent cursors and owner labels', async
   const ui=panel(async path=>{
     calls.push(path)
     const url=new URL(path,'https://test.example')
-    return url.searchParams.get('section')==='sessions'
-      ? {leases:{active:{id:'active',user_id:'owner'}},users:{owner:{alias:'Alice'}},next_after:'active'}
+    return url.pathname.endsWith('/sessions')
+      ? {sessions:[{id:'active',owner:'Alice'}],next_after:'active'}
       : {devices:{[url.searchParams.get('after')||'first']:{id:'device'}},next_after:'device-page-2'}
   })
   await ui.refresh()
-  assert.equal(ui.sessions.value.leases.active.user_id,'owner')
+  assert.equal(ui.sessions.value.sessions[0].id,'active')
   await ui.navigate('devices','device-page-2')
   assert.equal(ui.sessionAfter.value,'')
   assert.equal(ui.deviceAfter.value,'device-page-2')
-  assert.equal(ui.sessions.value.users.owner.alias,'Alice')
+  assert.equal(ui.sessions.value.sessions[0].owner,'Alice')
   await ui.navigate('sessions','active')
   assert.equal(ui.deviceAfter.value,'device-page-2')
   assert.equal(calls.filter(path=>path.includes('section=devices')).length,2)
@@ -120,14 +121,15 @@ test('recovered reads clear read failures but retain failed revocations', async 
 
 for (const cleanupPending of [false, true]) test(`successful device revocation survives failed refresh (pending=${cleanupPending})`, async () => {
   let offline = false
-  const ui = panel(async (_, method) => {
+  const ui = panel(async (path, method) => {
     if (method === 'DELETE') { offline = true; return {deleted:!cleanupPending, cleanup_pending:cleanupPending} }
     if (offline) throw Error('refresh offline')
-    return {devices:{device:{id:'device',delete_pending:false}},leases:{lease:{id:'lease',device_id:'device'}}}
+    if (path.includes('/sessions?')) return {sessions:[{id:'lease',device_id:'device'}],next_after:''}
+    return {devices:{device:{id:'device',delete_pending:false}}}
   })
   await ui.refresh()
   await ui.revoke('devices', 'device')
-  assert.equal(ui.sessions.value.leases.lease, undefined)
+  assert.equal(ui.sessions.value.sessions.length, 0)
   assert.equal(Boolean(ui.inventory.value.devices.device?.delete_pending), cleanupPending)
   if (!cleanupPending) assert.equal(ui.inventory.value.devices.device, undefined)
   assert.equal(ui.actionError.value, '')

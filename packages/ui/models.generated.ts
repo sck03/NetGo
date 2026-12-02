@@ -27,7 +27,6 @@ export type AdminPageState = {
   users: Record<string, AdminUser>
   resources: Record<string, Resource>
   devices: Record<string, Device>
-  leases: Record<string, Lease>
   network?: Access
   next_after: string
 }
@@ -92,20 +91,21 @@ export type Device = {
   ip: string
   created_at: string
 }
-export type Lease = {
-  id: string
-  user_id: string
-  device_id: string
-  peer_id: string
-  ip: string
-  generation: number
-  expires_at: string
-  resources: Resource[]
-}
 export type DeleteResult = {
   cleanup_blocked?: string
   deleted: boolean
   cleanup_pending: boolean
+}
+export type AdminSessionPage = {
+  sessions: AdminSessionRow[]
+  next_after: string
+}
+export type AdminSessionRow = {
+  id: string
+  device_id: string
+  owner: string
+  ip: string
+  expires_at: string
 }
 export type AccountCleanupTask = {
   id: string

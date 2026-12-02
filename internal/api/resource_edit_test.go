@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"netgo/internal/model"
@@ -57,13 +56,26 @@ func TestResourceEditsFenceStaleCreateUpdateAndRecreation(t *testing.T) {
 	if st.Resources[r.ID].Enabled {
 		t.Fatal("stale editor restored access")
 	}
-	if err := s.Sessions.MutateResource(context.Background(), r.ID, func(st *model.State) error { delete(st.Resources, r.ID); return nil }); err != nil {
-		t.Fatal(err)
+	remove := func(token string, status int) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]string{"edit_token": token})
+		req := httptest.NewRequest("DELETE", "/", bytes.NewReader(raw))
+		req.SetPathValue("id", r.ID)
+		w := httptest.NewRecorder()
+		s.deleteResource(w, req)
+		if w.Code != status {
+			t.Fatal(w.Code, w.Body.String())
+		}
 	}
+	remove("", 409)
+	remove(first.EditToken, 409)
+	remove(disabled.EditToken, 200)
 	save(disabled, 409)
 	created := save(r, 200)
 	if created.EditToken == first.EditToken {
 		t.Fatal("recreated resource reused token")
 	}
 	save(first, 409)
+	remove(disabled.EditToken, 409)
+	remove(created.EditToken, 200)
 }

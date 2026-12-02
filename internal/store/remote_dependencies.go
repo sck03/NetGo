@@ -10,8 +10,11 @@ import (
 // Bounded parameter batches also keep this helper usable for large active sets.
 // Table and column names are internal constants, never request parameters.
 func readIDs[T any](ctx context.Context, tx *sql.Tx, table string, dst map[string]T, column string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	seen := make(map[string]bool, len(ids))
-	args := make([]any, 0, 200)
+	args := make([]any, 0, min(200, len(ids)))
 	flush := func() error {
 		if len(args) == 0 {
 			return nil

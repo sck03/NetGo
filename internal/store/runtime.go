@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-type Revision struct{ Desired, Observed uint64 }
-
 func (s *Store) User(ctx context.Context, id string) (model.User, error) {
 	return entity[model.User](ctx, s, "users", id)
 }
@@ -29,12 +27,6 @@ func entity[T any](ctx context.Context, s *Store, table, id string) (T, error) {
 		err = json.Unmarshal(raw, &out)
 	}
 	return out, err
-}
-
-func (s *Store) Revision(ctx context.Context) (Revision, error) {
-	var r Revision
-	err := s.reader.QueryRowContext(ctx, "SELECT revision,observed_revision FROM metadata WHERE id=1").Scan(&r.Desired, &r.Observed)
-	return r, err
 }
 
 func (s *Store) Observe(ctx context.Context, revision uint64, message string) error {

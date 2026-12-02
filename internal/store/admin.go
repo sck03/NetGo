@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"netgo/internal/model"
 	"sort"
@@ -64,38 +63,15 @@ func (s *Store) AdminPage(ctx context.Context, section, before string, limit int
 		case "resources":
 			err = readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id>? ORDER BY id LIMIT ?", before, limit+1)
 			next = trimPage(st.Resources, limit)
-		case "sessions", "devices":
-			if section == "devices" {
-				err = readRowsContext(ctx, tx, "devices", st.Devices, "WHERE id>? AND coalesce(json_extract(data,'$.client_type'),'')<>'admin' ORDER BY id LIMIT ?", before, limit+1)
-				next = trimPage(st.Devices, limit)
-			} else {
-				now := time.Now().UTC().Format(time.RFC3339Nano)
-				err = readRowsContext(ctx, tx, "vpn_leases", st.Leases, `WHERE id>? AND id IN
-				 (SELECT l.id FROM vpn_leases l JOIN users u ON l.user_id=u.id WHERE `+activeLeaseFilter+`) ORDER BY id LIMIT ?`, before, now, now, limit+1)
-				next = trimPage(st.Leases, limit)
-				if err == nil {
-					ids := make([]string, 0, len(st.Leases))
-					for _, lease := range st.Leases {
-						ids = append(ids, lease.DeviceID)
-					}
-					raw, _ := json.Marshal(ids)
-					err = readRowsContext(ctx, tx, "devices", st.Devices, "WHERE id IN (SELECT value FROM json_each(?))", string(raw))
-				}
-			}
+		case "devices":
+			err = readRowsContext(ctx, tx, "devices", st.Devices, "WHERE id>? AND coalesce(json_extract(data,'$.client_type'),'')<>'admin' ORDER BY id LIMIT ?", before, limit+1)
+			next = trimPage(st.Devices, limit)
 			if err == nil {
-				ids := map[string]bool{}
+				owners := make([]string, 0, len(st.Devices))
 				for _, d := range st.Devices {
-					ids[d.UserID] = true
+					owners = append(owners, d.UserID)
 				}
-				for _, l := range st.Leases {
-					ids[l.UserID] = true
-				}
-				keys := make([]string, 0, len(ids))
-				for id := range ids {
-					keys = append(keys, id)
-				}
-				raw, _ := json.Marshal(keys)
-				err = readRowsContext(ctx, tx, "users", st.Users, "WHERE id IN (SELECT value FROM json_each(?))", string(raw))
+				err = readIDs(ctx, tx, "users", st.Users, "id", owners)
 			}
 		default:
 			return st, errors.New("invalid_admin_section")

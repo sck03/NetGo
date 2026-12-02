@@ -86,14 +86,21 @@ class Session:
         self.token=result['token'];self.refresh_token=result.get('refresh_token','');self.user=result['user'];self.device_id=result['device_id']
         return result
 
-    def admin_items(self,section,field):
-        items={};after='';seen=set()
+    def pages(self, prefix):
+        after='';seen=set()
         while True:
-            page=self.call('/netgo/v2/admin/state?section='+section+'&after='+urllib.parse.quote(after,safe=''))
-            items.update(page[field]);after=page.get('next_after','')
-            if not after:return items
+            page=self.call(prefix+urllib.parse.quote(after,safe=''))
+            yield page
+            after=page['next_after']
+            if not after:return
             if after in seen:raise ValueError('repeated administration page cursor')
             seen.add(after)
+
+    def admin_users(self):
+        return {key:user for page in self.pages('/netgo/v2/admin/state?section=users&after=') for key,user in page['users'].items()}
+
+    def active_sessions(self):
+        return {row['id']:row for page in self.pages('/netgo/v2/admin/sessions?after=') for row in page['sessions']}
 
     def refresh(self):
         result=self.call('/netgo/v2/auth/refresh','POST',{'refresh_token':self.refresh_token})
@@ -101,9 +108,20 @@ class Session:
         return result
 
     def save_user(self,user):
-        saved=self.call('/netgo/v2/admin/users/'+user['id'],'PUT',user)
+        saved=self.call('/netgo/v2/admin/users/'+user['id'],'PUT',{k:v for k,v in user.items() if k!='status'})
         user.clear();user.update(saved)
         return saved
+
+    def delete_user(self,user):
+        return self.call('/netgo/v2/admin/users/'+user['id'],'DELETE',{'edit_revision':user['edit_revision']})
+
+    def save_resource(self,resource):
+        saved=self.call('/netgo/v2/admin/resources/'+resource['id'],'PUT',resource)
+        resource.update(saved)
+        return saved
+
+    def delete_resource(self,resource):
+        return self.call('/netgo/v2/admin/resources/'+resource['id'],'DELETE',{'edit_token':resource['edit_token']})
 
 
 def require(condition,message):
@@ -136,7 +154,7 @@ def exercise(profile,alias,password,output,resource_cidr='198.19.240.2/32'):
         check('admin_requires_authentication',lambda:rejected(lambda:admin.call('/netgo/v2/admin/summary'),401))
         check('wrong_password_rejected',lambda:rejected(lambda:Session(profile).login(alias,secrets.token_urlsafe(24)),401))
         check('real_dex_administrator_login',lambda:require(admin.login(alias,password)['user']['role']=='admin','wrong role'))
-        check('signed_administrator_state',lambda:require(admin.user['id'] in admin.admin_items('users','users'),'administrator not registered'))
+        check('signed_administrator_state',lambda:require(admin.user['id'] in admin.admin_users(),'administrator not registered'))
         def replay():
             path='/netgo/v2/admin/summary';headers=admin.headers(path,'GET',None)
             require(admin.raw(path,headers=headers)[0]==200,'signed request failed')
@@ -162,7 +180,7 @@ def exercise(profile,alias,password,output,resource_cidr='198.19.240.2/32'):
         check('normal_user_admin_denied',lambda:rejected(lambda:normal.call('/netgo/v2/admin/summary'),403))
         rid='lab'+suffix
         resource={'id':rid,'name':'Isolated lab HTTP','cidr':resource_cidr,'protocol':'tcp','ports':[18080],'enabled':True}
-        check('resource_create',lambda:admin.call('/netgo/v2/admin/resources/'+rid,'PUT',resource))
+        check('resource_create',lambda:admin.save_resource(resource))
         user['resources']=[rid];user['max_devices']=1
         check('grant_explicit_resource',lambda:admin.save_user(user))
         check('permission_edit_invalidates_old_credential',lambda:rejected(lambda:normal.call('/netgo/v2/site'),401))
@@ -180,7 +198,7 @@ def exercise(profile,alias,password,output,resource_cidr='198.19.240.2/32'):
         user['disabled']=False;user['expires_at']='2020-01-01T00:00:00Z'
         check('expired_account_policy',lambda:admin.save_user(user))
         check('expired_account_cannot_login',lambda:rejected(lambda:Session(profile,'').login(test_alias,user_password),401))
-        check('last_administrator_protected',lambda:rejected(lambda:admin.call('/netgo/v2/admin/users/'+admin.user['id'],'DELETE')))
+        check('last_administrator_protected',lambda:rejected(lambda:admin.delete_user(admin.admin_users()[admin.user['id']]),400))
         def diagnostics():
             raw=json.dumps(admin.call('/netgo/v2/admin/summary')['runtime'])
             require(all(value not in raw for value in (password,user_password,admin.token,admin.refresh_token)),'secret in diagnostics')
@@ -188,10 +206,10 @@ def exercise(profile,alias,password,output,resource_cidr='198.19.240.2/32'):
     finally:
         cleanup_errors=[]
         if admin.token and user:
-            try:check('delete_test_user',lambda:admin.call('/netgo/v2/admin/users/'+user['id'],'DELETE'))
+            try:check('delete_test_user',lambda:admin.delete_user(user))
             except BaseException as error:cleanup_errors.append(str(error))
-        if admin.token and resource:
-            try:check('delete_test_resource',lambda:admin.call('/netgo/v2/admin/resources/'+resource['id'],'DELETE'))
+        if admin.token and resource and resource.get('edit_token'):
+            try:check('delete_test_resource',lambda:admin.delete_resource(resource))
             except BaseException as error:cleanup_errors.append(str(error))
         output.parent.mkdir(parents=True,exist_ok=True)
         output.write_text(json.dumps({'schema':1,'kind':'real TLS/IdP/API lab','generated_utc':datetime.now(timezone.utc).isoformat(),

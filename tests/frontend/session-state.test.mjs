@@ -158,9 +158,12 @@ for (const [section, save, remove, version] of [
     const saved = {...previous,name:'normalized by server',[version]:2}
     ui.state.value[section].item = previous
     let writes = 0
-    ui.admin.request = async (_, method) => {
+    ui.admin.request = async (_, method, body) => {
       if (method === 'PUT') { writes++; return saved }
-      if (method === 'DELETE') { writes++; return {deleted:true} }
+      if (method === 'DELETE') {
+        assert.equal(body[version], saved[version])
+        writes++; return {deleted:true}
+      }
       throw Error('list unavailable')
     }
     assert.equal(await ui[save]({...previous,name:'draft'}), true)

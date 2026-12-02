@@ -43,9 +43,13 @@ func TestAdminSummaryAndPages(t *testing.T) {
 	if err != nil || len(page.Users) != 5 || next != "" {
 		t.Fatal(next, err)
 	}
-	page, _, err = s.AdminPage(context.Background(), "sessions", "049", 50)
-	if err != nil || len(page.Devices) != 5 || len(page.Users) != 5 || len(page.Leases) != 5 {
-		t.Fatal("missing session owner labels", err)
+	first, err := s.AdminSessions(t.Context(), "", now)
+	if err != nil || len(first.Sessions) != 50 || first.NextAfter != "050" || first.Sessions[0].Owner != "001" {
+		t.Fatal(first, err)
+	}
+	last, err := s.AdminSessions(t.Context(), first.NextAfter, now)
+	if err != nil || len(last.Sessions) != 4 || last.Sessions[0].ID != "051" || last.NextAfter != "" {
+		t.Fatal(last, err)
 	}
 }
 
@@ -67,11 +71,11 @@ func TestSessionPagesAreIndependentOfIdleDevices(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	st, next, err := s.AdminPage(context.Background(), "sessions", "", 50)
-	if err != nil || len(st.Leases) != 1 || st.Leases["last"].DeviceID != "d050" || len(st.Users) != 1 || next != "" {
-		t.Fatalf("session missing: %+v %q %v", st.Leases, next, err)
+	page, err := s.AdminSessions(t.Context(), "", time.Now())
+	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].DeviceID != "d050" || page.Sessions[0].Owner != "owner" || page.NextAfter != "" {
+		t.Fatal(page, err)
 	}
-	st, next, err = s.AdminPage(context.Background(), "devices", "", 50)
+	st, next, err := s.AdminPage(context.Background(), "devices", "", 50)
 	if err != nil || len(st.Devices) != 50 || len(st.Leases) != 0 || next != "d049" {
 		t.Fatal("device pagination mixed with sessions", next, err)
 	}

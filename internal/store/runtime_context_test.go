@@ -29,17 +29,17 @@ func TestRuntimeReadsCancelWithFileReaderPoolExhausted(t *testing.T) {
 		held = append(held, conn)
 	}
 	for name, read := range map[string]func(context.Context) error{
-		"lease":    func(ctx context.Context) error { _, e := s.Lease(ctx, "l"); return e },
-		"user":     func(ctx context.Context) error { _, e := s.User(ctx, "u"); return e },
-		"device":   func(ctx context.Context) error { _, e := s.Device(ctx, "d"); return e },
-		"alias":    func(ctx context.Context) error { _, e := s.UserByAlias(ctx, "alias"); return e },
-		"revision": func(ctx context.Context) error { _, e := s.Revision(ctx); return e },
-		"policy":   func(ctx context.Context) error { _, e := s.PolicyView(ctx); return e },
-		"sweep":    func(ctx context.Context) error { _, e := s.SessionCleanupDue(ctx, time.Now()); return e },
-		"users":    func(ctx context.Context) error { _, e := s.PendingUsers(ctx, time.Now(), 16); return e },
-		"devices":  func(ctx context.Context) error { _, e := s.PendingDevices(ctx, time.Now(), 16); return e },
-		"cleanup":  func(ctx context.Context) error { _, e := s.AccountCleanup(ctx, "id"); return e },
-		"cleanups": func(ctx context.Context) error { _, e := s.PendingAccountCleanups(ctx, time.Now(), 16); return e },
+		"lease":         func(ctx context.Context) error { _, e := s.Lease(ctx, "l"); return e },
+		"user":          func(ctx context.Context) error { _, e := s.User(ctx, "u"); return e },
+		"device":        func(ctx context.Context) error { _, e := s.Device(ctx, "d"); return e },
+		"alias":         func(ctx context.Context) error { _, e := s.UserByAlias(ctx, "alias"); return e },
+		"policy status": func(ctx context.Context) error { _, _, _, e := s.PolicyStatus(ctx); return e },
+		"policy":        func(ctx context.Context) error { _, e := s.PolicyView(ctx); return e },
+		"sweep":         func(ctx context.Context) error { _, e := s.SessionCleanupDue(ctx, time.Now()); return e },
+		"users":         func(ctx context.Context) error { _, e := s.PendingUsers(ctx, time.Now(), 16); return e },
+		"devices":       func(ctx context.Context) error { _, e := s.PendingDevices(ctx, time.Now(), 16); return e },
+		"cleanup":       func(ctx context.Context) error { _, e := s.AccountCleanup(ctx, "id"); return e },
+		"cleanups":      func(ctx context.Context) error { _, e := s.PendingAccountCleanups(ctx, time.Now(), 16); return e },
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)

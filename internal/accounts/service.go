@@ -81,7 +81,7 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 	if saved, handled, err := s.updateMetadata(ctx, u); handled || err != nil {
 		return saved, err
 	}
-	e := s.Sessions.EditUser(ctx, u.ID, func(st *model.State) error {
+	e := s.Sessions.EditUser(ctx, u.ID, u.Resources, func(st *model.State) error {
 		old, err := validateEdit(ctx, st, u)
 		if err != nil {
 			return err
@@ -119,7 +119,7 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 	})
 	return u, e
 }
-func (s *Service) Delete(ctx context.Context, id string) (model.DeleteResult, error) {
+func (s *Service) Delete(ctx context.Context, id string, revision uint64) (model.DeleteResult, error) {
 	if guard, ok := s.Management.(interface {
 		CheckUserDeletion(context.Context, string) error
 	}); ok {
@@ -127,14 +127,15 @@ func (s *Service) Delete(ctx context.Context, id string) (model.DeleteResult, er
 			return model.DeleteResult{}, err
 		}
 	}
-	var exists bool
 	err := s.Sessions.MutateUser(ctx, id, func(st *model.State) error {
 		if err := authorization.CheckAdmin(ctx, st); err != nil {
 			return err
 		}
 		u, ok := st.Users[id]
-		exists = ok
-		if !ok || u.DeletePending {
+		if !ok || u.EditRevision != revision {
+			return model.ErrEditConflict
+		}
+		if u.DeletePending {
 			return nil
 		}
 		if err := protectAdmin(st, u); err != nil {
@@ -151,9 +152,6 @@ func (s *Service) Delete(ctx context.Context, id string) (model.DeleteResult, er
 	})
 	if err != nil {
 		return model.DeleteResult{}, err
-	}
-	if !exists {
-		return model.DeleteResult{Deleted: true}, nil
 	}
 	if err = s.cleanup(ctx, id); err != nil {
 		return model.DeleteResult{CleanupPending: true, CleanupBlocked: cleanup.Blocked(err)}, nil

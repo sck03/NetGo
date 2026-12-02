@@ -27,6 +27,8 @@ def main():
     tests=ROOT/'.cache/apple-tests';tests.mkdir(parents=True,exist_ok=True)
     run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/Shared/ControlResponse.swift',ROOT/'apps/apple/tests/ControlResponseTests.swift','-o',tests/'control-response'],env=env)
     run([tests/'control-response'],env=env)
+    run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/Shared/RemoteDownloads.swift',ROOT/'apps/apple/tests/RemoteDownloadsTests.swift','-o',tests/'remote-downloads'],env=env)
+    run([tests/'remote-downloads',tests],env=env)
     run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/iOS/TunnelRequestQueue.swift',ROOT/'apps/apple/tests/TunnelRequestQueueTests.swift','-o',tests/'tunnel-requests'],env=env)
     run([tests/'tunnel-requests'],env=env)
     run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/iOS/TunnelLifecycle.swift',ROOT/'apps/apple/tests/TunnelLifecycleTests.swift','-o',tests/'tunnel-lifecycle'],env=env)

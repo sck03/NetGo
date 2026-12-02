@@ -13,10 +13,10 @@ export function adminAPI(request: AdminRequest) {
       return request<AdminUser>(item('users', user.id), 'PUT', input)
     },
     createUser: (account: { Alias: string; Email: string; Name: string }) => request<AdminCreated>('/netgo/v2/admin/users', 'POST', account),
-    deleteUser: (id: string) => request<DeleteResult>(item('users', id), 'DELETE'),
+    deleteUser: ({ id, edit_revision }: Pick<AdminUser, 'id' | 'edit_revision'>) => request<DeleteResult>(item('users', id), 'DELETE', { edit_revision }),
     saveResource: (resource: Resource) => request<Resource>(item('resources', resource.id), 'PUT', resource),
-    deleteResource: (id: string) => request<{ deleted: boolean }>(item('resources', id), 'DELETE'),
+    deleteResource: ({ id, edit_token }: Pick<Resource, 'id' | 'edit_token'>) => request<{ deleted: boolean }>(item('resources', id), 'DELETE', { edit_token }),
     saveGrant: (grant: GrantInput) => request<GrantSummary>('/netgo/v2/admin/remote/grants', 'PUT', grant),
-    deleteGrant: (id: string) => request<{ deleted: boolean }>(item('remote/grants', id), 'DELETE'),
+    deleteGrant: ({ id, edit_token }: Pick<RemoteGrant, 'id' | 'edit_token'>) => request<{ deleted: boolean }>(item('remote/grants', id), 'DELETE', { edit_token }),
   }
 }

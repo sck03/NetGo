@@ -24,7 +24,8 @@ func TypeScript() string {
 		ticket.CapabilityView, ticket.CapabilityInput, ticket.CapabilityAudio, ticket.CapabilityClipboard, ticket.CapabilityUpload, ticket.CapabilityDownload, ticket.AllCapabilities)
 	for _, value := range []any{
 		api.AdminCreated{}, api.AdminUser{},
-		api.AdminPageState{}, api.AdminSummary{}, site.Access{}, model.CleanupRetry{}, model.Resource{}, model.User{}, model.Device{}, model.Lease{}, model.DeleteResult{},
+		api.AdminPageState{}, api.AdminSummary{}, site.Access{}, model.CleanupRetry{}, model.Resource{}, model.User{}, model.Device{}, model.DeleteResult{},
+		store.AdminSessionPage{}, store.AdminSessionRow{},
 		store.AccountCleanupTask{}, store.AccountCleanupPage{}, store.AuditEntry{}, store.AuditPage{},
 		model.Host{}, model.RemoteGrant{}, model.RemoteSession{}, remote.HostSummary{}, remote.GrantSummary{}, remote.Inventory{}, remote.InventoryPage{}, remote.GrantPage{},
 		store.UserChoice{}, store.UserChoices{}, store.ResourceChoices{}, store.RemoteHistory{}, diagnostics.Check{}, diagnostics.Alert{}, diagnostics.HostResources{}, diagnostics.RuntimeReport{},

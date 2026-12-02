@@ -229,7 +229,7 @@ def main():
                 failure = True
         if user:
             try:
-                check('cleanup_maintenance_user', lambda: admin.call('/netgo/v2/admin/users/'+user['id'], 'DELETE'))
+                check('cleanup_maintenance_user', lambda: admin.delete_user(admin.admin_users()[user['id']]))
             except BaseException:
                 failure = True
         if Path('/opt/netgo/current').resolve() == original:

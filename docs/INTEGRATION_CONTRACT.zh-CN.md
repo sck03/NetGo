@@ -1,6 +1,6 @@
 # VPN 与远程桌面的统一集成契约
 
-日期：2026-12-01。当前实现以本契约和 [远控功能说明](REMOTE_HOST_FEATURES.zh-CN.md) 为准。Windows/macOS/Linux 被控主机和各平台控制端已接入；观看、输入、音频、剪贴板、上传、下载按主机实际能力独立协商。本机可选择无人值守，系统权限和站点授权仍须满足。真实设备组合验收尚未全部完成。
+更新于 2026-12-02。桌面主机和各平台控制端按实际能力协商观看、输入、音频、剪贴板、上传和下载。无人值守同时受本机选择、系统权限和站点授权约束。各平台能力见[远控功能说明](REMOTE_HOST_FEATURES.zh-CN.md)。
 
 ## 1. 统一体验，保留独立生命周期
 
@@ -79,7 +79,10 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 
 ## 6. 当前接口与后续验收
 
-- 概览和诊断轮询 `GET /netgo/v2/admin/summary`，只返回 counts、策略版本/错误与运行指标。列表使用 `GET /netgo/v2/admin/state?section=users|resources|sessions|devices&after=<cursor>`，每页 50 项、响应 next_after。sessions 按有效租约分页并附对应设备/账号标签，devices 单独分页；两者游标互不影响，过期或已停用账号的租约不显示为有效会话。用户编辑使用独立分页资源选择器；远控管理页使用独立主机分页和可搜索账号选择接口，`section=remote` 已移除。缺少 section 的旧全量接口不再支持；未使用的 `/netgo/v2/me` 已删除，认证探测使用 `/netgo/v2/site`。
+- 概览和诊断轮询 `GET /netgo/v2/admin/summary`。账号、资源、设备列表使用 `GET /netgo/v2/admin/state?section=users|resources|devices&after=<cursor>`，每页 50 项。用户编辑和远控管理分别使用资源、主机与账号选择接口。
+- 有效会话使用 `GET /netgo/v2/admin/sessions?after=<cursor>`，返回 `{sessions,next_after}`。每行包含 `id`、`device_id`、`owner`、`ip`、`expires_at`。`owner` 是账号别名，未设置时为账号 ID。按租约 ID 升序、每页最多 50 项，游标取本页最后一个 ID。账号到期、停用、待删除及租约到期的记录均被过滤。设备分页和会话分页各自保留游标与读取状态。
+- `DELETE /netgo/v2/admin/users/{id}` 要求签名正文携带 `edit_revision`。资源与桌面授权的 DELETE 要求 `edit_token`。缺少版本或版本已过期返回 `409 edit_conflict`。客户端重新读取列表并由管理员核对。立即撤销租约和结束远控会话直接作用于选定的会话 ID。
+- 上游首个 `/peers` 请求及后续同步失败均更新 `last_error`。失败保留 `observed_revision`，成功同步清空错误。账号到期触发下次后台检查重新计算成员、资源策略和互联网 DNS。
 - Go/Windows 客户端站点名为 1–256 UTF-8 字节，GatewayIP 必须是 IPv4，非空 CA 必须可解析且不超过 32 KiB。服务器初始化允许尚未分配网关 IP，但禁止向客户端导出未完成配置。保存的密码绑定协议、ID、HTTPS 主机名（忽略大小写）和 CA，候选地址/端口/显示名不属于信任锚点。
 - 账号创建在上游请求前写入 schema 9 的 account_cleanups 预留，按用户名／邮箱唯一约束；请求失败按已知未提交或结果未知分别处理，未知结果禁止直接重试 POST。恢复时先核对上游和本地所有权。至少保留一个启用且不过期的管理员；仅修改显示名称不撤销认证和租约。概览 counts.account_cleanups 显示未完成项数。
 - 管理状态不再包含 audit；通过 GET /netgo/v2/admin/audit?before=<sequence> 分页，每次最多 100 条，next_before 为 0 表示没有更早记录。
@@ -215,7 +218,7 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 
 ## 2026-11-29 审查修复与精简契约
 
-- `AdminPageState` 只保留 users/resources/devices/leases/next_after，以及仅资源分页提供的可选 network；runtime、revision、observed_revision、last_error 统一从 summary 读取。Go 生成 TypeScript，旧开发版本不混用。设备/会话和远控页独立加载，不以 summary 成功为展示前提；侧栏版本在本次管理登录内保留，退出时清空。
+- `AdminPageState` 包含 users/resources/devices/next_after，资源页另带 network。会话列表使用独立的 `AdminSessionPage`。runtime、revision、observed_revision、last_error 由 summary 提供。Go 生成 TypeScript 类型。设备、会话和远控页独立加载，侧栏版本在退出时清空。
 - 授权写入成功后立即应用服务端 GrantSummary 或删除结果，即使随后读取失败也不能显示已撤销的旧授权。父页面按 grant_id/policy_revision 移除失效会话；无变化的保存不关闭相同 revision 会话。草稿仅在相同主机/账号选择下更新，异步列表仍按查询代次接收。
 - peer 查询、VPN 获取/续租和 API 策略协调区分权限拒绝、取消及不可用；上游不可用返回 503 control_unavailable，取消返回 408 control_cancelled。远控协调失败仍先回滚新会话。底层错误保留取消原因和 RequestMayHaveCommitted，不据此自动重放结果未知的写入。
 - Go/Windows 维护先检查引擎，断开时恢复并等待下一轮确认 connected，然后才续租。原租约的过期判断和服务端 peer/身份/权限检查继续生效；恢复不能延长失效租约。
@@ -265,7 +268,7 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 - `model.ResourcePolicies` 是网关访问指纹的统一投影，只包含 ID/CIDR/protocol/ports/enabled，端口和资源顺序规范化。`Lease.SameAccess` 保留租约、用户、设备、peer、地址和 generation 身份检查，忽略期限及展示元数据。名称/edit_token 变化后的续租与完整规则修复都不得清除 conntrack；真实访问变化仍使用关闭、清理、重开的提交保护。
 - `POST /netgo/v2/remote/host/heartbeat` 请求为 `{boot,session_id}`，无活动会话时 session_id 为空。响应可带 `authorization`，其形状与当前会话查询一致；缺失表示主机必须退休该会话。心跳在同一写事务里检查当前主机身份、boot、VPN 租约和完整会话依赖，验证发生在更新 LastSeen 之前，失效会话关闭后不能由后续心跳复活。查看器的首次握手/序列恢复仍可使用会话查询。
 - 主机每轮只提交上述心跳，共享监控器使用请求开始的单调时刻记录授权新鲜度，仍保持原 3 秒轮询和 6 秒本地失联检测。请求 nonce 仍持久化，SQLite 的 FULL 同步和撤权边界保持；不增加跨轮授权缓存。
-- 账号显示元数据使用 `accounts/metadata.go` 和 `store/UserMetadataUpdate`：只读取目标账号及提交管理员身份，在事务里再次检查管理员凭据与 edit_revision。只有名称变化走此路径，权限、资源、限额和期限变化回到完整 VPN 依赖事务。两个路径共享编辑校验，不允许客户端覆盖服务端拥有的字段。
+- 仅改显示名称时，`UserMetadataUpdate` 读取目标账号和提交管理员的身份。权限、资源、限额及期限由 `VPNUserEdit` 在网关提交事务内修改，额外读取租约所有者、活动远控关系、目标凭据和待验证资源。两个路径共用管理员及编辑版本校验。
 - 主机 C ABI 当前为 3；clipboard 回调保留当前命令授权探针及上下文。探针只在回调返回前有效，平台不得将裸上下文留给迟到任务。Linux/macOS 使用 `PlatformRequest`，任务拥有输入和结果，每种结果类型在进程内最多保留 16 个请求，销毁后才释放名额。排队执行前检查授权，回调等待最多 2 秒；取消后释放探针并忽略迟到结果。已经进入操作系统的同步剪贴板调用不承诺强制中断。
 - Windows“仅观看”选项在具有观看能力时可选；文案通过共享 `ng_remote_capabilities_view_only` 判断，含剪贴板/文件权限时不能标为仅观看。管理网页的六项能力位从 Go ticket 常量生成；界面文案继续留在 UI 层。
 - Windows 查看器最小化后仍解码压缩参考帧，跳过 BGRA 转换、显示消息并释放空闲帧池槽；恢复后使用下一解码帧显示，不丢弃压缩参考链。

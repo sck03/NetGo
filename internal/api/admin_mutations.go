@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"netgo/internal/accounts"
 	"netgo/internal/authorization"
@@ -78,8 +79,66 @@ func (s *Server) putResource(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, v)
 }
 
+// The signed body binds each delete to the version the operator saw.
+func deleteCondition(w http.ResponseWriter, r *http.Request, input any) error {
+	err := body(w, r, input)
+	if errors.Is(err, io.EOF) {
+		return model.ErrEditConflict
+	}
+	return err
+}
+
+func deleteToken(w http.ResponseWriter, r *http.Request) (string, error) {
+	var input struct {
+		EditToken string `json:"edit_token"`
+	}
+	if err := deleteCondition(w, r, &input); err != nil {
+		return "", err
+	}
+	if input.EditToken == "" {
+		return "", model.ErrEditConflict
+	}
+	return input.EditToken, nil
+}
+
+func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request) {
+	token, err := deleteToken(w, r)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	id := r.PathValue("id")
+	err = s.Sessions.MutateResource(r.Context(), id, func(st *model.State) error {
+		if err := authorization.CheckAdmin(r.Context(), st); err != nil {
+			return err
+		}
+		if st.Resources[id].EditToken != token {
+			return model.ErrEditConflict
+		}
+		delete(st.Resources, id)
+		st.Record(authorization.Actor(r.Context()), "resource.delete", id)
+		return nil
+	})
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	reply(w, 200, map[string]bool{"deleted": true})
+}
+
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
-	result, e := s.Accounts.Delete(r.Context(), r.PathValue("id"))
+	var input struct {
+		EditRevision *uint64 `json:"edit_revision"`
+	}
+	if err := deleteCondition(w, r, &input); err != nil {
+		failure(w, err)
+		return
+	}
+	if input.EditRevision == nil {
+		failure(w, model.ErrEditConflict)
+		return
+	}
+	result, e := s.Accounts.Delete(r.Context(), r.PathValue("id"), *input.EditRevision)
 	if e != nil {
 		failure(w, e)
 		return

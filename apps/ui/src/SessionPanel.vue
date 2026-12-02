@@ -1,18 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { LatestQuery } from '../../../packages/ui/query'
-import { emptyState, type AdminState, type AdminRequest, type DeleteResult } from '../../../packages/ui/contracts'
+import { emptyState, type AdminSessionPage, type AdminState, type AdminRequest, type DeleteResult } from '../../../packages/ui/contracts'
 import CleanupStatus from './CleanupStatus.vue'
 import ListPager from './ListPager.vue'
 
 const props = defineProps<{ request: AdminRequest }>()
-const sessions = ref<AdminState>(emptyState()), inventory = ref<AdminState>(emptyState())
+const sessions = ref<AdminSessionPage>({ sessions: [], next_after: '' }), inventory = ref<AdminState>(emptyState())
 const sessionAfter = ref(''), deviceAfter = ref(''), busy = ref(false), actionError = ref(''), notice = ref('')
 const sessionError = ref(''), deviceError = ref('')
 const sessionLoaded = ref(false), deviceLoaded = ref(false)
-const leases = computed(() => Object.values(sessions.value.leases))
 const devices = computed(() => Object.values(inventory.value.devices))
-const sessionQuery = new LatestQuery(signal => props.request<Partial<AdminState>>('/netgo/v2/admin/state?section=sessions&after=' + encodeURIComponent(sessionAfter.value), 'GET', undefined, signal), value => { sessions.value = { ...emptyState(), ...value }; sessionError.value = ''; sessionLoaded.value = true })
+const sessionQuery = new LatestQuery(signal => props.request<AdminSessionPage>('/netgo/v2/admin/sessions?after=' + encodeURIComponent(sessionAfter.value), 'GET', undefined, signal), value => { sessions.value = value; sessionError.value = ''; sessionLoaded.value = true })
 const deviceQuery = new LatestQuery(signal => props.request<Partial<AdminState>>('/netgo/v2/admin/state?section=devices&after=' + encodeURIComponent(deviceAfter.value), 'GET', undefined, signal), value => { inventory.value = { ...emptyState(), ...value }; deviceError.value = ''; deviceLoaded.value = true })
 let timer: ReturnType<typeof setInterval> | undefined
 let mounted = true
@@ -42,11 +41,8 @@ async function revoke(kind: 'sessions' | 'devices', id: string) {
   try {
     const result = await props.request<Partial<DeleteResult>>('/netgo/v2/admin/' + kind + '/' + encodeURIComponent(id), 'DELETE')
     if (!mounted) return
-    if (kind === 'sessions') delete sessions.value.leases[id]
-    else {
-      for (const [key, lease] of Object.entries(sessions.value.leases)) {
-        if (lease.device_id === id) delete sessions.value.leases[key]
-      }
+    sessions.value.sessions = sessions.value.sessions.filter(row => (kind === 'sessions' ? row.id : row.device_id) !== id)
+    if (kind === 'devices') {
       if (result.cleanup_pending && inventory.value.devices[id]) {
         inventory.value.devices[id].delete_pending = true
         inventory.value.devices[id].cleanup_blocked = result.cleanup_blocked || ''
@@ -71,12 +67,12 @@ onUnmounted(() => { mounted = false; if (timer) clearInterval(timer); sessionQue
       <p v-if="sessionError" class="alert error" role="alert">{{ sessionError }} <button class="secondary" :disabled="busy" @click="navigate('sessions', sessionAfter)">重试会话列表</button></p>
       <p v-else-if="!sessionLoaded" class="muted" role="status">正在加载会话…</p>
       <template v-if="sessionLoaded">
-      <div v-for="lease in leases" :key="lease.id" class="resource">
-        <strong>{{ sessions.users[lease.user_id]?.alias || lease.user_id }}</strong><code>{{ lease.ip }}</code>
+      <div v-for="lease in sessions.sessions" :key="lease.id" class="resource">
+        <strong>{{ lease.owner }}</strong><code>{{ lease.ip }}</code>
         <span>{{ new Date(lease.expires_at).toLocaleString() }}</span>
         <button class="secondary" :disabled="busy" @click="revoke('sessions', lease.id)">立即撤销</button>
       </div>
-      <div v-if="!leases.length" class="empty">{{ sessionAfter ? '本页已无有效会话，请返回第一页查看。' : '当前没有有效会话。' }}</div>
+      <div v-if="!sessions.sessions.length" class="empty">{{ sessionAfter ? '本页已无有效会话，请返回第一页查看。' : '当前没有有效会话。' }}</div>
       <ListPager :after="sessionAfter" :next="sessions.next_after || ''" :busy="busy" @navigate="navigate('sessions', $event)" />
       </template>
     </section>

@@ -106,7 +106,12 @@ func (s *Server) remoteRoutes(secured func(string, bool, http.HandlerFunc)) {
 		reply(w, 200, v)
 	})
 	register("DELETE /netgo/v2/admin/remote/grants/{id}", true, func(w http.ResponseWriter, r *http.Request) {
-		if e := s.Remote.DeleteGrant(r.Context(), credential(r), r.PathValue("id")); e != nil {
+		token, err := deleteToken(w, r)
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		if e := s.Remote.DeleteGrant(r.Context(), credential(r), r.PathValue("id"), token); e != nil {
 			failure(w, e)
 			return
 		}

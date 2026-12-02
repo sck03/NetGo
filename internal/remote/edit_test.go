@@ -29,7 +29,10 @@ func TestGrantEditsFenceStaleFormsAndRecreation(t *testing.T) {
 	if st.RemoteGrants[original.ID].Capabilities != 1 || st.RemoteSessions[a.Session.ID].State != "closed" {
 		t.Fatal("old access restored")
 	}
-	if err = f.m.DeleteGrant(ctx, f.c, original.ID); err != nil {
+	if err = f.m.DeleteGrant(ctx, f.c, original.ID, original.EditToken); !errors.Is(err, model.ErrEditConflict) {
+		t.Fatal("stale delete", err)
+	}
+	if err = f.m.DeleteGrant(ctx, f.c, original.ID, saved.EditToken); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = f.m.Grant(ctx, f.c, saved.RemoteGrant); !errors.Is(err, model.ErrEditConflict) {
@@ -42,5 +45,8 @@ func TestGrantEditsFenceStaleFormsAndRecreation(t *testing.T) {
 	}
 	if _, err = f.m.Grant(ctx, f.c, original); !errors.Is(err, model.ErrEditConflict) {
 		t.Fatal("old incarnation accepted", err)
+	}
+	if err = f.m.DeleteGrant(ctx, f.c, original.ID, saved.EditToken); !errors.Is(err, model.ErrEditConflict) {
+		t.Fatal("recreated grant removed", err)
 	}
 }

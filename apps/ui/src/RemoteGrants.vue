@@ -106,7 +106,7 @@ async function save() {
 }
 async function revoke(grant: Grant) {
   if (window.confirm('撤销“' + (page.value.users[grant.user_id] || grant.user_id) + '”对此电脑的桌面权限？正在进行的远控也会结束。'))
-    await change(async () => { await api.deleteGrant(grant.id) }, grant.id)
+    await change(async () => { await api.deleteGrant(grant) }, grant.id)
 }
 watch(() => [props.hostId, form.value.user_id], ([host], [oldHost]) => {
   ++revision; actionError.value = ''; error.value = ''; notice.value = ''

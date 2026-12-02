@@ -21,6 +21,7 @@ type Reconciler struct {
 	mu                coordination.Mutex
 	lastSuccess       time.Time
 	lastPeersRead     time.Time
+	nextExpiry        time.Time
 	lastRevision      uint64
 	lastPeers         string
 	Management        *Management
@@ -155,11 +156,19 @@ func objectsByName(objects []object) map[string]object {
 	return index
 }
 
-func (r *Reconciler) Apply(ctx context.Context) error { return r.applyLatest(ctx, false) }
+type syncMode uint8
+
+const (
+	forceSync syncMode = iota
+	ensureSync
+	scheduledSync
+)
+
+func (r *Reconciler) Apply(ctx context.Context) error { return r.applyLatest(ctx, forceSync) }
 
 // Ensure coalesces connection bursts; periodic Apply still detects external drift.
-func (r *Reconciler) Ensure(ctx context.Context) error { return r.applyLatest(ctx, true) }
-func (r *Reconciler) applyLatest(ctx context.Context, coalesce bool) error {
+func (r *Reconciler) Ensure(ctx context.Context) error { return r.applyLatest(ctx, ensureSync) }
+func (r *Reconciler) applyLatest(ctx context.Context, mode syncMode) error {
 	requested := time.Now()
 	if err := r.mu.Lock(ctx); err != nil {
 		return err
@@ -169,16 +178,20 @@ func (r *Reconciler) applyLatest(ctx context.Context, coalesce bool) error {
 	if e != nil {
 		return e
 	}
-	unchanged := lastError == "" && observed == revision && r.lastRevision == revision
+	now := time.Now()
+	unchanged := lastError == "" && observed == revision && r.lastRevision == revision && (r.nextExpiry.IsZero() || now.Before(r.nextExpiry))
+	if mode == scheduledSync && unchanged && now.Sub(r.lastSuccess) < time.Minute {
+		return nil
+	}
 	// A successful in-flight sync satisfies callers already waiting for it. New
 	// callers still inspect peers: a new upstream registration must not be hidden.
-	if coalesce && unchanged && r.lastPeersRead.After(requested) {
+	if mode == ensureSync && unchanged && r.lastPeersRead.After(requested) {
 		return nil
 	}
 	peerRead := time.Now()
 	var peers []ownedPeer
 	if _, e = r.Management.Request(ctx, "GET", "/peers", nil, &peers); e != nil {
-		return e
+		return r.observeFailure(ctx, e)
 	}
 	sort.Slice(peers, func(i, j int) bool { return peers[i].ID < peers[j].ID })
 	raw, e := json.Marshal(peers)
@@ -186,32 +199,44 @@ func (r *Reconciler) applyLatest(ctx context.Context, coalesce bool) error {
 		return e
 	}
 	peerHash := model.Hash(string(raw))
-	if coalesce && r.lastPeers == peerHash && unchanged && time.Since(r.lastSuccess) < 2*time.Second {
+	if mode == ensureSync && r.lastPeers == peerHash && unchanged && time.Since(r.lastSuccess) < 2*time.Second && (r.nextExpiry.IsZero() || time.Now().Before(r.nextExpiry)) {
 		r.lastPeersRead = peerRead
 		return nil
 	}
 	st, e := r.Store.PolicyView(ctx)
 	if e != nil {
-		return e
+		return r.observeFailure(ctx, e)
 	}
-	e = r.apply(ctx, st, peers)
-	message := ""
-	if e != nil {
-		message = "network reconciliation failed"
+	policyTime := time.Now()
+	if err := r.apply(ctx, st, peers, policyTime); err != nil {
+		return r.observeFailure(ctx, err)
 	}
-	saveErr := r.Store.Observe(ctx, st.Revision, message)
-	if e == nil {
-		e = saveErr
+	if err := r.Store.Observe(ctx, st.Revision, ""); err != nil {
+		return err
 	}
-	if e == nil {
-		r.lastRevision = st.Revision
-		r.lastPeers = peerHash
-		r.lastSuccess = time.Now()
-		r.lastPeersRead = peerRead
+	r.nextExpiry = time.Time{}
+	for _, user := range st.Users {
+		if user.Active(policyTime) && !user.ExpiresAt.IsZero() && (r.nextExpiry.IsZero() || user.ExpiresAt.Before(r.nextExpiry)) {
+			r.nextExpiry = user.ExpiresAt
+		}
 	}
-	return e
+	r.lastRevision, r.lastPeers = st.Revision, peerHash
+	r.lastSuccess, r.lastPeersRead = time.Now(), peerRead
+	return nil
 }
-func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPeer) error {
+
+func (r *Reconciler) observeFailure(ctx context.Context, cause error) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return cause
+	}
+	// An upstream timeout can exhaust the request deadline. Persist a redacted
+	// outcome with a separate bounded write, retaining the last applied revision.
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	return errors.Join(cause, r.Store.Observe(write, 0, "network reconciliation failed"))
+}
+
+func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPeer, now time.Time) error {
 	m := r.Management
 	prefix := "netgo:" + r.SiteID + ":"
 	var policies []object
@@ -333,8 +358,9 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 	}
 	// Register source groups from management-authoritative ownership, not submitted IDs.
 	for _, u := range st.Users {
+		active := u.Active(now)
 		sourcePeers := []string{}
-		if !u.Disabled {
+		if active {
 			sourcePeers = append(sourcePeers, peersByUser[u.ID]...)
 		}
 		name := prefix + "user:" + model.Hash(u.ID)[:16]
@@ -348,7 +374,7 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 			if !ok {
 				continue
 			}
-			if v.Protocol == "internet" && v.Enabled && !u.Disabled {
+			if v.Protocol == "internet" && v.Enabled && active {
 				dnsGroups = append(dnsGroups, gid)
 			}
 			name := prefix + "policy:" + model.Hash(u.ID + ":" + rid)[:24]
@@ -364,7 +390,7 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 			if len(ports) > 0 {
 				rule["ports"] = ports
 			}
-			_, e = upsert("/policies", name, map[string]any{"description": "Managed by NetGo", "enabled": v.Enabled && !u.Disabled, "rules": []any{rule}}, policyIndex)
+			_, e = upsert("/policies", name, map[string]any{"description": "Managed by NetGo", "enabled": v.Enabled && active, "rules": []any{rule}}, policyIndex)
 			if e != nil {
 				return e
 			}
@@ -375,7 +401,7 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 				if len(ports) > 0 {
 					hostRule["ports"] = ports
 				}
-				if _, e = upsert("/policies", hostName, map[string]any{"description": "NetGo gateway service; exact address and live lease enforced by local gate", "enabled": !u.Disabled, "rules": []any{hostRule}}, policyIndex); e != nil {
+				if _, e = upsert("/policies", hostName, map[string]any{"description": "NetGo gateway service; exact address and live lease enforced by local gate", "enabled": active, "rules": []any{hostRule}}, policyIndex); e != nil {
 					return e
 				}
 				desiredPolicies[hostName] = true
@@ -386,6 +412,10 @@ func (r *Reconciler) apply(ctx context.Context, st model.State, peers []ownedPee
 		return e
 	}
 	for _, route := range model.RemoteRoutes(st) {
+		session := st.RemoteSessions[route.ID]
+		if !st.Users[session.UserID].Active(now) || !st.Users[st.Devices[session.HostID].UserID].Active(now) {
+			continue
+		}
 		name := prefix + "remote:" + model.Hash(route.ID)[:24]
 		desiredGroups[name+":controller"] = true
 		desiredGroups[name+":host"] = true

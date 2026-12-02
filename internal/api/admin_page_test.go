@@ -19,7 +19,11 @@ func TestAdminListsDoNotCollectDiagnostics(t *testing.T) {
 	s.adminRoutes(func(pattern string, _ bool, handler http.HandlerFunc) { mux.HandleFunc(pattern, handler) })
 	for _, section := range []string{"users", "resources", "devices", "sessions"} {
 		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest("GET", "/netgo/v2/admin/state?section="+section, nil))
+		path := "/netgo/v2/admin/state?section=" + section
+		if section == "sessions" {
+			path = "/netgo/v2/admin/sessions"
+		}
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		var page map[string]json.RawMessage
 		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || w.Code != 200 {
 			t.Fatal(w.Code, w.Body.String(), err)
@@ -31,6 +35,9 @@ func TestAdminListsDoNotCollectDiagnostics(t *testing.T) {
 		}
 		if _, exists := page["network"]; exists != (section == "resources") {
 			t.Fatal("network metadata returned on wrong page", section)
+		}
+		if section == "sessions" && (len(page) != 2 || string(page["sessions"]) != "[]") {
+			t.Fatal("unexpected session response", page)
 		}
 	}
 }

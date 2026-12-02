@@ -21,25 +21,64 @@ func (s *Store) VPNAccessUpdate(ctx context.Context, fn func(*model.State) error
 // Admission needs all leases for the gateway, their owners, the active remote
 // graph and the caller's resources/replay key. Inactive identities stay on disk.
 func (s *Store) VPNAdmission(ctx context.Context, c model.Credential, key string, fn func(*model.State) error) error {
+	return s.withGatewayGraph(ctx, c, func(tx *sql.Tx, st *model.State) error {
+		if err := readIDs(ctx, tx, "resources", st.Resources, "id", st.Users[c.UserID].Resources); err != nil {
+			return err
+		}
+		return readRowsContext(ctx, tx, "operation_keys", st.Operations, "WHERE id=?", key)
+	}, fn)
+}
+
+// Gate replacement needs every lease owner. Remote policy needs the complete
+// live session graph on both sides of the write. Add only mutation-specific rows.
+func (s *Store) withGatewayGraph(ctx context.Context, c model.Credential, load func(*sql.Tx, *model.State) error, fn func(*model.State) error) error {
 	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
 		st, err := readActive(ctx, tx, leases)
-		if err == nil {
-			err = remoteDependencies(ctx, tx, &st, c)
+		if err != nil {
+			return st, err
 		}
-		if err == nil {
-			owners := make([]string, 0, len(st.Leases))
-			for _, lease := range st.Leases {
+		if err := remoteDependencies(ctx, tx, &st, c); err != nil {
+			return st, err
+		}
+		owners := make([]string, 0, len(st.Leases))
+		for _, lease := range st.Leases {
+			if _, loaded := st.Users[lease.UserID]; !loaded {
 				owners = append(owners, lease.UserID)
 			}
-			err = readIDs(ctx, tx, "users", st.Users, "id", owners)
 		}
-		if err == nil {
-			err = readIDs(ctx, tx, "resources", st.Resources, "id", st.Users[c.UserID].Resources)
+		if err := readIDs(ctx, tx, "users", st.Users, "id", owners); err != nil {
+			return st, err
 		}
-		if err == nil {
-			err = readRowsContext(ctx, tx, "operation_keys", st.Operations, "WHERE id=?", key)
-		}
+		err = load(tx, &st)
 		return st, err
+	}, fn)
+}
+
+func (s *Store) VPNResourceUpdate(ctx context.Context, c model.Credential, id string, fn func(*model.State) error) error {
+	return s.withGatewayGraph(ctx, c, func(tx *sql.Tx, st *model.State) error {
+		if err := readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id=?", id); err != nil {
+			return err
+		}
+		// Deletion also prunes assignments and advances offline owners' edit revisions.
+		return readRowsContext(ctx, tx, "users", st.Users, `WHERE EXISTS (SELECT 1 FROM json_each(users.data,'$.resources') WHERE value=?)`, id)
+	}, fn)
+}
+
+func (s *Store) VPNUserEdit(ctx context.Context, c model.Credential, id string, resources []string, fn func(*model.State) error) error {
+	return s.withGatewayGraph(ctx, c, func(tx *sql.Tx, st *model.State) error {
+		if err := readRowsContext(ctx, tx, "users", st.Users, "WHERE id=?", id); err != nil {
+			return err
+		}
+		if st.Users[id].Role == "admin" {
+			// The account service owns the permanent-administrator rule.
+			if err := readRowsContext(ctx, tx, "users", st.Users, `WHERE json_extract(data,'$.role')='admin'`); err != nil {
+				return err
+			}
+		}
+		if err := readIDs(ctx, tx, "resources", st.Resources, "id", resources); err != nil {
+			return err
+		}
+		return readRowsContext(ctx, tx, "credentials", st.Credentials, "WHERE user_id=?", id)
 	}, fn)
 }
 

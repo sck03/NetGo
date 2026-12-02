@@ -31,9 +31,6 @@ func (s *Store) remotePolicyUpdate(ctx context.Context, c model.Credential, host
 			if host != "" {
 				// The partial host index contains at most one active session.
 				err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state IN ('issued','active') AND host_id=? AND json_extract(data,'$.grant_id')=?", host, grant)
-			} else {
-				// Removing an already-missing grant still closes any orphaned ticket.
-				err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state IN ('issued','active') AND json_extract(data,'$.grant_id')=?", grant)
 			}
 		} else {
 			err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state IN ('issued','active') AND host_id=?", host)
