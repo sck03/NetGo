@@ -1,4 +1,5 @@
 #include "netgo_remote_host.h"
+#include "remote_poll_wait.hpp"
 #include "remote_control.hpp"
 #include "remote_scheduling.hpp"
 #include "netgo_remote_ticket.h"
@@ -162,7 +163,7 @@ struct Monitor {
     std::shared_ptr<HostAuthority> authority = std::make_shared<HostAuthority>();
     Watchdog& watchdog = authority->watchdog;
     SessionFence& session = authority->session;
-    std::atomic_bool stop = false;
+    netgo::remote::PollWait wait;
     std::mutex snapshotMutex;
     std::string snapshotID;
     Json snapshot;
@@ -196,23 +197,22 @@ struct Monitor {
                               break;
                       } catch (const std::exception& error) {
                           if (!netgo::remote::transient_control(error)) throw;
-                          for (int i=0;i<5&&live();++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                          wait.pause(250);
                           continue;
                       }
-                      while (live() && monotonic_time_ms() < next)
-                          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                      wait.until(next, monotonic_time_ms());
                   }
               } catch (...) {
               }
               watchdog.close();
           }) {}
     ~Monitor() {
-        stop = true;
+        wait.stop();
         watchdog.close();
         if (worker.joinable())
             worker.join();
     }
-    bool live() { return !stop && host.active() && watchdog.live(); }
+    bool live() { return !wait.stopped() && host.active() && watchdog.live(); }
     bool authorized() { return live() && session.live(); }
     bool renewal(const std::string &id, uint64_t sequence, Json &out, uint64_t &at) {
         std::lock_guard lock(snapshotMutex);

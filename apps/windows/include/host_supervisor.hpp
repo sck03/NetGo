@@ -1,0 +1,38 @@
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace netgo {
+// Lifecycle only: identity, policy, capture and UI stay behind callbacks.
+class HostSupervisor {
+public:
+    using Active = std::function<bool()>;
+    using Report = std::function<void(std::string)>;
+    using Run = std::function<void(const std::string&, Active, Report)>;
+    struct Snapshot { std::string site, message; bool running; };
+    HostSupervisor(std::function<std::string()> desired, Run run);
+    ~HostSupervisor();
+    HostSupervisor(const HostSupervisor&) = delete;
+    HostSupervisor& operator=(const HostSupervisor&) = delete;
+    void stopSession(const std::string& site = {});
+    void shutdown();
+    Snapshot snapshot();
+private:
+    std::function<std::string()> desired_;
+    Run run_;
+    std::mutex lifecycle_, report_, wait_, shutdown_;
+    std::condition_variable wake_;
+    std::atomic_bool stopped_ = false, active_ = false, finished_ = false;
+    std::thread owner_, session_;
+    std::string site_, message_;
+    unsigned backoff_ = 2;
+    std::chrono::steady_clock::time_point retry_{}, started_{};
+    void stopLocked();
+    void reconcile();
+};
+}

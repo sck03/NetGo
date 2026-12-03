@@ -7,6 +7,10 @@ export const remotePermissions = [
 export function hostStatusLabel(status: string): string {
   return ({ ready: '可连接', busy: '正在使用', offline: '主机失联', disabled: '共享已关闭', vpn_offline: 'VPN 未连接' } as Record<string, string>)[status] ?? '状态未知'
 }
+export function hostAccessLabel(requireConsent: boolean, scope: string): string {
+  const consent = requireConsent ? '每次连接需要对方同意' : '已授权连接免本机确认'
+  return consent + (scope === 'user_session' ? ' · 需要已登录的桌面' : ' · 桌面运行条件未知')
+}
 export function remoteCapabilities(selected: number, supported: number): number {
   if (!Number.isInteger(selected) || !Number.isInteger(supported) || !(supported & cap.view)) return 0
   return (selected | cap.view) & supported & cap.all

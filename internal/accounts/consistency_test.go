@@ -97,7 +97,7 @@ func TestPermanentAdminAndMetadataOnlyUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	u := model.User{ID: "admin", Alias: "admin", Email: "a@example.test", Name: "Admin", Role: "admin", MaxDevices: 3, MaxSessions: 1}
+	u := model.User{ID: "admin", Alias: "admin", Email: "a@example.test", Name: "Admin", Role: "admin", MaxDevices: 3, MaxSessions: 1, MaxRemoteSessions: 1}
 	if err = db.Update(func(st *model.State) error {
 		st.Users[u.ID] = u
 		st.Devices["device"] = model.Device{ID: "device", UserID: u.ID}

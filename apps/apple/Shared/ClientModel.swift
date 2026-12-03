@@ -68,7 +68,7 @@ struct SiteItem: Identifiable, Equatable {
         if !unattended {stopRemote();disableUnattendedAction?()}
     }}
     func shareDesktop() {
-        guard remoteReady,let request=remoteRequest else { return };remoteSuspended=false;viewer.stop();clearRemotePresentation();let site=selected
+        guard remoteReady,let request=remoteRequest else { return };remoteSuspended=false;let site=selected
         host.start(site:site,unattended:unattended) { method,_,body,_,active in
             if method=="LOCAL_CONTEXT" { return try request("GET","/desktop/remote/context?site="+site,"",active) }
             return try request("POST","/desktop/remote/call",body,active)
@@ -304,10 +304,6 @@ struct SiteItem: Identifiable, Equatable {
     }
     func view(_ host: HostItem) {
         guard host.ready, remoteReady, let request = remoteRequest else { return }
-        remoteSuspended=true
-#if os(macOS)
-        self.host.stop()
-#endif
         viewer.control = { [site=selected] method,_,body,_,active in
             switch method {
             case "LOCAL_CONTEXT": return try request("GET","/desktop/remote/context?site=" + site,"",active)

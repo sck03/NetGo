@@ -1,4 +1,7 @@
 #include "connection.hpp"
+#include "host_supervisor.hpp"
+#include "remote_runtime.hpp"
+#include "ui_preferences.hpp"
 #include <shellapi.h>
 
 int agentMain(const std::filesystem::path& root,bool test) {
@@ -17,13 +20,49 @@ int agentMain(const std::filesystem::path& root,bool test) {
    auto ready=WaitNamedPipeW(L"\\\\.\\pipe\\netgo-netbird",100);
    if(ready||GetLastError()!=ERROR_FILE_NOT_FOUND)try{controller.recoverEngine();}catch(...){}
   }
+  std::unique_ptr<netgo::HostSupervisor> host;
+  if(!test){
+   const auto prefs=netgo::UiPreferences::load(root);
+   if(!prefs.unattendedSite.empty())
+    try{controller.connect({{"site",prefs.unattendedSite},{"remember",true}});}catch(...){}
+   host=std::make_unique<netgo::HostSupervisor>([&]{
+    const auto prefs=netgo::UiPreferences::load(root);
+    const auto state=controller.status();
+    return state.value("remote_active",false)&&state.value("site_id","")==prefs.unattendedSite
+      ? prefs.unattendedSite : std::string();
+   },[&](const std::string& site,auto active,auto report){
+    netgo::desktop::Callbacks callbacks{};
+    callbacks.running=std::move(active);callbacks.status=std::move(report);
+    callbacks.consent=[](const std::string&,uint32_t){return false;};
+    callbacks.unattended=true;
+    // Cleanup must not depend on free workers in our own bounded IPC pool.
+    callbacks.control=[&](const netgo::Json& request,const auto& active){return controller.dispatch(request,active);};
+    netgo::desktop::host(site,std::move(callbacks));
+   });
+  }
   netgo::servePipe(stop,[&](const netgo::Json& r){
+   if(r.value("action","")=="remote-host-stop"){
+    const auto site=r.at("site").get<std::string>();
+    if(site.empty())return netgo::Json{{"error","invalid_site"}};
+    netgo::UiPreferences::update([&](auto& prefs){
+     if(prefs.unattendedSite==site)prefs.unattendedSite.clear();
+    },root);
+    if(host)host->stopSession(site);
+    return netgo::Json{{"stopped",true}};
+   }
    if(r.value("action","")=="shutdown"){
+    if(host)host->shutdown();
     try{controller.disconnect();}catch(const netgo::Error& e){return netgo::Json{{"error",e.what()}};}
     stop=true;return netgo::Json{{"stopped",true}};
    }
-   return controller.dispatch(r);
+   auto result=controller.dispatch(r);
+   if(host&&r.value("action","")=="status"){
+    const auto state=host->snapshot();
+    result["remote_host"]={{"site",state.site},{"running",state.running},{"message",state.message}};
+   }
+   return result;
   });
+  host.reset();
   WSACleanup();return 0;
  }catch(...){return 1;}
 }

@@ -62,7 +62,7 @@ func permanentAdmin(u model.User) bool {
 func sameAccess(a, b model.User) bool {
 	return a.Role == b.Role && a.Disabled == b.Disabled && a.DeletePending == b.DeletePending &&
 		a.ExpiresAt.Equal(b.ExpiresAt) && a.MaxDevices == b.MaxDevices &&
-		a.MaxSessions == b.MaxSessions && slices.Equal(a.Resources, b.Resources)
+		a.MaxSessions == b.MaxSessions && a.MaxRemoteSessions == b.MaxRemoteSessions && slices.Equal(a.Resources, b.Resources)
 }
 func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) {
 	u.Name = strings.TrimSpace(u.Name)
@@ -72,7 +72,7 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 	if len(u.Name) > 256 {
 		return u, errors.New("invalid display name")
 	}
-	if !site.ValidID(u.Alias) || (u.Role != "admin" && u.Role != "user") || u.MaxDevices < 1 || u.MaxDevices > 100 || u.MaxSessions < 1 || u.MaxSessions > 100 {
+	if !site.ValidID(u.Alias) || (u.Role != "admin" && u.Role != "user") || u.MaxDevices < 1 || u.MaxDevices > 100 || u.MaxSessions < 1 || u.MaxSessions > 100 || u.MaxRemoteSessions < 0 || u.MaxRemoteSessions > 100 {
 		return u, errors.New("invalid user")
 	}
 	u.Resources = slices.Clone(u.Resources)

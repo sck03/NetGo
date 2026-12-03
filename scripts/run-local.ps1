@@ -19,7 +19,17 @@ try {
         ForEach-Object { Join-Path $taskRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
     $env:PATH=(@($taskTools)+@($env:PATH)) -join [IO.Path]::PathSeparator
     $global:LASTEXITCODE=0
-    & $taskCommand @taskCommandArguments
+    # A globally installed npm.cmd prefers its sibling node.exe over PATH.
+    # Invoke the CLI with our selected Node so a partial local toolchain cannot
+    # silently run npm under a different Node version.
+    if($taskCommand -in @('npm','npm.cmd','npx','npx.cmd')){
+        $taskShim=(Get-Command $taskCommand -ErrorAction Stop).Source
+        $taskCLI=Join-Path (Split-Path -Parent $taskShim) ('node_modules\npm\bin\'+($taskCommand -replace '\.cmd$','')+'-cli.js')
+        if(-not(Test-Path -LiteralPath $taskCLI -PathType Leaf)){throw "npm CLI unavailable beside $taskShim"}
+        & node $taskCLI @taskCommandArguments
+    }else{
+        & $taskCommand @taskCommandArguments
+    }
     $taskExitCode=$LASTEXITCODE
 } finally {
     foreach($taskName in $taskSaved.Keys){

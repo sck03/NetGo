@@ -107,7 +107,7 @@ func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 		// and preserve both errors so the caller can report the failed operation.
 		return result, errors.Join(err, s.deleteCreated(cleanup, upstream.ID))
 	}
-	u := model.User{ID: upstream.ID, Alias: b.Alias, Name: b.Name, Email: b.Email, Role: "user", MaxDevices: 3, MaxSessions: 1, Resources: []string{}}
+	u := model.User{ID: upstream.ID, Alias: b.Alias, Name: b.Name, Email: b.Email, Role: "user", MaxDevices: 3, MaxSessions: 3, MaxRemoteSessions: 1, Resources: []string{}}
 	err = s.Store.AccountCreationUpdate(ctx, u, func(st *model.State) error {
 		if err := ctx.Err(); err != nil {
 			return err

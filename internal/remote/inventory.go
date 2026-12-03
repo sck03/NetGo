@@ -15,6 +15,9 @@ type HostSummary struct {
 	model.Host
 	Status                string `json:"status"`
 	AvailableCapabilities uint32 `json:"available_capabilities"`
+	// Current desktop adapters capture a signed-in user's desktop. Registration
+	// and a live VPN cannot attest OS capture permission or secure-desktop access.
+	DesktopScope string `json:"desktop_scope"`
 }
 
 type GrantSummary struct {
@@ -134,7 +137,7 @@ func (m *Manager) inventory(c model.Credential, state model.State, lastGeneratio
 		}
 		for _, h := range st.Hosts {
 			if admin || allowed[h.ID] {
-				summary := HostSummary{Host: h, Status: hostStatus(st, h, now)}
+				summary := HostSummary{Host: h, Status: hostStatus(st, h, now), DesktopScope: "user_session"}
 				if summary.Status == "ready" && busy[h.ID] {
 					summary.Status = "busy"
 				}

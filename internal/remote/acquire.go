@@ -124,7 +124,7 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, req Request, 
 				}
 			}
 		}
-		if active >= st.Users[c.UserID].MaxSessions || limits.Retained >= 65536 {
+		if active >= st.Users[c.UserID].MaxRemoteSessions || limits.Retained >= 65536 {
 			return model.ErrConflict
 		}
 		hostKey, e := decode(h.TransportKey, 32)

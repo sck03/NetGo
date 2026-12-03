@@ -1,0 +1,51 @@
+#include "host_supervisor.hpp"
+#include "remote_poll_wait.hpp"
+#include <future>
+#include <iostream>
+#include <stdexcept>
+
+int main() {
+    using namespace std::chrono_literals;
+    try {
+        std::promise<void> started, stopped;
+        std::atomic_bool enabled = true;
+        netgo::HostSupervisor supervisor([&] { return enabled ? "test-site" : ""; },
+            [&](const std::string& site, auto active, auto report) {
+                if(site!="test-site") throw std::runtime_error("wrong site");
+                report("running"); started.set_value();
+                while(active()) std::this_thread::sleep_for(1ms);
+                stopped.set_value();
+            });
+        if(started.get_future().wait_for(3s)!=std::future_status::ready) throw std::runtime_error("host did not start");
+        if(!supervisor.snapshot().running) throw std::runtime_error("missing running state");
+        supervisor.stopSession("other-site");
+        if(!supervisor.snapshot().running) throw std::runtime_error("unrelated site stopped the host");
+        enabled=false;
+        supervisor.stopSession("test-site");
+        if(stopped.get_future().wait_for(1s)!=std::future_status::ready || supervisor.snapshot().running)
+            throw std::runtime_error("host outlived explicit stop");
+        supervisor.shutdown(); supervisor.shutdown();
+        // A completed host must not be restarted after the persisted target is cleared.
+        std::atomic_uint starts = 0;
+        std::atomic_bool requested = true;
+        netgo::HostSupervisor restart([&] { return requested ? "same-site" : ""; },
+            [&](const std::string&, auto active, auto) {
+                ++starts;
+                while(active()) std::this_thread::sleep_for(1ms);
+            });
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while(!starts && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+        if(!starts) throw std::runtime_error("host did not become ready");
+        requested = false;
+        restart.stopSession("same-site");
+        std::this_thread::sleep_for(2100ms);
+        if(starts != 1 || restart.snapshot().running) throw std::runtime_error("stopped host restarted");
+        restart.shutdown();
+        netgo::remote::PollWait wait;
+        auto sleeper=std::async(std::launch::async,[&]{wait.pause(30000);});
+        wait.stop();
+        if(sleeper.wait_for(1s)!=std::future_status::ready) throw std::runtime_error("monitor teardown blocked");
+        std::cout<<"PASS unattended host ownership, cancellation and monitor wake\n";
+        return 0;
+    } catch(const std::exception& error) { std::cerr<<error.what()<<'\n'; return 1; }
+}

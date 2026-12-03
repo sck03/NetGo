@@ -6,9 +6,9 @@ UINT remoteShutdownMessage() {
     return message;
 }
 std::wstring remoteWindowClass(const std::string& site) { return wide("NetGoRemoteWindow-" + site); }
-void RemoteProcess::start(const std::string& site, bool host) {
+void RemoteProcess::start(const std::string& site) {
     if (auto existing = FindWindowW(remoteWindowClass(site).c_str(), nullptr)) {
-        if (!host) { ShowWindow(existing, SW_RESTORE); SetForegroundWindow(existing); }
+        ShowWindow(existing, SW_RESTORE); SetForegroundWindow(existing);
         return;
     }
     if (!job_.value) {
@@ -23,11 +23,10 @@ void RemoteProcess::start(const std::string& site, bool host) {
     }
     const auto binary = executableDir() / L"NetGo.exe";
     auto command = L"\"" + binary.wstring() + L"\" --remote --site " + wide(site);
-    if (host) command += L" --host";
     STARTUPINFOW start{};
     start.cb = sizeof(start);
     start.dwFlags = STARTF_USESHOWWINDOW;
-    start.wShowWindow = host ? SW_SHOWMINIMIZED : SW_SHOWNORMAL;
+    start.wShowWindow = SW_SHOWNORMAL;
     PROCESS_INFORMATION child{};
     if (!CreateProcessW(binary.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED,
                         nullptr, executableDir().c_str(), &start, &child))
@@ -51,19 +50,27 @@ void RemoteProcess::requestStop() {
     if (owner == GetProcessId(process_))
         PostMessageW(window, remoteShutdownMessage(), 0, 0);
 }
-void RemoteProcess::launch(const std::string& site, bool host) {
+void RemoteProcess::launch(const std::string& site) {
     if (site == site_ && process_.value && WaitForSingleObject(process_, 0) == WAIT_TIMEOUT &&
         stopDeadline_ == Clock::time_point{}) {
-        if (!host) if (auto window = FindWindowW(remoteWindowClass(site).c_str(), nullptr)) {
+        if (auto window = FindWindowW(remoteWindowClass(site).c_str(), nullptr)) {
             ShowWindow(window, SW_RESTORE); SetForegroundWindow(window);
         }
         return;
     }
-    pendingSite_ = site; pendingHost_ = host;
+    pendingSite_ = site;
     requestStop();
     poll();
 }
 void RemoteProcess::stop() { pendingSite_.clear(); requestStop(); }
+RemoteProcess::~RemoteProcess() {
+    try {
+        stop();
+        // The UI message loop has ended. Give the child its normal revocation
+        // window before the owned job supplies the final termination bound.
+        if (process_.value) WaitForSingleObject(process_, 5000);
+    } catch (...) {}
+}
 void RemoteProcess::poll() {
     if (process_.value) {
         if (WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
@@ -77,7 +84,7 @@ void RemoteProcess::poll() {
     }
     if (!pendingSite_.empty()) {
         auto next = std::move(pendingSite_); pendingSite_.clear();
-        start(next, pendingHost_);
+        start(next);
     }
 }
 }

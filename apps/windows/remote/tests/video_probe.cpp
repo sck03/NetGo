@@ -13,7 +13,7 @@ namespace {
 struct Capture { netgo::video::Frame frame;std::string error; };
 void read(void* ctx,const netgo::capture::Surface& s) noexcept {
  auto& out=*static_cast<Capture*>(ctx);try{
-  if(s.clockwise_rotation||s.protected_content_masked)throw std::runtime_error("rotated/protected display needs dedicated adaptation");
+  if(s.clockwise_rotation)throw std::runtime_error("capture orientation was not normalized");
   D3D11_TEXTURE2D_DESC d{};s.texture->GetDesc(&d);d.BindFlags=0;d.MiscFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
   ComPtr<ID3D11Texture2D> cpu;if(FAILED(s.device->CreateTexture2D(&d,nullptr,cpu.GetAddressOf())))throw std::runtime_error("capture staging failed");s.context->CopyResource(cpu.Get(),s.texture);
   D3D11_MAPPED_SUBRESOURCE map{};if(FAILED(s.context->Map(cpu.Get(),0,D3D11_MAP_READ,0,&map)))throw std::runtime_error("capture map failed");

@@ -65,7 +65,7 @@ def main():
             resource = {'id':'path'+suffix+protocol,'name':'Path lab '+protocol,'cidr':'198.19.240.2/32','protocol':protocol,'ports':ports,'enabled':True}
             resources.append(admin.save_resource(resource))
         count = 10 if args.mode == 'concurrency' else 1
-        user.update(resources=[r['id'] for r in resources], max_devices=count, max_sessions=count)
+        user.update(resources=[r['id'] for r in resources], max_devices=count, max_sessions=count, max_remote_sessions=count)
         check('grant_bounded_lab_resources_and_session_limit', lambda: admin.save_user(user))
         for index in range(count):
             client = Client(chr(ord('a')+index), 241+index, args.output, profile)

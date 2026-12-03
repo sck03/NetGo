@@ -27,7 +27,7 @@ func TestBlockedCreateAllowsRevocationAndRechecksActor(t *testing.T) {
 	}
 	defer db.Close()
 	credential := model.Credential{TokenHash: "admin-token", UserID: "admin", DeviceID: "browser", ExpiresAt: time.Now().Add(time.Hour)}
-	target := model.User{ID: "target", Alias: "target", Email: "target@example.test", Role: "user", MaxDevices: 3, MaxSessions: 1}
+	target := model.User{ID: "target", Alias: "target", Email: "target@example.test", Role: "user", MaxDevices: 3, MaxSessions: 1, MaxRemoteSessions: 1}
 	if err = db.Update(func(st *model.State) error {
 		st.Users["admin"] = model.User{ID: "admin", Alias: "admin", Role: "admin"}
 		st.Users[target.ID] = target
@@ -173,7 +173,7 @@ func TestLoginNameIsImmutableAndDisplayNameIsEditable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	user := model.User{ID: "u", Alias: "login", Email: "user@example.test", Role: "user", MaxDevices: 1, MaxSessions: 1}
+	user := model.User{ID: "u", Alias: "login", Email: "user@example.test", Role: "user", MaxDevices: 1, MaxSessions: 1, MaxRemoteSessions: 1}
 	err = db.Update(func(st *model.State) error {
 		st.Users[user.ID] = user
 		st.Devices["d"] = model.Device{ID: "d", UserID: user.ID}

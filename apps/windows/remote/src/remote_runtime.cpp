@@ -63,8 +63,7 @@ struct Capture {
         try {
             if (!c.allowed())
                 throw Error("remote_closed");
-            if (s.clockwise_rotation || s.protected_content_masked)
-                throw Error("remote_display_unavailable");
+            // DXGI masks protected pixels; the rest of the desktop remains shareable.
             // Keep the negotiated stream dimensions. Rebuild capture/encoding
             // when the source mode changes, without changing ticket ownership.
             if (c.sourceWidth != s.width || c.sourceHeight != s.height) c.resetEncoder();
@@ -199,6 +198,7 @@ void host(const std::string &site, Callbacks cb) {
         std::string site;
         Callbacks cb;
         std::unique_ptr<capture::DesktopCapture> source;
+        std::wstring display;
         std::unique_ptr<Capture> capture;
         std::unique_ptr<audio::Stream> audio;
         Clock::time_point next;
@@ -206,7 +206,9 @@ void host(const std::string &site, Callbacks cb) {
         bool captureReady = true;
         bool audioUnavailable = false;
     };
-    Host h{site, std::move(cb), {}, {}, {}, {}};
+    Host h{};
+    h.site = site;
+    h.cb = std::move(cb);
     auto exchange = dataRoot() / L"Exchange";
     secureDirectory(exchange);
     auto folder = remote::path_text(exchange);
@@ -240,9 +242,15 @@ void host(const std::string &site, Callbacks cb) {
                 auto end = Clock::now() + std::chrono::milliseconds(budget);
                 active = [end] { return Clock::now() < end; };
             }
-            auto value = std::string(method) == "CONTEXT"
-                             ? context(h.site, active)
-                             : call(h.site, method, path, *body ? Json::parse(body) : Json(), idem, active);
+            const bool isContext = std::string(method) == "CONTEXT";
+            auto value = h.cb.control
+                ? h.cb.control({{"action", isContext ? "remote-context" : "remote-call"},
+                                {"site", h.site}, {"method", method}, {"path", path},
+                                {"body", *body ? Json::parse(body) : Json()}, {"idempotency", idem}}, active)
+                : isContext ? context(h.site, active)
+                            : call(h.site, method, path, *body ? Json::parse(body) : Json(), idem, active);
+            if (value.is_object() && value.size() == 1 && value.contains("error"))
+                throw Error(value.at("error").get<std::string>());
             auto text = value.dump();
             if (text.size() > capacity)
                 return -1;
@@ -268,6 +276,7 @@ void host(const std::string &site, Callbacks cb) {
             h.audioUnavailable = false;
             if (h.source->open() != capture::Result::frame)
                 return -1;
+            h.display = h.source->display_name();
             auto end = Clock::now() + std::chrono::seconds(3);
             while (!h.capture->frame.width && h.cb.running() && Clock::now() < end) {
                 h.source->next(Capture::read, h.capture.get(), 16);
@@ -304,7 +313,7 @@ void host(const std::string &site, Callbacks cb) {
                     if (h.captureLost != Clock::time_point{} && Clock::now()-h.captureLost > std::chrono::seconds(3)) throw Error("remote_capture_lost");
                     if (!h.captureReady) {
                         h.next = Clock::now()+std::chrono::milliseconds(250);
-                        if (h.source->open()!=capture::Result::frame) return 0;
+                        if (h.source->open(h.display)!=capture::Result::frame) return 0;
                         h.capture->resetEncoder();
                         h.captureReady = true;
                     }
@@ -387,7 +396,7 @@ void host(const std::string &site, Callbacks cb) {
         if (text == "remote_host_waiting")
             text = "共享已开启；每次连接需要本机确认";
         else if (text == "remote_host_unattended")
-            text = "无人值守已开启；仅接受站点授权账号，停止或关闭窗口可撤销";
+            text = "后台共享已开启；仅接受站点授权账号，停止后台共享或退出 NetGo 可撤销";
         else if (text == "remote_host_connected")
             text = std::string(h.audioUnavailable ? "音频设备不可用，继续共享画面；文件交换目录："
                                                  : "正在共享桌面；文件交换目录：") +

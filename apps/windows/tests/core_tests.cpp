@@ -134,6 +134,11 @@ int main(int argc,char** argv){
    }
    auto p=profile();pipeCall({{"action","import"},{"profile",p}});
    require(pipeCall({{"action","profiles"}}).size()==1,"profile IPC roundtrip");
+   atomicFile(root/L".preferences",Json({{"startup",true},{"auto_connect",true},{"auto_connect_site","test"},{"unattended_site","test"}}).dump());
+   require(pipeCall({{"action","remote-host-stop"},{"site","other"}}).value("stopped",false),"site scoped stop failed");
+   require(UiPreferences::load(root).unattendedSite=="test","unrelated site cleared background preference");
+   require(pipeCall({{"action","remote-host-stop"},{"site","test"}}).value("stopped",false),"background stop failed");
+   require(UiPreferences::load(root).unattendedSite.empty(),"background stop retained restart preference");
    rejects([]{pipeCall({{"action","run"},{"command","cmd.exe"}});},"arbitrary command accepted");
    {
     auto limit=Clock::now()+std::chrono::seconds(3);

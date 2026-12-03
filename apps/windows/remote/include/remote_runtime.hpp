@@ -19,6 +19,8 @@ struct Callbacks {
     std::function<std::vector<Json>()> commands;
     std::function<void(Json)> event;
     std::function<bool()> displayActive;
+    // The agent uses its in-process controller; window processes use IPC.
+    std::function<Json(const Json &, const std::function<bool()>&)> control;
 };
 std::string clipboardText(const std::optional<std::string> &value = std::nullopt);
 void host(const std::string &site, Callbacks callbacks);

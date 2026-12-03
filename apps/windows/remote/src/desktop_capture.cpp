@@ -1,5 +1,6 @@
 #include "desktop_capture.hpp"
 #include "cursor_surface.hpp"
+#include "desktop_orientation.hpp"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -50,9 +51,11 @@ struct DesktopCapture::Impl {
     bool in_callback{};
     bool separatePointer{};
     CursorSurface cursor;
+    DesktopOrientation orientation;
 
     void release() noexcept {
         cursor.reset();
+        orientation.reset();
         separatePointer = false;
         duplication.Reset();
         context.Reset();
@@ -174,14 +177,18 @@ Result DesktopCapture::next(Sink sink, void *context, std::uint32_t timeout_ms) 
         } else {
             if (info.LastMouseUpdateTime.QuadPart) state.separatePointer = info.PointerPosition.Visible;
             ID3D11Texture2D* presented = texture.Get();
-            hr = state.cursor.compose(state.device.Get(), state.context.Get(), texture.Get(),
-                                      state.output.DesktopCoordinates, state.separatePointer, &presented);
+            hr = state.orientation.apply(state.device.Get(), state.context.Get(), texture.Get(),
+                                         rotation(state.description.Rotation), &presented);
+            if (SUCCEEDED(hr))
+                hr = state.cursor.compose(state.device.Get(), state.context.Get(), presented,
+                                          state.output.DesktopCoordinates, state.separatePointer, &presented);
             if (FAILED(hr)) {
                 resource.Reset();
                 texture.Reset();
                 state.duplication->ReleaseFrame();
                 return state.fail(hr);
             }
+            presented->GetDesc(&descriptor);
             Surface frame{state.device.Get(),
                           state.context.Get(),
                           presented,
@@ -189,7 +196,7 @@ Result DesktopCapture::next(Sink sink, void *context, std::uint32_t timeout_ms) 
                           descriptor.Height,
                           state.output.DesktopCoordinates.left,
                           state.output.DesktopCoordinates.top,
-                          rotation(state.description.Rotation),
+                          0,
                           info.LastPresentTime.QuadPart,
                           info.ProtectedContentMaskedOut != FALSE};
             state.in_callback = true;

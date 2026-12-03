@@ -18,14 +18,19 @@ void Controller::closeRemote(){
  remoteJobs_.clear();
  remoteWake_.notify_all();
 }
-Json Controller::remoteCall(const Json& request){
+Json Controller::remoteCall(const Json& request,const std::function<bool()>& active){
+ if(active&&!active())throw Error("cancelled");
  auto job=std::make_shared<RemoteJob>();job->request=request;auto future=job->result.get_future();
  {std::lock_guard lock(mutex_);if(!remoteReady_||cancel_||request.value("site","")!=remoteContext_.value("site_id",""))throw Error("remote_site_disconnected");
   if(request.at("action")=="remote-context")return remoteContext_;
   if(remoteJobs_.size()>=8)throw Error("remote_busy");
   remoteJobs_.push_back(job);}
  remoteWake_.notify_one();
- if(future.wait_for(std::chrono::seconds(25))!=std::future_status::ready){job->abandoned=true;throw Error("remote_control_timeout");}
+ const auto deadline=Clock::now()+std::chrono::seconds(25);
+ while(future.wait_for(std::chrono::milliseconds(25))!=std::future_status::ready){
+  if(active&&!active()){job->abandoned=true;throw Error("cancelled");}
+  if(Clock::now()>=deadline){job->abandoned=true;throw Error("remote_control_timeout");}
+ }
  return future.get();
 }
 Controller::Controller(std::filesystem::path root,bool engineEnabled):root_(std::move(root)),engineEnabled_(engineEnabled) {
@@ -314,12 +319,12 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
  }catch(...){cleanup();throw;}
  cleanup();
 }
-Json Controller::dispatch(const Json& r) {
+Json Controller::dispatch(const Json& r,const std::function<bool()>& active) {
  try {
   if(!r.is_object()||!r.contains("action")||!r["action"].is_string())throw Error("invalid_request");
   std::string action=r["action"];
   if(action=="status")return status();
-  if(action=="remote-context"||action=="remote-call")return remoteCall(r);
+  if(action=="remote-context"||action=="remote-call")return remoteCall(r,active);
   if(action=="profiles")return profiles();
   if(action=="import"){importProfile(r.at("profile"),r.value("replace_trust",false));return {{"imported",true}};}
   if(action=="connect"){connect(r);return status();}

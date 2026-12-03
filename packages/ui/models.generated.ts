@@ -18,6 +18,7 @@ export type AdminUser = {
   expires_at: string
   max_devices: number
   max_sessions: number
+  max_remote_sessions: number
   resources: string[]
   auth_revision?: number
   edit_revision: number
@@ -73,6 +74,7 @@ export type User = {
   expires_at: string
   max_devices: number
   max_sessions: number
+  max_remote_sessions: number
   resources: string[]
   auth_revision?: number
   edit_revision: number
@@ -194,6 +196,7 @@ export type HostSummary = {
   last_seen: string
   status: string
   available_capabilities: number
+  desktop_scope: string
 }
 export type GrantSummary = {
   edit_token: string

@@ -21,5 +21,31 @@ import Foundation
         let persisted = try Data(contentsOf: completed)
         precondition(persisted == bytes && store.items.map(\.url) == [completed])
         precondition(!FileManager.default.fileExists(atPath: next.deletingLastPathComponent().path))
+        // Simulate process death after file.begin, including a legacy hidden part.
+        let interrupted = try await store.destination("interrupted.txt")
+        let partial = interrupted.deletingLastPathComponent().appendingPathComponent(".netgo-AAAAAAAAAAAAAAAAAAAAAA.part")
+        try bytes.write(to: partial)
+        let legacy = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try bytes.write(to: legacy.appendingPathComponent(".netgo-BBBBBBBBBBBBBBBBBBBBBB.part"))
+        let restored = RemoteDownloads(root: root)
+        restored.refresh()
+        for _ in 0..<200 {
+            if !restored.loading { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        precondition(restored.error.isEmpty && restored.items.map(\.url) == [completed])
+        precondition(!FileManager.default.fileExists(atPath: interrupted.deletingLastPathComponent().path))
+        precondition(!FileManager.default.fileExists(atPath: legacy.path))
+        // A refresh during a live transfer must not reclaim its pending marker.
+        let live = try await restored.destination("live.txt")
+        restored.refresh()
+        for _ in 0..<200 {
+            if !restored.loading { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        precondition(FileManager.default.fileExists(atPath: live.deletingLastPathComponent().appendingPathComponent(".pending").path))
+        precondition(restored.items.map(\.url) == [completed])
+        restored.finish(path: live.path, succeeded: false)
     }
 }

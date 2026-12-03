@@ -27,7 +27,7 @@ Message message(Kind kind,const Json& value){auto text=value.dump();return {kind
 struct Fixture {
  Key siteSeed{},hostSeed{},controllerSeed{},siteKey{},hostKey{},controllerKey{},binding{};Bytes wire;Json authorization;std::mutex mutex;
  std::atomic_bool active=true,serverActive=true,accepted=false;std::atomic_uint connections=0,frames=0,inputCalls=0,deletes=0,renewalCalls=0;
- std::string hostStatus="ready";bool denied=false;uint32_t caps=1,advertised=0,requested=0,optionCaps=3;bool exerciseInput=false,invalidInput=false;std::atomic_bool inputVerified=false;
+ std::string hostStatus="ready";bool denied=false;uint32_t caps=1,advertised=0,requested=0,optionCaps=3;bool exerciseInput=false,invalidInput=false,sendAudio=false;std::atomic_bool inputVerified=false;
  bool wrongDevice=false,badProof=false,cancelOnIssue=false,missingClock=false,exerciseRenewal=false,slowControl=false,stalledControl=false,pausedMedia=false;int64_t serverOffsetMS=0;uint16_t port=0;std::thread server;std::atomic_bool proofVerified=false;
  Fixture(){siteSeed.fill(1);hostSeed.fill(2);controllerSeed.fill(3);siteKey=publicKey(siteSeed);hostKey=publicKey(hostSeed);controllerKey=publicKey(controllerSeed);
   std::string site="site",user="user",controller="controller",host="host";ng_remote_ticket_binding fields{};fields.struct_size=sizeof(fields);fields.abi_version=NG_REMOTE_ABI;
@@ -45,6 +45,7 @@ struct Fixture {
   auto listener=std::make_shared<netgo::remote::Listener>("127.0.0.1",0,hostSeed,[this]{return serverActive.load();});port=listener->port();
   server=std::thread([this,listener]{try{auto connection=listener->accept(3000);if(!connection)return;++connections;Message hello;check(connection->receive(hello,1000)&&hello.kind==Kind::hello,"hello");Key challenge{};check(RAND_bytes(challenge.data(),32)==1,"challenge");connection->send({Kind::challenge,{challenge.begin(),challenge.end()}});Message proof;check(connection->receive(proof,1000)&&proof.kind==Kind::proof,"proof");Bytes ticket;{std::lock_guard lock(mutex);ticket=wire;}auto channel=connection->exporter();if(proof.body.size()!=64||ng_remote_possession_verify(controllerKey.data(),ticket.data(),ticket.size(),challenge.data(),channel.data(),proof.body.data())!=0)return;
    proofVerified=true;accepted=true;connection->send(message(Kind::accepted,{{"width",640},{"height",360},{"fps",15},{"capabilities",caps}}));connection->send({Kind::video,{0,0,0,1,9,16}});
+   if(sendAudio)connection->send({Kind::audio,{1,2,3,4}});
    while(serverActive&&active){Message incoming;if(!connection->receive(incoming,100))continue;if(incoming.kind==Kind::renew&&exerciseRenewal)connection->send({Kind::video,{0,0,0,1,9,16}});if(incoming.kind==Kind::input_release)check(incoming.body.empty(),"release payload");if(incoming.kind==Kind::input){auto batch=Json::parse(incoming.body);check(!invalidInput&&batch.size()==2&&batch[0].at("down")==true&&batch[1].at("down")==false,"input batch order");inputVerified=true;active=false;}}
   }catch(...){}});
  }
@@ -58,7 +59,7 @@ struct Fixture {
    if(f.slowControl&&std::string(path).rfind("/netgo/v2/remote/sessions/",0)==0&&std::string(method)!="DELETE")std::this_thread::sleep_for(std::chrono::milliseconds(f.stalledControl?7000:1800));
    std::lock_guard lock(f.mutex);Json value;
    if(std::string(method)=="CONTEXT")value={{"site_id","site"},{"user_id","user"},{"device_id",f.wrongDevice?"other":"controller"},{"public_key",encode(f.controllerKey.data(),32)}};
-   else if(std::string(path)=="/netgo/v2/remote?host_id=host")value={{"next_generation",uint64_t(17)},{"hosts",Json::array({{{"id","host"},{"enabled",true},{"capabilities",3},{"status",f.hostStatus},{"available_capabilities",f.denied?0:f.advertised?f.advertised:f.caps}}})}};
+   else if(std::string(path)=="/netgo/v2/remote?host_id=host")value={{"next_generation",uint64_t(17)},{"hosts",Json::array({{{"id","host"},{"enabled",true},{"capabilities",f.sendAudio?7:3},{"status",f.hostStatus},{"available_capabilities",f.denied?0:f.advertised?f.advertised:f.caps}}})}};
    else if(std::string(path)=="/netgo/v2/remote/sessions"){auto request=Json::parse(body);check(request.at("capabilities")== (f.requested?f.requested:f.caps),"view-only negotiation");check(request.at("generation")==17,"server generation ignored");f.issue(request.at("generation"),1);value=f.authorization;if(f.cancelOnIssue)f.active=false;}
    else if(std::string(method)=="DELETE"){++f.deletes;value={{"revoked",true}};}
    else {if(std::string(path).find("/renew")!=std::string::npos)f.issue(f.authorization.at("session").at("generation"),f.authorization.at("session").at("sequence").get<uint64_t>()+1);else f.authorization["session"]["state"]=f.accepted?"active":"issued";value=f.authorization;}
@@ -74,14 +75,20 @@ struct Fixture {
  }
 };
 void videoPressure() {
- struct Pressure : Fixture { unsigned attempts=0; int mode=0; std::string lastStatus; };
- for (int mode=0; mode<3; ++mode) {
-  Pressure f; f.mode=mode; f.listen(); auto options=f.options();
+ struct Pressure : Fixture { unsigned attempts=0; int mode=0; bool audioReceived=false; std::string lastStatus; };
+ for (int mode=0; mode<4; ++mode) {
+  Pressure f; f.mode=mode;
+  if(mode==3){f.caps=f.optionCaps=f.advertised=5;f.sendAudio=true;}
+  f.listen(); auto options=f.options();
   options.context=&f;
+  options.audio=[](void* p,const uint8_t*,size_t size)->int32_t {
+   auto& f=*static_cast<Pressure*>(p);f.audioReceived=size==4;return size==4?0:-1;
+  };
   options.status=[](void* p,const char* status){static_cast<Pressure*>(p)->lastStatus=status;};
   options.video=[](void* p,const uint8_t* bytes,size_t size,int64_t stamp)->int32_t {
    auto& f=*static_cast<Pressure*>(p); ++f.attempts;
    if(size!=6 || stamp!=0 || bytes[4]!=9 || bytes[5]!=16) return NG_REMOTE_VIDEO_FAILED;
+   if(f.mode==3){if(!f.audioReceived)return NG_REMOTE_VIDEO_RETRY;++f.frames;f.active=false;return NG_REMOTE_VIDEO_ACCEPTED;}
    if(f.mode==2 && f.attempts==3) f.active=false;
    if(f.mode!=0 || f.attempts<20) return NG_REMOTE_VIDEO_RETRY;
    ++f.frames; f.active=false; return NG_REMOTE_VIDEO_ACCEPTED;
@@ -95,6 +102,7 @@ void videoPressure() {
   if(mode==0) check(result==0&&f.frames==1&&f.attempts==20,"same frame recovers after brief pressure");
   if(mode==1) check(result==NG_REMOTE_CLIENT_FAILED&&f.frames==0&&f.lastStatus=="remote_decoder_stalled","permanent pressure is explicit");
   if(mode==2) check(result==0&&f.frames==0&&f.attempts==3,"cancellation interrupts pressure");
+  if(mode==3) check(result==0&&f.audioReceived&&f.frames==1,"audio was blocked by video decoder pressure");
   check(elapsed<std::chrono::seconds(3)&&f.deletes==1,"pressure cleanup is bounded");
  }
  std::cout<<"PASS video pressure recovery, timeout and cancellation over authenticated TLS\n";

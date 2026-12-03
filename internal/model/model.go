@@ -10,7 +10,7 @@ import (
 )
 
 const Protocol = 2
-const Schema = 9
+const Schema = 10
 
 // Version is set by the build scripts through the Go linker; protocol/schema
 // remain fixed independently of the selected release version.
@@ -42,19 +42,20 @@ func Challenge(s string) string {
 
 type User struct {
 	CleanupRetry
-	DeletePending bool          `json:"delete_pending"`
-	ID            string        `json:"id"`
-	Alias         string        `json:"alias"`
-	Name          string        `json:"name"`
-	Email         string        `json:"email"`
-	Role          string        `json:"role"`
-	Disabled      bool          `json:"disabled"`
-	ExpiresAt     time.Time     `json:"expires_at"`
-	MaxDevices    int           `json:"max_devices"`
-	MaxSessions   int           `json:"max_sessions"`
-	Resources     Array[string] `json:"resources"`
-	AuthRevision  uint64        `json:"auth_revision,omitempty"`
-	EditRevision  uint64        `json:"edit_revision"`
+	DeletePending     bool          `json:"delete_pending"`
+	ID                string        `json:"id"`
+	Alias             string        `json:"alias"`
+	Name              string        `json:"name"`
+	Email             string        `json:"email"`
+	Role              string        `json:"role"`
+	Disabled          bool          `json:"disabled"`
+	ExpiresAt         time.Time     `json:"expires_at"`
+	MaxDevices        int           `json:"max_devices"`
+	MaxSessions       int           `json:"max_sessions"`
+	MaxRemoteSessions int           `json:"max_remote_sessions"`
+	Resources         Array[string] `json:"resources"`
+	AuthRevision      uint64        `json:"auth_revision,omitempty"`
+	EditRevision      uint64        `json:"edit_revision"`
 }
 
 func (u User) Active(now time.Time) bool {

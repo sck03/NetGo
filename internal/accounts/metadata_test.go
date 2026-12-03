@@ -15,7 +15,7 @@ func TestMetadataEditRechecksAdminAndEditRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	u := model.User{ID: "admin", Alias: "admin", Email: "admin@example.test", Role: "admin", MaxDevices: 1, MaxSessions: 1}
+	u := model.User{ID: "admin", Alias: "admin", Email: "admin@example.test", Role: "admin", MaxDevices: 1, MaxSessions: 1, MaxRemoteSessions: 1}
 	c := model.Credential{TokenHash: "token", UserID: u.ID, DeviceID: "device", ExpiresAt: time.Now().Add(time.Hour)}
 	if err := db.Update(func(st *model.State) error {
 		st.Users[u.ID] = u

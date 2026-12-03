@@ -17,7 +17,7 @@ func TestStaleAccountEditCannotRestoreAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			original := model.User{ID: "u", Alias: "user", Name: "User", Email: "u@example.test", Role: "user", MaxDevices: 3, MaxSessions: 1}
+			original := model.User{ID: "u", Alias: "user", Name: "User", Email: "u@example.test", Role: "user", MaxDevices: 3, MaxSessions: 1, MaxRemoteSessions: 1}
 			if err = db.Update(func(st *model.State) error { st.Users[original.ID] = original; return nil }); err != nil {
 				t.Fatal(err)
 			}

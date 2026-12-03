@@ -54,8 +54,8 @@ func setup(t *testing.T) *fixture {
 	peers := peerSet{"pc": {ID: "pc", UserID: "user", IP: "100.96.0.2", PublicKey: "wc", Connected: true}, "ph": {ID: "ph", UserID: "owner", IP: "100.96.0.3", PublicKey: "wh", Connected: true}}
 	f.m = &Manager{Store: db, SiteID: "site", Key: sign, Peers: peers, Now: func() time.Time { return f.now }}
 	e = db.Update(func(st *model.State) error {
-		st.Users["user"] = model.User{ID: "user", Role: "admin", MaxDevices: 3, MaxSessions: 3}
-		st.Users["owner"] = model.User{ID: "owner", Role: "user", MaxDevices: 3, MaxSessions: 3}
+		st.Users["user"] = model.User{ID: "user", Role: "admin", MaxDevices: 3, MaxSessions: 3, MaxRemoteSessions: 3}
+		st.Users["owner"] = model.User{ID: "owner", Role: "user", MaxDevices: 3, MaxSessions: 3, MaxRemoteSessions: 3}
 		st.Devices["controller"] = model.Device{ID: "controller", UserID: "user", PublicKey: base64.RawURLEncoding.EncodeToString(pub), WireGuardKey: "wc", PeerID: "pc", IP: "100.96.0.2"}
 		st.Devices["host"] = model.Device{ID: "host", UserID: "owner", PublicKey: base64.RawURLEncoding.EncodeToString(hp), WireGuardKey: "wh", PeerID: "ph", IP: "100.96.0.3"}
 		st.Credentials[f.c.TokenHash] = f.c

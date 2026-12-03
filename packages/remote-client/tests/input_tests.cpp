@@ -8,6 +8,9 @@ using namespace netgo::remote;
 void check(bool value,const char* message){if(!value)throw std::runtime_error(message);}
 int main(){try{
  WheelAccumulator wheel;
+ check(x11_wheel_button(1,true)==7&&x11_wheel_button(-1,true)==6,"horizontal X11 direction");
+ check(x11_wheel_button(1,false)==4&&x11_wheel_button(-1,false)==5,"vertical X11 direction");
+ check(portal_wheel_delta(120,true)==1&&portal_wheel_delta(120,false)==-1,"portal direction");
  for(int i=0;i<19;++i)check(wheel.consume(6,false)==0,"premature fine scroll");
  check(wheel.consume(6,false)==1,"fine scroll lost");
  check(wheel.consume(60,true)==0&&wheel.consume(60,false)==0,"axes mixed");

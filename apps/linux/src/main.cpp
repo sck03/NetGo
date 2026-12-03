@@ -978,6 +978,10 @@ void activate(GtkApplication *app, void *) {
                      nullptr);
     gtk_widget_add_controller(state->picture, focus);
     g_signal_connect(state->window, "close-request", callback(+[](GtkWindow *, void *) -> gboolean {
+                         if (state->autoResume && !state->suspended && !state->smoke) {
+                             gtk_widget_set_visible(state->window, FALSE);
+                             return TRUE; // Reopening the launcher presents this same application.
+                         }
                          stopRemote();
                          state->alive = false;
                          if (state->timer) {

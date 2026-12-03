@@ -507,10 +507,11 @@ int32_t HostPlatform::input(const Json &e, const std::function<bool()> &active) 
         if (p.wayland)
             p.notify("NotifyPointerAxis",
                      g_variant_new("(o@a{sv}dd)", p.session.c_str(), options(),
-                                   horizontal ? -delta / 120.0 : 0.0, horizontal ? 0.0 : -delta / 120.0));
+                                   horizontal ? netgo::remote::portal_wheel_delta(delta, true) : 0.0,
+                                   horizontal ? 0.0 : netgo::remote::portal_wheel_delta(delta, false)));
         else {
             const int steps = p.wheel.consume(delta, horizontal);
-            unsigned button = horizontal ? (steps > 0 ? 6 : 7) : (steps > 0 ? 4 : 5);
+            unsigned button = netgo::remote::x11_wheel_button(steps, horizontal);
             for (int i = 0; i < std::abs(steps); ++i) {
                 if (!active()) return NG_REMOTE_INPUT_INTERRUPTED;
                 XTestFakeButtonEvent(p.display, button, True, CurrentTime);

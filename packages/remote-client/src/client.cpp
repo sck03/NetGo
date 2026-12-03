@@ -4,6 +4,7 @@
 #include "remote_scheduling.hpp"
 #include "remote_video_flow.hpp"
 #include "netgo_remote_client.h"
+#include "remote_poll_wait.hpp"
 #include "remote_transport.hpp"
 #include "netgo_remote_ticket.h"
 #include "netgo_remote_clock.hpp"
@@ -207,7 +208,7 @@ namespace {
 struct Monitor {
     ng_remote_client &client;
     std::string session;
-    std::atomic_bool stop = false;
+    netgo::remote::PollWait wait;
     netgo::remote::Watchdog watchdog;
     std::mutex mutex;
     Json renewal;
@@ -251,11 +252,10 @@ struct Monitor {
                         // The renewal may have committed before its reply was lost.
                         // Re-read its sequence; never replay a mutation blindly.
                         sequence = 0;
-                        for (int i=0;i<5&&live();++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                        wait.pause(250);
                         continue;
                     }
-                    while (live() && netgo::remote::monotonic_time_ms() < nextPoll)
-                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    wait.until(nextPoll, netgo::remote::monotonic_time_ms());
                 }
             } catch (...) {
             }
@@ -263,12 +263,12 @@ struct Monitor {
         });
     }
     ~Monitor() {
-        stop = true;
+        wait.stop();
         watchdog.close();
         if (worker.joinable())
             worker.join();
     }
-    bool live() { return !stop && client.active() && watchdog.live(); }
+    bool live() { return !wait.stopped() && client.active() && watchdog.live(); }
     Json take() {
         std::lock_guard lock(mutex);
         return std::exchange(renewal, Json());
@@ -359,8 +359,9 @@ void run(ng_remote_client &c) {
         int64_t stamp = 0;
         netgo::remote::CommandPacer commandPacer;
         netgo::remote::VideoFlow videoFlow;
+        netgo::remote::VideoInbox videoInbox;
         Message m;
-        bool pendingVideo = false, inputPending = false;
+        bool inputPending = false;
         std::uint64_t inputStarted = 0;
         netgo::remote::InputQueue stagedInput;
         while (monitor.live() && gate.check()) {
@@ -433,16 +434,20 @@ void run(ng_remote_client &c) {
                 }
             }
             connection.flush();
-            if (!pendingVideo && !connection.receive(m, 20))
+            if (!videoInbox.empty()) {
+                const auto& packet = videoInbox.front();
+                if (videoFlow.accepted(c.options.video(c.options.context, packet.data(), packet.size(), stamp),
+                                       netgo::remote::monotonic_time_ms())) {
+                    videoInbox.pop();
+                    stamp += 10000000 / fps;
+                }
+            }
+            if (!connection.receive(m, videoInbox.empty() ? 20 : 5))
                 continue;
             if (m.kind == Kind::close)
                 break;
             if (m.kind == Kind::video) {
-                pendingVideo = !videoFlow.accepted(
-                    c.options.video(c.options.context, m.body.data(), m.body.size(), stamp),
-                    netgo::remote::monotonic_time_ms());
-                if (pendingVideo) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                else stamp += 10000000 / fps;
+                videoInbox.push(std::move(m.body));
             } else if (m.kind == Kind::audio) {
                 require(gate.check(NG_REMOTE_AUDIO) && c.options.audio &&
                             c.options.audio(c.options.context, m.body.data(), m.body.size()) == 0,

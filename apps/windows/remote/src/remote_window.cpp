@@ -26,7 +26,6 @@ HWND window = nullptr, list = nullptr, connectButton = nullptr, hostButton = nul
 HWND refreshButton = nullptr, moreButton = nullptr, viewOnly = nullptr, audioOption = nullptr, fullButton = nullptr;
 HWND unattendedOption = nullptr, exchangeButton = nullptr;
 bool unattendedMode = false;
-std::atomic_bool autoHosting = false;
 bool preservePreferences = false;
 std::deque<Json> commands;
 Json remoteFiles = Json::array();
@@ -104,7 +103,7 @@ void layout() {
     move(list, 12, 12, listWidth, 200);
     int x = 24 + listWidth;
     for (auto [control, size] : {std::pair{connectButton, 100}, std::pair{hostButton, 130},
-                                 std::pair{refreshButton, 70}, std::pair{stopButton, 80}}) {
+                                 std::pair{refreshButton, 70}, std::pair{stopButton, 110}}) {
         move(control, x, 12, size, 28);
         x += size + 10;
     }
@@ -202,14 +201,13 @@ void saveUnattended(bool enabled) {
 }
 void stop() {
     running = false;
-    if (!preservePreferences && (autoHosting || unattendedMode)) {
+    if (!preservePreferences && !listing && (!busy || !viewing) && UiPreferences::load().unattendedSite == site) {
         try {
             saveUnattended(false);
         } catch (const std::exception &e) {
             postStatus(e.what());
         }
     }
-    autoHosting = false;
     receiving = false;
     running = false;
     activeCaps = 0;
@@ -225,6 +223,23 @@ void queue(Json value) {
     if (!inputEnabled())
         return;
     if (!inputs.push(std::move(value))) postStatus("输入队列繁忙或内容超限，请重试");
+}
+void stopBackground() {
+    if (busy.exchange(true)) return;
+    if (worker.joinable()) worker.join();
+    running = true;
+    EnableWindow(stopButton, FALSE);
+    EnableWindow(hostButton, FALSE);
+    postStatus("正在停止后台共享…");
+    worker = std::thread([] {
+        try {
+            pipeCall({{"action", "remote-host-stop"}, {"site", site}});
+            postStatus("后台共享已停止");
+        } catch (const std::exception& e) {
+            postStatus(std::string("后台共享停止失败：") + e.what());
+        }
+        PostMessageW(window, done, 0, 0);
+    });
 }
 desktop::Callbacks callbacks() {
     const auto target = window;
@@ -274,7 +289,7 @@ desktop::Callbacks callbacks() {
                 if (!PostMessageW(window, eventMessage, 0, reinterpret_cast<LPARAM>(p)))
                     delete p;
             },
-            [target] { return IsWindowVisible(target) && !IsIconic(target); }};
+            [target] { return IsWindowVisible(target) && !IsIconic(target); }, {}};
 }
 void start(bool host, const std::string &id = {}) {
     if (busy.exchange(true))
@@ -285,7 +300,6 @@ void start(bool host, const std::string &id = {}) {
         SendMessageW(viewOnly, BM_GETCHECK, 0, 0) == BST_CHECKED,
         SendMessageW(audioOption, BM_GETCHECK, 0, 0) == BST_CHECKED);
     unattendedMode = SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    if (host) autoHosting = unattendedMode;
     {
         std::lock_guard lock(mutex);
         commands.clear();
@@ -300,19 +314,22 @@ void start(bool host, const std::string &id = {}) {
          {connectButton, hostButton, list, refreshButton, moreButton, viewOnly, audioOption, unattendedOption})
         EnableWindow(control, FALSE);
     EnableWindow(stopButton, TRUE);
+    SetWindowTextW(stopButton, L"停止会话");
     postStatus(host ? "正在开启本机共享…" : "正在连接远程主机…");
     worker = std::thread([host, id, caps] {
-        bool preferencesReady = !host;
         try {
             if (host) {
                 saveUnattended(unattendedMode);
-                preferencesReady = true;
                 if (!running) throw Error("cancelled");
-                desktop::host(site, callbacks());
+                if (unattendedMode) {
+                    postStatus("后台共享已启用；关闭窗口后继续运行。需要已登录的桌面，退出 NetGo 或断开 VPN 会停止共享。");
+                } else {
+                    pipeCall({{"action", "remote-host-stop"}, {"site", site}}, [] { return running.load(); });
+                    desktop::host(site, callbacks());
+                }
             } else
                 desktop::view(site, id, caps, callbacks());
         } catch (const std::exception &e) {
-            if (host && (!preferencesReady || !running)) autoHosting = false;
             postStatus(std::string("远程桌面已停止：") + e.what());
         }
         PostMessageW(window, done, 0, 0);
@@ -437,16 +454,15 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == remoteShutdownMessage()) {
         // Application exit preserves the user's next-login preference.
         preservePreferences = true;
-        autoHosting = false;
         PostMessageW(h, WM_CLOSE, 0, 0);
         return 0;
     }
     if (m == UiPreferences::changedMessage()) {
         const bool enabled = UiPreferences::load().unattendedSite == site;
         SendMessageW(unattendedOption, BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-        if (autoHosting && !enabled) {
-            autoHosting = false;
-            if (busy && !viewing) stop();
+        if (!busy) {
+            EnableWindow(stopButton, enabled);
+            SetWindowTextW(stopButton, L"停止后台共享");
         }
         return 0;
     }
@@ -467,7 +483,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         EnableWindow(moreButton, FALSE);
         stopButton = CreateWindowW(L"BUTTON", L"停止", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 636, 8, 80, 28, h,
                                    reinterpret_cast<HMENU>(5), nullptr, nullptr);
-        EnableWindow(stopButton, FALSE);
+        EnableWindow(stopButton, UiPreferences::load().unattendedSite == site);
+        SetWindowTextW(stopButton, L"停止后台共享");
         viewOnly = CreateWindowW(L"BUTTON", L"仅观看", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                                  12, 48, 110, 28, h, reinterpret_cast<HMENU>(6), nullptr, nullptr);
         audioOption =
@@ -503,15 +520,22 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (MessageBoxW(h,
                             L"允许站点管理员授权的账号申请查看和控制当前桌面？\n未勾选无人值守时，每次连接需"
                             L"要本机确认。\n文件仅在 NetGo "
-                            L"交换目录内收发；剪贴板由控制端显式操作。点击“停止”或关闭窗口立即停止。",
+                            L"交换目录内收发；剪贴板由控制端显式操作。\n无人值守共享会在关闭窗口后继续；"
+                            L"点击“停止后台共享”或退出 NetGo 可停止。",
                             L"启用远程桌面", MB_YESNO | MB_ICONQUESTION) == IDYES)
                 start(true);
         } else if (LOWORD(w) == 4 && !busy)
             refresh();
-        else if (LOWORD(w) == 5 && busy)
-            stop();
+        else if (LOWORD(w) == 5) {
+            if (busy) stop();
+            else stopBackground();
+        }
         else if (LOWORD(w) == 8)
             toggleFullscreen();
+        else if (LOWORD(w) == 9 && !busy &&
+                 SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) != BST_CHECKED &&
+                 UiPreferences::load().unattendedSite == site)
+            stopBackground();
         else if (LOWORD(w) == 10)
             exchangeMenu();
         else if (LOWORD(w) == 11 && !busy)
@@ -596,7 +620,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         running = false;
         receiving = false;
         activeCaps = 0;
-        EnableWindow(stopButton, FALSE);
+        EnableWindow(stopButton, UiPreferences::load().unattendedSite == site);
+        SetWindowTextW(stopButton, L"停止后台共享");
         if (closing) {
             DestroyWindow(h);
             return 0;
@@ -796,12 +821,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_CLOSE:
         running = false;
-        if (!preservePreferences && (autoHosting || unattendedMode)) {
-            try {
-                saveUnattended(false);
-            } catch (...) {
-            }
-        }
+        preservePreferences = true;
         closing = true;
         if (busy) {
             stop();
@@ -810,12 +830,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         } else
             DestroyWindow(h);
         return 0;
-    case WM_TIMER:
-        if (autoHosting && !busy && !closing)
-            start(true);
-        return 0;
     case WM_DESTROY:
-        KillTimer(h, 1);
         if (font) {
             DeleteObject(font);
             font = nullptr;
@@ -826,7 +841,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 } // namespace
-int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue, bool autoHost) {
+int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue) {
     try {
         site = utf8(siteValue);
         if (site.empty() || site.size() > 63 ||
@@ -861,14 +876,10 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue, bool
         if (!window)
             throw Error("remote_window_failed");
         ShowWindow(window, show);
-        SetTimer(window, 1, 30000, nullptr);
         const bool enabled = UiPreferences::load().unattendedSite == site;
         if (enabled)
             SendMessageW(unattendedOption, BM_SETCHECK, BST_CHECKED, 0);
-        if (autoHost && enabled)
-            start(true);
-        else
-            refresh();
+        refresh();
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
             if ((msg.message == WM_KEYDOWN || msg.message == WM_KEYUP) && msg.wParam == VK_F11) {

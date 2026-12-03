@@ -1,5 +1,6 @@
 #include "display_layout.hpp"
 #include "video_codec.hpp"
+#include "rotation_pixels.hpp"
 #include <stdexcept>
 #include <iostream>
 #include <cmath>
@@ -7,6 +8,17 @@
 void check(bool ok){if(!ok)throw std::runtime_error("display layout mismatch");}
 int main(){try{
  using namespace netgo::desktop::layout;
+ // A padded 2x3 texture catches wrong rotation direction and row-pitch assumptions.
+ std::vector<std::uint8_t> portrait(36, 99), rotated;
+ for(unsigned y=0;y<3;++y)for(unsigned x=0;x<2;++x)
+  std::fill_n(portrait.data()+y*12+x*4,4,std::uint8_t(1+y*2+x));
+ for(auto degrees:{90u,180u,270u}){
+  netgo::capture::rotate_bgra(portrait.data(),2,3,12,degrees,rotated);
+  std::vector<std::uint8_t> expected=degrees==90?std::vector<std::uint8_t>{5,3,1,6,4,2}:
+   degrees==180?std::vector<std::uint8_t>{6,5,4,3,2,1}:std::vector<std::uint8_t>{2,4,6,1,3,5};
+  check(rotated.size()==24);
+  for(size_t i=0;i<rotated.size();++i)check(rotated[i]==expected[i/4]);
+ }
  auto box=fit({8,82,808,532},1920,1080);check(box.left==8&&box.top==82&&box.right==808&&box.bottom==532);
  box=fit({0,0,800,600},1920,1080);check(box.left==0&&box.top==75&&box.right==800&&box.bottom==525);
  check(!map(box,200,74));auto p=map(box,799,524);check(p&&p->x==65535&&p->y==65535);

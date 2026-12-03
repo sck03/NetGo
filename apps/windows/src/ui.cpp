@@ -79,6 +79,7 @@ Json sites = Json::array(), currentStatus = Json::object();
 UiPreferences preferences;
 std::string chosen;
 bool saved = false, exiting = false, firstLoad = true, pending = false, logsPending = false;
+bool startupConnectPending = false;
 std::atomic_bool polling = false;
 UINT taskbarCreated = 0;
 std::string lastResources;
@@ -175,13 +176,6 @@ void logsDialog(const Json &events) {
         value = L"暂无连接记录。";
     set(LogText, value);
 }
-void launchUnattended() {
-    auto site = UiPreferences::load().unattendedSite;
-    if (site.empty() || site != currentStatus.value("site_id", "") ||
-        FindWindowW(L"NetGoRemoteWindow", nullptr))
-        return;
-    remoteProcess.launch(site, true);
-}
 void persist() {
     preferences = UiPreferences::update([](auto& next) { next.selected = chosen; });
 }
@@ -249,6 +243,12 @@ void drawStatus(Json status) {
     auto error = currentStatus.value("error", "");
     if (!error.empty())
         details += L"\r\n\r\n" + errorText(error);
+    const auto host = currentStatus.value("remote_host", Json::object());
+    if (!host.value("site", "").empty()) {
+        details += L"\r\n\r\n后台桌面共享：" + std::wstring(host.value("running", false) ? L"运行中" : L"等待恢复");
+        const auto message = host.value("message", "");
+        if (!message.empty()) details += L"\r\n" + wide(message);
+    }
     set(Info, details);
     set(StatusDetail, !error.empty() ? errorText(error)
                                      : (s == "connected" ? route + L" · 仅转发获准的局域网流量"
@@ -412,7 +412,7 @@ void command(int id) {
     case MenuRemote: {
         if (!currentStatus.value("remote_ready", false) || chosen != currentStatus.value("site_id", ""))
             throw Error("remote_site_disconnected");
-        remoteProcess.launch(chosen, false);
+        remoteProcess.launch(chosen);
         break;
     }
     case MenuAutoStart: {
@@ -811,20 +811,26 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 SendMessageW(controls[Remember], BM_SETCHECK, saved ? BST_CHECKED : BST_UNCHECKED, 0);
                 if (firstLoad) {
                     firstLoad = false;
-                    if (saved && preferences.autoConnect &&
-                        preferences.autoConnectSite == chosen && !active())
-                        command(Connect);
+                    startupConnectPending = saved && preferences.autoConnect && preferences.autoConnectSite == chosen;
+                    if (startupConnectPending) submit({{"action", "status"}});
                 }
             } else if (r->action == "forget") {
                 saved = false;
                 refreshSelection();
             } else if (r->action == "status" || r->action == "connect" || r->action == "disconnect") {
                 bool wasConnected = currentStatus.value("state", "") == "connected";
+                const auto previousSite = currentStatus.value("site_id", "");
                 drawStatus(r->value);
-                if (wasConnected && currentStatus.value("state", "") != "connected") remoteProcess.stop();
+                if (!currentStatus.value("remote_active", false) ||
+                    (!previousSite.empty() && previousSite != currentStatus.value("site_id", "")))
+                    remoteProcess.stop();
                 if (!wasConnected && currentStatus.value("state", "") == "connected") {
                     submit({{"action", "credential-info"}, {"site", chosen}});
-                    launchUnattended();
+                }
+                if (startupConnectPending && r->action == "status") {
+                    startupConnectPending = false;
+                    if (saved && preferences.autoConnect && preferences.autoConnectSite == chosen && !active())
+                        command(Connect);
                 }
             } else if (r->action == "logs")
                 logsDialog(r->value);
@@ -839,7 +845,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_CLOSE:
-            if (preferences.closeToTray) {
+            if (preferences.closeToTray || !UiPreferences::load().unattendedSite.empty()) {
                 ShowWindow(h, SW_HIDE);
                 return 0;
             }

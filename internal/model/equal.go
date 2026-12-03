@@ -12,7 +12,7 @@ func (a User) Equal(b User) bool {
 	return a.CleanupRetry == b.CleanupRetry && a.DeletePending == b.DeletePending &&
 		a.ID == b.ID && a.Alias == b.Alias && a.Name == b.Name && a.Email == b.Email &&
 		a.Role == b.Role && a.Disabled == b.Disabled && a.ExpiresAt == b.ExpiresAt &&
-		a.MaxDevices == b.MaxDevices && a.MaxSessions == b.MaxSessions &&
+		a.MaxDevices == b.MaxDevices && a.MaxSessions == b.MaxSessions && a.MaxRemoteSessions == b.MaxRemoteSessions &&
 		a.AuthRevision == b.AuthRevision && a.EditRevision == b.EditRevision && slices.Equal(a.Resources, b.Resources)
 }
 func (a Resource) Equal(b Resource) bool {

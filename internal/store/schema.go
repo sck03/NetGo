@@ -1,5 +1,10 @@
 package store
 
+import (
+	"netgo/internal/model"
+	"strconv"
+)
+
 // Indexed generated columns keep one canonical representation per entity while
 // SQLite enforces ownership, uniqueness and referential integrity. Deferred
 // foreign keys allow an entire user/device revocation in a single transaction.
@@ -45,6 +50,6 @@ var schema = []string{
 	`CREATE TRIGGER nonce_insert AFTER INSERT ON ticket_nonces BEGIN UPDATE metadata SET nonce_count=nonce_count+1 WHERE id=1; END`,
 	`CREATE TRIGGER nonce_delete AFTER DELETE ON ticket_nonces BEGIN UPDATE metadata SET nonce_count=nonce_count-1 WHERE id=1; END`,
 	`CREATE TABLE audit_events(sequence INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL CHECK(json_valid(data)))`,
-	`PRAGMA application_id=1313296178`,
-	`PRAGMA user_version=9`,
+	`PRAGMA application_id=` + strconv.Itoa(applicationID),
+	`PRAGMA user_version=` + strconv.Itoa(model.Schema),
 }

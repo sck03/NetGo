@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { hostStatusLabel, remotePermissions as permissions } from '../../../packages/ui/remote'
+import { hostAccessLabel, hostStatusLabel, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { LatestQuery } from '../../../packages/ui/query'
 import RemoteHistory from './RemoteHistory.vue'
 import ListPager from './ListPager.vue'
@@ -18,7 +18,7 @@ const readyCount = computed(() => inventory.value.hosts.filter(h => h.status ===
 const filteredHosts = computed(() => inventory.value.hosts.filter(h => statusFilter.value === 'all' || h.status === statusFilter.value))
 const label = (bits: number) => permissions.filter(p => bits & p.bit).map(p => p.name).join('、')
 const hints: Record<string, string> = {
-  ready: '使用客户端选择此主机，开始远程协助。', busy: '已有远控会话，结束后即可再次连接。',
+  ready: '主机与 VPN 在线；连接时检查屏幕采集和输入权限。', busy: '已有远控会话，结束后即可再次连接。',
   offline: '请在对方电脑上重新开启远程桌面共享。', disabled: '请让对方在客户端点击“允许本机远控”。',
   vpn_offline: '请让对方先登录站点并连接 VPN。',
 }
@@ -87,7 +87,7 @@ onUnmounted(() => { alive = false; query.invalidate(); if (timer) clearInterval(
         <div class="panel-heading"><div class="host-identity"><span class="device-icon" aria-hidden="true">▣</span><div><h4>{{ host.name }}</h4><small>{{ host.platform }}</small></div></div><span class="status-pill" :class="host.status">{{ hostStatusLabel(host.status) }}</span></div>
         <p class="host-hint">{{ hints[host.status] || '请刷新状态，或检查客户端版本。' }}</p>
         <div class="capability-tags"><span v-for="permission in permissions.filter(p => host.capabilities & p.bit)" :key="permission.bit">{{ permission.name }}</span></div>
-        <div class="host-footer"><small>{{ host.require_consent ? '每次连接需要对方同意' : '允许已授权的无人值守连接' }}</small><button class="secondary" :disabled="busy" @click="chooseHost(host)">设置授权</button></div>
+        <div class="host-footer"><small>{{ hostAccessLabel(host.require_consent, host.desktop_scope) }}</small><button class="secondary" :disabled="busy" @click="chooseHost(host)">设置授权</button></div>
       </article>
     </div>
     <div v-if="!filteredHosts.length" class="empty"><strong>{{ !loaded ? (loadError ? '暂时无法读取主机' : '正在读取主机…') : (search.trim() || inventory.hosts.length) ? '没有匹配的电脑' : '还没有共享的电脑' }}</strong><p v-if="loaded && !inventory.hosts.length && !search.trim()">让对方连接 VPN，在客户端打开远程桌面并选择“允许本机远控”，然后刷新此页。</p></div>

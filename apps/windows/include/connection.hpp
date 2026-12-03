@@ -79,7 +79,7 @@ class Controller {
  std::condition_variable remoteWake_;
  bool remoteReady_=false;
  Json remoteContext_;
- Json remoteCall(const Json&);
+ Json remoteCall(const Json&, const std::function<bool()>& active);
  void closeRemote();
  std::atomic_bool cancel_{false};
  std::atomic_bool cleanupFailed_{false};
@@ -91,7 +91,7 @@ class Controller {
 public:
  explicit Controller(std::filesystem::path root,bool engineEnabled = true);
  ~Controller();
- Json dispatch(const Json& request);
+ Json dispatch(const Json& request, const std::function<bool()>& active = {});
  Json status();
  Json profiles();
  void importProfile(const Json& p,bool replaceTrust=false);

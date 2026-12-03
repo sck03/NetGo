@@ -19,9 +19,9 @@ struct Surface {
     ID3D11Device* device{};
     ID3D11DeviceContext* context{};
     ID3D11Texture2D* texture{};
-    std::uint32_t width{}, height{}; // unrotated BGRA texture dimensions
+    std::uint32_t width{}, height{}; // BGRA dimensions normalized to desktop coordinates
     std::int32_t desktop_left{}, desktop_top{};
-    std::uint32_t clockwise_rotation{}; // 0, 90, 180, 270; apply when presenting
+    std::uint32_t clockwise_rotation{}; // normalized before cursor composition; always zero
     std::int64_t present_counter{}; // QueryPerformanceCounter units, not UTC
     bool protected_content_masked{};
 };
@@ -29,7 +29,8 @@ struct Surface {
 using Sink = void (*)(void*, const Surface&) noexcept;
 
 // One instance and all its callbacks belong to one desktop/session thread.
-// No background threads, sockets, pixel readback, cursor injection or input.
+// No background threads, sockets or input. Rotation may use bounded CPU readback
+// when the video processor cannot rotate the captured texture.
 class DesktopCapture final {
 public:
     DesktopCapture();
