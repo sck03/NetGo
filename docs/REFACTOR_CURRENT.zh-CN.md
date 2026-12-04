@@ -26,10 +26,22 @@ Windows 原有用户代理监督、凭据安全存储、后台共享恢复、受
 - Go：remote、api、store、contracts、session 包通过；额外覆盖跨主机配额、过期恢复、领域错误 HTTP 状态以及生成 TS 类型。
 - 前端：错误提示与远控契约 7 项通过，Vue 类型检查和网页生产构建通过。
 - 原生：Windows NetGo 编译通过；真实 TLS 排队优先级/媒体顺序与主机清单检查通过；Linux 平台无关共享生命周期在 Windows 上通过拒绝重复启动、独立停止、重启及回收测试。
-- 工具：缓存指纹/损坏产物，以及 Gradle 永久错误不重试、临时错误有界重试共 3 项通过。
+- 工具：缓存指纹/损坏产物，以及 Gradle 永久错误不重试、临时错误有界重试共 3 项通过；构建/发布工具契约 12 项通过。
 - 本机短基准：100 次同等空回调事务，AccessMutation 约 906,569 B/次、9,252 次分配；LeaseRevocation 约 29,706 B/次、387 次分配。此结果反映载入范围差异，不代表生产吞吐量或完整撤销 API 加速比。
 
-Linux GTK/Wayland、Android、Apple 原生构建以对应 CI 为准；真实桌面、GPU、设备互控、重启/睡眠恢复和长时间会话未在本机完整验收。
+2026-12-04 已核对本轮七个平台的 GitHub Actions 构建/打包结果。首次 Android 构建因 `ContextCastToActivity` lint 失败，注入 `DocumentPicker` 接口后重新构建通过；保留 lint 检查。各平台对应的源码提交和运行记录如下：
+
+| 平台 | 已通过的源码提交 | Actions run |
+| --- | --- | --- |
+| Windows | `5217b7e` | [47269793760](https://github.com/sck03/NetGo/actions/runs/47269793760) |
+| Linux desktop | `b8c6db2` | [47271111853](https://github.com/sck03/NetGo/actions/runs/47271111853) |
+| Android | `b8c6db2` | [47271111820](https://github.com/sck03/NetGo/actions/runs/47271111820) |
+| macOS | `5217b7e` | [47269793971](https://github.com/sck03/NetGo/actions/runs/47269793971) |
+| iOS | `5217b7e` | [47269793941](https://github.com/sck03/NetGo/actions/runs/47269793941) |
+| Linux server | `5217b7e` | [47269793934](https://github.com/sck03/NetGo/actions/runs/47269793934) |
+| VPS | `5217b7e` | [47269793811](https://github.com/sck03/NetGo/actions/runs/47269793811) |
+
+`b8c6db2` 只修改 Android、Linux 桌面及本页文档；其他平台对应的源码保持在已通过构建的版本。最后补充验证和清理记录的提交仅修改文档，按现有工作流路径过滤不会重跑构建。真实桌面、GPU、设备互控、重启/睡眠恢复和长时间会话未完整验收。
 
 ## 支持边界
 
@@ -41,4 +53,18 @@ Windows、macOS、Linux 可作为主机；Android/iOS 是控制端，网页是�
 
 移除了 Linux UI 内嵌的共享执行路径和主机/观看共用状态。没有按“Web 无按钮”删除原生端或后台仍在使用的接口；没有删除平台权限适配。过时的本轮报告已更新，不保留已经失效的体积数字。
 
-磁盘主要由项目内工具缓存、依赖和测试构建占用。本次按用户要求审查可再生成缓存和旧测试输出，最终统计见本次清理记录。没有发现实际部署数据库；扫描到的数据库为依赖测试样本。当前源码、嵌入式网页、必要工具和许可证保留。
+磁盘主要由项目内工具缓存、依赖和测试构建占用。按清理前审查清单与整理后逐文件统计：
+
+| 项目 | 本次结果 |
+| --- | --- |
+| 已删除的可再生成缓存 | 638,478,348 逻辑字节，约 608.9 MiB；主要为 Go 编译缓存和部分模块缓存 |
+| 剩余审查产物 | 703,277,475 逻辑字节，约 670.7 MiB；已集中隔离 |
+| 隔离产物压缩后文件存储大小 | 394,131,814 字节，约 375.9 MiB |
+| NTFS 压缩减少的文件存储大小 | 309,145,661 字节，约 294.8 MiB |
+| 整理后整个工作区 | 约 1.193 GiB 逻辑大小；Windows 报告的文件存储大小约 786.4 MiB，包含源码、Git、工具及隔离产物 |
+
+文件存储大小按 `GetCompressedFileSizeW` 汇总，不含目录和 NTFS 元数据；不是整盘空闲空间变化。删除的逻辑字节与压缩减少的存储字节分别列出。后续工具运行会重新生成缓存。
+
+本机隔离目录为 `E:\NetGo\.cache\manual-cleanup\20261204-refactor`，其中 `reviewed-targets.json` 保存审查清单、`moved-targets.json` 保存移动记录、`result.json` 保存统计。继续删除隔离目录内残留缓存的命令被自动批准审查拒绝，返回 `blocked by policy`；剩余文件仅移动和压缩，最终删除留给用户。原 `node_modules` 和前轮测试构建已移入该目录，后续前端开发可重新运行 `npm ci`，Go 构建会重新下载模块和生成缓存。
+
+未发现实际部署数据库；扫描到的数据库为依赖测试样本，随对应依赖一起整理。当前源码、嵌入式网页、必要工具、许可证以及本轮少量验证日志保留。本轮日志位于 `.cache/tests/refactor-20261204/`，不提交至 Git。
