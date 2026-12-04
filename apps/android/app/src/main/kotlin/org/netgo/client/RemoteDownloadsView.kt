@@ -10,7 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.io.File
 
-@Composable internal fun RemoteDownloadsView(store: RemoteDownloads, activity: MainActivity) {
+@Composable internal fun RemoteDownloadsView(store: RemoteDownloads, picker: DocumentPicker) {
     val files by store.items.collectAsState()
     val busy by store.busy.collectAsState()
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -18,7 +18,7 @@ import java.io.File
     var exportPath by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<File?>(null) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        activity.documentPickerActive = false
+        picker.documentPickerActive = false
         val path = exportPath
         exportPath = null
         if (uri != null && path != null) store.export(File(path), uri)
@@ -33,7 +33,7 @@ import java.io.File
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(enabled = !busy && exportPath == null, onClick = {
                             exportPath = item.file.absolutePath
-                            activity.openDocument { export.launch(item.file.name) }
+                            picker.openDocument { export.launch(item.file.name) }
                         }) { Text("导出") }
                         TextButton(enabled = !busy && exportPath == null, onClick = { deleting = item.file }) { Text("删除") }
                     }

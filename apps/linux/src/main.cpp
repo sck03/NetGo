@@ -902,6 +902,7 @@ void activate(GtkApplication *app, void *) {
     gtk_widget_add_controller(state->picture, focus);
     g_signal_connect(state->window, "close-request", callback(+[](GtkWindow *, void *) -> gboolean {
                          if (state->autoResume && !state->suspended && !state->smoke) {
+                             stopViewer(); // Keep sharing, but do not decode an invisible viewer.
                              gtk_widget_set_visible(state->window, FALSE);
                              return TRUE; // Reopening the launcher presents this same application.
                          }

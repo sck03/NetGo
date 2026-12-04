@@ -13,14 +13,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-@Composable internal fun RemoteScreen(state: RemoteSessionState, onClose: () -> Unit) = with(state) {
+@Composable internal fun RemoteScreen(state: RemoteSessionState, picker: DocumentPicker, onClose: () -> Unit) = with(state) {
     val displayHeight = LocalConfiguration.current.screenHeightDp.dp * 0.6f
     var input by textInput::value
     val textLimit = remember { NativeRemote.textLimitNative() }
     var showFiles by remember { mutableStateOf(false) }
-    val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
     val upload=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        activity.documentPickerActive = false
+        picker.documentPickerActive = false
         if (uri != null && !importing && uploadPath == null) scope.launch {
             importing = true
             try {
@@ -71,7 +70,7 @@ import org.json.JSONObject
         OutlinedButton(enabled=capabilities and 8 != 0,onClick={remote?.command(JSONObject().put("action","clipboard.get"))}) { Text("获取剪贴板") }
     }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled=capabilities and 16 != 0 && uploadPath==null && pendingTransfer==null,onClick={activity.openDocument { upload.launch(arrayOf("*/*")) }}) { Text("上传文件") }
+        OutlinedButton(enabled=capabilities and 16 != 0 && uploadPath==null && pendingTransfer==null,onClick={picker.openDocument { upload.launch(arrayOf("*/*")) }}) { Text("上传文件") }
         Box {
             OutlinedButton(enabled = capabilities and 32 != 0 && !downloadPending, onClick = {
                 if (remote?.command(JSONObject().put("action", "file.list")) == true) showFiles = true

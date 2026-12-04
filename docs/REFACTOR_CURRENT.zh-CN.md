@@ -6,7 +6,7 @@
 
 | 模块 | 当前实现 |
 | --- | --- |
-| Linux 生命周期 | `HostSession` 独立拥有共享线程、取消标志和 host 句柄，`host_worker.cpp` 隔离平台无关的启动/停止逻辑，`host_session.cpp` 适配 GTK、门户和媒体。观看保留独立状态。启动观看失败、结束观看均不暂停共享；停止本机共享也不结束观看。退出应用先停止并回收共享，再释放 GTK/curl。 |
+| Linux 生命周期 | `HostSession` 独立拥有共享线程、取消标志和 host 句柄，`host_worker.cpp` 隔离平台无关的启动/停止逻辑，`host_session.cpp` 适配 GTK、门户和媒体。观看保留独立状态。启动观看失败、结束观看均不暂停共享；停止本机共享也不结束观看。关闭窗口隐藏时停止不可见的观看，保留共享；退出应用先停止并回收共享，再释放 GTK/curl。 |
 | 用户界面 | 沿用简洁界面与原有组件。Linux 区分“结束观看”“停止本机共享”，共享状态独立显示。各原生端显示已登录用户桌面范围与配额提示；网页保持卡片、独立编辑草稿和按需展开。 |
 | 授权契约 | `remote_access_disabled`（403）、`remote_session_limit`（409）、`remote_capacity_exceeded`（503）分别表示禁用、额度耗尽与服务容量；容量响应带 Retry-After。`connect_error` 仅作原生列表提示，Acquire 始终在事务内实时校验，幂等和撤权约束不变。配额覆盖其他分页/主机上的当前账号会话。 |
 | 服务依赖 | API 依赖 peer lookup/request 小接口，不直接绑定具体 NetBird management 类型。账号、设备、远控与网络引擎继续维持各自职责。 |
@@ -15,6 +15,7 @@
 | Linux server CI | 权限测试使用短的项目临时目录，不再把完整测试名称拼进 Unix socket 路径。保留 root 和目录权限检查。 |
 | Android CI | Compose 解析直接指向锁定 implementation；昂贵原生编译前执行 Gradle 配置预检，保留 stacktrace/info 与配置/构建日志。只有明确的临时下载错误最多尝试三次；配置或源码错误立即失败。配置失败也有日志产物。 |
 | 原生依赖缓存 | Android/Apple OpenSSL 使用源码提交、架构、SDK/NDK、编译器、部署目标、选项及产物哈希的构建回执。缺失、损坏或输入变化时重建，不再只检查库文件存在。 |
+| Android 文件选择 | 移除 LocalContext 到 MainActivity 的强转；由宿主注入 DocumentPicker 接口管理选择器生命周期，远控/下载界面不依赖具体 Activity。保留 lint 检查。 |
 
 Windows 原有用户代理监督、凭据安全存储、后台共享恢复、受限 IPC 和关闭窗口保留共享行为继续保留。共享 remote-core / remote-ticket / remote-transport / remote-client 分层不变；没有新加第三方运行依赖。
 

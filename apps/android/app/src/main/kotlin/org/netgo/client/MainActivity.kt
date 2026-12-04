@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.netgo.client.ui.theme.NetGoTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), DocumentPicker {
     private val model by lazy { ViewModelProvider(this)[ClientViewModel::class.java] }
     private val permission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val request = model.pending; model.pending = null
@@ -36,15 +36,15 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { NetGoTheme { Screen(model) { site, alias, password, internet, replace ->
+        setContent { NetGoTheme { Screen(model, this@MainActivity) { site, alias, password, internet, replace ->
             val request = ConnectionRequest(site, alias, password, internet, replace); val approval = VpnService.prepare(this)
             if (approval == null) startConnection(request) else { model.pending = request; permission.launch(approval) }
         } } }
     }
-    var documentPickerActive: Boolean
+    override var documentPickerActive: Boolean
         get() = model.documentPickerActive
         set(value) { model.documentPickerActive = value }
-    fun openDocument(launch: () -> Unit) {
+    override fun openDocument(launch: () -> Unit) {
         documentPickerActive = true
         NativeRemote.releaseCurrentInput()
         try { launch() } catch (e: Exception) { documentPickerActive = false; throw e }
@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun Screen(model: ClientViewModel, connect: (String, String, String, Boolean, Boolean) -> Unit) {
+@Composable private fun Screen(model: ClientViewModel, picker: DocumentPicker, connect: (String, String, String, Boolean, Boolean) -> Unit) {
     val profiles by NetGoRuntime.profiles.collectAsState(); val hosts by NetGoRuntime.hosts.collectAsState()
     val hostsLoading by NetGoRuntime.hostsLoading.collectAsState(); val hostsHaveMore by NetGoRuntime.hostsHaveMore.collectAsState()
     val status by NetGoRuntime.status.collectAsState(); val message by NetGoRuntime.message.collectAsState()
@@ -112,8 +112,8 @@ class MainActivity : ComponentActivity() {
             for (index in 0 until values.length()) { val resource = values.getJSONObject(index); Text(resource.optString("name") + " · " + resource.optString("cidr")) }
         }
         model.remote?.let { session ->
-            key(session) { RemoteScreen(session) { model.closeRemote() } }
+            key(session) { RemoteScreen(session, picker) { model.closeRemote() } }
         }
-        RemoteDownloadsView(remember { RemoteDownloads.shared(context) }, context as MainActivity)
+        RemoteDownloadsView(remember { RemoteDownloads.shared(context) }, picker)
     } }
 }
