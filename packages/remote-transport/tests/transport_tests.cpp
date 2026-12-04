@@ -137,6 +137,14 @@ int main(){
    while(!queued.flush())queued.waitOutput(8);
    auto message=received.get();require(message.kind==Kind::video && message.body==std::vector<uint8_t>(bytes.size(),42),"borrowed media buffer corrupted");
   }
+  {
+   auto peer=std::async(std::launch::async,[&]{return listener.accept(5000);});
+   auto queued=Connection::connect("127.0.0.1",listener.port(),pub,allowed);auto receiver=peer.get();
+   for(uint8_t i=1;i<=3;++i)queued.enqueue({Kind::video,{i}});
+   queued.enqueue({Kind::input,{4}});queued.enqueue({Kind::renew,{5}});
+   while(!queued.flush())queued.waitOutput(8);
+   for(auto expected:{1,4,5,2,3}){Message message;require(receiver->receive(message,1000),"priority receive");require(message.body==std::vector<uint8_t>{uint8_t(expected)},"control priority changed media order or front retry");}
+  }
   partialFrames(seed);
  rejectOldFrames(seed);
  brokenPeer(seed,pub);

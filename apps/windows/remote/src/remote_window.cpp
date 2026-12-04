@@ -126,6 +126,7 @@ desktop::layout::Rect imageRect() {
 }
 bool inputEnabled() { return viewing && receiving && running && (activeCaps & NG_REMOTE_INPUT); }
 std::string hostLabel(const Json &host) {
+    if (!host.value("connect_error", "").empty()) return remote::accessMessage(host.value("connect_error", ""));
     auto value = host.value("status", "");
     if (value == "ready")
         return "可连接";
@@ -148,11 +149,11 @@ void selectionChanged(bool explain) {
     auto host = selectedHost();
     auto caps = host.is_null() ? 0 : host.value("available_capabilities", 0u);
     EnableWindow(connectButton,
-                 !busy && !host.is_null() && host.value("status", "") == "ready" && (caps & NG_REMOTE_VIEW));
+                 !busy && remote::connectableHost(host));
     EnableWindow(viewOnly, !busy && (caps & NG_REMOTE_VIEW));
     EnableWindow(audioOption, !busy && (caps & NG_REMOTE_AUDIO));
     if (explain && !host.is_null())
-        postStatus(host.value("name", "") + " · " + hostLabel(host) +
+        postStatus(host.value("name", "") + " · " + hostLabel(host) + " · " + remote::desktopScope(host.value("desktop_scope", "")) +
                    (host.value("status", "") == "ready" ? "；可选择仅观看或收听声音后连接。"
                                                         : "；请在对方恢复共享后刷新。"));
 }
@@ -513,8 +514,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             selectionChanged(true);
         else if (LOWORD(w) == 2 && !busy) {
             auto host = selectedHost();
-            if (!host.is_null() && host.value("status", "") == "ready" &&
-                (host.value("available_capabilities", 0u) & NG_REMOTE_VIEW))
+            if (remote::connectableHost(host))
                 start(false, host.at("id"));
         } else if (LOWORD(w) == 3 && !busy) {
             if (MessageBoxW(h,

@@ -7,7 +7,6 @@ import (
 	"netgo/internal/accounts"
 	"netgo/internal/devices"
 	"netgo/internal/diagnostics"
-	"netgo/internal/engine/netbird"
 	"netgo/internal/identity"
 	"netgo/internal/model"
 	"netgo/internal/protocol"
@@ -21,6 +20,13 @@ import (
 	"time"
 )
 
+// Management exposes only peer lookup and requests used by domain services.
+// The HTTP layer does not depend on a particular network-engine implementation.
+type Management interface {
+	accounts.Management
+	FindPeer(context.Context, string, string) (session.Binding, error)
+}
+
 type Server struct {
 	servicesOnce sync.Once
 	Accounts     *accounts.Service
@@ -28,7 +34,7 @@ type Server struct {
 	Store        *store.Store
 	Auth         *identity.Native
 	Sessions     *session.Manager
-	Management   *netbird.Management
+	Management   Management
 	Remote       *remote.Manager
 	Devices      *devices.Service
 	publicRates  rateLimiter

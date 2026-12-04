@@ -27,6 +27,9 @@ const SupportedCapabilities = ticket.CapabilityView | ticket.CapabilityInput | t
 var ErrUnavailable = errors.New("remote_host_unavailable")
 var ErrBusy = errors.New("remote_host_busy")
 var ErrReplay = errors.New("remote_ticket_replayed")
+var ErrDisabled = errors.New("remote_access_disabled")
+var ErrLimit = errors.New("remote_session_limit")
+var ErrCapacity = errors.New("remote_capacity_exceeded")
 
 type Manager struct {
 	Store  *store.Store

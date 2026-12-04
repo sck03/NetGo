@@ -12,6 +12,8 @@ import tempfile
 import urllib.request
 import zipfile
 from build_config import config, project_ldflags, write_buildinfo
+from native_cache import fingerprint, reusable, record, OPENSSL_OUTPUTS
+from build_diagnostics import gradle
 
 ROOT = Path(__file__).resolve().parents[1]
 NDK = '30.0.16248370'
@@ -61,7 +63,6 @@ def install_sdk(sdk, package, env):
 
 def openssl(sdk, env):
     prefix = ROOT / '.tools/openssl-android-arm64'
-    if (prefix / 'lib/libssl.a').is_file() and (prefix / 'lib/libcrypto.a').is_file(): return
     source = ROOT / '.cache/openssl-android-source'
     lock = json.loads((ROOT / 'upstream/versions.lock.json').read_text())['openssl']
     if not source.exists(): run(['git','clone','--depth','1','--branch','openssl-' + lock['version'], lock['source'], source], env=env)
@@ -69,7 +70,13 @@ def openssl(sdk, env):
     if actual != lock['commit']: raise ValueError('OpenSSL revision differs from lock')
     host = 'windows-x86_64' if os.name == 'nt' else 'linux-x86_64'
     toolchain = sdk / 'ndk' / NDK / 'toolchains/llvm/prebuilt' / host / 'bin'
-    build = ROOT / '.cache/openssl-android-build-script'; build.mkdir(parents=True, exist_ok=True)
+    compiler = toolchain / ('clang.exe' if os.name == 'nt' else 'clang')
+    inputs = dict(source=lock['commit'], ndk=NDK, target='aarch64-linux-android28',
+                  compiler=subprocess.check_output([compiler, '--version'], env=env, text=True).strip(),
+                  sdk=str(sdk), options='no-shared no-tests no-module no-asm no-legacy -fPIC')
+    if reusable(prefix, inputs, OPENSSL_OUTPUTS): return
+    build = ROOT / '.cache/openssl-android-build' / fingerprint(inputs)[:16]
+    build.mkdir(parents=True, exist_ok=True)
     if os.name == 'nt':
         msys = Path(os.environ.get('NETGO_MSYS_ROOT', 'D:/msys64'))
         cygpath, bash = msys / 'usr/bin/cygpath.exe', msys / 'usr/bin/bash.exe'
@@ -82,6 +89,7 @@ def openssl(sdk, env):
         native = dict(env, CC=str(toolchain / 'clang') + ' --target=aarch64-linux-android28', AR=str(toolchain / 'llvm-ar'), RANLIB=str(toolchain / 'llvm-ranlib'))
         run(['perl',source / 'Configure','linux-aarch64','no-shared','no-tests','no-module','no-asm','no-legacy','-fPIC','--prefix=' + str(prefix),'--libdir=lib'],cwd=build,env=native)
         run(['make','-j4'],cwd=build,env=native); run(['make','install_sw'],cwd=build,env=native)
+    record(prefix, inputs, OPENSSL_OUTPUTS)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -101,9 +109,15 @@ def main():
     env['ANDROID_NDK_HOME'] = str(sdk / 'ndk' / NDK)
     for package, file in [('platforms;android-37.2', sdk / 'platforms/android-37.2/android.jar'), ('ndk;' + NDK, sdk / 'ndk' / NDK / 'source.properties'), ('cmake;3.31.6', sdk / 'cmake/3.31.6/bin/cmake')]:
         if not file.is_file() and not file.with_suffix('.exe').is_file(): install_sdk(sdk, package, env)
-    openssl(sdk, env)
     project = ROOT / 'apps/android'
     (project / 'local.properties').write_text('sdk.dir=' + str(sdk).replace('\\','/').replace(':','\\:') + '\n', encoding='utf-8', newline='\n')
+    wrapper = project / ('gradlew.bat' if os.name == 'nt' else 'gradlew')
+    if os.name != 'nt': wrapper.chmod(wrapper.stat().st_mode | 0o111)
+    gradle_args = [wrapper, '--no-daemon', '--console=plain', '--stacktrace', '--info',
+                   '-PnetgoVersion='+build['version'], '-PnetgoVersionCode='+str(args.version_code)]
+    # Resolve plugins/configuration before expensive Go and OpenSSL compilation.
+    gradle(gradle_args + ['help'], cwd=project, env=env, log=ROOT/'.cache/build-logs/android/configuration.log')
+    openssl(sdk, env)
     go = shutil.which('go', path=env['PATH'])
     if not go: raise ValueError('the pinned Go toolchain is required')
     if not args.skip_bind:
@@ -117,9 +131,8 @@ def main():
             # anet v0.0.5 documents this flag for Go 1.23+; its zone-cache ABI
             # matches the pinned Go 1.27.4 source. It does not alter TLS checks.
             run([gomobile,'bind','-target=android/arm64','-androidapi=31','-ldflags='+project_ldflags(build['version'],'-checklinkname=0'),'-javapkg=org.netgo.runtime','-o',libs / 'netgo-mobile.aar','./mobile'],cwd=source,env=env)
-    wrapper = project / ('gradlew.bat' if os.name == 'nt' else 'gradlew')
-    if os.name != 'nt': wrapper.chmod(wrapper.stat().st_mode | 0o111)
-    run([wrapper,'--no-daemon','-PnetgoVersion='+build['version'],'-PnetgoVersionCode='+str(args.version_code),'assembleDebug','assembleRelease','lintDebug'],cwd=project,env=env)
+    gradle(gradle_args + ['assembleDebug','assembleRelease','lintDebug'], cwd=project, env=env,
+           log=ROOT/'.cache/build-logs/android/assemble.log')
     output = ROOT / 'dist/android-client'; output.mkdir(parents=True, exist_ok=True)
     for source, name in [('app/build/outputs/apk/debug/app-debug.apk',f"NetGo-{build['version']}-android-{build['arch']}-debug.apk"), ('app/build/outputs/apk/release/app-release-unsigned.apk',f"NetGo-{build['version']}-android-{build['arch']}-unsigned.apk")]:
         source = project / source

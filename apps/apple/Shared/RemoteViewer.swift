@@ -71,7 +71,7 @@ final class RemoteViewer {
                     }
                 }
             }
-            options.status = { ctx, code in let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue(); let code = String(cString:code!); let messages = ["remote_connected":"远程桌面已连接", "remote_waiting_consent":"等待主机确认…", "remote_host_busy":"对方正在使用远程桌面，请稍后刷新", "remote_host_unavailable":"对方暂不可连接，请检查 VPN 和桌面共享", "remote_view_forbidden":"当前账号没有观看权限", "remote_disconnected":"远程桌面已结束", "remote_decoder_stalled":"画面处理持续繁忙，连接已结束，请重试", "remote_decoder_failed":"无法解码远程画面，连接已结束", "remote_input_result_timeout":"对方未返回输入结果，连接已结束；请检查远端后再重试"]; let epoch=v.sessionGeneration;DispatchQueue.main.async { if v.current(epoch){v.changed?(messages[code] ?? code)} } }
+            options.status = { ctx, code in let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue(); let code = String(cString:code!); let messages = ["remote_connected":"远程桌面已连接", "remote_waiting_consent":"等待主机确认…", "remote_host_busy":"对方正在使用远程桌面，请稍后刷新", "remote_host_unavailable":"对方暂不可连接，请检查 VPN 和桌面共享", "remote_view_forbidden":"当前账号没有观看权限", "remote_disconnected":"远程桌面已结束", "remote_decoder_stalled":"画面处理持续繁忙，连接已结束，请重试", "remote_decoder_failed":"无法解码远程画面，连接已结束", "remote_input_result_timeout":"对方未返回输入结果，连接已结束；请检查远端后再重试"]; let epoch=v.sessionGeneration;DispatchQueue.main.async { if v.current(epoch){v.changed?(messages[code] ?? remoteAccessMessage(code))} } }
             var created: OpaquePointer?
             if ng_remote_client_create(&options,&created) == 0, let created = created {
                 lock.lock(); client = created; if !running { ng_remote_client_cancel(created) }; lock.unlock()

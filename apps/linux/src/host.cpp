@@ -1,5 +1,6 @@
 #include "netgo_remote_scroll.hpp"
 #include "host.hpp"
+#include "remote_video_profile.hpp"
 #include "remote_input_sequence.hpp"
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
@@ -388,20 +389,22 @@ struct HostPlatform::Impl {
         std::string source = wayland ? "pipewiresrc fd=" + std::to_string(fd) +
                                            " path=" + std::to_string(node) + " do-timestamp=true"
                                      : "ximagesrc use-damage=false show-pointer=true";
+        const auto bitrate = std::to_string(netgo::remote::desktop_bitrate(width, height) / 1000);
+        const auto frames = std::to_string(netgo::remote::desktop_fps);
         std::vector<std::string> codecs = {
             "vapostproc ! video/x-raw(memory:VAMemory),format=NV12,width=" + std::to_string(width) +
-                ",height=" + std::to_string(height) + " ! vah264enc bitrate=4000 key-int-max=20",
+                ",height=" + std::to_string(height) + " ! vah264enc bitrate=" + bitrate + " key-int-max=" + frames,
             "videoconvert ! videoscale ! video/x-raw,format=NV12,width=" + std::to_string(width) +
                 ",height=" + std::to_string(height) +
-                " ! nvh264enc bitrate=4000 gop-size=20 zerolatency=true",
+                " ! nvh264enc bitrate=" + bitrate + " gop-size=" + frames + " zerolatency=true",
             "videoconvert ! videoscale ! video/x-raw,format=I420,width=" + std::to_string(width) +
                 ",height=" + std::to_string(height) +
-                " ! x264enc tune=zerolatency speed-preset=ultrafast bitrate=4000 key-int-max=20"};
+                " ! x264enc tune=zerolatency speed-preset=ultrafast bitrate=" + bitrate + " key-int-max=" + frames};
         for (const auto &codec : codecs) {
             GError *error = nullptr;
             auto text =
                 source +
-                " ! videorate ! video/x-raw,framerate=20/1 ! queue max-size-buffers=2 max-size-bytes=0 "
+                " ! videorate ! video/x-raw,framerate=" + frames + "/1 ! queue max-size-buffers=2 max-size-bytes=0 "
                 "max-size-time=0 leaky=downstream ! " +
                 codec +
                 " ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! "
@@ -447,7 +450,7 @@ void HostPlatform::open(uint32_t caps, uint32_t &w, uint32_t &h, uint32_t &fps) 
     impl_->open(caps);
     w = impl_->width;
     h = impl_->height;
-    fps = 20;
+    fps = netgo::remote::desktop_fps;
 }
 bool HostPlatform::poll(uint8_t *out, size_t cap, size_t &length) {
     length = 0;

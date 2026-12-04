@@ -1,6 +1,8 @@
 #include "remote_control_reply.hpp"
 #include "remote_inventory.hpp"
 #include "remote_runtime.hpp"
+#include "remote_status.hpp"
+#include "remote_video_profile.hpp"
 #include "connection.hpp"
 #include "remote_transport.hpp"
 #include "remote_input.hpp"
@@ -23,7 +25,7 @@
 
 namespace netgo::desktop {
 namespace {
-constexpr unsigned fps = 20;
+constexpr unsigned fps = remote::desktop_fps;
 Json call(const std::string &site, const std::string &method, const std::string &path,
           const Json &body = nullptr, const std::string &idem = {},
           const std::function<bool()> &active = {}) {
@@ -72,7 +74,7 @@ struct Capture {
             if (c.frame.width) { size.width = c.frame.width; size.height = c.frame.height; }
             c.frame.width = size.width;
             c.frame.height = size.height;
-            auto bitrate = std::clamp(size.width * size.height * fps / 6u, 800'000u, 6'000'000u);
+            auto bitrate = remote::desktop_bitrate(size.width, size.height);
             if (!c.selected) {
                 c.selected = true;
                 try {
@@ -591,7 +593,7 @@ void view(const std::string &site, const std::string &hostID, uint32_t capabilit
                 text = "当前系统无法解码此远程画面";
             else if (text == "remote_input_result_timeout")
                 text = "对方未返回输入结果，连接已结束；请检查远端后再重试";
-            b.cb.status(std::move(text));
+            b.cb.status(netgo::remote::accessMessage(text));
         } catch (...) {
         }
     };

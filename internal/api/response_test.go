@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"netgo/internal/model"
+	"netgo/internal/remote"
 	"os"
 	"testing"
 )
@@ -23,6 +24,9 @@ func TestConflictResponsePreservesDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	domains := map[string]error{"account_conflict": model.ErrAccountConflict, "session_conflict": model.ErrConflict, "edit_conflict": model.ErrEditConflict}
+	domains["remote_access_disabled"] = remote.ErrDisabled
+	domains["remote_session_limit"] = remote.ErrLimit
+	domains["remote_capacity_exceeded"] = remote.ErrCapacity
 	for _, contract := range contracts {
 		code, ok := domains[contract.Code]
 		if !ok {
@@ -34,8 +38,11 @@ func TestConflictResponsePreservesDomain(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		if w.Code != http.StatusConflict || w.Code != contract.Status || body["error"] != contract.Code {
+		if w.Code != contract.Status || body["error"] != contract.Code {
 			t.Fatalf("domain error lost: %d %v", w.Code, body)
+		}
+		if w.Code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") != "1" {
+			t.Fatal("missing capacity retry advice")
 		}
 	}
 }

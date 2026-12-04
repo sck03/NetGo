@@ -1,5 +1,12 @@
 # 各平台构建与 Releases 发布
 
+## 2026-12-04 构建可靠性
+
+Android 在原生编译前运行 Gradle 配置预检；日志保存在 `.cache/build-logs/android/`，配置失败也会上传。Compose 直接解析锁定的 compiler implementation，只有明确的下载超时/连接重置/429/502/503/504 才有最多三次尝试；其他配置、源码、版本错误立即失败。
+
+Android/Apple OpenSSL 回执 `.netgo-build.json` 包含源码/架构/工具链/SDK/选项与输出哈希，旧库存在不代表缓存可用。输入变化使用独立构建目录；缺失或损坏产物重建。Linux root IPC 测试使用项目 TMPDIR 下短名称目录，以避免 Unix socket 路径超限。
+
+
 当前修复的构建和全量自动验证范围见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。共享管理页 DTO 使用 `npm run contracts`（等价于 `go generate ./internal/contracts`）生成；修改 Go 模型后更新已提交的 `packages/ui/models.generated.ts`，并运行 `go test ./internal/contracts` 与 `npm run build`。仅构建 Web 不要求现场生成，因为生成文件已入库。
 
 ## 管理网页开发

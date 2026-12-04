@@ -24,3 +24,5 @@ Real TLS tests cover pinning, exporter binding, cancellation, incomplete headers
 and bodies, empty/back-to-back messages, slow fragments, a closed peer and POSIX
 descriptors above 1024. Shared client tests add possession, view-only dispatch,
 server clock offsets and cleanup. A protocol fixture is not a media benchmark.
+
+Interactive messages (input/release/result, renew, ping and close) are queued ahead of unstarted media/file messages. The front item is never moved: OpenSSL may need an exact buffer-address retry even before an offset advances. Stable queue nodes preserve that address; order within each lane and existing byte/count/deadline limits remain enforced. This is application scheduling, not independent channels or removal of TCP head-of-line blocking.

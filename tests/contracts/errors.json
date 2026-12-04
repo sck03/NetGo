@@ -1,5 +1,8 @@
 [
   {"code":"account_conflict","status":409},
   {"code":"session_conflict","status":409},
-  {"code":"edit_conflict","status":409}
+  {"code":"edit_conflict","status":409},
+  {"code":"remote_access_disabled","status":403},
+  {"code":"remote_session_limit","status":409},
+  {"code":"remote_capacity_exceeded","status":503}
 ]

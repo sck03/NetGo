@@ -4,8 +4,13 @@
 #include <stdexcept>
 #include <algorithm>
 #include <unordered_map>
+#include "remote_status.hpp"
 
 namespace netgo::remote {
+inline bool connectableHost(const nlohmann::json& host) {
+    return !host.is_null() && host.value("status", "") == "ready" &&
+           (host.value("available_capabilities", 0u) & 1u) && host.value("connect_error", "").empty();
+}
 inline bool inventoryID(const std::string& value) {
     return !value.empty() && value.size() <= 128 && std::all_of(value.begin(), value.end(), [](unsigned char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';

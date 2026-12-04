@@ -49,6 +49,13 @@ func failure(w http.ResponseWriter, e error) {
 	case errors.Is(e, remote.ErrUnavailable):
 		status = 409
 		code = "remote_host_unavailable"
+	case errors.Is(e, remote.ErrDisabled):
+		status, code = http.StatusForbidden, remote.ErrDisabled.Error()
+	case errors.Is(e, remote.ErrLimit):
+		status, code = http.StatusConflict, remote.ErrLimit.Error()
+	case errors.Is(e, remote.ErrCapacity):
+		status, code = http.StatusServiceUnavailable, remote.ErrCapacity.Error()
+		w.Header().Set("Retry-After", "1")
 	case errors.Is(e, gateway.ErrCapacity):
 		status = 503
 		code = "gateway_capacity_exceeded"

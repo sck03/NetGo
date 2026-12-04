@@ -11,7 +11,13 @@ func TestHelperGroupListenerKeepsPrivateClientSocketRestrictions(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("helper listener requires Linux root")
 	}
-	dir := t.TempDir()
+	// t.TempDir embeds the full test name, exceeding sockaddr_un.sun_path
+	// inside the project-local CI TMPDIR. Keep the directory private and short.
+	dir, err := os.MkdirTemp("", "ipc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	if err := os.Chmod(dir, 0750); err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,12 @@
 # VPN 与远程桌面的统一集成契约
 
+## 2026-12-04 契约补充
+
+原生主机清单的 `connect_error` 是调用者配额提示，不是授权凭证；可用能力保留以解释受限主机，连接前仍须 Acquire 实时检查。`remote_access_disabled` / `remote_session_limit` / `remote_capacity_exceeded` 分别为 HTTP 403/409/503，服务容量错误提供 Retry-After。各端同步消费 `desktop_scope` 与领域错误，不把 ready 等同于安全桌面/媒体权限已经可用。
+
+Linux HostSession 与 viewer 独立拥有任务和取消信号；网络断开/应用退出停止两者，结束观看或取消无人值守只影响各自职责。共享退出必须先于 GTK、curl 和连接服务释放。
+
+
 更新于 2026-12-03。桌面主机和各平台控制端按实际能力协商观看、输入、音频、剪贴板、上传和下载。无人值守同时受本机选择、系统权限和站点授权约束；`desktop_scope=user_session` 明确表示当前实现要求已登录的交互式桌面。各平台能力见[远控功能说明](REMOTE_HOST_FEATURES.zh-CN.md)。
 
 ## 1. 统一体验，保留独立生命周期

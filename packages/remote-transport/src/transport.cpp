@@ -1,5 +1,6 @@
 #include "remote_transport.hpp"
-#include <deque>
+#include <list>
+#include <iterator>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/rand.h>
@@ -212,12 +213,14 @@ struct Connection::Impl {
     bool headerReady = false, reading = false;
     Clock::time_point readDeadline;
     struct Output {
+        bool interactive = false;
         std::array<std::uint8_t, 12> header{'N', 'G', 'R', '2'};
         std::vector<uint8_t> bytes;
         std::size_t offset = 0;
         Clock::time_point deadline;
     };
-    std::deque<Output> output;
+    // Stable nodes preserve SSL_write retry buffer addresses during insertion.
+    std::list<Output> output;
     std::size_t outputBytes = 0;
     bool outputWantsWrite = true;
     void checkOutput(Kind type, std::size_t size) const {
@@ -347,12 +350,22 @@ void Connection::enqueue(Message message) {
     auto &p = *impl_;
     p.checkOutput(message.kind, size);
     Impl::Output item;
+    item.interactive = message.kind == Kind::input || message.kind == Kind::input_release ||
+                       message.kind == Kind::input_result || message.kind == Kind::renew ||
+                       message.kind == Kind::ping || message.kind == Kind::close;
     put(item.header.data() + 4, kind);
     put(item.header.data() + 8, std::uint32_t(size));
     item.bytes = std::move(message.body);
     item.deadline = Clock::now() + std::chrono::seconds(3);
     p.outputBytes += item.bytes.size() + item.header.size();
-    p.output.push_back(std::move(item));
+    // Never move the front: OpenSSL may require an exact retry even before its
+    // offset advances. Preserve order within both control and media/file lanes.
+    auto position = p.output.end();
+    if (item.interactive && !p.output.empty()) {
+        position = std::next(p.output.begin());
+        while (position != p.output.end() && position->interactive) ++position;
+    }
+    p.output.insert(position, std::move(item));
 }
 void Connection::enqueue(Kind type, const std::uint8_t *bytes, std::size_t size) {
     impl_->checkOutput(type, size);

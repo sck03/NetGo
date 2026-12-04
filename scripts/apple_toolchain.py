@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import urllib.request
+from native_cache import fingerprint, reusable, record, OPENSSL_OUTPUTS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -37,13 +38,18 @@ def native(sdk,arch,deployment,env):
     if subprocess.check_output(['git','rev-parse','HEAD'],cwd=source,text=True).strip()!=lock['commit']:raise ValueError('OpenSSL source mismatch')
     sdkroot=subprocess.check_output(['xcrun','--sdk',sdk,'--show-sdk-path'],text=True).strip()
     prefix=ROOT/'.tools'/('openssl-'+sdk+'-'+arch)
-    if not (prefix/'lib/libssl.a').exists():
-        build=ROOT/'.cache'/('openssl-build-'+sdk+'-'+arch);build.mkdir(parents=True,exist_ok=True)
+    inputs=dict(source=lock['commit'],sdk=sdk,sdkroot=sdkroot,arch=arch,deployment=deployment,
+                compiler=subprocess.check_output(['xcrun','--sdk',sdk,'clang','--version'],env=env,text=True).strip(),
+                sdkversion=subprocess.check_output(['xcrun','--sdk',sdk,'--show-sdk-version'],env=env,text=True).strip(),
+                options='no-shared no-tests no-module no-asm no-legacy')
+    if not reusable(prefix,inputs,OPENSSL_OUTPUTS):
+        build=ROOT/'.cache'/('openssl-build-'+sdk+'-'+arch)/fingerprint(inputs)[:16];build.mkdir(parents=True,exist_ok=True)
         flag={'macosx':'-mmacosx-version-min=','iphoneos':'-miphoneos-version-min=','iphonesimulator':'-mios-simulator-version-min='}[sdk]+deployment
         local=dict(env,CC='xcrun --sdk '+sdk+' clang',CFLAGS='-arch '+arch+' -isysroot '+sdkroot+' '+flag)
         target='darwin64-arm64-cc' if arch=='arm64' else 'darwin64-x86_64-cc'
         run(['perl',source/'Configure',target,'no-shared','no-tests','no-module','no-asm','no-legacy','--prefix='+str(prefix),'--libdir=lib'],cwd=build,env=local)
         run(['make','-j4','build_libs'],cwd=build,env=local);run(['make','install_dev'],cwd=build,env=local)
+        record(prefix,inputs,OPENSSL_OUTPUTS)
     output=ROOT/'.cache'/('apple-native-'+sdk+'-'+arch)
     args=['cmake','-S',ROOT/'apps/apple/Bridge','-B',output,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DCMAKE_OSX_SYSROOT='+sdkroot,'-DCMAKE_OSX_ARCHITECTURES='+arch,'-DCMAKE_OSX_DEPLOYMENT_TARGET='+deployment,'-DNETGO_OPENSSL_ROOT='+str(prefix)]
     if sdk!='macosx':args+=['-DCMAKE_SYSTEM_NAME=iOS']

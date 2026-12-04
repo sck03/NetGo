@@ -6,6 +6,7 @@
 #include "netgo_remote_host.h"
 #include "netgo_remote_scroll.hpp"
 #include "remote_platform_request.hpp"
+#include "remote_video_profile.hpp"
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <atomic>
@@ -179,7 +180,7 @@ struct HostMedia {
         ++pending;
         auto status =
             VTCompressionSessionEncodeFrame(encoder, image, CMSampleBufferGetPresentationTimeStamp(sample),
-                                            CMTimeMake(1, 20), nullptr, nullptr, nullptr);
+                                            CMTimeMake(1, netgo::remote::desktop_fps), nullptr, nullptr, nullptr);
         if (status) {
             --pending;
             failed = true;
@@ -367,11 +368,11 @@ extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w,
         VTSessionSetProperty(h.encoder, kVTCompressionPropertyKey_ProfileLevel,
                              kVTProfileLevel_H264_Baseline_AutoLevel);
         VTSessionSetProperty(h.encoder, kVTCompressionPropertyKey_AverageBitRate,
-                             (__bridge CFNumberRef) @4000000);
+                             (__bridge CFNumberRef) @(netgo::remote::desktop_bitrate(h.width, h.height)));
         VTSessionSetProperty(h.encoder, kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                             (__bridge CFNumberRef) @20);
+                             (__bridge CFNumberRef) @(netgo::remote::desktop_fps));
         VTSessionSetProperty(h.encoder, kVTCompressionPropertyKey_ExpectedFrameRate,
-                             (__bridge CFNumberRef) @20);
+                             (__bridge CFNumberRef) @(netgo::remote::desktop_fps));
         if (VTCompressionSessionPrepareToEncodeFrames(h.encoder) != noErr) {
             h.close();
             return -1;
@@ -380,7 +381,7 @@ extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w,
         SCStreamConfiguration *config = [SCStreamConfiguration new];
         config.width = h.width;
         config.height = h.height;
-        config.minimumFrameInterval = CMTimeMake(1, 20);
+        config.minimumFrameInterval = CMTimeMake(1, netgo::remote::desktop_fps);
         config.queueDepth = 3;
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         config.showsCursor = YES;
@@ -408,7 +409,7 @@ extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w,
         }
         *w = h.width;
         *height = h.height;
-        *fps = 20;
+        *fps = netgo::remote::desktop_fps;
         return 0;
     }
 }

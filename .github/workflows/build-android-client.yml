@@ -78,7 +78,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Build APK, VPN and native remote libraries
-        run: python3 -B scripts/build-android-client.py --arch "$NETGO_ARCH" --version-code "$NETGO_VERSION_CODE"
+        run: |
+          mkdir -p .cache/build-logs/android
+          set -o pipefail
+          python3 -u -B scripts/build-android-client.py --arch "$NETGO_ARCH" --version-code "$NETGO_VERSION_CODE" 2>&1 | tee .cache/build-logs/android/build.log
       - name: Preserve Android outputs and diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -87,6 +90,7 @@ jobs:
           path: |
             dist/android-client/
             apps/android/app/build/reports/
+            .cache/build-logs/android/
           if-no-files-found: error
 
       - name: Stage verified runtime assets for optional release

@@ -98,7 +98,7 @@ class NativeRemote(private val site: String, private val host: String, private v
             "remote_decoder_stalled" -> "画面处理持续繁忙，连接已结束，请重试"
             "remote_decoder_failed" -> "无法解码远程画面，连接已结束"
             "remote_input_result_timeout" -> "对方未返回输入结果，连接已结束；请检查远端后再重试"
-            else -> code
+            else -> remoteAccessMessage(code)
         }
     }
     private fun releaseMedia() {

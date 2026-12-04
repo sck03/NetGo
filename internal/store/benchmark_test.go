@@ -73,6 +73,9 @@ func BenchmarkVPNMutationScopes(b *testing.B) {
 	}{
 		{"FullReplaySet", db.VPNUpdate},
 		{"AccessMutation", db.VPNAccessUpdate},
+		{"LeaseRevocation", func(ctx context.Context, fn func(*model.State) error) error {
+			return db.VPNLeaseUpdate(ctx, credential, fn)
+		}},
 		{"ResourceEdit", func(ctx context.Context, fn func(*model.State) error) error {
 			return db.VPNResourceUpdate(ctx, credential, "2", fn)
 		}},

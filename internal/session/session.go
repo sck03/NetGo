@@ -276,7 +276,7 @@ func (m *Manager) Revoke(ctx context.Context, actor, id string) error {
 		return err
 	}
 	defer m.mu.Unlock()
-	return m.update(ctx, func(st *model.State) error {
+	return m.updateWith(ctx, func(st *model.State) error {
 		l, ok := st.Leases[id]
 		if !ok {
 			return nil
@@ -293,6 +293,8 @@ func (m *Manager) Revoke(ctx context.Context, actor, id string) error {
 		delete(st.Leases, id)
 		st.Record(actor, "session.revoke", id)
 		return nil
+	}, func(ctx context.Context, fn func(*model.State) error) error {
+		return m.Store.VPNLeaseUpdate(ctx, authorization.Credential(ctx), fn)
 	})
 }
 

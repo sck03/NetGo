@@ -18,6 +18,12 @@ func (s *Store) VPNAccessUpdate(ctx context.Context, fn func(*model.State) error
 	return s.activeUpdate(ctx, allTables&^(operations|remoteSessions|remoteOperations), fn)
 }
 
+// Revoking one lease still replaces the complete live gateway graph, but needs
+// no unrelated resources, inactive identities or admission replay history.
+func (s *Store) VPNLeaseUpdate(ctx context.Context, c model.Credential, fn func(*model.State) error) error {
+	return s.withGatewayGraph(ctx, c, func(*sql.Tx, *model.State) error { return nil }, fn)
+}
+
 // Admission needs all leases for the gateway, their owners, the active remote
 // graph and the caller's resources/replay key. Inactive identities stay on disk.
 func (s *Store) VPNAdmission(ctx context.Context, c model.Credential, key string, fn func(*model.State) error) error {

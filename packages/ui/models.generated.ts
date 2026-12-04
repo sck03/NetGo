@@ -197,6 +197,7 @@ export type HostSummary = {
   status: string
   available_capabilities: number
   desktop_scope: string
+  connect_error: string
 }
 export type GrantSummary = {
   edit_token: string

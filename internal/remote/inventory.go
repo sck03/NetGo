@@ -18,6 +18,8 @@ type HostSummary struct {
 	// Current desktop adapters capture a signed-in user's desktop. Registration
 	// and a live VPN cannot attest OS capture permission or secure-desktop access.
 	DesktopScope string `json:"desktop_scope"`
+	// Advisory only: Acquire rechecks live permissions and quota atomically.
+	ConnectError string `json:"connect_error"`
 }
 
 type GrantSummary struct {
@@ -130,9 +132,13 @@ func (m *Manager) inventory(c model.Credential, state model.State, lastGeneratio
 			}
 		}
 		busy := map[string]bool{}
+		active := 0
 		for _, r := range st.RemoteSessions {
 			if r.State != "closed" {
 				busy[r.HostID] = true
+				if r.UserID == c.UserID {
+					active++
+				}
 			}
 		}
 		for _, h := range st.Hosts {
@@ -144,6 +150,13 @@ func (m *Manager) inventory(c model.Credential, state model.State, lastGeneratio
 				g, granted := st.RemoteGrants[model.Hash(c.UserID+":"+h.ID)]
 				if granted && grantActive(g, now) && h.ID != c.DeviceID {
 					summary.AvailableCapabilities = g.Capabilities & h.Capabilities
+				}
+				if !includeSessions && summary.AvailableCapabilities != 0 {
+					if st.Users[c.UserID].MaxRemoteSessions == 0 {
+						summary.ConnectError = ErrDisabled.Error()
+					} else if active >= st.Users[c.UserID].MaxRemoteSessions {
+						summary.ConnectError = ErrLimit.Error()
+					}
 				}
 				out.Hosts = append(out.Hosts, summary)
 			}
