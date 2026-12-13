@@ -12,7 +12,14 @@ At most four submitted frames remain pending. Each sample owns its texture until
 the asynchronous encoder releases it. Hardware initialization failure selects an
 explicit software fallback with a reused CPU staging texture. Runtime codec or
 capture failure closes the session; it never silently drops reference frames.
-The current profile preserves aspect ratio up to 1280x720 at 20 fps.
+The default `balanced` profile preserves aspect ratio up to 1280×720 and
+targets 30 fps with an initial 3.072 Mbps at that resolution.
+
+Both encoders use `encoder_control.hpp` to request rate changes and IDRs.
+Some drivers omit the parameter sets on a requested IDR. `remote_h264.hpp`
+retains up to 64 KiB of paired SPS/PPS per encoder instance and inserts them
+after an optional AUD if the resulting packet fits the 4 MiB limit. A partial
+parameter update invalidates the cached pair.
 
 Per-session local consent is the default. Explicit unattended mode uses saved
 Credential Manager credentials and a Windows login startup entry, performs a fresh
@@ -30,10 +37,19 @@ The viewer preserves server host status, supports view-only/audio selection,
 F11 fullscreen and letterboxed input mapping. File/clipboard operations are in
 the toolbar menu. An inactive viewer's file menu opens the local exchange folder.
 
-Run ctest --test-dir .cache/native-build --output-on-failure after a native build.
-The synthetic codec test and remote-host TLS integration do not capture a real
-desktop. netgo-video-probe --run explicitly captures the current desktop and must
-be run deliberately for device acceptance. No real-GPU throughput claim follows
-from compilation or the software codec probe.
+Run `ctest --test-dir .cache/native-build --output-on-failure` after a native
+build there. Only the synthetic `netgo-video-probe --check` runs under CTest.
+The following manual modes require an interactive desktop and capture one
+frame in memory without saving an image.
+
+- `netgo-video-probe --run` reads the DXGI surface back for software encoding.
+- `netgo-video-probe --gpu` requires a hardware MFT and disables fallback.
+
+All modes repeat one image for 30 samples with fixed 20 fps timestamps and a
+3 Mbps target. The GPU mode also paces submissions in real time. The probe
+requests a keyframe halfway through, classifies output by timestamp and starts
+a fresh decoder at the first subsequent complete IDR. Check `keyframe_request`,
+`idr_after` and `fresh_decode` together. A driver may decline the request.
+Elapsed time does not measure continuous capture, network or display latency.
 
 See docs/REMOTE_HOST_FEATURES.zh-CN.md for scope and acceptance limits.

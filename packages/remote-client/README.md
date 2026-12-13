@@ -46,22 +46,30 @@ The TLS test fixture exercises real sockets, key pinning and possession; its
 six-byte video marker tests protocol dispatch and is not a media benchmark.
 
 `remote_video_profile.hpp` selects a host profile at process startup via
-`NETGO_REMOTE_QUALITY` (`low`, `balanced`, `detail`, `fast`). The default is
-30 fps. `remote_video_flow.hpp` bounds the compressed backlog at 16 packets
-and 8 MiB. After a gap, resume only at an Annex B SPS/PPS/IDR access unit.
-The gap deadline is 2 s and a continuously stalled decoder gets 2.2 s.
+`NETGO_REMOTE_QUALITY` (`low`, `balanced`, `detail`, `fast`). The default
+`balanced` profile targets 30 fps and 3.072 Mbps at 1280×720.
+
+`remote_video_flow.hpp` retries the same packet and timestamp at intervals of
+at least 5 ms. A pending asynchronous display acknowledgement can return
+`RETRY` without losing a reference frame. A 100 ms stall or four queued packets
+triggers a keyframe request. The queue preserves packet order up to 16 packets
+and 8 MiB. If an overflow breaks the reference chain, skip dependent packets
+and allow 2 s for a complete Annex B SPS/PPS/IDR access unit. A replacement
+for a pending packet receives a new timestamp so an old acknowledgement
+cannot accept it. Replacement never extends the 2.2 s continuous stall limit.
+
 The viewer emits local `video.stats` events every 2 s. FPS counts decoder
 acceptances. Only the host echoes the viewer's one-byte ping sequence.
 RTT includes scheduling and transport delays. It never renews authorization.
 
-The host C ABI is 4 (viewer C ABI remains 3). The viewer sends an empty NGR2
-kind-15 `keyframe_request` immediately on recovery, then no more often than
-once per 750 ms. The host coalesces platform callbacks to at most one per
-250 ms. Requests are best effort: Windows Media Foundation, macOS VideoToolbox
-and Linux GStreamer may ignore them if the active encoder cannot force a random
-access frame. Recovery resumes only when a complete Annex B SPS/PPS/IDR frame
-is accepted by the decoder; ordinary accepted frames do not reset request
-pacing. Transport prioritizes recovery requests with interactive control.
+The host C ABI is 4 and the viewer C ABI is 3. On sustained pressure or a
+reference gap the viewer sends an empty NGR2 kind-15 `keyframe_request` with
+interactive priority. The first request is immediate. Repeats are limited to
+one per 750 ms and platform callbacks to one per 250 ms. Windows Media
+Foundation, macOS VideoToolbox and Linux GStreamer may ignore a request.
+Only decoder acceptance of a queued recovery frame increments `recoveries`
+and resets the request timer. `remote_h264.hpp` checks the Annex B headers
+and lets each Windows encoder retain its own bounded SPS/PPS pair.
 
 Input uses the shared thread-safe C/C++ queue (also used by Swift). It bounds both serialized bytes and event count, coalesces pointer movement, and discards pending actions on focus release, overload or a 1-second local backlog. Each NGR2 input message contains one validated event array; the host checks authorization before every event. Local expiry does not measure time already spent on the network. NGR1 is rejected; update hosts and viewers together. Cancellation closes its server session and reports normal disconnection.
 

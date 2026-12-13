@@ -1,5 +1,5 @@
 """Loopback TLS tests; these do not claim LAN/NAT/Relay network acceptance."""
-import argparse, itertools, base64, datetime, hashlib, http.server, json, pathlib, ssl, socketserver, subprocess, tempfile, threading, time
+import argparse, itertools, base64, datetime, hashlib, http.server, json, pathlib, ssl, socketserver, subprocess, sys, tempfile, threading, time
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa, ed25519
@@ -7,6 +7,20 @@ from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 
 def unb64(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+class FixtureServer(http.server.ThreadingHTTPServer):
+    # Join handlers before deciding whether the fixture passed. The default
+    # threaded server only prints handler failures and returns success.
+    daemon_threads = False
+    failure = None
+
+    def handle_error(self, request, client_address):
+        self.failure = sys.exc_info()[1]
+
+    def server_close(self):
+        super().server_close()
+        if self.failure is not None:
+            raise self.failure
 
 def run(binary, isolation_only=False):
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -32,7 +46,18 @@ def run(binary, isolation_only=False):
         protocol_version="HTTP/1.1"
         def setup(self):
             super().setup()
+            self.connection.settimeout(10)
             self.connection_id=next(connections)
+        def handle_one_request(self):
+            # A cancelled probe can close an idle keep-alive socket while the
+            # fixture awaits the next request. Do not hide mid-request errors.
+            self.raw_requestline = None
+            try:
+                super().handle_one_request()
+            except (ConnectionAbortedError, ConnectionResetError):
+                if self.raw_requestline is not None:
+                    raise
+                self.close_connection = True
         def log_message(self,*args): pass
         def reply(self,value):
             data=json.dumps(value,separators=(",",":")).encode()
@@ -68,7 +93,7 @@ def run(binary, isolation_only=False):
         (root/"key.pem").write_bytes(cert_key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
         for expired in (False,True):
             (root/"cert.pem").write_bytes(certificate(expired).public_bytes(serialization.Encoding.PEM))
-            server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+            server=FixtureServer(("127.0.0.1",0),Handler)
             context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(root/"cert.pem",root/"key.pem")
             context.set_servername_callback(lambda sock, host, ctx: events.append(("sni",host)))
             server.socket=context.wrap_socket(server.socket,server_side=True)
@@ -106,7 +131,7 @@ def run(binary, isolation_only=False):
                 file.write_text(json.dumps(p),encoding="utf-8");subprocess.run([binary,"--tls",str(file)],check=True,timeout=30)
                 expected_host="netgo.test"
                 p["Origin"]="https://"+expected_host
-                direct=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+                direct=FixtureServer(("127.0.0.1",0),Handler)
                 direct.wan=True;direct.socket=context.wrap_socket(direct.socket,server_side=True)
                 direct_thread=threading.Thread(target=direct.serve_forever,daemon=True);direct_thread.start()
                 original_candidates=p["Candidates"]
