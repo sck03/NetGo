@@ -91,7 +91,11 @@ sh tests/container/smoke.sh netgo-check:local .cache/tests/container/smoke
 
 `tests/container/smoke.sh` 以 UID 991 在只读根文件系统上运行测试，禁用外部网络、全部 capabilities 和提权。配置、数据库和 helper 套接字使用独立 tmpfs。测试程序在同一容器里两次启动正式入口脚本，检查 API v2 健康响应、首页、JS、CSS、`netgoctl server probe` 和正常退出。第一次启动验证模拟网关断连及恢复，并初始化管理员。第二次启动验证重复初始化被拒绝、32 字节签名种子未变化。服务产生 `ERROR` 日志会导致测试失败。只通过脚本启动测试二进制。
 
-2026-12-13，Debian 13 amd64 在临时最小镜像中使用 `378426a` 的服务端、CLI、入口脚本与示例配置，`start` 和 `restart` 均通过。管理接口和 helper 使用测试替身。重启覆盖同一容器中的服务进程，未覆盖容器重建或宿主机重启。arm64 只编译了测试程序。正式多架构镜像、真实 NetBird 和网关、宿主网络及升级回滚仍须单独验证。本次未向 GHCR 发布镜像。
+2026-12-13，Debian 13 amd64 使用 `378426a` 的最小测试镜像通过 `start` 和 `restart`。随后 [`cc66c77` 的双架构构建](https://github.com/sck03/NetGo/actions/runs/49121713985) 使用正式 Dockerfile，在 amd64 和 arm64 原生 runner 上分别完成镜像构建、组件检查与隔离测试。
+
+[`ab9f17a` 的双架构复测](https://github.com/sck03/NetGo/actions/runs/49124747508) 将前端检查扩大到全部 `npm test` 用例，Go 测试覆盖模型、存储、账号和 API。amd64 和 arm64 的构建与隔离测试均通过，`publish` 任务已跳过。
+
+隔离测试中的管理接口和 helper 使用测试替身。重启覆盖同一容器中的服务进程。容器重建、宿主机重启、真实 NetBird 和网关、宿主网络及升级回滚仍须单独验证。本次未向 GHCR 发布镜像。
 
 ## 手动快照（2026-11-29）
 

@@ -1,6 +1,6 @@
 # 执行方案与源码追踪
 
-2026-12-13 更新。当前 API v2 / schema 10。三轮改动从 `639a9a6` 到 `378426a`，逐项验证和各平台构建记录见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。下表包含历史证据，平台结果以各自提交为准。
+2026-12-13 更新。当前 API v2 / schema 10。四轮改动从 `639a9a6` 到 `ab9f17a`，逐项验证和各平台构建记录见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。下表包含历史证据，平台结果以各自提交为准。
 
 | 需求 | 实现入口 | 已有验证证据（对应各自提交） | 仍须验收 |
 | --- | --- | --- | --- |
@@ -16,10 +16,10 @@
 | Android | apps/android、mobile/android.go、共享C ABI | VPN AAR/JNI/Kotlin/APK/lint及独立工作流 | Android实机VPN/远控/IME/恢复 |
 | macOS/iOS | apps/apple、mobile/ios.go、vault/darwin.go | SwiftUI/ObjC++/Packet Tunnel；独立App/模拟器/未签名设备构建 | 签名、权限、macOS/iPhone/iPad实机 |
 | 管理端一致性 | [请求](../packages/ui/admin-api.ts)、[轮询](../packages/ui/poll.ts)、[搜索分页](../apps/ui/src/useChoicePage.ts) 和生成类型 | 设备与会话独立分页、搜索与刷新竞态、隐藏恢复、审计重置、权限保留及契约重生成 | 跨设备状态与流量计数 |
-| 短写与身份读取 | internal/store 下的 group_write、write_batch、user_metadata 和 queries | 保存点隔离、批内撤权与跨连接可见性，Windows 和 Debian [磁盘基准](PERFORMANCE_BASELINE.zh-CN.md) | 机械盘 50 并发 P95 稳定低于 150 ms |
-| 容器服务 | deploy/container、tests/container、build-container.yml | Debian amd64 容器内服务及网页、CLI 探测、断连恢复、重启后管理员和签名种子状态 | 完整双架构镜像、真实管理服务与网关、升级回滚 |
+| 短写与身份读取 | internal/store 下的 group_write、write_batch、user_metadata 和 queries | 定向改名、审计失败回滚、同名无写入、批内撤权、双连接写锁及 [两平台磁盘基准](PERFORMANCE_BASELINE.zh-CN.md) | 机械盘 50 并发 P95 稳定低于 150 ms |
+| 容器服务 | deploy/container、tests/container、build-container.yml | amd64 和 arm64 正式镜像构建，隔离验证网页、CLI、模拟断连恢复、重启后管理员和签名种子状态 | 真实管理服务与网关、宿主网络、升级回滚 |
 | 远控会话与媒体 | internal/remote、packages/remote-*、平台适配 | 主机/授权/持钥证明/一次消费/撤权/票据/C ABI/TLS回归；采集和媒体接入 | 完整overlay音视频、输入、多屏、硬件负载、剪贴板/文件实机及RD-A01–A14 |
-| 交付、许可和仓库 | 七个平台工作流、手动容器工作流、package-*、THIRD_PARTY_NOTICES | 运行文件白名单、Go维护、秘密/缓存忽略和稳定工具链锁定 | 发行签名、72小时和完整设备证据 |
+| 交付、许可和仓库 | 七个平台工作流、容器自动验证与手动发布、package-*、THIRD_PARTY_NOTICES | 运行文件白名单、Go维护、秘密/缓存忽略和稳定工具链锁定 | 发行签名、72小时和完整设备证据 |
 
 局部VPN、API和生命周期成功不代表所有远控、设备或A01–A33完成。最新事实见 [进度](PROGRESS.zh-CN.md) 与 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)，历史索引保留原提交的验证结果。
 

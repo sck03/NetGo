@@ -12,7 +12,7 @@ NetGo 将账号、权限、管理网页和 VPN 网关部署在局域网 Debian �
 
 schema 1–9 数据库在修改前拒绝，需要在新目录初始化，不提供迁移或双写。当前主机和查看器 C ABI 均为 3，客户端、服务端和上游补丁一起构建更新。六项远控权限仍独立协商。Linux/macOS 被控端暂不采集系统音频，结束的会话历史保留 24 小时。
 
-容器服务端通过 **Container server** 工作流手动构建，可选发布到 GHCR。提供 `install-container.sh` 安装、`ng uninstall --yes` 卸载和统一的 `ng` 菜单。Debian 上的隔离容器已通过服务启动、探测及重启测试。正式多架构镜像和真实网关联调仍待验证，本轮未发布镜像。详见 [容器部署说明](docs/CONTAINERS.zh-CN.md)。
+`main` 上的容器相关改动会触发 **Container server**，自动构建并检查 amd64 和 arm64 镜像。两个架构均已通过隔离启动、探测及重启测试。真实网关联调仍待验证。发布到 GHCR 需手动触发并勾选 `publish`，本轮未发布镜像。发布后可用 `install-container.sh` 安装、`ng` 管理、`ng uninstall --yes` 卸载。详见 [容器部署说明](docs/CONTAINERS.zh-CN.md)。
 
 ## 1. 下载哪个包
 

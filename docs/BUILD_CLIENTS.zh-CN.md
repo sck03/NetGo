@@ -44,7 +44,9 @@ npm run dev
 
 本地体积清理：在 Windows 项目根运行 `scripts/clean-workspace.ps1` 预览，追加 `-Apply` 执行。默认清除可重建的依赖与构建缓存；`-IncludeTestData` 增加安装器实验样例和旧清理统计；`-IncludeSDK` 增加 Android NDK、平台和构建工具，保留命令行管理器和许可。`-IncludeToolchains` 进一步移除项目内 Go、版本化 Node、完整 Android SDK，以及可重新下载的原生 JSON/OpenSSL/Wintun 依赖。各选项仅影响脚本允许清单，父子目录会去重，并检查路径归属、目录联接和使用中的构建进程。
 
-完整清理示例：`./scripts/clean-workspace.ps1 -Apply -IncludeSDK -IncludeTestData -IncludeToolchains`。本工作区按用户约定只预览并集中搬移到 `.cache/manual-cleanup/`，不执行 `-Apply`，最终由用户手动删除。清理后先按 `upstream/versions.lock.json` 准备所需 Go/Node，再用 `./scripts/run-local.ps1 npm ci` 恢复 Web 依赖。原生和 Android 构建脚本会重新下载相关依赖，需可用网络；已清除 AAR 时不要使用 `--skip-bind`。运行引擎、身份、站点配置、数据库、项目签名文件和嵌入服务器的当前 Web 页面均不属于自动清理范围；不要把安装目录或运行数据放入工具链目录。
+手动清理时按 `AGENTS.md` 约定，先预览，再将核对过的文件移到 `.cache/manual-cleanup/`，不执行 `-Apply`。明确要求自动清理时，单独核对本次生成的可再生文件。保留正在使用的工具链、运行引擎、身份、站点配置、业务数据库、签名文件和嵌入服务器的当前 Web 页面。不要把安装目录或运行数据放入工具链目录。
+
+若清理了开发依赖，先按 `upstream/versions.lock.json` 准备所需 Go/Node，再用 `./scripts/run-local.ps1 npm ci` 恢复 Web 依赖。原生和 Android 构建脚本会重新下载相关依赖，需可用网络。已清除 AAR 时不要使用 `--skip-bind`。
 
 脚本不会跨目录联接清理外部内容，`-SkipLinked` 可跳过这些入口。旧审查副本若位于系统临时目录，须先确认没有运行中的构建或服务、没有独有 Git 工作、没有有效站点数据，再按明确的目录清单删除；先移除依赖联接本身，不能沿链接递归删除未知目录。不要按 `*.db` 或截图扩展名全盘清理。
 
@@ -148,4 +150,4 @@ Windows 构建需要 UCRT64 GCC/CMake/Ninja 和 Python cryptography；Linux桌�
 
 `build-container.yml` 手动选择 `amd64`、`arm64` 或 `both`，默认只构建验证。勾选 `publish` 后发布 GHCR；选择新版本号，已有版本标签不会覆盖。`latest` 仅接受稳定版本且同时构建两种架构。构建使用仓库锁定的 Go/Node 归档校验和，以及已应用 NetBird/Dex 补丁的源码；最终镜像不携带 Go、Node、源码缓存和测试工具链。两个架构均成功后才合成多架构版本标签。推送包含 BuildKit SBOM 和 provenance。
 
-原有七个平台 Release 发布任务显式授予 `actions: read` 与 `contents: write`，容器发布授予 `packages: write`。容器工作流在每种架构上先执行 [启动和重启测试](CONTAINERS.zh-CN.md#隔离容器验证)，通过后才进入可选发布步骤。平台构建和手动容器发布相互独立，各次构建对应的源码与运行记录见 [验证表](REFACTOR_CURRENT.zh-CN.md#github-actions-构建)。
+原有七个平台 Release 发布任务显式授予 `actions: read` 与 `contents: write`，容器发布授予 `packages: write`。每种架构的镜像构建都执行 `npm test`、前端生产构建和 Go 包测试，覆盖模型、存储、账号和 API。随后运行 [启动和重启测试](CONTAINERS.zh-CN.md#隔离容器验证)，通过后才进入可选发布步骤。平台构建和手动容器发布相互独立，各次构建对应的源码与运行记录见 [验证表](REFACTOR_CURRENT.zh-CN.md#github-actions-构建)。

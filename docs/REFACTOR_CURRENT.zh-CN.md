@@ -1,24 +1,24 @@
 # NetGo 重构与验证 · 2026-12-13
 
-版本为 0.3.0-dev，API v2、schema 10，主机和查看器 C ABI 均为 3。以 `639a9a6` 为基线，三轮源码依次为 `c97b881`、`182ee9e` 和 `378426a`。下表分列已验证的行为和待验收的目标。测试结束后未保留运行中的服务。
+版本为 0.3.0-dev，API v2、schema 10，主机和查看器 C ABI 均为 3。以 `639a9a6` 为基线，四轮源码依次为 `c97b881`、`182ee9e`、`378426a` 和 `ab9f17a`。下表分列已验证的行为和待验收的目标。测试结束后未保留运行中的服务。
 
 ## 13 项核对
 
 | 项目 | 本次改动与验证 | 尚需验证 |
 | --- | --- | --- |
 | 1 架构与稳定性 | 保持服务端决策、存储事务、平台桥接和共享会话分层。计数、查询、输入回执、视频反馈各有独立实现和测试 | 生产规模的资源曲线 |
-| 2 项目测试 | Go 有测试的 25 个包、竞态检测、vet 和前端 75 项通过。Python 工具测试跨平台覆盖 64 项。Debian 13 复测 API 22 项和存储包 | 各平台安装和跨设备联调 |
+| 2 项目测试 | Go 有测试的 25 个包、竞态检测、vet 和前端 75 项通过。Python 工具测试跨平台覆盖 64 项。Debian 13 复测 API、账号和存储包 | 各平台安装和跨设备联调 |
 | 3 七项缺陷 | 下表记录每个修复及覆盖范围 | Apple、Android 实机交互 |
 | 4 前后端一致性 | 设备与会话分别请求 `admin/devices` 和 `admin/sessions`。以 51 台设备验证跨页和会话独立性。诊断补齐设备计数、磁盘与网络状态，远控补齐主机能力变更、历史权限和时长。Go 再次生成 Web 类型时内容一致 | 各平台 SDK 的实际计数 |
-| 5 服务端性能 | 文件库短写每批最多 64 项，慢提交后在事务外最多等 8 ms。合并账号元数据查询，复用编译后的 SQL。覆盖取消、回滚、回调异常、批内连续编辑及跨连接撤权。每次混合操作的分配从 343 次降至 263 次 | 机械盘 50 并发 P95 未稳定低于 150 ms |
+| 5 服务端性能 | 短写每批最多 64 项，慢提交后在事务外最多等 8 ms。改名只更新目标行并追加审计，同名不改写。按含管理员复核和审计的相同负载，Debian 每次混合操作的分配从 289 次降至 252 次，分配字节减少约 17.1% | 机械盘 50 并发 P95 未稳定低于 150 ms |
 | 6 客户端资源 | 五处网页轮询在隐藏时暂停，恢复时立即刷新。Windows 未连接时，最小化窗口的主程序及代理合计处理器周期比可见时少 78.4%。Linux 非活动空闲窗口 5 秒刷新。Android 复用未变状态 | 已连接和后台共享、其他桌面平台、长期空闲 CPU 低于 1% |
 | 7 远控对照 | 参考 [kuku-remote 对照版本](https://github.com/kukuvm/kuku-remote/tree/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b)。实现关键帧恢复、四档目标、RTT 和视频统计、拥塞时限制文件命令。Windows 按采集延迟调整帧率并尝试调码率 | 驱动支持、真实弱网与跨平台网络自适应 |
-| 8 模块化 | `adminAPI`、`LatestQuery.page`、`visiblePoll`、`useChoicePage` 和 `DiagnosticMetrics` 分管请求、分页、轮询、搜索及展示。`VideoStats`、`VideoInbox`、`CapturePacing` 分离媒体统计、收包和采集节奏。`writeBatch` 独立管理事务内 SQL 语句 | 桌面主窗口仍承担部分平台调度 |
+| 8 模块化 | Web 请求、分页、轮询、搜索和展示分别由 `adminAPI`、`LatestQuery.page`、`visiblePoll`、`useChoicePage` 和 `DiagnosticMetrics` 管理。媒体统计、收包、采集节奏各自独立。`writeBatch` 负责事务内 SQL 复用，`AdvanceEditRevision` 统一账号版本规则 | 桌面主窗口仍承担部分平台调度 |
 | 9 无效代码与数据 | 设备列表仅返回展示与清理字段，移除旧设备分区和未使用的分页参数。账号没有关联资源时跳过资源查询。远控拆分主机摘要、活动会话与历史，补齐 ping 回显 | 仍由原生端消费的接口已保留 |
 | 10 版本策略 | 同版本构建。未引入旧 API、旧数据库迁移或重复实现。锁定的 NetBird `6d4814d` 上 37 个文件通过补丁检查 | 需按平台成套发布 |
-| 11 集成 | Windows 和 Linux 原生 CTest 覆盖 C ABI、TLS、压力、取消与回收。Debian Docker 隔离测试通过，覆盖服务端启动、网页资源、CLI 探测、模拟网关断连及恢复和服务重启 | 正式多架构镜像及真实网关、双机远控、弱网、网络切换与睡眠恢复 |
-| 12 性能目标 | JS gzip 49.99 kB。50 并发每轮 1,000 次，Windows 磁盘 P95 为 18.19 / 15.80 ms。Debian 每轮 5,000 次，六轮 P95 为 173.9–202.0 ms。见 [完整测试条件](PERFORMANCE_BASELINE.zh-CN.md) | 首帧低于 2 秒、稳定显示 30/60 FPS、远控 8 小时、服务端 72 小时未验收 |
-| 13 交付与清理 | 集成契约、平台说明和基准已同步。第三轮清理后工作区文件存储约 0.72 GiB。本地和远端仅保留 `main` | 继续构建会再生成所需缓存 |
+| 11 集成 | Windows 和 Linux 原生 CTest 覆盖 C ABI、TLS、压力、取消与回收。正式 amd64 和 arm64 容器镜像通过隔离启动、网页资源、CLI、模拟网关断连恢复及重启检查 | 真实网关与宿主网络、升级回滚、双机远控、弱网、网络切换与睡眠恢复 |
+| 12 性能目标 | JS gzip 49.99 kB。含审计的磁盘混合基准每轮 50 并发、5,000 次，Windows 三轮 P95 为 19.95–23.97 ms，Debian 机械盘六轮为 170.4–300.2 ms。见 [完整测试条件](PERFORMANCE_BASELINE.zh-CN.md) | 首帧低于 2 秒、稳定显示 30/60 FPS、远控 8 小时、服务端 72 小时未验收 |
+| 13 交付与清理 | 集成契约、平台说明和基准已同步。第四轮清理后文件存储约 0.72 GiB，隔离区无残留。本地和远端仅保留 `main` | 继续构建会再生成所需缓存 |
 
 ## 七项缺陷逐条回归
 
@@ -32,11 +32,24 @@
 | 输入中断无反馈 | 原生回归覆盖队列过期、失焦、取消、仅按 ID 回执和部分输入。移动端增加等待超时、迟到回执隔离和草稿保留 |
 | Apple 小屏控件不可达 | SwiftUI 主页面改为纵向滚动，操作栏横向滚动，键盘可交互收起。源码检查已做，需真机确认触摸滚动与远控手势 |
 
+## 远控对照范围
+
+按 `5c7b137` 的源码核对三个行为。未在相同硬件和网络下运行两个产品，无法给出性能排名。
+
+| 对照项 | kuku-remote | NetGo 已验证范围 |
+| --- | --- | --- |
+| 解码积压 | [H.264 解码器](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src/utils/h264Decoder.ts#L896-L1004) 统计队列并限制主动请求关键帧的频率 | [VideoInbox](../packages/remote-client/include/remote_video_flow.hpp) 最多保留 16 包、8 MiB。出现缺口后等待带 SPS、PPS 的完整 IDR，2 秒超时。当前没有主动请求关键帧的消息 |
+| 采集节奏 | [Windows 主机](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src-tauri/src/desktop_host_windows.rs#L8076-L8110) 按目标帧率和屏幕刷新率调整采集间隔 | [CapturePacing](../packages/remote-client/include/remote_video_profile.hpp) 按采集超时降档，连续正常后逐级恢复。Windows 尝试同步调整码率，实际编码器支持程度仍需实测 |
+| 会话指标 | [远控界面](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src/components/RemoteStageView.tsx#L3357-L3450) 显示 RTT、FPS 和传输信息 | 共享查看器每 2 秒生成 `video.stats`，Windows、Linux、Apple 和 Android 均有显示入口。FPS 统计解码器接受的帧数，实际显示帧率需另测 |
+
 ## 验证范围
+
+- `ab9f17a` 在 Windows 通过 Go 全量测试、`go vet ./...`、`go mod verify` 和 `go test -count=1 -race ./internal/... ./cmd/... ./mobile`。账号编辑、写锁与取消重点用例连续通过 10 轮。前端 75/75、Vue 类型检查和生产构建通过，`go generate ./internal/contracts` 未改变提交的 TypeScript 模型。API、数据库结构和 UI 保持不变。
+- Debian 13 amd64 在独立临时目录通过完整存储、API 和账号测试，元数据用例追加 10 轮通过。覆盖同名提交、版本溢出、批内连续编辑和撤权、审计失败后仅回滚对应请求、另一连接无法抢写。测试结束后删除远端 14 个临时文件及目录，共 180,309,252 字节。
 
 - `378426a` 在 Windows 重新通过 `go test -count=1 ./...`、`go vet ./...`、`go test -count=1 -race ./internal/... ./cmd/... ./mobile` 和 `go mod verify`。前端 75 项、类型检查、生产构建通过，重新生成管理端契约没有差异。第三轮没有更改接口字段或界面。
 - Windows 存储重点用例连续通过三轮。Debian 13 amd64 上完整存储包和 API 22 项均通过，无跳过。`TestMetadataBatchReadsCurrentRows` 验证重复修改、缺少目标、管理员自编辑、批内撤权和审计数量。`TestWALReadersAndCancelledWriter` 在两个 Store 之间验证预编译查询可见其他连接的提交，撤权后 16 个并发查询均返回未授权。
-- [隔离容器测试](CONTAINERS.zh-CN.md#隔离容器验证) 在 Debian 13 amd64 临时最小镜像中通过。使用实际服务端、CLI 和入口脚本，模拟管理接口和 helper。同一容器中重启服务后签名种子保持不变，重复初始化管理员被拒绝。测试脚本已纳入手动容器工作流。arm64 完成测试程序编译。测试容器、镜像和远端临时文件已清理。
+- 第三轮 [隔离容器测试](CONTAINERS.zh-CN.md#隔离容器验证) 在 Debian 13 amd64 临时最小镜像中通过。使用实际服务端、CLI 和入口脚本，模拟管理接口和 helper。同一容器中重启服务后签名种子保持不变，重复初始化管理员被拒绝。测试容器、镜像和远端临时文件已清理。
 - `182ee9e` 在 Windows 执行 `go test -count=1 ./...`、`go vet ./...` 和 `go test -count=1 -race ./internal/... ./cmd/... ./mobile`，25 个有测试的包通过。分组写入专项连续通过 5 轮，写入和分页重点竞态连续通过 3 轮。并发回归发出 258 次请求，核对成功数、计数器与数据库行数均为 129。
 - 前端 75/75 通过，Vue 严格类型检查和生产构建通过。Chrome 使用生产构建与本地模拟接口，在 390 和 1366 像素宽度检查概览、诊断、远控、设备与会话四页。8 个场景未发现横向溢出和脚本异常。另验证搜索与轮询并发、隐藏后恢复刷新。
 - 第一轮原生 Release 构建和测试在 Windows 通过 30/30，在 Debian 13 x86-64 通过 25/25。后者另执行 11 个包的 Linux Go 测试。追加优化后重新编译 Linux amd64 测试程序，在同一台 Debian 主机复测 API 与存储，均通过。远端测试使用独立临时目录和低权限进程，验证结束后已移除临时目录。
@@ -46,7 +59,17 @@
 
 ## GitHub Actions 构建
 
-第三轮[源码 `378426a`](https://github.com/sck03/NetGo/commit/378426a43e9a4b4ed911144e5445d47b8e3f80b5) 触发以下五项构建，均通过。Windows 和 VPS 的工作流路径过滤未匹配第二、三轮改动。容器工作流需手动触发，本次未构建或发布正式镜像。设备交互、硬件加速和长时间运行仍需实测。
+第四轮[源码 `ab9f17a`](https://github.com/sck03/NetGo/commit/ab9f17a880c162cab81837902fa30ca552ec5a7b) 触发的七项工作流均通过。Windows 客户端的路径过滤未匹配本轮改动，其本地测试结果见[验证范围](#验证范围)。
+
+| 架构 | 第四轮运行记录 |
+| --- | --- |
+| amd64 | [Linux 桌面](https://github.com/sck03/NetGo/actions/runs/49124747551) · [Linux 服务端](https://github.com/sck03/NetGo/actions/runs/49124747463) · [VPS 辅助节点](https://github.com/sck03/NetGo/actions/runs/49124747610) |
+| arm64 | [Android](https://github.com/sck03/NetGo/actions/runs/49124747554) · [iOS](https://github.com/sck03/NetGo/actions/runs/49124747505) · [macOS](https://github.com/sck03/NetGo/actions/runs/49124747596) |
+| amd64 和 arm64 | [容器服务端](https://github.com/sck03/NetGo/actions/runs/49124747508) |
+
+`cc66c77` 已开启容器相关改动的自动验证，[首次双架构构建](https://github.com/sck03/NetGo/actions/runs/49121713985) 通过。第四轮两个架构均通过[扩充后的回归测试](CONTAINERS.zh-CN.md#隔离容器验证)。GHCR 发布需要手动勾选，本轮跳过了 `publish` 任务。
+
+第三轮[源码 `378426a`](https://github.com/sck03/NetGo/commit/378426a43e9a4b4ed911144e5445d47b8e3f80b5) 触发以下五项构建，均通过。Windows 和 VPS 的工作流路径过滤未匹配第二、三轮改动。
 
 | 架构 | 第三轮通过的构建及运行记录 |
 | --- | --- |
@@ -70,6 +93,8 @@
 ## 本地磁盘整理
 
 工作区未发现旧部署数据库。保留源码、嵌入页面、开发工具、Go 模块、`node_modules` 和用于核对测试服务器身份的 97 字节主机公钥记录。下列数字分轮统计，重建后再次删除的缓存只计入各自轮次。文件存储按 `GetCompressedFileSizeW` 汇总，包含开发工具、依赖与 Git 数据，未计算目录和 NTFS 元数据。整盘可用空间还受项目以外的写入影响。
+
+第四轮删除 11,846 个文件，合计 1,182,204,389 字节，约 1.10 GiB。Go 编译缓存占 994,604,923 字节，其余为 Linux 测试程序、临时基准、日志及 Node 和 Python 缓存。隔离文件经 SHA-256 清单核验后已全部删除。清点时文件存储从 1,958,695,918 降至 776,491,529 字节，约 0.72 GiB，逻辑大小约 1.02 GiB。
 
 第三轮测试完成后，删除 13,833 个文件，共 1,425,293,106 逻辑字节，约 1.33 GiB。包括 Go 编译缓存、npm 日志、Python 和 Node 缓存、临时测试脚本、基准和容器测试程序。对 152 个较大的 OpenSSL 源文件启用 NTFS 压缩，文件存储减少 16,338,238 字节，约 15.58 MiB。逐文件核对 SHA-256 和原有属性，依赖仓库无源码差异。该次清点前后文件存储从 2,217,982,902 降至 776,351,558 字节，整理后逻辑大小约 1.02 GiB，文件存储约 0.72 GiB。
 
@@ -147,8 +172,6 @@ Windows、macOS、Linux 可作为主机；Android/iOS 是控制端，网页是�
 
 文件存储大小按 `GetCompressedFileSizeW` 汇总，不含目录和 NTFS 元数据；不是整盘空闲空间变化。删除的逻辑字节与压缩减少的存储字节分别列出。后续工具运行会重新生成缓存。
 
-本机隔离目录为 `E:\NetGo\.cache\manual-cleanup\20261204-refactor`，其中 `reviewed-targets.json` 保存审查清单、`moved-targets.json` 保存移动记录、`result.json` 保存统计。继续删除隔离目录内残留缓存的命令被自动批准审查拒绝，返回 `blocked by policy`；剩余文件仅移动和压缩，最终删除留给用户。原 `node_modules` 和前轮测试构建已移入该目录，后续前端开发可重新运行 `npm ci`，Go 构建会重新下载模块和生成缓存。
-
-未发现实际部署数据库；扫描到的数据库为依赖测试样本，随对应依赖一起整理。当前源码、嵌入式网页、必要工具、许可证以及本轮少量验证日志保留。本轮日志位于 `.cache/tests/refactor-20261204/`，不提交至 Git。
+当时已将 `node_modules` 和前轮测试构建移入 `.cache/manual-cleanup/20261204-refactor/`。扫描到的数据库为依赖测试样本，未发现实际部署数据库。该隔离目录在 2026-12-13 第二轮清点前已不存在，当前保留内容见[本地磁盘整理](#本地磁盘整理)。
 
 </details>
