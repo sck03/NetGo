@@ -43,13 +43,22 @@ inline std::string video_summary(unsigned fps, unsigned kbps, int rtt, unsigned 
 // decoding; retry never acknowledges or skips a compressed reference frame.
 class VideoFlow {
     std::uint64_t since_{};
-    bool waiting_{};
+    bool waiting_{}, recoveryWindow_{};
 public:
     bool waiting() const { return waiting_; }
+    void reset() { since_ = 0; waiting_ = recoveryWindow_ = false; }
+    // A random-access frame is ready to retry, but it does not make a stuck
+    // decoder healthy. Keep the original recovery deadline until decode succeeds.
+    void resumeAtKeyframe() { waiting_ = false; }
     bool accepted(std::int32_t result, std::uint64_t now) {
-        if (result == NG_REMOTE_VIDEO_ACCEPTED) { waiting_ = false; return true; }
+        if (result == NG_REMOTE_VIDEO_ACCEPTED) {
+            since_ = 0;
+            waiting_ = recoveryWindow_ = false;
+            return true;
+        }
         if (result != NG_REMOTE_VIDEO_RETRY) throw std::runtime_error("remote_decoder_failed");
-        if (!waiting_) { since_ = now; waiting_ = true; }
+        if (!recoveryWindow_) { since_ = now; recoveryWindow_ = true; }
+        waiting_ = true;
         if (now - since_ >= 2200) throw std::runtime_error("remote_decoder_stalled");
         return false;
     }
@@ -69,39 +78,74 @@ inline bool restart_frame(const std::vector<std::uint8_t>& frame) {
     return false;
 }
 
-// Keep the retry packet alive until the decoder accepts it or a complete
-// restart frame arrives. Never submit a dependent slice across a gap.
+// Retain compressed reference frames within limits. During recovery, discard new
+// dependent frames and resume only at a self-contained Annex B access unit.
 class VideoInbox {
     std::deque<std::vector<std::uint8_t>> packets_;
     std::size_t bytes_ = 0;
-    bool gap_ = false;
+    bool gap_ = false, decoderRecovery_ = false, recoveryFrameQueued_ = false;
     std::uint64_t gapStart_ = 0;
     unsigned recoveries_ = 0;
+    void beginGap(std::uint64_t now) {
+        if (!gap_) { gapStart_ = now; gap_ = true; }
+    }
 public:
     static constexpr std::size_t max_packets = 16, max_bytes = 8 * 1024 * 1024;
     bool empty() const { return packets_.empty(); }
     const std::vector<std::uint8_t>& front() const { return packets_.front(); }
-    bool congested() const { return gap_ || packets_.size() >= 4; }
+    bool recoveryNeeded() const { return decoderRecovery_ || gap_ || packets_.size() >= 4; }
+    bool congested() const { return recoveryNeeded(); }
     unsigned recoveries() const { return recoveries_; }
+    void beginDecoderRecovery(std::uint64_t now) {
+        decoderRecovery_ = true;
+        beginGap(now);
+    }
     void check(std::uint64_t now) const {
         if (gap_ && now - gapStart_ >= 2000) throw std::runtime_error("remote_decoder_backpressure");
     }
-    void push(std::vector<std::uint8_t> packet, std::uint64_t now) {
+    bool push(std::vector<std::uint8_t> packet, std::uint64_t now) {
         check(now);
         if (packet.empty() || packet.size() > max_bytes)
             throw std::runtime_error("remote_decoder_backpressure");
         const bool full = packets_.size() >= max_packets || packet.size() > max_bytes - bytes_;
-        if ((full || congested()) && restart_frame(packet)) {
-            packets_.clear(); bytes_ = 0; gap_ = false; ++recoveries_;
-        } else if (full || gap_) {
-            if (!gap_) { gapStart_ = now; gap_ = true; }
-            return;
+        const bool congested = packets_.size() >= 4;
+        const bool recover = full || congested || gap_ || decoderRecovery_;
+        bool recovered = false;
+        if (recover && restart_frame(packet)) {
+            packets_.clear(); bytes_ = 0; gap_ = decoderRecovery_ = false; recoveryFrameQueued_ = true; ++recoveries_;
+            recovered = true;
+        } else if (full || congested || gap_ || decoderRecovery_) {
+            beginGap(now);
+            return false;
         }
         const auto size = packet.size();
         packets_.push_back(std::move(packet));
         bytes_ += size;
+        return recovered;
     }
-    void pop() { bytes_ -= packets_.front().size(); packets_.pop_front(); }
+    bool pop() {
+        const bool recovered = recoveryFrameQueued_;
+        bytes_ -= packets_.front().size();
+        packets_.pop_front();
+        recoveryFrameQueued_ = false;
+        return recovered;
+    }
+};
+
+// Send the first request immediately, then coalesce repeats to at most one per
+// 750 ms. A successful recovery starts a fresh request window.
+class KeyframeRequestPacer {
+    bool sent_ = false;
+    std::uint64_t last_ = 0;
+public:
+    bool due(bool needed, std::uint64_t now) {
+        if (!needed) return false;
+        if (sent_ && now - last_ < 750) return false;
+        sent_ = true;
+        last_ = now;
+        return true;
+    }
+    void reset() { sent_ = false; last_ = 0; }
 };
 }
 #endif

@@ -226,8 +226,9 @@ struct Connection::Impl {
     void checkOutput(Kind type, std::size_t size) const {
         permission(allowed);
         auto kind = static_cast<std::uint32_t>(type);
-        require(kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::input_release) && size <= max_message, "remote_invalid_message");
+        require(kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::keyframe_request) && size <= max_message, "remote_invalid_message");
         require(type == Kind::video || size <= 65536, "remote_invalid_message");
+        require(type != Kind::keyframe_request || size == 0, "remote_invalid_message");
         require(output.size() < 64 && outputBytes + size + 12 <= 2 * max_message,
                 "remote_output_backpressure");
     }
@@ -334,8 +335,9 @@ void Connection::authorize(Continue allowed) {
 void Connection::send(const Message &message) {
     require(impl_->output.empty(), "remote_output_pending");
     auto kind = static_cast<std::uint32_t>(message.kind);
-    require(kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::input_release) && message.body.size() <= max_message, "remote_invalid_message");
+    require(kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::keyframe_request) && message.body.size() <= max_message, "remote_invalid_message");
     require(message.kind == Kind::video || message.body.size() <= 65536, "remote_invalid_message");
+    require(message.kind != Kind::keyframe_request || message.body.empty(), "remote_invalid_message");
     auto deadline = Clock::now() + std::chrono::seconds(3);
     std::array<std::uint8_t, 12> header{'N', 'G', 'R', '2'};
     put(header.data() + 4, kind);
@@ -352,7 +354,8 @@ void Connection::enqueue(Message message) {
     Impl::Output item;
     item.interactive = message.kind == Kind::input || message.kind == Kind::input_release ||
                        message.kind == Kind::input_result || message.kind == Kind::renew ||
-                       message.kind == Kind::ping || message.kind == Kind::close;
+                       message.kind == Kind::ping || message.kind == Kind::close ||
+                       message.kind == Kind::keyframe_request;
     put(item.header.data() + 4, kind);
     put(item.header.data() + 8, std::uint32_t(size));
     item.bytes = std::move(message.body);
@@ -451,10 +454,12 @@ bool Connection::receive(Message &message, std::uint32_t idle_ms) {
             p.headerBytes += n;
             if (p.headerBytes == p.header.size()) {
                 auto kind = get(p.header.data() + 4), size = get(p.header.data() + 8);
-                require(std::memcmp(p.header.data(), "NGR2", 4) == 0 && kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::input_release) &&
+                require(std::memcmp(p.header.data(), "NGR2", 4) == 0 && kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::keyframe_request) &&
                             size <= max_message,
                         "remote_invalid_message");
                 require(kind == static_cast<std::uint32_t>(Kind::video) || size <= 65536,
+                        "remote_invalid_message");
+                require(kind != static_cast<std::uint32_t>(Kind::keyframe_request) || size == 0,
                         "remote_invalid_message");
                 p.incoming.kind = static_cast<Kind>(kind);
                 p.incoming.body.resize(size);

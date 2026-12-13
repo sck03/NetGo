@@ -6,6 +6,7 @@
 #include <mfidl.h>
 #include <mferror.h>
 #include <mftransform.h>
+#include <codecapi.h>
 #include <wrl/client.h>
 #include "encoder_rate.hpp"
 #include <stdexcept>
@@ -32,6 +33,14 @@ ComPtr<IMFMediaType> media(GUID format, uint32_t w, uint32_t h, uint32_t fps) {
     t->SetUINT64(MF_MT_PIXEL_ASPECT_RATIO, (UINT64(1) << 32) | 1);
     t->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     return t;
+}
+bool forceKeyframe(IMFTransform* transform) noexcept {
+    ComPtr<ICodecAPI> codec;
+    if (!transform || FAILED(transform->QueryInterface(IID_ICodecAPI, reinterpret_cast<void **>(codec.GetAddressOf())))) return false;
+    VARIANT value{};
+    value.vt = VT_UI4;
+    value.ulVal = 1;
+    return SUCCEEDED(codec->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value));
 }
 } // namespace
 struct GpuEncoder::Impl {
@@ -294,6 +303,7 @@ struct GpuEncoder::Impl {
     }
 };
 bool GpuEncoder::setBitrate(uint32_t bitrate) { return changeBitrate(impl_->encoder.Get(), bitrate); }
+bool GpuEncoder::requestKeyframe() noexcept { return forceKeyframe(impl_->encoder.Get()); }
 GpuEncoder::GpuEncoder(const capture::Surface &s, uint32_t w, uint32_t h, uint32_t fps, uint32_t rate)
     : impl_(std::make_unique<Impl>(s, w, h, fps, rate)) {}
 GpuEncoder::~GpuEncoder() = default;

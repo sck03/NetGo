@@ -54,6 +54,15 @@ The viewer emits local `video.stats` events every 2 s. FPS counts decoder
 acceptances. Only the host echoes the viewer's one-byte ping sequence.
 RTT includes scheduling and transport delays. It never renews authorization.
 
+The host C ABI is 4 (viewer C ABI remains 3). The viewer sends an empty NGR2
+kind-15 `keyframe_request` immediately on recovery, then no more often than
+once per 750 ms. The host coalesces platform callbacks to at most one per
+250 ms. Requests are best effort: Windows Media Foundation, macOS VideoToolbox
+and Linux GStreamer may ignore them if the active encoder cannot force a random
+access frame. Recovery resumes only when a complete Annex B SPS/PPS/IDR frame
+is accepted by the decoder; ordinary accepted frames do not reset request
+pacing. Transport prioritizes recovery requests with interactive control.
+
 Input uses the shared thread-safe C/C++ queue (also used by Swift). It bounds both serialized bytes and event count, coalesces pointer movement, and discards pending actions on focus release, overload or a 1-second local backlog. Each NGR2 input message contains one validated event array; the host checks authorization before every event. Local expiry does not measure time already spent on the network. NGR1 is rejected; update hosts and viewers together. Cancellation closes its server session and reports normal disconnection.
 
 

@@ -15,6 +15,7 @@ class HostPlatform {
                      std::function<bool()> active);
     void open(uint32_t capabilities, uint32_t &width, uint32_t &height, uint32_t &fps);
     bool poll(uint8_t *output, size_t capacity, size_t &length);
+    void requestKeyframe() noexcept;
     int32_t input(const Json &, const std::function<bool()> &active);
     void close() noexcept;
 

@@ -6,12 +6,14 @@
 #include <gio/gunixfdlist.h>
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>
+#include <gst/video/video-event.h>
 #include <X11/Xlib.h>
 #include <X11/XKBlib.h>
 #include <X11/keysym.h>
 #include <X11/extensions/XTest.h>
 #include <unistd.h>
 #include <chrono>
+#include <atomic>
 #include <set>
 #include <vector>
 #include <stdexcept>
@@ -158,6 +160,7 @@ struct HostPlatform::Impl {
     std::string session;
     int fd = -1;
     GstElement *pipeline = nullptr, *sink = nullptr;
+    std::atomic_bool keyframeRequested{false};
     std::set<KeySym> keys;
     std::set<unsigned> buttons;
     netgo::remote::InputSequence<KeySym> textInput;
@@ -356,6 +359,7 @@ struct HostPlatform::Impl {
     }
     void close() noexcept {
         release();
+        keyframeRequested.store(false, std::memory_order_relaxed);
         if (pipeline) {
             gst_element_set_state(pipeline, GST_STATE_NULL);
             gst_object_unref(pipeline);
@@ -455,6 +459,14 @@ void HostPlatform::open(uint32_t caps, uint32_t &w, uint32_t &h, uint32_t &fps) 
 bool HostPlatform::poll(uint8_t *out, size_t cap, size_t &length) {
     length = 0;
     auto &p = *impl_;
+    if (p.keyframeRequested.exchange(false, std::memory_order_acq_rel)) {
+        auto *pad = gst_element_get_static_pad(p.sink, "sink");
+        if (pad) {
+            auto *event = gst_video_event_new_upstream_force_key_unit(GST_CLOCK_TIME_NONE, TRUE, 0);
+            (void)gst_pad_push_event(pad, event);
+            gst_object_unref(pad);
+        }
+    }
     auto bus = gst_element_get_bus(p.pipeline);
     auto error = gst_bus_pop_filtered(bus, GstMessageType(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
     gst_object_unref(bus);
@@ -561,6 +573,9 @@ int32_t HostPlatform::input(const Json &e, const std::function<bool()> &active) 
         return p.textInput.step([&](KeySym key, bool down) { p.injectKey(key, down); }, active);
     }
     throw std::runtime_error("remote_invalid_input");
+}
+void HostPlatform::requestKeyframe() noexcept {
+    if (impl_) impl_->keyframeRequested.store(true, std::memory_order_release);
 }
 void HostPlatform::close() noexcept { impl_->close(); }
 } // namespace netgo::desktop_linux

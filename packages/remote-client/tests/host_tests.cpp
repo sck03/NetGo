@@ -1,10 +1,12 @@
 #include "netgo_remote_host.h"
 #include "netgo_remote_ticket.h"
 #include "remote_files.hpp"
+#include "remote_video_flow.hpp"
 #include <openssl/evp.h>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <mutex>
@@ -50,6 +52,10 @@ struct Fixture {
     std::atomic_bool inputSent = false;
     std::atomic_uint inputReleases = 0;
     std::atomic_bool inputFailureReported = false;
+    std::atomic_bool initialVideoSent = false, forceKeyframe = false, videoRecovered = false;
+    std::atomic_bool initialWasDependent = false;
+    std::atomic_uint videoFrames = 0, keyframeRequests = 0;
+    bool keyframeScenario = false;
     bool denied = false, unattended = false;
     std::string clipboard = "initial", failure, hostStatus;
     std::filesystem::path root;
@@ -59,9 +65,10 @@ struct Fixture {
         controllerSeed.fill(9);
         siteKey = publicKey(siteSeed);
         controllerKey = publicKey(controllerSeed);
-        root = std::filesystem::temp_directory_path() /
-               ("netgo-host-test-" +
-                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const char *testRoot = std::getenv("NETGO_TEST_DATA_ROOT");
+        check(testRoot && *testRoot, "project-local test data root is required");
+        root = std::filesystem::path(testRoot) /
+               ("run-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(root / "host");
         std::filesystem::create_directories(root / "viewer");
         std::ofstream(root / "viewer" / "source.txt") << "bounded authenticated transfer";
@@ -246,6 +253,7 @@ int main() {
             Fixture f;
             f.unattended = scenario == 1;
             f.denied = scenario == 2;
+            f.keyframeScenario = scenario == 0;
             Context hostContext{&f, true}, clientContext{&f, false};
             auto folder = path_text(f.root / "host");
             ng_remote_host_options h{};
@@ -277,10 +285,36 @@ int main() {
                 *fps = 20;
                 return 0;
             };
-            h.poll = [](void *, uint32_t *, uint8_t *, size_t, size_t *size) -> int32_t {
+            h.poll = [](void *p, uint32_t *kind, uint8_t *out, size_t capacity, size_t *size) -> int32_t {
+                auto &f = *static_cast<Context *>(p)->f;
+                *kind = 5;
                 *size = 0;
+                if (!f.keyframeScenario) return 0;
+                static constexpr uint8_t dependent[] = {0, 0, 0, 1, 0x41, 1};
+                static constexpr uint8_t idr[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2,
+                                                  0, 0, 1, 0x65, 3};
+                const uint8_t *frame = nullptr;
+                size_t length = 0;
+                if (f.forceKeyframe.exchange(false)) {
+                    frame = idr;
+                    length = sizeof(idr);
+                } else if (!f.initialVideoSent.exchange(true)) {
+                    frame = dependent;
+                    length = sizeof(dependent);
+                }
+                if (!frame) return 0;
+                if (length > capacity) return -1;
+                std::copy(frame, frame + length, out);
+                *size = length;
                 return 0;
             };
+            if (f.keyframeScenario)
+                h.request_keyframe = [](void *p) -> int32_t {
+                    auto &f = *static_cast<Context *>(p)->f;
+                    ++f.keyframeRequests;
+                    f.forceKeyframe = true;
+                    return 0;
+                };
             h.close = [](void *p) {
                 auto &f = *static_cast<Context *>(p)->f;
                 ++f.closed;
@@ -316,7 +350,7 @@ int main() {
             std::atomic_bool done = false;
             std::thread timeout([&] {
                 for (unsigned i = 0; i < 1500 && !done; ++i) {
-                    if (f.completed && f.renewals >= 4) f.live = false;
+                    if (f.completed && f.renewals >= 4 && (!f.keyframeScenario || f.videoRecovered)) f.live = false;
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
                 if (!done)
@@ -360,7 +394,21 @@ int main() {
                     if (capacity < input.size()) return -1;
                     std::copy(input.begin(), input.end(), out); *size = input.size(); return 0;
                 };
-                o.video = [](void *, const uint8_t *, size_t, int64_t) -> int32_t { return 0; };
+                o.video = [](void *p, const uint8_t *data, size_t size, int64_t) -> int32_t {
+                    auto &f = *static_cast<Context *>(p)->f;
+                    ++f.videoFrames;
+                    if (!f.keyframeScenario) return NG_REMOTE_VIDEO_ACCEPTED;
+                    const std::vector<uint8_t> frame(data, data + size);
+                    if (f.videoFrames == 1) {
+                        f.initialWasDependent = !restart_frame(frame);
+                        return NG_REMOTE_VIDEO_RETRY;
+                    }
+                    if (restart_frame(frame)) {
+                        f.videoRecovered = true;
+                        return NG_REMOTE_VIDEO_ACCEPTED;
+                    }
+                    return NG_REMOTE_VIDEO_RETRY;
+                };
                 o.event = [](void *p, const char *text) {
                     auto &f = *static_cast<Context *>(p)->f;
                     try {
@@ -396,6 +444,9 @@ int main() {
                 check(f.inputReleases > 0, "unsupported key did not release held input");
                 check(f.inputFailureReported, "unsupported key was not reported to viewer");
                 check(f.completed && f.renewals >= 2 && f.events == 5 && f.opened == 1, "authenticated exchange");
+                if (f.keyframeScenario)
+                    check(f.initialWasDependent && f.keyframeRequests > 0 && f.videoRecovered && f.videoFrames >= 2,
+                          "decoder retry did not request and recover at a complete IDR");
                 check(std::filesystem::file_size(f.root / "viewer" / "download.txt") == 30,
                       "download integrity");
             }

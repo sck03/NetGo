@@ -387,6 +387,7 @@ void run(ng_remote_host &h) {
                 h.status("remote_host_connected");
                 Bytes buffer(max_message);
                 uint64_t commandWindow = monotonic_time_ms(), lastCommand = commandWindow;
+                uint64_t lastKeyframeRequest = 0;
                 unsigned commands = 0;
                 uint32_t idleWait = 0;
                 uint64_t appliedSequence = gate.offer(a.at("ticket"));
@@ -454,6 +455,18 @@ void run(ng_remote_host &h) {
                             if (now >= nextEcho) {
                                 connection->enqueue(std::move(m));
                                 nextEcho = now + 500;
+                            }
+                        } else if (m.kind == Kind::keyframe_request) {
+                            require(m.body.empty(), "remote_invalid_message");
+                            const auto now = monotonic_time_ms();
+                            if (h.o.request_keyframe &&
+                                (!lastKeyframeRequest || now - lastKeyframeRequest >= 250)) {
+                                lastKeyframeRequest = now;
+                                try {
+                                    (void)h.o.request_keyframe(h.o.context);
+                                } catch (...) {
+                                    // Recovery is best effort; keep the authorized session alive.
+                                }
                             }
                         } else if (m.kind == Kind::input_release) {
                             require(m.body.empty(), "remote_invalid_input");

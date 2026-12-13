@@ -8,6 +8,7 @@ class GpuEncoder {
     ~GpuEncoder();
     GpuEncoder(const GpuEncoder &) = delete;
     std::vector<Packet> encode(const capture::Surface &, int64_t timestamp);
+    bool requestKeyframe() noexcept;
     std::vector<Packet> drain();
     bool setBitrate(uint32_t bitrate);
 

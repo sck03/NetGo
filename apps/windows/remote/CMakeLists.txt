@@ -20,6 +20,7 @@ target_compile_definitions(netgo-video PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNIC
 target_link_libraries(netgo-video PRIVATE mfplat mfuuid ole32 oleaut32 d3d11 strmiids)
 add_executable(netgo-video-probe tests/video_probe.cpp)
 target_link_libraries(netgo-video-probe PRIVATE netgo-video netgo-capture)
+target_include_directories(netgo-video-probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../packages/remote-client/include)
 if(BUILD_TESTING)
   add_executable(netgo-display-tests tests/layout_tests.cpp)
   target_link_libraries(netgo-display-tests PRIVATE netgo-video)

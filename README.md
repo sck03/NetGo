@@ -10,7 +10,7 @@ NetGo 将账号、权限、管理网页和 VPN 网关部署在局域网 Debian �
 
 桌面主机默认目标为 30 FPS，可通过 [画质档位](docs/REMOTE_HOST_FEATURES.zh-CN.md) 调整。文件数据库保留 WAL 和 FULL 同步，独立短写入每批最多合并 64 项。存储层复用 SQL 语句，每次重新读取身份。机械盘 50 并发的 P95 仍未稳定低于 150 ms，详见 [性能基准](docs/PERFORMANCE_BASELINE.zh-CN.md)。
 
-schema 1–9 数据库在修改前拒绝，需要在新目录初始化，不提供迁移或双写。当前主机和查看器 C ABI 均为 3，客户端、服务端和上游补丁一起构建更新。六项远控权限仍独立协商。Linux/macOS 被控端暂不采集系统音频，结束的会话历史保留 24 小时。
+schema 1–9 数据库在修改前拒绝，需要在新目录初始化，不提供迁移或双写。当前查看端 C ABI 为 3、主机 C ABI 为 4（新增可选的 best-effort 关键帧请求回调），客户端与服务端仍须同代构建更新。六项远控权限仍独立协商。Linux/macOS 被控端暂不采集系统音频，结束的会话历史保留 24 小时。
 
 `main` 上的容器相关改动会触发 **Container server**，自动构建并检查 amd64 和 arm64 镜像。两个架构均已通过隔离启动、探测及重启测试。真实网关联调仍待验证。发布到 GHCR 需手动触发并勾选 `publish`，本轮未发布镜像。发布后可用 `install-container.sh` 安装、`ng` 管理、`ng uninstall --yes` 卸载。详见 [容器部署说明](docs/CONTAINERS.zh-CN.md)。
 

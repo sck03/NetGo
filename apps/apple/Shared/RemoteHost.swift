@@ -50,6 +50,7 @@ final class RemoteHost {
             }
             o.open = { ctx,caps,w,h,fps in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();return ng_apple_host_media_open(host.media,caps,w,h,fps) }
             o.poll = { ctx,kind,out,capacity,length in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();return ng_apple_host_media_poll(host.media,kind,out,capacity,length) }
+            o.request_keyframe = { ctx in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();guard let media=host.media else { return -1 };return ng_apple_host_media_request_keyframe(media) }
             o.input = { ctx,text,size,active,activity in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();return ng_apple_host_media_input(host.media,text,size,active,activity) }
             o.close = { ctx in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();ng_apple_host_media_close(host.media) }
             o.clipboard=ng_apple_host_clipboard

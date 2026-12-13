@@ -361,6 +361,7 @@ void run(ng_remote_client &c) {
         netgo::remote::CommandPacer commandPacer;
         netgo::remote::VideoFlow videoFlow;
         netgo::remote::VideoInbox videoInbox;
+        netgo::remote::KeyframeRequestPacer keyframePacer;
         netgo::remote::VideoStats stats(netgo::remote::monotonic_time_ms());
         Message m;
         bool inputPending = false;
@@ -444,6 +445,8 @@ void run(ng_remote_client &c) {
             connection.flush();
             const auto frameTime = netgo::remote::monotonic_time_ms();
             videoInbox.check(frameTime);
+            if (keyframePacer.due(videoInbox.recoveryNeeded(), frameTime))
+                connection.enqueue(Message{Kind::keyframe_request, {}});
             if (stats.due(frameTime)) {
                 const auto fpsNow = stats.fps(frameTime), kbps = stats.kbps(frameTime);
                 if (c.options.event) c.event({{"action", "video.stats"}, {"fps", fpsNow},
@@ -451,13 +454,16 @@ void run(ng_remote_client &c) {
                     {"summary", netgo::remote::video_summary(fpsNow, kbps, stats.rtt(), videoInbox.recoveries())}});
                 connection.enqueue(Message{Kind::ping, {stats.restart(frameTime)}});
             }
-            if (!videoInbox.empty()) {
+            if (!videoInbox.empty() && !videoFlow.waiting()) {
                 const auto& packet = videoInbox.front();
-                if (videoFlow.accepted(c.options.video(c.options.context, packet.data(), packet.size(), stamp),
-                                       netgo::remote::monotonic_time_ms())) {
-                    videoInbox.pop();
+                const auto decoded = c.options.video(c.options.context, packet.data(), packet.size(), stamp);
+                const auto decodedAt = netgo::remote::monotonic_time_ms();
+                if (videoFlow.accepted(decoded, decodedAt)) {
+                    if (videoInbox.pop()) keyframePacer.reset();
                     stats.accepted();
                     stamp += 10000000 / fps;
+                } else {
+                    videoInbox.beginDecoderRecovery(decodedAt);
                 }
             }
             if (!connection.receive(m, videoInbox.empty() ? 20 : 5))
@@ -466,7 +472,9 @@ void run(ng_remote_client &c) {
                 break;
             if (m.kind == Kind::video) {
                 stats.received(m.body.size());
-                videoInbox.push(std::move(m.body), netgo::remote::monotonic_time_ms());
+                if (videoInbox.push(std::move(m.body), netgo::remote::monotonic_time_ms())) {
+                    videoFlow.resumeAtKeyframe();
+                }
             } else if (m.kind == Kind::ping) {
                 require(m.body.size() == 1, "remote_unexpected_message");
                 stats.echo(m.body.front(), netgo::remote::monotonic_time_ms());

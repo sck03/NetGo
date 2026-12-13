@@ -4,6 +4,7 @@
 #include <mfidl.h>
 #include <mferror.h>
 #include <mftransform.h>
+#include <codecapi.h>
 #include <wrl/client.h>
 #include "encoder_rate.hpp"
 #include <algorithm>
@@ -25,6 +26,12 @@ ComPtr<IMFSample> sample(const std::uint8_t* data,DWORD size,LONGLONG timestamp,
  check(s->AddBuffer(b.Get()),"sample attach");check(s->SetSampleTime(timestamp),"sample time");check(s->SetSampleDuration(duration),"sample duration");return s;
 }
 std::vector<std::uint8_t> bytes(IMFSample* s){ComPtr<IMFMediaBuffer>b;check(s->ConvertToContiguousBuffer(b.GetAddressOf()),"contiguous buffer");BYTE* p=nullptr;DWORD n=0;check(b->Lock(&p,nullptr,&n),"output lock");if(n>max_sample){b->Unlock();throw std::runtime_error("oversize codec output");}std::vector<std::uint8_t> out;try{out.assign(p,p+n);}catch(...){b->Unlock();throw;}b->Unlock();return out;}
+bool forceKeyframe(IMFTransform* transform) noexcept {
+ ComPtr<ICodecAPI> codec;
+ if (!transform || FAILED(transform->QueryInterface(IID_ICodecAPI, reinterpret_cast<void **>(codec.GetAddressOf())))) return false;
+ VARIANT value{}; value.vt=VT_UI4; value.ulVal=1;
+ return SUCCEEDED(codec->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value));
+}
 }
 struct Codec::Impl {
  Mode mode;std::uint32_t width,height,fps;std::uint32_t decoded_stride{},decoded_height{};ComPtr<IMFTransform> transform;bool com=false,mf=false;
@@ -72,6 +79,7 @@ struct Codec::Impl {
 };
 Codec::Codec(Mode m,std::uint32_t w,std::uint32_t h,std::uint32_t f,std::uint32_t b):impl_(std::make_unique<Impl>(m,w,h,f,b)){}
 Codec::~Codec()=default;
+bool Codec::requestKeyframe() noexcept { return impl_->mode == Mode::encode && forceKeyframe(impl_->transform.Get()); }
 bool Codec::setBitrate(uint32_t bitrate) {
  return impl_->mode == Mode::encode && changeBitrate(impl_->transform.Get(), bitrate);
 }

@@ -23,7 +23,8 @@ enum class Kind : std::uint32_t {
     command,
     response,
     input_result,
-    input_release
+    input_release,
+    keyframe_request
 };
 struct Message {
     Kind kind{};

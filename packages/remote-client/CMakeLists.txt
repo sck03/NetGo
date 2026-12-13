@@ -53,6 +53,8 @@ if(BUILD_TESTING)
   target_link_options(remote-host-tests PRIVATE -static -static-libgcc -static-libstdc++)
  endif()
  add_test(NAME remote-host COMMAND remote-host-tests)
+set_tests_properties(remote-host PROPERTIES
+ ENVIRONMENT "NETGO_TEST_DATA_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../../.cache/tests/remote-host")
  add_executable(remote-files-tests tests/files_tests.cpp)
  target_link_libraries(remote-files-tests PRIVATE netgo-remote-client)
  if(MINGW)

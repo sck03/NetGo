@@ -140,10 +140,15 @@ int main(){
   {
    auto peer=std::async(std::launch::async,[&]{return listener.accept(5000);});
    auto queued=Connection::connect("127.0.0.1",listener.port(),pub,allowed);auto receiver=peer.get();
+   bool invalidRequest=false;try{queued.enqueue({Kind::keyframe_request,{1}});}catch(...){invalidRequest=true;}require(invalidRequest,"keyframe request payload accepted");
+   invalidRequest=false;try{queued.send({Kind::keyframe_request,{1}});}catch(...){invalidRequest=true;}require(invalidRequest,"keyframe send payload accepted");
    for(uint8_t i=1;i<=3;++i)queued.enqueue({Kind::video,{i}});
-   queued.enqueue({Kind::input,{4}});queued.enqueue({Kind::renew,{5}});
+   queued.enqueue({Kind::input,{4}});queued.enqueue({Kind::renew,{5}});queued.enqueue({Kind::keyframe_request,{}});
    while(!queued.flush())queued.waitOutput(8);
-   for(auto expected:{1,4,5,2,3}){Message message;require(receiver->receive(message,1000),"priority receive");require(message.body==std::vector<uint8_t>{uint8_t(expected)},"control priority changed media order or front retry");}
+   const std::vector<std::pair<Kind,std::vector<uint8_t>>> expected{
+       {Kind::video,{1}}, {Kind::input,{4}}, {Kind::renew,{5}},
+       {Kind::keyframe_request,{}}, {Kind::video,{2}}, {Kind::video,{3}}};
+   for(const auto& item:expected){Message message;require(receiver->receive(message,1000),"priority receive");require(message.kind==item.first&&message.body==item.second,"control priority changed media order or keyframe request");}
   }
   partialFrames(seed);
  rejectOldFrames(seed);

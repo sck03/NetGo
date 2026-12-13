@@ -1,5 +1,6 @@
 #include "desktop_capture.hpp"
 #include "video_codec.hpp"
+#include "remote_video_flow.hpp"
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -27,11 +28,19 @@ int main(int argc,char** argv){
   using netgo::video::Codec;netgo::capture::DesktopCapture capture;Capture source;
   if(live){if(capture.open()!=netgo::capture::Result::frame)throw std::runtime_error("interactive desktop unavailable");auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);while(source.frame.nv12.empty()&&std::chrono::steady_clock::now()<until){capture.next(read,&source,16);if(!source.error.empty())throw std::runtime_error(source.error);}if(source.frame.nv12.empty())throw std::runtime_error("no desktop frame");}
   else{source.frame={1280,720,std::vector<std::uint8_t>(1280*720*3/2,128)};for(size_t i=0;i<1280*720;i++)source.frame.nv12[i]=std::uint8_t(16+(i%220));}
-  auto width=source.frame.width,height=source.frame.height;Codec encoder(Codec::Mode::encode,width,height,20,3'000'000),decoder(Codec::Mode::decode,width,height,20);size_t packets=0,frames=0,bytes=0;auto start=std::chrono::steady_clock::now();
+  auto width=source.frame.width,height=source.frame.height;Codec encoder(Codec::Mode::encode,width,height,20,3'000'000),decoder(Codec::Mode::decode,width,height,20);size_t packets=0,frames=0,bytes=0,restartFrames=0;bool forceKeyframeSupported=false;auto start=std::chrono::steady_clock::now();
   std::vector<std::uint8_t> bgra;
-  for(int i=0;i<30;i++){for(auto& packet:encoder.encode(source.frame,i*500000ll)){packets++;bytes+=packet.h264.size();decoder.decode(packet.h264.data(),packet.h264.size(),packet.timestamp,[&](const auto& frame){netgo::video::nv12_to_bgra(frame,bgra);if(bgra.size()!=size_t(width)*height*4)throw std::runtime_error("invalid decoded frame");frames++;});}}
+  for(int i=0;i<30;i++){
+   if(i==15)forceKeyframeSupported=encoder.requestKeyframe();
+   for(auto& packet:encoder.encode(source.frame,i*500000ll)){
+    packets++;bytes+=packet.h264.size();
+    if(packet.keyframe&&netgo::remote::restart_frame(packet.h264)&&(i>=15||!forceKeyframeSupported))restartFrames++;
+    decoder.decode(packet.h264.data(),packet.h264.size(),packet.timestamp,[&](const auto& frame){netgo::video::nv12_to_bgra(frame,bgra);if(bgra.size()!=size_t(width)*height*4)throw std::runtime_error("invalid decoded frame");frames++;});
+   }
+  }
   if(packets<20||frames<20)throw std::runtime_error("codec produced too few frames");
-  std::cout<<"PASS "<<(live?"real DXGI desktop":"synthetic input")<<" -> NV12 -> system H264 encoder -> decoder -> BGRA; width="<<width<<" height="<<height<<" packets="<<packets<<" frames="<<frames<<" encoded_bytes="<<bytes<<" elapsed_ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count()<<"; software fallback; no transport, audio, input or hardware-performance acceptance\n";
+  if(!restartFrames)throw std::runtime_error("encoder produced no self-contained Annex B IDR");
+  std::cout<<"PASS "<<(live?"real DXGI desktop":"synthetic input")<<" -> NV12 -> system H264 encoder -> decoder -> BGRA; width="<<width<<" height="<<height<<" packets="<<packets<<" frames="<<frames<<" restart_frames="<<restartFrames<<" forced_keyframe="<<(forceKeyframeSupported?"supported":"unsupported")<<" encoded_bytes="<<bytes<<" elapsed_ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count()<<"; software fallback; no transport, audio, input or hardware-performance acceptance\n";
   return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}
 }

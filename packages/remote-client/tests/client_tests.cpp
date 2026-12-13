@@ -1,4 +1,5 @@
 #include "netgo_remote_client.h"
+#include "remote_video_flow.hpp"
 #include "remote_inventory.hpp"
 #include "netgo_remote_ticket.h"
 #include "netgo_remote_clock.hpp"
@@ -26,7 +27,7 @@ void put(uint8_t* bytes,uint64_t value,unsigned size){for(unsigned i=0;i<size;++
 Message message(Kind kind,const Json& value){auto text=value.dump();return {kind,{text.begin(),text.end()}};}
 struct Fixture {
  Key siteSeed{},hostSeed{},controllerSeed{},siteKey{},hostKey{},controllerKey{},binding{};Bytes wire;Json authorization;std::mutex mutex;
- std::atomic_bool active=true,serverActive=true,accepted=false;std::atomic_uint connections=0,frames=0,inputCalls=0,deletes=0,renewalCalls=0;
+ std::atomic_bool active=true,serverActive=true,accepted=false;std::atomic_uint connections=0,frames=0,inputCalls=0,deletes=0,renewalCalls=0,keyframeRequests=0;
  std::string hostStatus="ready";bool denied=false;uint32_t caps=1,advertised=0,requested=0,optionCaps=3;bool exerciseInput=false,invalidInput=false,sendAudio=false;std::atomic_bool inputVerified=false;
  bool wrongDevice=false,badProof=false,cancelOnIssue=false,missingClock=false,exerciseRenewal=false,slowControl=false,stalledControl=false,pausedMedia=false;int64_t serverOffsetMS=0;uint16_t port=0;std::thread server;std::atomic_bool proofVerified=false;
  Fixture(){siteSeed.fill(1);hostSeed.fill(2);controllerSeed.fill(3);siteKey=publicKey(siteSeed);hostKey=publicKey(hostSeed);controllerKey=publicKey(controllerSeed);
@@ -44,9 +45,9 @@ struct Fixture {
  void listen(){
   auto listener=std::make_shared<netgo::remote::Listener>("127.0.0.1",0,hostSeed,[this]{return serverActive.load();});port=listener->port();
   server=std::thread([this,listener]{try{auto connection=listener->accept(3000);if(!connection)return;++connections;Message hello;check(connection->receive(hello,1000)&&hello.kind==Kind::hello,"hello");Key challenge{};check(RAND_bytes(challenge.data(),32)==1,"challenge");connection->send({Kind::challenge,{challenge.begin(),challenge.end()}});Message proof;check(connection->receive(proof,1000)&&proof.kind==Kind::proof,"proof");Bytes ticket;{std::lock_guard lock(mutex);ticket=wire;}auto channel=connection->exporter();if(proof.body.size()!=64||ng_remote_possession_verify(controllerKey.data(),ticket.data(),ticket.size(),challenge.data(),channel.data(),proof.body.data())!=0)return;
-   proofVerified=true;accepted=true;connection->send(message(Kind::accepted,{{"width",640},{"height",360},{"fps",15},{"capabilities",caps}}));connection->send({Kind::video,{0,0,0,1,9,16}});
+   proofVerified=true;accepted=true;connection->send(message(Kind::accepted,{{"width",640},{"height",360},{"fps",15},{"capabilities",caps}}));connection->send({Kind::video,{0,0,0,1,0x41,16}});
    if(sendAudio)connection->send({Kind::audio,{1,2,3,4}});
-   while(serverActive&&active){Message incoming;if(!connection->receive(incoming,100))continue;if(incoming.kind==Kind::renew&&exerciseRenewal)connection->send({Kind::video,{0,0,0,1,9,16}});if(incoming.kind==Kind::input_release)check(incoming.body.empty(),"release payload");if(incoming.kind==Kind::input){auto batch=Json::parse(incoming.body);check(!invalidInput&&batch.size()==2&&batch[0].at("down")==true&&batch[1].at("down")==false,"input batch order");inputVerified=true;active=false;}}
+   while(serverActive&&active){Message incoming;if(!connection->receive(incoming,100))continue;if(incoming.kind==Kind::keyframe_request){check(incoming.body.empty(),"keyframe request payload");++keyframeRequests;connection->send({Kind::video,{0,0,0,1,0x67,1,0,0,0,1,0x68,2,0,0,1,0x65,3}});}if(incoming.kind==Kind::renew&&exerciseRenewal)connection->send({Kind::video,{0,0,0,1,9,16}});if(incoming.kind==Kind::input_release)check(incoming.body.empty(),"release payload");if(incoming.kind==Kind::input){auto batch=Json::parse(incoming.body);check(!invalidInput&&batch.size()==2&&batch[0].at("down")==true&&batch[1].at("down")==false,"input batch order");inputVerified=true;active=false;}}
   }catch(...){}});
  }
  ~Fixture(){active=false;serverActive=false;if(server.joinable())server.join();}
@@ -87,10 +88,11 @@ void videoPressure() {
   options.status=[](void* p,const char* status){static_cast<Pressure*>(p)->lastStatus=status;};
   options.video=[](void* p,const uint8_t* bytes,size_t size,int64_t stamp)->int32_t {
    auto& f=*static_cast<Pressure*>(p); ++f.attempts;
-   if(size!=6 || stamp!=0 || bytes[4]!=9 || bytes[5]!=16) return NG_REMOTE_VIDEO_FAILED;
-   if(f.mode==3){if(!f.audioReceived)return NG_REMOTE_VIDEO_RETRY;++f.frames;f.active=false;return NG_REMOTE_VIDEO_ACCEPTED;}
-   if(f.mode==2 && f.attempts==3) f.active=false;
-   if(f.mode!=0 || f.attempts<20) return NG_REMOTE_VIDEO_RETRY;
+   if(stamp!=0 || !bytes || !size) return NG_REMOTE_VIDEO_FAILED;
+   const bool keyframe=netgo::remote::restart_frame(Bytes(bytes,bytes+size));
+   if(!keyframe) return NG_REMOTE_VIDEO_RETRY;
+   if(f.mode==2 && f.attempts==2) { f.active=false; return NG_REMOTE_VIDEO_RETRY; }
+   if(f.mode==1 || (f.mode==3 && !f.audioReceived)) return NG_REMOTE_VIDEO_RETRY;
    ++f.frames; f.active=false; return NG_REMOTE_VIDEO_ACCEPTED;
   };
   ng_remote_client* client=nullptr;
@@ -99,10 +101,10 @@ void videoPressure() {
   auto result=ng_remote_client_run(client);
   auto elapsed=std::chrono::steady_clock::now()-start;
   ng_remote_client_destroy(client);
-  if(mode==0) check(result==0&&f.frames==1&&f.attempts==20,"same frame recovers after brief pressure");
-  if(mode==1) check(result==NG_REMOTE_CLIENT_FAILED&&f.frames==0&&f.lastStatus=="remote_decoder_stalled","permanent pressure is explicit");
-  if(mode==2) check(result==0&&f.frames==0&&f.attempts==3,"cancellation interrupts pressure");
-  if(mode==3) check(result==0&&f.audioReceived&&f.frames==1,"audio was blocked by video decoder pressure");
+  if(mode==0) check(result==0&&f.frames==1&&f.attempts==2&&f.keyframeRequests>=1,"decoder retry recovers on a requested IDR");
+  if(mode==1) check(result==NG_REMOTE_CLIENT_FAILED&&f.frames==0&&f.lastStatus=="remote_decoder_stalled"&&f.keyframeRequests>=2,"repeated keyframe failure remains bounded");
+  if(mode==2) check(result==0&&f.frames==0&&f.attempts==2,"cancellation interrupts keyframe recovery");
+  if(mode==3) check(result==0&&f.audioReceived&&f.frames==1&&f.keyframeRequests>=1,"audio remains live during decoder recovery");
   check(elapsed<std::chrono::seconds(3)&&f.deletes==1,"pressure cleanup is bounded");
  }
  std::cout<<"PASS video pressure recovery, timeout and cancellation over authenticated TLS\n";

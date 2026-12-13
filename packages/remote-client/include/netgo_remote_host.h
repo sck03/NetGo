@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_HOST_ABI 3u
+#define NG_REMOTE_HOST_ABI 4u
 enum { NG_REMOTE_INPUT_APPLIED = 0, NG_REMOTE_INPUT_UNSUPPORTED = 1,
        NG_REMOTE_INPUT_PENDING = 2, NG_REMOTE_INPUT_INTERRUPTED = 3 };
 typedef struct ng_remote_host ng_remote_host;
@@ -41,6 +41,9 @@ typedef struct ng_remote_host_options {
     int32_t (*clipboard)(void *, int32_t, const char *, size_t, char *, size_t, size_t *,
                          int32_t (*active)(void *), void *active_context);
     void (*status)(void *, const char *);
+    /* Optional and best effort. Queue a keyframe request for the next encoded
+     * frame; return 0 if accepted. Must not block or fail the active session. */
+    int32_t (*request_keyframe)(void *);
 } ng_remote_host_options;
 int32_t ng_remote_host_create(const ng_remote_host_options *, ng_remote_host **);
 /* run drains platform callbacks before returning. Filesystem tasks own their

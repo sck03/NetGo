@@ -55,6 +55,10 @@ void HostSession::run(const std::string& site, const std::string& socket,
             *kind = 5;
             return static_cast<Context*>(p)->media.poll(out, capacity, *length) ? 0 : -1;
         };
+        o.request_keyframe = [](void* p) -> int32_t {
+            static_cast<Context*>(p)->media.requestKeyframe();
+            return 0;
+        };
         o.input = [](void* p, const char* data, size_t size, int32_t (*active)(void*), void* activity) -> int32_t {
             try { return static_cast<Context*>(p)->media.input(Json::parse(data, data + size), [&] { return active(activity) != 0; }); }
             catch (const UnsupportedInput&) { return 1; }

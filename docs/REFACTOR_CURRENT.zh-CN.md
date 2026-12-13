@@ -1,6 +1,6 @@
-# NetGo 重构与验证 · 2026-12-13
+# NetGo 重构与验证 · 更新至 2026-12-14
 
-版本为 0.3.0-dev，API v2、schema 10，主机和查看器 C ABI 均为 3。以 `639a9a6` 为基线，四轮源码依次为 `c97b881`、`182ee9e`、`378426a` 和 `ab9f17a`。下表分列已验证的行为和待验收的目标。测试结束后未保留运行中的服务。
+截至 2026-12-13 的基线版本为 0.3.0-dev，API v2、schema 10，主机和查看器 C ABI 均为 3；2026-12-14 主机 C ABI 升为 4（新增可选关键帧请求回调），查看器 C ABI 保持 3。以 `639a9a6` 为基线，四轮源码依次为 `c97b881`、`182ee9e`、`378426a` 和 `ab9f17a`。下表分列已验证的行为和待验收的目标。测试结束后未保留运行中的服务。
 
 ## 13 项核对
 
@@ -12,13 +12,13 @@
 | 4 前后端一致性 | 设备与会话分别请求 `admin/devices` 和 `admin/sessions`。以 51 台设备验证跨页和会话独立性。诊断补齐设备计数、磁盘与网络状态，远控补齐主机能力变更、历史权限和时长。Go 再次生成 Web 类型时内容一致 | 各平台 SDK 的实际计数 |
 | 5 服务端性能 | 短写每批最多 64 项，慢提交后在事务外最多等 8 ms。改名只更新目标行并追加审计，同名不改写。按含管理员复核和审计的相同负载，Debian 每次混合操作的分配从 289 次降至 252 次，分配字节减少约 17.1% | 机械盘 50 并发 P95 未稳定低于 150 ms |
 | 6 客户端资源 | 五处网页轮询在隐藏时暂停，恢复时立即刷新。Windows 未连接时，最小化窗口的主程序及代理合计处理器周期比可见时少 78.4%。Linux 非活动空闲窗口 5 秒刷新。Android 复用未变状态 | 已连接和后台共享、其他桌面平台、长期空闲 CPU 低于 1% |
-| 7 远控对照 | 参考 [kuku-remote 对照版本](https://github.com/kukuvm/kuku-remote/tree/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b)。实现关键帧恢复、四档目标、RTT 和视频统计、拥塞时限制文件命令。Windows 按采集延迟调整帧率并尝试调码率 | 驱动支持、真实弱网与跨平台网络自适应 |
+| 7 远控对照 | 参考 [kuku-remote 对照版本](https://github.com/kukuvm/kuku-remote/tree/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b)。实现有限队列和完整 IDR 恢复；本轮增加 NGR2 kind 15、查看端 750 ms/主机 250 ms 请求节流及平台 best-effort 编码器适配。Windows 按采集延迟调整帧率并尝试调码率 | 驱动支持、真实弱网与跨平台网络自适应 |
 | 8 模块化 | Web 请求、分页、轮询、搜索和展示分别由 `adminAPI`、`LatestQuery.page`、`visiblePoll`、`useChoicePage` 和 `DiagnosticMetrics` 管理。媒体统计、收包、采集节奏各自独立。`writeBatch` 负责事务内 SQL 复用，`AdvanceEditRevision` 统一账号版本规则 | 桌面主窗口仍承担部分平台调度 |
 | 9 无效代码与数据 | 设备列表仅返回展示与清理字段，移除旧设备分区和未使用的分页参数。账号没有关联资源时跳过资源查询。远控拆分主机摘要、活动会话与历史，补齐 ping 回显 | 仍由原生端消费的接口已保留 |
 | 10 版本策略 | 同版本构建。未引入旧 API、旧数据库迁移或重复实现。锁定的 NetBird `6d4814d` 上 37 个文件通过补丁检查 | 需按平台成套发布 |
 | 11 集成 | Windows 和 Linux 原生 CTest 覆盖 C ABI、TLS、压力、取消与回收。正式 amd64 和 arm64 容器镜像通过隔离启动、网页资源、CLI、模拟网关断连恢复及重启检查 | 真实网关与宿主网络、升级回滚、双机远控、弱网、网络切换与睡眠恢复 |
 | 12 性能目标 | JS gzip 49.99 kB。含审计的磁盘混合基准每轮 50 并发、5,000 次，Windows 三轮 P95 为 19.95–23.97 ms，Debian 机械盘六轮为 170.4–300.2 ms。见 [完整测试条件](PERFORMANCE_BASELINE.zh-CN.md) | 首帧低于 2 秒、稳定显示 30/60 FPS、远控 8 小时、服务端 72 小时未验收 |
-| 13 交付与清理 | 集成契约、平台说明和基准已同步。第四轮清理后文件存储约 0.72 GiB，隔离区无残留。本地和远端仅保留 `main` | 继续构建会再生成所需缓存 |
+| 13 交付与清理 | 集成契约、平台说明和基准已同步。第四轮清理后文件存储约 0.72 GiB；本轮构建缓存与审阅产物已移入 `.cache/manual-cleanup/20261214-refactor/` 待最终清理。本地和远端仅保留 `main` | 继续构建会再生成所需缓存 |
 
 ## 七项缺陷逐条回归
 
@@ -38,7 +38,7 @@
 
 | 对照项 | kuku-remote | NetGo 已验证范围 |
 | --- | --- | --- |
-| 解码积压 | [H.264 解码器](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src/utils/h264Decoder.ts#L896-L1004) 统计队列并限制主动请求关键帧的频率 | [VideoInbox](../packages/remote-client/include/remote_video_flow.hpp) 最多保留 16 包、8 MiB。出现缺口后等待带 SPS、PPS 的完整 IDR，2 秒超时。当前没有主动请求关键帧的消息 |
+| 解码积压 | [H.264 解码器](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src/utils/h264Decoder.ts#L896-L1004) 统计队列并限制主动请求关键帧的频率 | [VideoInbox](../packages/remote-client/include/remote_video_flow.hpp) 最多保留 16 包、8 MiB。出现缺口后等待带 SPS、PPS 的完整 IDR，2 秒超时；NGR2 kind 15 主动请求恢复关键帧，查看端按 750 ms、主机按 250 ms 节流 |
 | 采集节奏 | [Windows 主机](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src-tauri/src/desktop_host_windows.rs#L8076-L8110) 按目标帧率和屏幕刷新率调整采集间隔 | [CapturePacing](../packages/remote-client/include/remote_video_profile.hpp) 按采集超时降档，连续正常后逐级恢复。Windows 尝试同步调整码率，实际编码器支持程度仍需实测 |
 | 会话指标 | [远控界面](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src/components/RemoteStageView.tsx#L3357-L3450) 显示 RTT、FPS 和传输信息 | 共享查看器每 2 秒生成 `video.stats`，Windows、Linux、Apple 和 Android 均有显示入口。FPS 统计解码器接受的帧数，实际显示帧率需另测 |
 
@@ -56,6 +56,12 @@
 - Windows 上 Python 工具测试通过 63 项。唯一跳过的 `InstallerTests.test_official_toolchain_style_relative_link_stays_inside_archive` 在 Debian 以低权限用户单独通过，合计覆盖 64 项。`verify-scripts.ps1`、`verify-remote.py`、Windows TLS 回环和证书钩子校验通过。安装验证只检查计划，未执行部署。
 - Windows 合成视频通过软件回退路径完成 1280 × 720 的 H.264 编解码，生成 30 个编码包、解出 30 帧，耗时 223 ms。测量未包含真实采集、网络传输或显示，不能推算实机帧率和首帧延迟。
 - Windows Release 便携版使用空站点配置，实测主程序及代理在可见和最小化状态下的处理器周期与内存。每种状态两轮各 60 秒，第二轮私有内存合计均为 4.98 MiB。恢复窗口后正常退出。详见 [空闲测量](PERFORMANCE_BASELINE.zh-CN.md#2026-12-13-windows-空闲客户端)。
+
+## 2026-12-14 关键帧恢复回归
+
+- Windows Release 增量构建成功，原生 CTest 30/30 通过。合成探针以 1280 × 720 输入完成 NV12 → H.264 → 解码 → BGRA 往返：30 个编码包、30 帧解码、2 个完整 Annex B IDR，强制关键帧请求报告为支持，最新测得耗时 228 ms。该检查不包含真实桌面采集、网络、音频、输入或硬件性能验收。
+- Debian 13.8 amd64 增量构建成功，原生 CTest 25/25 通过；测试包含本轮共享恢复队列与节流器回归。此结果不代表真实跨机画面、驱动强制关键帧支持或长期弱网稳定性。
+- 节流状态只在恢复 IDR 被解码器接受并出队后重置；普通帧解码成功或仅收到候选 IDR 不会提前重置。
 
 ## GitHub Actions 构建
 
@@ -173,5 +179,7 @@ Windows、macOS、Linux 可作为主机；Android/iOS 是控制端，网页是�
 文件存储大小按 `GetCompressedFileSizeW` 汇总，不含目录和 NTFS 元数据；不是整盘空闲空间变化。删除的逻辑字节与压缩减少的存储字节分别列出。后续工具运行会重新生成缓存。
 
 当时已将 `node_modules` 和前轮测试构建移入 `.cache/manual-cleanup/20261204-refactor/`。扫描到的数据库为依赖测试样本，未发现实际部署数据库。该隔离目录在 2026-12-13 第二轮清点前已不存在，当前保留内容见[本地磁盘整理](#本地磁盘整理)。
+
+2026-12-14 将本轮 `.cache/native-build` 下 173 个文件（160,594,230 字节）和 9 个已审阅的 diff/patch（188,074 字节）移至 `.cache/manual-cleanup/20261214-refactor/`，合计 160,782,304 逻辑字节（约 153.3 MiB）。此操作仅在项目目录内归档，源位置已清空，但不会释放磁盘空间；目录留待最终删除。三个 `known_hosts` 文件因可能用于服务器身份核验而保留，未纳入清理候选。
 
 </details>

@@ -29,7 +29,7 @@ struct HostMedia {
     std::mutex mutex;
     std::deque<std::vector<uint8_t>> packets;
     size_t queued = 0;
-    std::atomic_bool failed = false, active = false;
+    std::atomic_bool failed = false, active = false, keyframeRequested = false;
     std::atomic_uint pending = 0;
     uint32_t width = 0, height = 0, caps = 0;
     CGRect bounds{};
@@ -63,6 +63,7 @@ struct HostMedia {
     }
     void close() {
         active = false;
+        keyframeRequested.store(false, std::memory_order_relaxed);
         if (stream) {
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
             [stream stopCaptureWithCompletionHandler:^(NSError *) {
@@ -177,10 +178,23 @@ struct HostMedia {
             return;
         if (pending >= 4)
             return;
+        const bool forceKeyframe = keyframeRequested.exchange(false, std::memory_order_acq_rel);
+        CFDictionaryRef options = nullptr;
+        if (forceKeyframe) {
+            const void *keys[] = {kVTEncodeFrameOptionKey_ForceKeyFrame};
+            const void *values[] = {kCFBooleanTrue};
+            options = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 1,
+                                         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        }
         ++pending;
-        auto status =
-            VTCompressionSessionEncodeFrame(encoder, image, CMSampleBufferGetPresentationTimeStamp(sample),
-                                            CMTimeMake(1, netgo::remote::desktop_fps), nullptr, nullptr, nullptr);
+        auto pts = CMSampleBufferGetPresentationTimeStamp(sample);
+        auto duration = CMTimeMake(1, netgo::remote::desktop_fps);
+        auto status = VTCompressionSessionEncodeFrame(encoder, image, pts, duration, options, nullptr, nullptr);
+        if (options) CFRelease(options);
+        // An encoder that rejects the force option must still encode the frame;
+        // the viewer will retry its throttled request if recovery is still needed.
+        if (status && forceKeyframe)
+            status = VTCompressionSessionEncodeFrame(encoder, image, pts, duration, nullptr, nullptr, nullptr);
         if (status) {
             --pending;
             failed = true;
@@ -430,6 +444,13 @@ extern "C" int32_t ng_apple_host_media_poll(void *p, uint32_t *kind, uint8_t *ou
     *length = packet.size();
     h.queued -= packet.size();
     h.packets.pop_front();
+    return 0;
+}
+extern "C" int32_t ng_apple_host_media_request_keyframe(void *p) {
+    if (!p) return -1;
+    auto &h = *static_cast<HostMedia *>(p);
+    if (!h.active) return -1;
+    h.keyframeRequested.store(true, std::memory_order_release);
     return 0;
 }
 extern "C" int32_t ng_apple_host_media_input(void *p, const char *text, size_t size,

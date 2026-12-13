@@ -21,6 +21,7 @@
 #include "host_input.hpp"
 #include <mutex>
 #include <algorithm>
+#include <atomic>
 #include <utility>
 
 namespace netgo::desktop {
@@ -49,6 +50,7 @@ struct Capture {
     std::unique_ptr<video::GpuEncoder> gpu;
     std::unique_ptr<video::Codec> software;
     bool selected = false;
+    std::atomic_bool keyframeRequested{false};
     remote::CapturePacing pacing;
     unsigned sourceWidth = 0, sourceHeight = 0;
     void resetEncoder() {
@@ -89,6 +91,10 @@ struct Capture {
             }
             auto stamp =
                 std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - c.started).count() / 100;
+            if (c.keyframeRequested.exchange(false, std::memory_order_acq_rel)) {
+                if (c.gpu) (void)c.gpu->requestKeyframe();
+                else if (c.software) (void)c.software->requestKeyframe();
+            }
             std::vector<video::Packet> output;
             if (c.gpu)
                 output = c.gpu->encode(s, stamp);
@@ -379,6 +385,12 @@ void host(const std::string &site, Callbacks cb) {
         } catch (...) {
             return -1;
         }
+    };
+    o.request_keyframe = [](void *p) -> int32_t {
+        auto &h = *static_cast<Host *>(p);
+        if (!h.capture) return -1;
+        h.capture->keyframeRequested.store(true, std::memory_order_release);
+        return 0;
     };
     o.close = [](void *p) {
         auto &h = *static_cast<Host *>(p);
