@@ -1,21 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
+import { visiblePoll } from '../../../packages/ui/poll'
 import { LatestQuery } from '../../../packages/ui/query'
 import { adminAPI } from '../../../packages/ui/admin-api'
-import { emptyState, type AdminSessionPage, type AdminState, type AdminRequest, type DeleteResult } from '../../../packages/ui/contracts'
+import type { AdminSessionPage, AdminDevicePage, AdminRequest, DeleteResult } from '../../../packages/ui/contracts'
 import CleanupStatus from './CleanupStatus.vue'
 import ListPager from './ListPager.vue'
 
 const props = defineProps<{ request: AdminRequest }>()
-const sessions = ref<AdminSessionPage>({ sessions: [], next_after: '' }), inventory = ref<AdminState>(emptyState())
+const sessions = ref<AdminSessionPage>({ sessions: [], next_after: '' }), inventory = ref<AdminDevicePage>({ devices: [], next_after: '' })
 const sessionAfter = ref(''), deviceAfter = ref(''), busy = ref(false), actionError = ref(''), notice = ref('')
 const sessionError = ref(''), deviceError = ref('')
 const sessionLoaded = ref(false), deviceLoaded = ref(false)
-const devices = computed(() => Object.values(inventory.value.devices))
 const api = adminAPI((...args) => props.request(...args))
 const sessionQuery = LatestQuery.page(sessionAfter, api.sessions, value => { sessions.value = value; sessionError.value = ''; sessionLoaded.value = true })
-const deviceQuery = LatestQuery.page(deviceAfter, (cursor, signal) => api.state('devices', cursor, signal), value => { inventory.value = { ...emptyState(), ...value }; deviceError.value = ''; deviceLoaded.value = true })
-let timer: ReturnType<typeof setInterval> | undefined
+const deviceQuery = LatestQuery.page(deviceAfter, api.devices, value => { inventory.value = value; deviceError.value = ''; deviceLoaded.value = true })
+let stopPoll: (() => void) | undefined
 let mounted = true
 async function load(kind: 'sessions' | 'devices', cursor?: string) {
   const query = kind === 'sessions' ? sessionQuery : deviceQuery
@@ -37,25 +37,26 @@ async function revoke(kind: 'sessions' | 'devices', id: string) {
   busy.value = true; actionError.value = ''; notice.value = ''
   sessionQuery.invalidate(); deviceQuery.invalidate()
   try {
-    const result = await props.request<Partial<DeleteResult>>('/netgo/v2/admin/' + kind + '/' + encodeURIComponent(id), 'DELETE')
+    let result: DeleteResult | undefined
+    if (kind === 'devices') result = await api.revokeDevice(id)
+    else await api.revokeSession(id)
     if (!mounted) return
     sessions.value.sessions = sessions.value.sessions.filter(row => (kind === 'sessions' ? row.id : row.device_id) !== id)
-    if (kind === 'devices') {
-      if (result.cleanup_pending && inventory.value.devices[id]) {
-        inventory.value.devices[id].delete_pending = true
-        inventory.value.devices[id].cleanup_blocked = result.cleanup_blocked || ''
-      }
-      else delete inventory.value.devices[id]
+    if (result) {
+      const device = inventory.value.devices.find(row => row.id === id)
+      if (result.cleanup_pending && device) {
+        device.delete_pending = true
+        device.cleanup_blocked = result.cleanup_blocked
+      } else inventory.value.devices = inventory.value.devices.filter(row => row.id !== id)
     }
-    notice.value = result.cleanup_blocked ? '访问已撤销，上游拒绝清理。请检查管理身份与权限后手动重试。' : result.cleanup_pending ? '访问已撤销，上游暂不可用，后台将自动重试清理。' : '访问已撤销。'
+    notice.value = result?.cleanup_blocked ? '访问已撤销，上游拒绝清理。请检查管理身份与权限后手动重试。' : result?.cleanup_pending ? '访问已撤销，上游暂不可用，后台将自动重试清理。' : '访问已撤销。'
   } catch (e) { if (mounted) actionError.value = e instanceof Error ? e.message : String(e) }
   finally { if (mounted) { await refresh(); busy.value = false } }
 }
 onMounted(() => {
-  void refresh()
-  timer = setInterval(() => { if (!document.hidden && !busy.value) void refresh() }, 5000)
+  stopPoll = visiblePoll(() => { if (!busy.value) void refresh() }, 5000)
 })
-onUnmounted(() => { mounted = false; if (timer) clearInterval(timer); sessionQuery.invalidate(); deviceQuery.invalidate() })
+onUnmounted(() => { mounted = false; stopPoll?.(); sessionQuery.invalidate(); deviceQuery.invalidate() })
 </script>
 <template>
   <p v-if="actionError" class="alert error" role="alert">{{ actionError }}</p>
@@ -79,14 +80,14 @@ onUnmounted(() => { mounted = false; if (timer) clearInterval(timer); sessionQue
       <p v-if="deviceError" class="alert error" role="alert">{{ deviceError }} <button class="secondary" :disabled="busy" @click="navigate('devices', deviceAfter)">重试设备列表</button></p>
       <p v-else-if="!deviceLoaded" class="muted" role="status">正在加载设备…</p>
       <template v-if="deviceLoaded">
-      <div v-for="device in devices" :key="device.id" class="resource">
-        <strong>{{ inventory.users[device.user_id]?.alias || device.user_id }}</strong><code>{{ device.id.slice(0, 12) }}</code>
+      <div v-for="device in inventory.devices" :key="device.id" class="resource">
+        <strong>{{ device.owner }}</strong><code :title="device.id">{{ device.id.slice(0, 12) }}</code>
         <span>{{ device.delete_pending ? '访问已撤销，等待上游清理' : (device.ip || '待连接') }}</span>
         <CleanupStatus v-if="device.delete_pending" :retry="device" />
         <small>{{ new Date(device.created_at).toLocaleString() }}</small>
         <button class="secondary" :disabled="busy" @click="revoke('devices', device.id)">{{ device.delete_pending ? '重试清理' : '撤销设备' }}</button>
       </div>
-      <div v-if="!devices.length" class="empty">{{ deviceAfter ? '本页已无设备，请返回第一页查看。' : '当前没有已登记设备。' }}</div>
+      <div v-if="!inventory.devices.length" class="empty">{{ deviceAfter ? '本页已无设备，请返回第一页查看。' : '当前没有已登记设备。' }}</div>
       <ListPager :after="deviceAfter" :next="inventory.next_after || ''" :busy="busy" @navigate="navigate('devices', $event)" />
       </template>
     </section>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { visiblePoll } from '../../../packages/ui/poll'
 import { expiryInput, expiryPayload, remoteCapabilities, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { LatestQuery } from '../../../packages/ui/query'
 import { adminAPI } from '../../../packages/ui/admin-api'
@@ -31,7 +32,7 @@ function acceptSelection(grant: Grant | undefined, label: string) {
   if (!selectionReady.value) reloadGrant()
   selectionReady.value = true
 }
-let alive = true, revision = 0, timer: ReturnType<typeof setInterval> | undefined
+let alive = true, revision = 0, stopPoll: (() => void) | undefined
 function reloadGrant() {
   form.value.capabilities = selectedGrant.value?.capabilities ?? 1
   form.value.expiry = expiryInput(selectedGrant.value?.expires_at ?? '')
@@ -64,7 +65,7 @@ function editGrant(grant: Grant) {
 }
 async function change(write: () => Promise<Grant | undefined>, removedID?: string) {
   if (busy.value) return false
-  busy.value = true; ++revision; query.invalidate(); selection.invalidate(); actionError.value = ''; notice.value = ''
+  busy.value = true; ++revision; loading.value = false; query.invalidate(); selection.invalidate(); actionError.value = ''; notice.value = ''
   let changed = false
   const host = props.hostId, selected = form.value.user_id
   try {
@@ -110,13 +111,13 @@ async function revoke(grant: Grant) {
     await change(async () => { await api.deleteGrant(grant) }, grant.id)
 }
 watch(() => [props.hostId, form.value.user_id], ([host], [oldHost]) => {
-  ++revision; actionError.value = ''; error.value = ''; notice.value = ''
+  ++revision; loading.value = false; actionError.value = ''; error.value = ''; notice.value = ''
   selection.invalidate(); selectedGrant.value = undefined; selectionReady.value = false; selectedLabel.value = ''
   if (host !== oldHost) { query.invalidate(); after.value = ''; page.value = { grants: [], users: {}, next_after: '' } }
   reloadGrant(); void refresh()
 }, { flush: 'sync' })
-onMounted(() => { void refresh(); timer = setInterval(refresh, 5000) })
-onUnmounted(() => { alive = false; query.invalidate(); selection.invalidate(); if (timer) clearInterval(timer) })
+onMounted(() => { stopPoll = visiblePoll(refresh, 5000) })
+onUnmounted(() => { alive = false; query.invalidate(); selection.invalidate(); stopPoll?.() })
 </script>
 <template>
   <section id="remote-grant" class="card">

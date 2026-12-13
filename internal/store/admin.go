@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+const adminPageSize = 50
+
 const activeLeaseFilter = `julianday(json_extract(l.data,'$.expires_at'))>julianday(?)
  AND coalesce(json_extract(u.data,'$.disabled'),0)=0
  AND coalesce(json_extract(u.data,'$.delete_pending'),0)=0
@@ -37,46 +39,33 @@ func (s *Store) AdminSummary(ctx context.Context, now time.Time) (model.State, m
 
 // Page lists share the state envelope but load only the page and the supporting
 // options/labels needed to edit it. This is not a full policy snapshot.
-func (s *Store) AdminPage(ctx context.Context, section, before string, limit int) (model.State, string, error) {
-	if limit < 1 || limit > 100 {
-		limit = 50
+func (s *Store) AdminPage(ctx context.Context, section, after string) (model.State, string, error) {
+	if section != "users" && section != "resources" {
+		return model.State{}, "", errors.New("invalid_admin_section")
 	}
 	next := ""
 	st, err := s.viewWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
-		st, err := readContext(ctx, tx, 0)
-		if err != nil {
+		st := model.State{Users: make(map[string]model.User), Resources: make(map[string]model.Resource)}
+		const page = "WHERE id>? ORDER BY id LIMIT ?"
+		if section == "resources" {
+			err := readRowsContext(ctx, tx, "resources", st.Resources, page, after, adminPageSize+1)
+			next = trimPage(st.Resources, adminPageSize)
 			return st, err
 		}
-		switch section {
-		case "users":
-			err = readRowsContext(ctx, tx, "users", st.Users, "WHERE id>? ORDER BY id LIMIT ?", before, limit+1)
-			next = trimPage(st.Users, limit)
-			if err == nil {
-				ids := map[string]bool{}
-				for _, user := range st.Users {
-					for _, id := range user.Resources {
-						ids[id] = true
-					}
-				}
-				err = readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id IN (SELECT value FROM json_each(?))", keyJSON(ids))
-			}
-		case "resources":
-			err = readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id>? ORDER BY id LIMIT ?", before, limit+1)
-			next = trimPage(st.Resources, limit)
-		case "devices":
-			err = readRowsContext(ctx, tx, "devices", st.Devices, "WHERE id>? AND coalesce(json_extract(data,'$.client_type'),'')<>'admin' ORDER BY id LIMIT ?", before, limit+1)
-			next = trimPage(st.Devices, limit)
-			if err == nil {
-				owners := make([]string, 0, len(st.Devices))
-				for _, d := range st.Devices {
-					owners = append(owners, d.UserID)
-				}
-				err = readIDs(ctx, tx, "users", st.Users, "id", owners)
-			}
-		default:
-			return st, errors.New("invalid_admin_section")
+		if err := readRowsContext(ctx, tx, "users", st.Users, page, after, adminPageSize+1); err != nil {
+			return st, err
 		}
-		return st, err
+		next = trimPage(st.Users, adminPageSize)
+		ids := map[string]bool{}
+		for _, user := range st.Users {
+			for _, id := range user.Resources {
+				ids[id] = true
+			}
+		}
+		if len(ids) == 0 {
+			return st, nil
+		}
+		return st, readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id IN (SELECT value FROM json_each(?))", keyJSON(ids))
 	})
 	return st, next, err
 }

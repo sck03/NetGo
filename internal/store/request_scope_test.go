@@ -60,7 +60,7 @@ func TestResourceChoicesPageAndSelectedLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, _, err := s.AdminPage(context.Background(), "users", "", 50)
+	state, _, err := s.AdminPage(context.Background(), "users", "")
 	if err != nil || len(state.Resources) != 1 || state.Resources["r054"].ID == "" {
 		t.Fatal(state.Resources, err)
 	}

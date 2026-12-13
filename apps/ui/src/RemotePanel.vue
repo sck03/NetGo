@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { hostAccessLabel, hostStatusLabel, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { LatestQuery } from '../../../packages/ui/query'
+import { visiblePoll } from '../../../packages/ui/poll'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import RemoteHistory from './RemoteHistory.vue'
 import ListPager from './ListPager.vue'
@@ -27,7 +28,7 @@ function chooseHost(host: Host) {
   hostID.value = host.id
   document.getElementById('remote-grant')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
-let alive = true, refreshVersion = 0, timer: ReturnType<typeof setInterval> | undefined
+let alive = true, refreshVersion = 0, stopPoll: (() => void) | undefined
 const api = adminAPI((...args) => props.request(...args))
 let appliedSearch = ''
 const query = LatestQuery.page(after, (cursor, signal) => api.inventory(cursor, search.value, signal), (data, cursor) => {
@@ -42,29 +43,34 @@ const query = LatestQuery.page(after, (cursor, signal) => api.inventory(cursor, 
   inventory.value = data; loadError.value = ''; loaded.value = true; updated.value = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 })
 async function refresh(cursor?: string) {
-  if (busy.value || !alive || document.hidden) return
+  if (busy.value || !alive || document.hidden || searchTimer !== undefined) return
+  // A poll joins a pending search. Passing an explicit cursor would cancel it.
+  const target = loading.value && cursor === undefined ? undefined : appliedSearch === search.value ? cursor : ''
   const version = ++refreshVersion
   loading.value = true
-  try { await query.run(appliedSearch === search.value ? cursor : '') }
+  try { await query.run(target) }
   catch (e) { if (alive && version === refreshVersion) loadError.value = e instanceof Error ? e.message : String(e) }
   finally { if (alive && version === refreshVersion) loading.value = false }
 }
+function invalidateInventory() {
+  ++refreshVersion; loading.value = false; query.invalidate()
+}
 function grantChanged(id: string, revision?: number) {
-  query.invalidate()
+  invalidateInventory()
   for (const session of inventory.value.sessions) {
     if (session.grant_id === id && (revision === undefined || session.policy_revision !== revision)) session.state = 'closed'
   }
   void refresh()
 }
-async function change(path: string, method: string, body?: unknown, message = '操作已完成。') {
+async function stopSession(id: string) {
   if (busy.value) return
-  busy.value = true; ++refreshVersion; loading.value = false; query.invalidate(); error.value = ''; notice.value = ''
+  busy.value = true; invalidateInventory(); error.value = ''; notice.value = ''
   try {
-    await props.request(path, method, body)
+    await api.stopRemote(id)
     if (alive) {
-      const session = inventory.value.sessions.find(item => path === '/netgo/v2/remote/sessions/' + encodeURIComponent(item.id))
-      if (method === 'DELETE' && session) session.state = 'closed'
-      notice.value = message
+      const session = inventory.value.sessions.find(item => item.id === id)
+      if (session) session.state = 'closed'
+      notice.value = '远控会话已停止，桌面授权仍然保留。'
     }
     return true
   }
@@ -72,16 +78,14 @@ async function change(path: string, method: string, body?: unknown, message = '�
   finally { if (alive) { busy.value = false; await refresh() } }
 }
 let searchTimer: ReturnType<typeof setTimeout> | undefined
-async function navigate(cursor = '') {
-  await refresh(cursor)
-}
+function navigate(cursor = '') { return refresh(cursor) }
 watch(search, () => {
-  query.invalidate()
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => { void navigate() }, 250)
-})
-onMounted(() => { void refresh(); timer = setInterval(refresh, 5000) })
-onUnmounted(() => { alive = false; query.invalidate(); if (timer) clearInterval(timer); if (searchTimer) clearTimeout(searchTimer) })
+  invalidateInventory()
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => { searchTimer = undefined; void navigate() }, 250)
+}, { flush: 'sync' })
+onMounted(() => { stopPoll = visiblePoll(refresh, 5000) })
+onUnmounted(() => { alive = false; query.invalidate(); stopPoll?.(); clearTimeout(searchTimer) })
 </script>
 <template>
   <div class="panel-heading remote-heading"><div><h2>让远程协助更简单</h2><p>对方开启共享 → 管理员授予桌面权限 → 用户在客户端连接。</p></div><button class="secondary" :disabled="busy || loading" @click="refresh()">{{ loading ? '刷新中…' : '刷新状态' }}</button></div>
@@ -104,6 +108,14 @@ onUnmounted(() => { alive = false; query.invalidate(); if (timer) clearInterval(
   </section>
   <ListPager :after="after" :next="inventory.next_after" :busy="busy || loading" @navigate="navigate" />
   <RemoteGrants v-model:host-id="hostID" :hosts="inventory.hosts" :request="request" @changed="grantChanged" />
-  <section class="card"><h3>本页电脑正在进行的远控</h3><div v-for="session in activeSessions" :key="session.id" class="access-row"><div><strong>{{ inventory.users[session.user_id] || session.user_id }}</strong><small>连接 {{ hostNames[session.host_id] || session.host_id }}</small></div><div><span class="status-pill" :class="session.state === 'active' ? 'ready' : 'busy'">{{ session.state === 'active' ? '已连接' : '连接验证中' }}</span><small>{{ label(session.capabilities) }}</small></div><button class="secondary danger-text" :disabled="busy" @click="change('/netgo/v2/remote/sessions/' + encodeURIComponent(session.id), 'DELETE', undefined, '远控会话已停止，桌面授权仍然保留。')">停止会话</button></div><div v-if="loaded && !activeSessions.length" class="empty">当前没有远控会话。</div></section>
+  <section class="card">
+    <h3>本页电脑正在进行的远控</h3>
+    <div v-for="session in activeSessions" :key="session.id" class="access-row">
+      <div><strong>{{ inventory.users[session.user_id] || session.user_id }}</strong><small>连接 {{ hostNames[session.host_id] || session.host_id }}</small></div>
+      <div><span class="status-pill" :class="session.state === 'active' ? 'ready' : 'busy'">{{ session.state === 'active' ? '已连接' : '连接验证中' }}</span><small>{{ label(session.capabilities) }}</small></div>
+      <button class="secondary danger-text" :disabled="busy" @click="stopSession(session.id)">停止会话</button>
+    </div>
+    <div v-if="loaded && !activeSessions.length" class="empty">当前没有远控会话。</div>
+  </section>
   <RemoteHistory :request="request" />
 </template>

@@ -35,11 +35,11 @@ func TestAdminSummaryAndPages(t *testing.T) {
 	if err != nil || len(st.Users) != 0 || counts["leases"] != 54 || counts["users"] != 55 || counts["resources"] != 1 {
 		t.Fatal(counts, err)
 	}
-	page, next, err := s.AdminPage(context.Background(), "users", "", 50)
+	page, next, err := s.AdminPage(context.Background(), "users", "")
 	if err != nil || len(page.Users) != 50 || next != "049" || len(page.Resources) != 0 {
 		t.Fatal(next, err)
 	}
-	page, next, err = s.AdminPage(context.Background(), "users", next, 50)
+	page, next, err = s.AdminPage(context.Background(), "users", next)
 	if err != nil || len(page.Users) != 5 || next != "" {
 		t.Fatal(next, err)
 	}
@@ -61,6 +61,7 @@ func TestSessionPagesAreIndependentOfIdleDevices(t *testing.T) {
 	defer s.Close()
 	if err = s.Update(func(st *model.State) error {
 		st.Users["u"] = model.User{ID: "u", Alias: "owner"}
+		st.Devices["browser"] = model.Device{ID: "browser", UserID: "u", ClientType: "admin"}
 		for i := 0; i < 51; i++ {
 			id := fmt.Sprintf("d%03d", i)
 			st.Devices[id] = model.Device{ID: id, UserID: "u"}
@@ -75,12 +76,12 @@ func TestSessionPagesAreIndependentOfIdleDevices(t *testing.T) {
 	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].DeviceID != "d050" || page.Sessions[0].Owner != "owner" || page.NextAfter != "" {
 		t.Fatal(page, err)
 	}
-	st, next, err := s.AdminPage(context.Background(), "devices", "", 50)
-	if err != nil || len(st.Devices) != 50 || len(st.Leases) != 0 || next != "d049" {
-		t.Fatal("device pagination mixed with sessions", next, err)
+	first, err := s.AdminDevices(t.Context(), "")
+	if err != nil || len(first.Devices) != 50 || first.Devices[0].ID != "d000" || first.Devices[0].Owner != "owner" || first.NextAfter != "d049" {
+		t.Fatal("device pagination mixed with sessions or web clients", first.NextAfter, err)
 	}
-	st, next, err = s.AdminPage(context.Background(), "devices", next, 50)
-	if err != nil || len(st.Devices) != 1 || next != "" {
+	last, err := s.AdminDevices(t.Context(), first.NextAfter)
+	if err != nil || len(last.Devices) != 1 || last.Devices[0].ID != "d050" || last.NextAfter != "" {
 		t.Fatal("last device missing", err)
 	}
 }

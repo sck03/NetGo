@@ -22,11 +22,13 @@ func TestAdminReadsRespectCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	for name, call := range map[string]func() error{
-		"summary": func() error { _, _, e := s.AdminSummary(ctx, time.Now()); return e },
-		"page":    func() error { _, _, e := s.AdminPage(ctx, "users", "", 50); return e },
-		"audit":   func() error { _, e := s.Audit(ctx, 0, 50); return e },
-		"users":   func() error { _, e := s.UserChoices(ctx, "", ""); return e },
-		"history": func() error { _, e := s.RemoteHistory(ctx, "", 50); return e },
+		"summary":  func() error { _, _, e := s.AdminSummary(ctx, time.Now()); return e },
+		"page":     func() error { _, _, e := s.AdminPage(ctx, "users", ""); return e },
+		"devices":  func() error { _, e := s.AdminDevices(ctx, ""); return e },
+		"sessions": func() error { _, e := s.AdminSessions(ctx, "", time.Now()); return e },
+		"audit":    func() error { _, e := s.Audit(ctx, 0, 50); return e },
+		"users":    func() error { _, e := s.UserChoices(ctx, "", ""); return e },
+		"history":  func() error { _, e := s.RemoteHistory(ctx, "", 50); return e },
 	} {
 		t.Run(name, func(t *testing.T) {
 			if e := call(); !errors.Is(e, context.Canceled) {

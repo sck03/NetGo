@@ -4,11 +4,84 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"netgo/internal/model"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestGroupWriteBurstCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		s := &Store{writes: make(chan *pendingWrite, 1), writer: make(chan struct{}, 1), collectUntil: start.Add(maxBurstWait)}
+		ctx, cancel := context.WithTimeout(t.Context(), maxBurstWait/2)
+		defer cancel()
+		err := s.groupWrite(ctx, func(*sql.Tx) error { t.Error("withdrawn callback ran"); return nil })
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) >= maxBurstWait {
+			t.Fatal("cancellation waited for the batch", err)
+		}
+		time.Sleep(maxBurstWait)
+		synctest.Wait()
+		if len(s.writes) != 0 || len(s.writer) != 0 || !s.collectUntil.IsZero() {
+			t.Fatal("writer did not retire after cancellation")
+		}
+	})
+}
+
+func TestGroupWriteBatchBoundary(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "boundary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	calls := 0
+	for range maxWriteBatch + 1 {
+		s.writes <- &pendingWrite{ctx: t.Context(), done: make(chan struct{}), apply: func(*sql.Tx) error { calls++; return nil }}
+	}
+	s.drainWrites()
+	if calls != maxWriteBatch || len(s.writes) != 1 {
+		t.Fatal(calls, len(s.writes))
+	}
+	s.drainWrites()
+	if calls != maxWriteBatch+1 || len(s.writes) != 0 {
+		t.Fatal(calls, len(s.writes))
+	}
+}
+
+func TestGroupWriteConcurrentNonceCounts(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "concurrent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	now := time.Now()
+	const unique = 2*maxWriteBatch + 1
+	results := make(chan error, 2*unique)
+	for i := range 2 * unique {
+		go func() {
+			results <- s.ConsumeNonce(ctx, model.Hash(fmt.Sprint(i%unique)), now, now.Add(time.Minute))
+		}()
+	}
+	accepted := 0
+	for range 2 * unique {
+		if err := <-results; err == nil {
+			accepted++
+		} else if !errors.Is(err, model.ErrUnauthorized) {
+			t.Error(err)
+		}
+	}
+	var count, rows int
+	if err := s.reader.QueryRow("SELECT nonce_count,(SELECT count(*) FROM ticket_nonces) FROM metadata").Scan(&count, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if accepted != unique || count != unique || rows != unique {
+		t.Fatalf("accepted=%d counter=%d rows=%d, want %d each", accepted, count, rows, unique)
+	}
+}
 
 func TestGroupWriteSavepointsAndCommitFence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "batch.db")

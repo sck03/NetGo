@@ -85,6 +85,20 @@ test('selected grant reuses a fresh visible page and falls back after pagination
   assert.equal(p.stale.value, true)
 })
 
+test('deselecting a host retires pending grants and clears loading', async () => {
+  const pending = Promise.withResolvers()
+  const props = vue.reactive({ hosts: [{id:'h',capabilities:3}], hostId:'h', request: () => pending.promise })
+  const p = panel('RemoteGrants', props, 'refresh, loading, page')
+  const load = p.refresh()
+  await Promise.resolve()
+  assert.equal(p.loading.value, true)
+  props.hostId = ''
+  assert.equal(p.loading.value, false)
+  pending.resolve({grants:[{id:'stale'}],users:{},next_after:''})
+  await load
+  assert.equal(p.page.value.grants.length, 0)
+})
+
 test('grant polling clears read failures and preserves action failures', async () => {
   let offline = true
   const props = { hosts: [{id:'h',capabilities:3}], hostId:'h', request: async (_, method) => {

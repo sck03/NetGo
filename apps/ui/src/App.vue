@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { AdminSession } from '../../../packages/ui/auth'
 import { LatestQuery } from '../../../packages/ui/query'
+import { visiblePoll } from '../../../packages/ui/poll'
 import { RequestError } from '../../../packages/ui/errors'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import RemotePanel from './RemotePanel.vue'
@@ -28,7 +29,7 @@ const admin = new AdminSession((active, reason) => {
   if (!active) clearSession()
   if (reason) error.value = reason.message
 })
-let timer: ReturnType<typeof setInterval> | undefined, refreshRevision = 0
+let stopPoll: (() => void) | undefined, refreshRevision = 0
 const request: AdminRequest = (path, method, body, signal) => admin.request(path, method, body, signal)
 const api = adminAPI(request)
 const auditQuery = LatestQuery.page(auditBefore, api.audit, value => { audit.value = value })
@@ -38,8 +39,8 @@ async function exportDiagnostics() {
   download(summary.runtime, 'netgo-diagnostics.json')
 }
 const listAfter = ref('')
-const stateQuery = LatestQuery.page<string, Partial<AdminState>>(listAfter, (cursor, signal) => ['overview', 'diagnostics'].includes(page.value)
-  ? api.summary(signal) : api.state(page.value, cursor, signal), value => {
+const stateQuery = LatestQuery.page<string, Partial<AdminState>>(listAfter, (cursor, signal) => page.value === 'users' || page.value === 'resources'
+  ? api.state(page.value, cursor, signal) : api.summary(signal), value => {
     state.value = { ...emptyState(), ...value }; pageReady.value = true
     lastStateRefresh = Date.now()
     if (value.runtime) serverVersion.value = value.runtime.version
@@ -143,20 +144,25 @@ async function deleteResource(resource: Resource) {
     await refresh(true); notice.value = '资源已删除，服务会自动更新策略。'
   })
 }
-function exportSite() { return action(async () => download(await admin.request('/netgo/v2/site'), 'netgo-site.json')) }
+function exportSite() { return action(async () => download(await api.site(), 'netgo-site.json')) }
+function reconcile() {
+  return action(async () => {
+    await api.reconcile()
+    await refresh(true)
+    notice.value = '资源策略已应用。'
+  })
+}
 function download(value: unknown, name: string) {
   const a = document.createElement('a'), url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }))
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 watch(page, () => { initialPassword.value = ''; resetPage(); if (logged.value) void refresh() })
 onMounted(() => {
-  timer = setInterval(pollState, 5000)
-  document.addEventListener('visibilitychange', refreshVisible)
+  stopPoll = visiblePoll(pollState, 5000, refreshVisible)
   window.addEventListener('focus', refreshVisible)
 })
 onUnmounted(() => {
-  if (timer) clearInterval(timer)
-  document.removeEventListener('visibilitychange', refreshVisible)
+  stopPoll?.()
   window.removeEventListener('focus', refreshVisible)
   stateQuery.invalidate(); auditQuery.invalidate(); admin.logout()
 })
@@ -211,7 +217,7 @@ onUnmounted(() => {
           <button class="secondary" @click="page = 'remote'"><strong>远程桌面</strong><small>登记主机并授予查看或控制权限</small></button>
         </div></section>
         <section class="card"><h3>访问策略</h3><p>{{ state.last_error ? '策略应用遇到问题，请查看诊断或重试。' : state.revision === state.observed_revision ? '当前策略已生效。' : '设置已保存，正在自动应用策略。' }}</p>
-          <button v-if="state.last_error" class="secondary" :disabled="busy" @click="action(async () => { await admin.request('/netgo/v2/admin/reconcile', 'POST', {}); await refresh(true); notice = '资源策略已应用。' })">重试应用</button>
+          <button v-if="state.last_error" class="secondary" :disabled="busy" @click="reconcile">重试应用</button>
           <details><summary>技术信息</summary><dl><dt>配置版本</dt><dd>{{ state.revision }}</dd><dt>已应用版本</dt><dd>{{ state.observed_revision }}</dd><dt>最近结果</dt><dd>{{ state.last_error || '正常' }}</dd></dl></details>
           <p class="muted">新增账号默认无访问权限。修改权限会撤销相关连接，用户重新连接后获取新权限。</p>
         </section>

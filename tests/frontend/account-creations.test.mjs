@@ -12,7 +12,8 @@ function panel(request) {
   const code = ts.transpileModule(source + '\nexports.test = {load,manage,page,error,actionError};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   let mounted, unmounted, poll
   const context = { exports: {}, Error, defineProps: () => ({request}), document: {hidden:false}, window:{confirm:()=>true},
-    setInterval: fn => {poll=fn; return 1}, clearInterval:()=>{}, require(name) {
+    require(name) {
+      if (name.endsWith('/poll')) return {visiblePoll(fn) {poll=fn; fn(); return () => {poll=undefined}}}
       if(name==='vue') return {ref,onMounted:fn=>{mounted=fn},onUnmounted:fn=>{unmounted=fn}}
       if (name.endsWith('/admin-api')) return {adminAPI}
       if(name.endsWith('/query'))return {LatestQuery}

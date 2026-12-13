@@ -24,10 +24,11 @@ var ErrSchema = fmt.Errorf("database_schema_incompatible: initialize a fresh sch
 
 type Store struct {
 	// One writer connection serializes transactions and makes pool waits cancellable.
-	db     *sql.DB
-	reader *sql.DB
-	writes chan *pendingWrite
-	writer chan struct{}
+	db           *sql.DB
+	reader       *sql.DB
+	writes       chan *pendingWrite
+	writer       chan struct{}
+	collectUntil time.Time // Only accessed while holding the writer token.
 }
 
 func Open(path string) (*Store, error) {
@@ -310,14 +311,28 @@ func (s *Store) ConsumeNonce(ctx context.Context, key string, now, expires time.
 }
 
 func insertNonce(ctx context.Context, tx *sql.Tx, key string, now, expires time.Time) error {
-	var e error
-	// The write statement fences concurrent processes before reading the counter.
-	// Expiry cleanup runs at most once per second, rather than on every request.
-	if _, e = tx.ExecContext(ctx, "DELETE FROM ticket_nonces WHERE expires_ms<=? AND (SELECT nonce_sweep_ms FROM metadata WHERE id=1)<=?", now.UnixMilli(), now.UnixMilli()); e != nil {
+	// Claim the sweep under the same write lock as the insert. Don't even
+	// prepare a range delete for the common case where the sweep isn't due.
+	sweep, e := tx.ExecContext(ctx, "UPDATE metadata SET nonce_sweep_ms=? WHERE id=1 AND nonce_sweep_ms<=?", now.Add(time.Second).UnixMilli(), now.UnixMilli())
+	if e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "UPDATE metadata SET nonce_sweep_ms=? WHERE id=1 AND nonce_sweep_ms<=?", now.Add(time.Second).UnixMilli(), now.UnixMilli()); e != nil {
+	if due, err := sweep.RowsAffected(); err != nil {
+		return err
+	} else if due != 0 {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM ticket_nonces WHERE expires_ms<=?", now.UnixMilli()); e != nil {
+			return e
+		}
+	}
+	// Triggers maintain nonce_count. Look up the rejection reason only if
+	// the capacity check or the primary key prevented the insert.
+	result, e := tx.ExecContext(ctx, `INSERT INTO ticket_nonces(id,expires_ms)
+		SELECT ?,? FROM metadata WHERE id=1 AND nonce_count<65536 ON CONFLICT(id) DO NOTHING`, key, expires.UnixMilli())
+	if e != nil {
 		return e
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 1 {
+		return err
 	}
 	var count int
 	if e = tx.QueryRowContext(ctx, "SELECT nonce_count FROM metadata WHERE id=1").Scan(&count); e != nil {
@@ -326,16 +341,5 @@ func insertNonce(ctx context.Context, tx *sql.Tx, key string, now, expires time.
 	if count >= 65536 {
 		return model.ErrControlCapacity
 	}
-	result, e := tx.ExecContext(ctx, "INSERT OR IGNORE INTO ticket_nonces(id,expires_ms) VALUES(?,?)", key, expires.UnixMilli())
-	if e != nil {
-		return e
-	}
-	n, e := result.RowsAffected()
-	if e != nil {
-		return e
-	}
-	if n != 1 {
-		return model.ErrUnauthorized
-	}
-	return nil
+	return model.ErrUnauthorized
 }

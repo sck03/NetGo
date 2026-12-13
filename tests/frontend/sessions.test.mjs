@@ -9,24 +9,27 @@ import { adminAPI } from '../../packages/ui/admin-api.ts'
 
 function panel(request) {
   const source = fs.readFileSync(new URL('../../apps/ui/src/SessionPanel.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test={refresh,navigate,revoke,sessions,inventory,sessionAfter,deviceAfter,error:computed(()=>sessionError.value||deviceError.value),sessionLoaded,deviceLoaded,busy,actionError,notice};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const code = ts.transpileModule(source + '\nexports.test={refresh,navigate,revoke,sessions,inventory,sessionAfter,deviceAfter,sessionError,deviceError,sessionLoaded,deviceLoaded,busy,actionError,notice};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
   let stop
   const context={exports:{},Error,defineProps:()=>({request}),setInterval,clearInterval,document:{hidden:false},require(name){
     if(name==='vue')return {ref,computed,onMounted:()=>{},onUnmounted:callback=>{stop=callback}}
     if (name.endsWith('/admin-api')) return {adminAPI}
     if(name.endsWith('/query'))return {LatestQuery}
-    if(name.endsWith('/contracts'))return {emptyState:()=>({users:{},resources:{},devices:{},leases:{}})}
     return {}
   }}
   vm.runInNewContext(code,context)
-  return {...context.exports.test,stop}
+  const ui = context.exports.test
+  return {...ui,error:computed(()=>ui.sessionError.value || ui.deviceError.value),stop}
 }
 
 test('first partial failure keeps successful sessions visible and actionable', async () => {
   let offline = true
   const ui = panel(async (path, method) => {
     if (method === 'DELETE') return {deleted:true}
-    if (path.includes('section=devices') && offline) throw Error('devices offline')
+    if (path.includes('/devices?')) {
+      if (offline) throw Error('devices offline')
+      return {devices:[],next_after:''}
+    }
     return {sessions:[{id:'lease',device_id:'device'}],next_after:''}
   })
   await ui.refresh()
@@ -60,12 +63,12 @@ test('permanent cleanup rejection remains visible after a failed refresh', async
     if (method === 'DELETE') { deleted = true; return { cleanup_pending: true, cleanup_blocked: 'upstream_rejected' } }
     if (deleted) throw Error('offline')
     if (path.includes('/sessions?')) return { sessions: [], next_after: '' }
-    return { devices: { d: { id: 'd', delete_pending: false } } }
+    return { devices: [{ id: 'd', delete_pending: false }] }
   })
   await ui.refresh()
   await ui.revoke('devices', 'd')
-  assert.equal(ui.inventory.value.devices.d.cleanup_blocked, 'upstream_rejected')
-  assert.equal(ui.inventory.value.devices.d.delete_pending, true)
+  assert.equal(ui.inventory.value.devices[0].cleanup_blocked, 'upstream_rejected')
+  assert.equal(ui.inventory.value.devices[0].delete_pending, true)
   assert.match(ui.notice.value, /手动重试/)
   assert.doesNotMatch(ui.notice.value, /自动重试/)
   ui.stop()
@@ -78,7 +81,7 @@ test('device and lease pages retain independent cursors and owner labels', async
     const url=new URL(path,'https://test.example')
     return url.pathname.endsWith('/sessions')
       ? {sessions:[{id:'active',owner:'Alice'}],next_after:'active'}
-      : {devices:{[url.searchParams.get('after')||'first']:{id:'device'}},next_after:'device-page-2'}
+      : {devices:[{id:url.searchParams.get('after')||'first',owner:'Bob'}],next_after:'device-page-2'}
   })
   await ui.refresh()
   assert.equal(ui.sessions.value.sessions[0].id,'active')
@@ -88,7 +91,9 @@ test('device and lease pages retain independent cursors and owner labels', async
   assert.equal(ui.sessions.value.sessions[0].owner,'Alice')
   await ui.navigate('sessions','active')
   assert.equal(ui.deviceAfter.value,'device-page-2')
-  assert.equal(calls.filter(path=>path.includes('section=devices')).length,2)
+  assert.equal(ui.inventory.value.devices[0].owner,'Bob')
+  assert.equal(ui.inventory.value.devices[0].id,'device-page-2')
+  assert.equal(calls.filter(path=>path.startsWith('/netgo/v2/admin/devices?after=')).length,2)
   ui.stop()
 })
 
@@ -127,13 +132,13 @@ for (const cleanupPending of [false, true]) test(`successful device revocation s
     if (method === 'DELETE') { offline = true; return {deleted:!cleanupPending, cleanup_pending:cleanupPending} }
     if (offline) throw Error('refresh offline')
     if (path.includes('/sessions?')) return {sessions:[{id:'lease',device_id:'device'}],next_after:''}
-    return {devices:{device:{id:'device',delete_pending:false}}}
+    return {devices:[{id:'device',delete_pending:false}]}
   })
   await ui.refresh()
   await ui.revoke('devices', 'device')
   assert.equal(ui.sessions.value.sessions.length, 0)
-  assert.equal(Boolean(ui.inventory.value.devices.device?.delete_pending), cleanupPending)
-  if (!cleanupPending) assert.equal(ui.inventory.value.devices.device, undefined)
+  assert.equal(Boolean(ui.inventory.value.devices[0]?.delete_pending), cleanupPending)
+  if (!cleanupPending) assert.equal(ui.inventory.value.devices.length, 0)
   assert.equal(ui.actionError.value, '')
   assert.equal(ui.error.value, 'refresh offline')
   ui.stop()

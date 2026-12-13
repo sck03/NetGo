@@ -1,6 +1,6 @@
 import type { AdminRequest } from './contracts.ts'
 import type { AccountCleanupPage, AdminPageState, AdminSessionPage, AdminSummary, AuditPage, GrantPage, InventoryPage, RemoteHistory, ResourceChoices, UserChoices } from './models.generated.ts'
-import type { AdminCreated, AdminUser, DeleteResult, GrantSummary, RemoteGrant, Resource } from './models.generated.ts'
+import type { AdminCreated, AdminDevicePage, AdminUser, DeleteResult, GrantSummary, RemoteGrant, Resource } from './models.generated.ts'
 
 type GrantInput = Pick<RemoteGrant, 'user_id' | 'host_id' | 'capabilities' | 'edit_token'> & { expires_at?: string }
 
@@ -11,11 +11,18 @@ export function adminAPI(request: AdminRequest) {
   const search = (cursor: string, q: string) => '?' + after(cursor) + '&q=' + encodeURIComponent(q)
   const item = (kind: string, id: string) => '/netgo/v2/admin/' + kind + '/' + encodeURIComponent(id)
   return {
+    site: () => request('/netgo/v2/site'),
+    reconcile: () => request<{ applied: boolean }>('/netgo/v2/admin/reconcile', 'POST', {}),
     summary: (signal?: AbortSignal) => get<AdminSummary>('summary', signal),
-    state: (section: string, cursor: string, signal: AbortSignal) => get<AdminPageState>('state?section=' + encodeURIComponent(section) + '&' + after(cursor), signal),
+    state: (section: 'users' | 'resources', cursor: string, signal: AbortSignal) => get<AdminPageState>('state?section=' + section + '&' + after(cursor), signal),
     audit: (before: number, signal: AbortSignal) => get<AuditPage>('audit' + (before ? '?before=' + before : ''), signal),
     sessions: (cursor: string, signal: AbortSignal) => get<AdminSessionPage>('sessions?' + after(cursor), signal),
+    devices: (cursor: string, signal: AbortSignal) => get<AdminDevicePage>('devices?' + after(cursor), signal),
+    revokeSession: (id: string) => request<{ revoked: boolean }>(item('sessions', id), 'DELETE'),
+    revokeDevice: (id: string) => request<DeleteResult>(item('devices', id), 'DELETE'),
+    stopRemote: (id: string) => request<{ revoked: boolean }>('/netgo/v2/remote/sessions/' + encodeURIComponent(id), 'DELETE'),
     cleanups: (cursor: string, signal: AbortSignal) => get<AccountCleanupPage>('account-creations?' + after(cursor), signal),
+    manageCreation: (id: string, confirmedAbsent: boolean) => request<{ checked: boolean }>(item('account-creations', id), 'POST', { confirmed_absent: confirmedAbsent }),
     userChoices: (cursor: string, q: string, signal: AbortSignal) => get<UserChoices>('users/choices' + search(cursor, q), signal),
     resourceChoices: (cursor: string, q: string, signal: AbortSignal) => get<ResourceChoices>('resources/choices' + search(cursor, q), signal),
     inventory: (cursor: string, q: string, signal: AbortSignal) => get<InventoryPage>('remote/inventory' + search(cursor, q), signal),

@@ -11,8 +11,6 @@ import (
 	"unicode/utf8"
 )
 
-const adminPageSize = 50
-
 func validSearch(after, search string) bool {
 	return len(after) <= 128 && len(search) <= 512 && utf8.ValidString(search) && utf8.RuneCountInString(search) <= 128
 }

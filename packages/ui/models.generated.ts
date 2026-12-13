@@ -27,7 +27,6 @@ export type AdminUser = {
 export type AdminPageState = {
   users: Record<string, AdminUser>
   resources: Record<string, Resource>
-  devices: Record<string, Device>
   network?: Access
   next_after: string
 }
@@ -79,24 +78,24 @@ export type User = {
   auth_revision?: number
   edit_revision: number
 }
-export type Device = {
-  cleanup_blocked?: string
-  cleanup_attempts?: number
-  cleanup_after: string
-  delete_pending: boolean
-  client_type?: string
-  id: string
-  user_id: string
-  public_key: string
-  wireguard_key: string
-  peer_id: string
-  ip: string
-  created_at: string
-}
 export type DeleteResult = {
   cleanup_blocked?: string
   deleted: boolean
   cleanup_pending: boolean
+}
+export type AdminDevicePage = {
+  devices: AdminDeviceRow[]
+  next_after: string
+}
+export type AdminDeviceRow = {
+  cleanup_blocked?: string
+  cleanup_attempts?: number
+  cleanup_after: string
+  id: string
+  owner: string
+  ip: string
+  created_at: string
+  delete_pending: boolean
 }
 export type AdminSessionPage = {
   sessions: AdminSessionRow[]

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { visiblePoll } from '../../../packages/ui/poll'
 import type { AdminRequest } from '../../../packages/ui/contracts'
 import type { AccountCleanupTask, AccountCleanupPage } from '../../../packages/ui/models.generated'
 import { LatestQuery } from '../../../packages/ui/query'
@@ -11,7 +12,7 @@ const error = ref(''), actionError = ref(''), busy = ref(false)
 const statuses: Record<string, string> = { checking: '核对创建结果中', upstream_unavailable: '身份服务暂不可用', not_found: '暂未发现账号，仍保留创建预约', cleanup_failed: '上游账号清理待重试' }
 const api = adminAPI((...args) => props.request(...args))
 const query = LatestQuery.page(after, api.cleanups, value => { page.value = value; error.value = '' })
-let alive = true, timer: ReturnType<typeof setInterval> | undefined
+let alive = true, stopPoll: (() => void) | undefined
 async function load(cursor?: string) {
   if (busy.value || !alive) return
   try { await query.run(cursor) } catch (e) { if (alive) error.value = e instanceof Error ? e.message : String(e) }
@@ -20,12 +21,12 @@ async function manage(task: AccountCleanupTask, confirmed_absent = false) {
   if (busy.value || !task.can_manage) return
   if (confirmed_absent && !window.confirm('请先在身份服务确认原创建请求已结束、该邮箱账号不存在。仅查询不到账号不足以证明创建失败。已完成这两项核对，并释放“' + task.alias + '”的用户名和邮箱预约？')) return
   busy.value = true; query.invalidate(); actionError.value = ''
-  try { await props.request('/netgo/v2/admin/account-creations/' + encodeURIComponent(task.id), 'POST', { confirmed_absent }) }
+  try { await api.manageCreation(task.id, confirmed_absent) }
   catch (e) { if (alive) actionError.value = e instanceof Error ? e.message : String(e) }
   finally { if (alive) { busy.value = false; await load() } }
 }
-onMounted(() => { void load(); timer = setInterval(() => { if (!document.hidden) void load() }, 10000) })
-onUnmounted(() => { alive = false; query.invalidate(); if (timer) clearInterval(timer) })
+onMounted(() => { stopPoll = visiblePoll(load, 10000) })
+onUnmounted(() => { alive = false; query.invalidate(); stopPoll?.() })
 </script>
 <template>
   <section v-if="page.tasks.length || after || error || actionError" class="card" :aria-busy="busy">

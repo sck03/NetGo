@@ -6,6 +6,7 @@ import ts from 'typescript'
 import { AdminSession } from '../../packages/ui/auth.ts'
 import { LatestQuery } from '../../packages/ui/query.ts'
 import { adminAPI } from '../../packages/ui/admin-api.ts'
+import { emptyState } from '../../packages/ui/contracts.ts'
 import { RequestError } from '../../packages/ui/errors.ts'
 import { ref, computed, watch, nextTick } from 'vue'
 
@@ -19,7 +20,7 @@ function app() {
     if(name.endsWith('/query'))return {LatestQuery}
     if(name.endsWith('/admin-api'))return {adminAPI}
     if(name.endsWith('/errors'))return {RequestError}
-    if(name.endsWith('/contracts'))return {emptyState:()=>({users:{},resources:{},devices:{},leases:{}})}
+    if(name.endsWith('/contracts'))return {emptyState}
     return {}
   }}
   vm.runInNewContext(code,context)

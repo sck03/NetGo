@@ -7,8 +7,14 @@ import (
 	"time"
 )
 
-// Only short, independent writes participate. Never sleep to assemble a group:
-// drain work already queued during the preceding FULL synchronous commit.
+const (
+	maxWriteBatch = 64
+	minBurstSize  = 8
+	slowWrite     = 20 * time.Millisecond
+	maxBurstWait  = 8 * time.Millisecond
+)
+
+// Only short, independent writes participate.
 type pendingWrite struct {
 	ctx        context.Context
 	apply      func(*sql.Tx) error
@@ -78,7 +84,14 @@ func (s *Store) runWriter() {
 }
 
 func (s *Store) drainWrites() {
-	var batch [32]*pendingWrite
+	var batch [maxWriteBatch]*pendingWrite
+	// A slow commit wakes a burst of callers. Give their follow-up writes
+	// one short window from the last commit, outside the database lock.
+	// Don't wait on a cold start, a fast writer or a full queue.
+	if len(s.writes) < maxWriteBatch && !s.collectUntil.IsZero() {
+		time.Sleep(time.Until(s.collectUntil))
+	}
+	s.collectUntil = time.Time{}
 	group := batch[:0]
 	for n := min(len(s.writes), len(batch)); n > 0; n-- {
 		w := <-s.writes
@@ -89,7 +102,11 @@ func (s *Store) drainWrites() {
 	if len(group) == 0 {
 		return
 	}
+	start := time.Now()
 	err := s.commitGroup(group)
+	if len(group) >= minBurstSize && err == nil && time.Since(start) > slowWrite {
+		s.collectUntil = time.Now().Add(maxBurstWait)
+	}
 	for _, w := range group {
 		if err != nil {
 			w.err = err

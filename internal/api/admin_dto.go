@@ -11,7 +11,6 @@ import (
 type AdminPageState struct {
 	Users     map[string]AdminUser      `json:"users"`
 	Resources map[string]model.Resource `json:"resources"`
-	Devices   map[string]model.Device   `json:"devices"`
 	Network   *site.Access              `json:"network,omitempty"`
 	NextAfter string                    `json:"next_after"`
 }

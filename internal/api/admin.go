@@ -17,15 +17,25 @@ func (s *Server) adminRoutes(secured func(string, bool, http.HandlerFunc)) {
 		reply(w, 200, map[string]bool{"applied": true})
 	})
 	secured("GET /netgo/v2/admin/state", true, func(w http.ResponseWriter, r *http.Request) {
-		st, next, e := s.Store.AdminPage(r.Context(), r.URL.Query().Get("section"), r.URL.Query().Get("after"), 50)
+		query := r.URL.Query()
+		section := query.Get("section")
+		st, next, e := s.Store.AdminPage(r.Context(), section, query.Get("after"))
 		if e != nil {
 			failure(w, e)
 			return
 		}
-		page := AdminPageState{Users: adminUsers(st.Users, time.Now()), Resources: st.Resources, Devices: st.Devices, NextAfter: next}
-		if r.URL.Query().Get("section") == "resources" {
+		page := AdminPageState{Users: adminUsers(st.Users, time.Now()), Resources: st.Resources, NextAfter: next}
+		if section == "resources" {
 			network := s.Config.Access()
 			page.Network = &network
+		}
+		reply(w, 200, page)
+	})
+	secured("GET /netgo/v2/admin/devices", true, func(w http.ResponseWriter, r *http.Request) {
+		page, err := s.Store.AdminDevices(r.Context(), r.URL.Query().Get("after"))
+		if err != nil {
+			failure(w, err)
+			return
 		}
 		reply(w, 200, page)
 	})
