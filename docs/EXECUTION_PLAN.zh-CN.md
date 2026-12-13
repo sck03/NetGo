@@ -478,9 +478,9 @@ docs/HISTORY.zh-CN.md        历史测试与脱敏证据索引
 | 站点信息 | GET /netgo/v2/site | 认证后返回站点身份、控制候选与版本化配置 |
 | 原生认证 | POST /netgo/v2/auth/transactions，及对应完成/兑换动作 | 第 6 节约束；由 IdP 边界处理，不能自己伪造上游令牌 |
 | 会话 | POST /netgo/v2/sessions；续租、撤销、替换动作 | 用户/设备绑定、generation、幂等键、并发事务 |
-| 管理 | admin/state、users（创建/更新/删除）、devices（删除）、resources（更新/删除）、sessions（撤销）、reconcile | 管理角色；最后管理员不能删除；辅助节点通过 CLI/模板配置；不暴露上游令牌 |
+| 管理 | admin/summary、admin/state（仅账号和资源）、users（创建/更新/删除）、devices（列表/删除）、resources（更新/删除）、sessions（列表/撤销）、reconcile | 仅管理员可操作。设备与会话独立分页，每页最多 50 项。保留最后一个有效管理员。辅助节点通过 CLI/模板配置，不暴露上游令牌 |
 | 管理审计 | GET /netgo/v2/admin/audit，使用 before 游标分页 | 每页最多 100 条；响应 events、next_before；admin/state 不加载审计历史 |
-| 远控 | /netgo/v2/remote、remote/host、remote/sessions、admin/remote/grants | 路由与权限见 REMOTE_NATIVE_PLAN §4；授权响应包含 site_key；当前仅 Windows 本地同意主机与观看/输入/音频能力 |
+| 远控 | /netgo/v2/remote、remote/host、remote/sessions、admin/remote/grants | 授权响应包含 site_key。Windows、macOS、Linux 提供已登录桌面共享，Android 和 iOS 仅作为控制端。六项权限按实际能力协商，系统音频采集仅限探测成功的 Windows 主机。详见[平台能力表](REMOTE_HOST_FEATURES.zh-CN.md) |
 | 配置校验 | validate → plan → apply | 先验证并产生变更计划，失败回滚 |
 | Windows IPC | status、profiles、import、connect、disconnect、logs、diagnostic、credential-info、forget、delete、shutdown | 当前用户 SID 命名管道；4 字节长度 + 有界 UTF-8 JSON；验证服务端身份；无 TCP 监听/任意命令 |
 | helper IPC | POST /apply（仅本地 IPC） | 接收完整有效租约集合；最多 1024 条且 JSON 不超过 1 MiB；固定操作，无任意 shell 字符串 |

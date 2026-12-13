@@ -86,7 +86,8 @@ I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分
 
 ## 6. 当前接口与后续验收
 
-- 概览和诊断轮询 `GET /netgo/v2/admin/summary`。账号、资源、设备列表使用 `GET /netgo/v2/admin/state?section=users|resources|devices&after=<cursor>`，每页 50 项。用户编辑和远控管理分别使用资源、主机与账号选择接口。
+- 概览和诊断轮询 `GET /netgo/v2/admin/summary`。网页隐藏时暂停定时轮询，恢复可见时立即刷新，卸载时释放定时器与监听器。账号和资源使用 `GET /netgo/v2/admin/state?section=users|resources&after=<cursor>`，每页最多 50 项。`section=devices` 返回 HTTP 400。用户编辑和远控管理分别使用资源、主机与账号选择接口。
+- 管理员通过 `GET /netgo/v2/admin/devices?after=<cursor>` 读取 `{devices,next_after}`。按设备 ID 升序，每页最多 50 项，排除网页管理员登记。还有下一页时，`next_after` 为本页最后一个 ID，否则为空字符串。空页的 `devices` 为 `[]`。每行包含 `id`、`owner`、`ip`、`created_at`、`delete_pending`、`cleanup_after`，可选 `cleanup_blocked`、`cleanup_attempts`。`owner` 优先使用账号别名，未设置时使用账号 ID。响应不包含完整账号、设备公钥、WireGuard 密钥或 peer ID。
 - 有效会话使用 `GET /netgo/v2/admin/sessions?after=<cursor>`，返回 `{sessions,next_after}`。每行包含 `id`、`device_id`、`owner`、`ip`、`expires_at`。`owner` 是账号别名，未设置时为账号 ID。按租约 ID 升序、每页最多 50 项，游标取本页最后一个 ID。账号到期、停用、待删除及租约到期的记录均被过滤。设备分页和会话分页各自保留游标与读取状态。
 - `DELETE /netgo/v2/admin/users/{id}` 要求签名正文携带 `edit_revision`。资源与桌面授权的 DELETE 要求 `edit_token`。缺少版本或版本已过期返回 `409 edit_conflict`。客户端重新读取列表并由管理员核对。立即撤销租约和结束远控会话直接作用于选定的会话 ID。
 - 上游首个 `/peers` 请求及后续同步失败均更新 `last_error`。失败保留 `observed_revision`，成功同步清空错误。账号到期触发下次后台检查重新计算成员、资源策略和互联网 DNS。
