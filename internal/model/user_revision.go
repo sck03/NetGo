@@ -1,5 +1,14 @@
 package model
 
+// AdvanceEditRevision rejects overflow so an old edit token cannot become current again.
+func (u *User) AdvanceEditRevision() error {
+	if u.EditRevision == ^uint64(0) {
+		return ErrEditConflict
+	}
+	u.EditRevision++
+	return nil
+}
+
 // AdvanceUserRevisions also covers dependency cleanup and password/device
 // administration, so an old editor cannot restore removed access.
 func AdvanceUserRevisions(before, after *State) error {
@@ -10,10 +19,9 @@ func AdvanceUserRevisions(before, after *State) error {
 		}
 		user.EditRevision = old.EditRevision
 		if !old.Equal(user) {
-			if old.EditRevision == ^uint64(0) {
-				return ErrEditConflict
+			if err := user.AdvanceEditRevision(); err != nil {
+				return err
 			}
-			user.EditRevision++
 		}
 		after.Users[id] = user
 	}

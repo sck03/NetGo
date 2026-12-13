@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"netgo/internal/authorization"
 	"netgo/internal/model"
 	"path/filepath"
 	"sort"
@@ -40,6 +41,7 @@ func BenchmarkDiskMixed(b *testing.B) {
 			var next atomic.Int64
 			var wg sync.WaitGroup
 			failures := make(chan error, workers)
+			adminCtx := authorization.WithAdmin(context.Background(), credential)
 			before := s.db.Stats()
 			b.ResetTimer()
 			for worker := 0; worker < workers; worker++ {
@@ -52,15 +54,10 @@ func BenchmarkDiskMixed(b *testing.B) {
 							return
 						}
 						start := time.Now()
-						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						ctx, cancel := context.WithTimeout(adminCtx, 10*time.Second)
 						err := s.ConsumeNonce(ctx, model.Hash(fmt.Sprint(i)), start, start.Add(time.Minute))
 						if err == nil {
-							err = s.UserMetadataUpdate(ctx, id, credential, func(st *model.State) error {
-								u := st.Users[id]
-								u.Name = fmt.Sprint(i)
-								st.Users[id] = u
-								return nil
-							})
+							_, err = s.UserMetadataUpdate(ctx, id, fmt.Sprint(i), func(model.User) error { return nil })
 						}
 						if err == nil {
 							_, _, _, err = s.Identity(ctx, "admin")

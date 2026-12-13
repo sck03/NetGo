@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"netgo/internal/authorization"
 	"netgo/internal/model"
 	"testing"
 	"time"
@@ -82,9 +83,6 @@ func BenchmarkVPNMutationScopes(b *testing.B) {
 		{"PermissionEdit", func(ctx context.Context, fn func(*model.State) error) error {
 			return db.VPNUserEdit(ctx, credential, "2", []string{"2"}, fn)
 		}},
-		{"AccountMetadata", func(ctx context.Context, fn func(*model.State) error) error {
-			return db.UserMetadataUpdate(ctx, "1", credential, fn)
-		}},
 		{"SingleAdmissionKey", func(ctx context.Context, fn func(*model.State) error) error {
 			return db.VPNAdmission(ctx, credential, "0", fn)
 		}},
@@ -98,4 +96,14 @@ func BenchmarkVPNMutationScopes(b *testing.B) {
 			}
 		})
 	}
+	b.Run("AccountMetadata", func(b *testing.B) {
+		db, credential := metadataFixture(b)
+		ctx := authorization.WithAdmin(ctx, credential)
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := db.UserMetadataUpdate(ctx, "1", "", func(model.User) error { return nil }); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

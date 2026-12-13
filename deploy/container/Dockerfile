@@ -13,9 +13,10 @@ ENV PATH="/opt/toolchain/go/bin:/opt/toolchain/node/bin:${PATH}"
 COPY . .
 RUN --mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/root/.npm \
-    npm ci --no-fund && npm run build \
-    && node --test tests/frontend/sessions.test.mjs tests/frontend/remote-revocation.test.mjs \
-    && go test ./internal/node ./internal/operations ./internal/accounts ./internal/engine/netbird ./internal/backup ./internal/deployment ./internal/diagnostics ./internal/ipc \
+    npm ci --no-fund && npm test && npm run build \
+    && go test ./internal/model ./internal/store ./internal/accounts ./internal/api \
+        ./internal/node ./internal/operations ./internal/engine/netbird \
+        ./internal/backup ./internal/deployment ./internal/diagnostics ./internal/ipc \
     && bash scripts/build.sh --skip-frontend --skip-checks \
     && bash scripts/build-upstream.sh \
     && python3 scripts/container-stage.py "$TARGETARCH" /out

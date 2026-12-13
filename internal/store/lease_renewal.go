@@ -24,7 +24,7 @@ func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, clo
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "UPDATE metadata SET id=id WHERE id=1"); err != nil {
+	if err = lockWriter(ctx, tx); err != nil {
 		return err
 	}
 	var lr, ur, dr, cr []byte

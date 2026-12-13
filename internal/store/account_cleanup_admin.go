@@ -55,7 +55,7 @@ func (s *Store) ResolveAbsentCreation(ctx context.Context, item AccountCleanup) 
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "UPDATE metadata SET id=id WHERE id=1"); err != nil {
+	if err = lockWriter(ctx, tx); err != nil {
 		return err
 	}
 	st, err := accountCreation(ctx, "", item.Alias, item.Email)(tx)

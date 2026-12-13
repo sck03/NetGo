@@ -247,30 +247,20 @@ func (s *Store) update(tables scope, fn func(*model.State) error) error {
 	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) { return readContext(ctx, tx, tables) }, fn)
 }
 
+// Enter a SQLite write transaction before reading, including across processes.
+// An empty UPDATE takes the writer lock without rewriting the metadata row.
+func lockWriter(ctx context.Context, tx sqlWriter) error {
+	_, err := tx.ExecContext(ctx, "UPDATE metadata SET id=id WHERE 0")
+	return err
+}
+
 func (s *Store) updateWithContext(ctx context.Context, load func(*sql.Tx) (model.State, error), fn func(*model.State) error) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback()
-	return finishUpdate(tx, applyUpdate(ctx, tx, load, fn))
-}
-
-var errUnchanged = errors.New("unchanged transaction")
-
-func finishUpdate(tx *sql.Tx, err error) error {
-	if err == errUnchanged {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func applyUpdate[T sqlWriter](ctx context.Context, tx T, load func(T) (model.State, error), fn func(*model.State) error) error {
-	// Acquire the write lock before reading. This fences separate processes too.
-	if _, e := tx.ExecContext(ctx, "UPDATE metadata SET id=id WHERE id=1"); e != nil {
+	if e = lockWriter(ctx, tx); e != nil {
 		return e
 	}
 	before, e := load(tx)
@@ -289,7 +279,7 @@ func applyUpdate[T sqlWriter](ctx context.Context, tx T, load func(T) (model.Sta
 		return e
 	}
 	if before.Equal(after) {
-		return errUnchanged
+		return nil
 	}
 	if model.NetworkPolicyChanged(&before, &after) {
 		after.Revision++
@@ -314,9 +304,11 @@ func applyUpdate[T sqlWriter](ctx context.Context, tx T, load func(T) (model.Sta
 		}
 	}
 	if before.Revision != after.Revision || before.ObservedRevision != after.ObservedRevision || before.LastError != after.LastError {
-		_, e = tx.ExecContext(ctx, "UPDATE metadata SET revision=?,observed_revision=?,last_error=? WHERE id=1", after.Revision, after.ObservedRevision, after.LastError)
+		if _, e = tx.ExecContext(ctx, "UPDATE metadata SET revision=?,observed_revision=?,last_error=? WHERE id=1", after.Revision, after.ObservedRevision, after.LastError); e != nil {
+			return e
+		}
 	}
-	return e
+	return tx.Commit()
 }
 
 // ConsumeNonce atomically consumes a digest across callers and restarts. Expiry

@@ -82,8 +82,11 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 		return saved, err
 	}
 	e := s.Sessions.EditUser(ctx, u.ID, u.Resources, func(st *model.State) error {
-		old, err := validateEdit(ctx, st, u)
-		if err != nil {
+		if err := authorization.CheckAdmin(ctx, st); err != nil {
+			return err
+		}
+		old := st.Users[u.ID]
+		if err := validateEdit(old, u); err != nil {
 			return err
 		}
 		u.CleanupRetry = old.CleanupRetry
@@ -103,10 +106,9 @@ func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) 
 		if old.Equal(u) {
 			return nil
 		}
-		if old.EditRevision == ^uint64(0) {
-			return model.ErrEditConflict
+		if err := u.AdvanceEditRevision(); err != nil {
+			return err
 		}
-		u.EditRevision++
 		st.Users[u.ID] = u
 		if !sameAccess(old, u) {
 			if e := st.InvalidateUser(u.ID); e != nil {
