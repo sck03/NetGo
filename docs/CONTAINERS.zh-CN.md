@@ -66,7 +66,9 @@ ng container-recover
 
 仅接受相同 protocol/schema 的版本切换；旧数据库、旧原生布局和旧纯文本凭据不做迁移。保持源代码、补丁、镜像及维护程序来自同一发行版本。
 
-## 手动发布
+## 构建检查与手动发布
+
+推送到 `main` 时，修改 `deploy/container/`、`tests/container/`、`scripts/container-*.py`、`.dockerignore`、`upstream/versions.lock.json` 或容器工作流会触发 amd64 和 arm64 原生镜像检查。自动检查只使用 runner 上的本地镜像，不登录或推送 GHCR。新检查可取消尚未完成的自动检查，手动发布独立排队。
 
 在 GitHub Actions 选择 **Container server → Run workflow**：
 

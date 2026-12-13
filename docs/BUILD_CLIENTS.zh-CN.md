@@ -50,7 +50,7 @@ npm run dev
 
 macOS 构建脚本在原生构建前运行独立的连接协调器回归，覆盖取消已排队的自动恢复、安装提示不阻塞断开、断开先于随后重连。Windows 开发机不能执行这项 Swift/macOS 检查；以 macOS runner 的输出为准。
 
-原有七个客户端/节点工作流保持独立，另有仅手动触发的 Container server 工作流。到 GitHub Actions 选择目标工作流，点击 **Run workflow** 后可以填写版本、架构和发布选项。
+原有七个客户端/节点工作流保持独立。Container server 在 `main` 的容器构建、部署、测试或版本锁文件变更时自动验证两种架构。到 GitHub Actions 选择目标工作流，点击 **Run workflow** 后可以填写版本、架构和发布选项。
 
 如果仍只看到分支选择，请刷新工作流页面并选择 main。具体入口见下表；参数定义位于 main 上的各工作流文件。
 
