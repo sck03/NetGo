@@ -16,9 +16,9 @@
 | 8 模块化 | `LatestQuery.page` 统一分页，`useChoicePage` 管搜索，`DiagnosticMetrics` 管展示。共享 `VideoStats`、`VideoInbox` 和 `CapturePacing` 隔离采集、解码及显示逻辑 | 桌面主窗口仍承担部分平台调度 |
 | 9 无效代码与数据 | 管理响应改为主机摘要、活动会话、历史会话三类。测试排除无关会话和传输字段。接通 ping 回显，保留 close 的接收处理 | 未删除平台仍消费的接口 |
 | 10 版本策略 | 同版本构建。未引入旧 API、旧数据库迁移或重复实现。锁定的 NetBird `6d4814d` 上 37 个文件通过补丁检查 | 需按平台成套发布 |
-| 11 集成 | Windows 和 Linux 重新编译并运行全部注册的 CTest。共享端检查涵盖 C ABI、TLS、压力、取消与回收 | 本轮本地无 Xcode、Android SDK 和 Docker |
+| 11 集成 | Windows 和 Linux 全部 CTest 通过。共享端检查涵盖 C ABI、TLS、压力、取消与回收。七个平台的 CI 构建均通过 | 未执行容器部署、双机远控、网络切换与睡眠恢复验收 |
 | 12 性能目标 | JS gzip 49.89 kB。50 并发磁盘 P95 在 Windows 为 26.59 / 26.76 ms，Debian 为 420.3 / 294.2 ms。见 [完整测试条件](PERFORMANCE_BASELINE.zh-CN.md) | 首帧低于 2 秒、稳定显示 30/60 FPS、远控 8 小时、服务端 72 小时未验收 |
-| 13 交付与清理 | 已更新集成契约、画质说明和基准。审查旧程序、临时库、构建树、参考代码和日志。按仓库约定隔离，具体目录和大小仅记录于本机 | 隔离文件最终删除由工作区所有者决定 |
+| 13 交付与清理 | 已更新集成契约、画质说明和基准。隔离 13 组旧产物，NTFS 压缩减少约 1.18 GiB 文件存储 | 隔离文件最终删除由工作区所有者决定 |
 
 ## 七项缺陷逐条回归
 
@@ -37,7 +37,23 @@
 - Windows 上执行 `go test -count=1 ./...`、`go vet ./...`、`go test -count=1 -race ./internal/... ./cmd/... ./mobile`，25 个有测试的包通过。Go 类型生成后执行前端 72 项测试、严格类型检查和生产构建，再跑嵌入页面后的 Go 测试。
 - Chrome 使用本地模拟响应，在 390 与 1366 像素宽度检查概览、诊断、远控及历史信息，六个场景无页面横向溢出或脚本异常。
 - 原生 Release 构建和测试在 Windows 通过 30/30，在 Debian 13 x86-64 通过 25/25。后者另执行 11 个包的 Linux Go 测试。远端采用独立临时目录和低权限进程，验证结束已回收。
-- Python 工具测试 64 项中通过 63 项，跳过 1 项。`verify-scripts.ps1`、`verify-remote.py`、Windows TLS 回环和证书钩子校验通过。安装计划不执行部署。画质档位、帧率与回环数据包的测试不能证明真实屏幕帧率。
+- Python 工具测试 64 项中通过 63 项，跳过 1 项。`verify-scripts.ps1`、`verify-remote.py`、Windows TLS 回环和证书钩子校验通过。安装验证只检查计划，未执行部署。
+- Windows 合成视频通过软件回退路径完成 1280 × 720 的 H.264 编解码，生成 30 个编码包、解出 30 帧，耗时 223 ms。测量未包含真实采集、网络传输或显示，不能推算实机帧率和首帧延迟。
+
+## GitHub Actions 构建
+
+以下工作流均在同一份[源码 `c97b881`](https://github.com/sck03/NetGo/commit/c97b8810d77fc67977649715284271ac6d66b32d) 上成功完成。范围限于表中的架构和工作流步骤，未据此判定设备交互、硬件加速或长时间运行达标。
+
+| 架构 | 通过的构建及运行记录 |
+| --- | --- |
+| amd64 | [Windows 客户端](https://github.com/sck03/NetGo/actions/runs/49098567386) · [Linux 桌面](https://github.com/sck03/NetGo/actions/runs/49098567373) · [Linux 服务端](https://github.com/sck03/NetGo/actions/runs/49098567349) · [VPS 辅助节点](https://github.com/sck03/NetGo/actions/runs/49098567335) |
+| arm64 | [Android](https://github.com/sck03/NetGo/actions/runs/49098567311) · [iOS](https://github.com/sck03/NetGo/actions/runs/49098567330) · [macOS](https://github.com/sck03/NetGo/actions/runs/49098567370) |
+
+## 本地磁盘整理
+
+旧程序、临时测试库、构建缓存、参考源码副本、截图和日志已移到 `.cache/manual-cleanup/20261213-refactor/`。未发现部署数据库。保留当前源码、嵌入页面、开发工具和构建依赖。隔离目录内的 `reviewed-targets.json`、`moved-targets.txt` 和 `compression.json` 分别记录审查、移动与压缩结果。
+
+NTFS 压缩前后均为 22,201 个文件，逻辑大小未变。按 `GetCompressedFileSizeW` 汇总，隔离内容的文件存储从 2,705,713,775 字节降至 1,440,354,934 字节，减少 1,265,358,841 字节（约 1.18 GiB）。整理后工作区约 2.25 GiB，其中隔离目录约 1.34 GiB，其余约 0.90 GiB。数字分别取整，不含目录及文件系统元数据。移动到隔离目录本身不释放空间。
 
 ## 2026-12-04 历史记录
 

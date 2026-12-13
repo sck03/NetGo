@@ -55,7 +55,7 @@ Windows 后续修复及本轮定向验证见 [当前重构记录](REFACTOR_CURRE
 
 Android/Apple 连接前可选择仅查看及是否请求音频，实际仍取主机能力与账号授权的交集。iOS 再次打开应用会接回系统中保存的隧道；Android 无连接且界面不可见时暂停状态查询，断开后撤下前台通知。Linux X11 支持累计触控板细粒度滚动。
 
-2026-12-01 输入与恢复更新：Android 外接键盘支持小键盘数字、运算键、分隔符和 NumLock。Apple 区分小键盘回车；iOS 支持双指纵横滚动、鼠标悬停/按钮/滚动事件，以及“鼠标”菜单中的右键、中键和滚动操作。失焦、触摸取消和视图移除释放输入状态，权限仍由共享核心核验。新增平台输入代码尚未完成 Android/Apple 原生构建和真机交互验收。
+Android 外接键盘支持小键盘数字、运算键、分隔符和 NumLock。Apple 区分小键盘回车。iOS 支持双指纵横滚动、鼠标悬停、按钮和滚轮事件，以及“鼠标”菜单中的右键、中键和滚动操作。失焦、触摸取消和视图移除时释放输入状态，权限仍由共享核心核验。Android、iOS 和 macOS 已通过 CI 构建，真机交互仍待验收。
 
 连接进入短暂 recovering 时，禁止发起新远控，但不由界面轮询直接终止已有会话。已有会话继续受共享核心六秒失联检测、授权、租约和取消约束；退出、明确终态或上下文失效立即停止。Android/Apple 主机刷新成功后替换清单，刷新失败保留原列表及分页位置，切换站点和断开才清空。
 
@@ -80,7 +80,7 @@ Android/Apple 的文字框用于编辑本次要发送的草稿，点击发送后
 
 下一步真实设备验收须记录 GPU/驱动、实际编码后端、CPU/GPU/内存、帧延迟、不同 RTT 下传输速度、睡眠/网络变化和权限撤销。至少覆盖 Intel/AMD/NVIDIA Windows，Apple Silicon macOS，Linux X11 与 GNOME/KDE Wayland，以及 Android/iOS 文件选择器切换生命周期。当前测试没有代替这些项目。开发机 AMD RX 580 2048SP 已通过合成画面的 GPU NV12 → 硬件 H.264 → 解码 40/40 帧验证，未读取真实桌面；命令与证据见 [GPU 记录](https://github.com/sck03/NetGo/blob/92969551d3989395bcf2556702649ed9dc9c8e3b/docs/evidence/2026-11-26-remote-host/gpu-probe.txt)。
 
-实现与参考来源见 [设计决策 0006](adr/0006-remote-host-and-exchange.md)。当前验证结果见 [本轮交付记录](REMOTE_FEATURES_2026-11-26.zh-CN.md)。
+实现与参考来源见 [设计决策 0006](adr/0006-remote-host-and-exchange.md)。最新构建与设备验收范围见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。[2026-11-26 交付记录](REMOTE_FEATURES_2026-11-26.zh-CN.md) 和以下更新仅描述对应日期的验证情况。
 
 ## 2026-11-27 更新
 
