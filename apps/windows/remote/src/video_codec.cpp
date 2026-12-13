@@ -4,9 +4,8 @@
 #include <mfidl.h>
 #include <mferror.h>
 #include <mftransform.h>
-#include <codecapi.h>
-#include <wrl/client.h>
-#include "encoder_rate.hpp"
+#include "encoder_control.hpp"
+#include "remote_h264.hpp"
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
@@ -26,14 +25,9 @@ ComPtr<IMFSample> sample(const std::uint8_t* data,DWORD size,LONGLONG timestamp,
  check(s->AddBuffer(b.Get()),"sample attach");check(s->SetSampleTime(timestamp),"sample time");check(s->SetSampleDuration(duration),"sample duration");return s;
 }
 std::vector<std::uint8_t> bytes(IMFSample* s){ComPtr<IMFMediaBuffer>b;check(s->ConvertToContiguousBuffer(b.GetAddressOf()),"contiguous buffer");BYTE* p=nullptr;DWORD n=0;check(b->Lock(&p,nullptr,&n),"output lock");if(n>max_sample){b->Unlock();throw std::runtime_error("oversize codec output");}std::vector<std::uint8_t> out;try{out.assign(p,p+n);}catch(...){b->Unlock();throw;}b->Unlock();return out;}
-bool forceKeyframe(IMFTransform* transform) noexcept {
- ComPtr<ICodecAPI> codec;
- if (!transform || FAILED(transform->QueryInterface(IID_ICodecAPI, reinterpret_cast<void **>(codec.GetAddressOf())))) return false;
- VARIANT value{}; value.vt=VT_UI4; value.ulVal=1;
- return SUCCEEDED(codec->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value));
-}
 }
 struct Codec::Impl {
+ remote::EncoderHeaders headers;
  Mode mode;std::uint32_t width,height,fps;std::uint32_t decoded_stride{},decoded_height{};ComPtr<IMFTransform> transform;bool com=false,mf=false;
  Impl(Mode m,std::uint32_t w,std::uint32_t h,std::uint32_t f,std::uint32_t bitrate):mode(m),width(w),height(h),fps(f){
   dimensions(w,h);decoded_stride=w;decoded_height=h;if(f<1||f>60||bitrate<100'000||bitrate>40'000'000)throw std::invalid_argument("invalid video limits");
@@ -83,7 +77,23 @@ bool Codec::requestKeyframe() noexcept { return impl_->mode == Mode::encode && f
 bool Codec::setBitrate(uint32_t bitrate) {
  return impl_->mode == Mode::encode && changeBitrate(impl_->transform.Get(), bitrate);
 }
-std::vector<Packet> Codec::encode(const Frame& f,std::int64_t timestamp){auto& p=*impl_;if(p.mode!=Mode::encode||f.width!=p.width||f.height!=p.height||f.nv12.size()!=size_t(p.width)*p.height*3/2)throw std::invalid_argument("encoder frame mismatch");auto s=sample(f.nv12.data(),DWORD(f.nv12.size()),timestamp,10'000'000/p.fps);check(p.transform->ProcessInput(0,s.Get(),0),"encode frame");std::vector<Packet> out;for(auto& v:p.pull()){LONGLONG time=0;v->GetSampleTime(&time);UINT32 key=0;v->GetUINT32(MFSampleExtension_CleanPoint,&key);out.push_back({time,key!=0,bytes(v.Get())});}return out;}
+std::vector<Packet> Codec::encode(const Frame &f, std::int64_t timestamp) {
+    auto &p = *impl_;
+    if (p.mode != Mode::encode || f.width != p.width || f.height != p.height ||
+        f.nv12.size() != size_t(p.width) * p.height * 3 / 2)
+        throw std::invalid_argument("encoder frame mismatch");
+    auto s = sample(f.nv12.data(), DWORD(f.nv12.size()), timestamp, 10'000'000 / p.fps);
+    check(p.transform->ProcessInput(0, s.Get(), 0), "encode frame");
+    std::vector<Packet> out;
+    for (auto &v : p.pull()) {
+        LONGLONG time = 0;
+        v->GetSampleTime(&time);
+        auto data = bytes(v.Get());
+        p.headers.complete(data, max_packet_size);
+        out.push_back({time, std::move(data)});
+    }
+    return out;
+}
 void Codec::decode(const std::uint8_t* data,std::size_t length,std::int64_t stamp,const std::function<void(const FrameView&)>& receive){
  auto& p=*impl_;if(p.mode!=Mode::decode)throw std::invalid_argument("decoder mode");
  if(!data||!length||length>max_sample)throw std::invalid_argument("video sample exceeds limit");

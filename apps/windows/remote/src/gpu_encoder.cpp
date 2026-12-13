@@ -6,9 +6,8 @@
 #include <mfidl.h>
 #include <mferror.h>
 #include <mftransform.h>
-#include <codecapi.h>
-#include <wrl/client.h>
-#include "encoder_rate.hpp"
+#include "encoder_control.hpp"
+#include "remote_h264.hpp"
 #include <stdexcept>
 #include <cstdio>
 #include <chrono>
@@ -34,14 +33,6 @@ ComPtr<IMFMediaType> media(GUID format, uint32_t w, uint32_t h, uint32_t fps) {
     t->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     return t;
 }
-bool forceKeyframe(IMFTransform* transform) noexcept {
-    ComPtr<ICodecAPI> codec;
-    if (!transform || FAILED(transform->QueryInterface(IID_ICodecAPI, reinterpret_cast<void **>(codec.GetAddressOf())))) return false;
-    VARIANT value{};
-    value.vt = VT_UI4;
-    value.ulVal = 1;
-    return SUCCEEDED(codec->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value));
-}
 } // namespace
 struct GpuEncoder::Impl {
     uint32_t width, height, fps, sourceWidth, sourceHeight;
@@ -56,6 +47,7 @@ struct GpuEncoder::Impl {
     ComPtr<IMFTransform> encoder;
     ComPtr<IMFMediaEventGenerator> events;
     ComPtr<IMFVideoSampleAllocatorEx> samples;
+    remote::EncoderHeaders headers;
     Impl(const capture::Surface &s, uint32_t w, uint32_t h, uint32_t rate, uint32_t bitrate)
         : width(w), height(h), fps(rate), sourceWidth(s.width), sourceHeight(s.height), device(s.device) {
         check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "gpu COM");
@@ -200,7 +192,7 @@ struct GpuEncoder::Impl {
             if (!(info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)) {
                 check(MFCreateSample(&sample), "gpu output sample");
                 ComPtr<IMFMediaBuffer> memory;
-                auto capacity = std::max<DWORD>(info.cbSize, 4 * 1024 * 1024);
+                auto capacity = std::max<DWORD>(info.cbSize, max_packet_size);
                 if (capacity > 16 * 1024 * 1024)
                     throw std::runtime_error("gpu_output_too_large");
                 check(MFCreateMemoryBuffer(capacity, &memory), "gpu output buffer");
@@ -221,7 +213,7 @@ struct GpuEncoder::Impl {
             BYTE *data = nullptr;
             DWORD size = 0;
             check(buffer->Lock(&data, nullptr, &size), "gpu output lock");
-            if (size > 4 * 1024 * 1024) {
+            if (size > max_packet_size) {
                 buffer->Unlock();
                 throw std::runtime_error("gpu_output_too_large");
             }
@@ -236,9 +228,7 @@ struct GpuEncoder::Impl {
             LONGLONG stamp = 0;
             sample->GetSampleTime(&stamp);
             packet.timestamp = stamp;
-            UINT32 clean = 0;
-            sample->GetUINT32(MFSampleExtension_CleanPoint, &clean);
-            packet.keyframe = clean != 0;
+            headers.complete(packet.h264, max_packet_size);
             result.push_back(std::move(packet));
             if (outstanding)
                 --outstanding;

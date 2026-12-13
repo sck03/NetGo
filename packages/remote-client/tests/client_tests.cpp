@@ -76,10 +76,17 @@ struct Fixture {
  }
 };
 void videoPressure() {
- struct Pressure : Fixture { unsigned attempts=0; int mode=0; bool audioReceived=false; std::string lastStatus; };
- for (int mode=0; mode<4; ++mode) {
+ enum Scenario { transient, recover, stalled, cancel, withAudio };
+ struct Pressure : Fixture {
+  unsigned attempts=0, idrAttempts=0;
+  Scenario mode{};
+  bool audioReceived=false;
+  int64_t idrStamp=-1;
+  std::string lastStatus;
+ };
+ for (auto mode : {transient, recover, stalled, cancel, withAudio}) {
   Pressure f; f.mode=mode;
-  if(mode==3){f.caps=f.optionCaps=f.advertised=5;f.sendAudio=true;}
+  if(mode==withAudio){f.caps=f.optionCaps=f.advertised=5;f.sendAudio=true;}
   f.listen(); auto options=f.options();
   options.context=&f;
   options.audio=[](void* p,const uint8_t*,size_t size)->int32_t {
@@ -88,11 +95,21 @@ void videoPressure() {
   options.status=[](void* p,const char* status){static_cast<Pressure*>(p)->lastStatus=status;};
   options.video=[](void* p,const uint8_t* bytes,size_t size,int64_t stamp)->int32_t {
    auto& f=*static_cast<Pressure*>(p); ++f.attempts;
-   if(stamp!=0 || !bytes || !size) return NG_REMOTE_VIDEO_FAILED;
-   const bool keyframe=netgo::remote::restart_frame(Bytes(bytes,bytes+size));
-   if(!keyframe) return NG_REMOTE_VIDEO_RETRY;
-   if(f.mode==2 && f.attempts==2) { f.active=false; return NG_REMOTE_VIDEO_RETRY; }
-   if(f.mode==1 || (f.mode==3 && !f.audioReceived)) return NG_REMOTE_VIDEO_RETRY;
+   if(!bytes || !size) return NG_REMOTE_VIDEO_FAILED;
+   const Bytes packet(bytes,bytes+size);
+   if(!netgo::remote::restart_frame(packet)) {
+    if(stamp!=0 || packet!=Bytes{0,0,0,1,0x41,16}) return NG_REMOTE_VIDEO_FAILED;
+    if(f.mode!=transient || f.attempts==1) return NG_REMOTE_VIDEO_RETRY;
+   } else {
+    // An asynchronous display acknowledges an earlier submission on retry.
+    // A replacement IDR must not consume the abandoned packet's acknowledgement.
+    if(f.mode==transient || stamp<=0) return NG_REMOTE_VIDEO_FAILED;
+    ++f.idrAttempts;
+    if(f.mode==cancel) { f.active=false; return NG_REMOTE_VIDEO_RETRY; }
+    if(f.mode==stalled) return NG_REMOTE_VIDEO_RETRY;
+    if(f.idrAttempts==1) { f.idrStamp=stamp; return NG_REMOTE_VIDEO_RETRY; }
+    if(stamp!=f.idrStamp || (f.mode==withAudio && !f.audioReceived)) return NG_REMOTE_VIDEO_FAILED;
+   }
    ++f.frames; f.active=false; return NG_REMOTE_VIDEO_ACCEPTED;
   };
   ng_remote_client* client=nullptr;
@@ -101,10 +118,11 @@ void videoPressure() {
   auto result=ng_remote_client_run(client);
   auto elapsed=std::chrono::steady_clock::now()-start;
   ng_remote_client_destroy(client);
-  if(mode==0) check(result==0&&f.frames==1&&f.attempts==2&&f.keyframeRequests>=1,"decoder retry recovers on a requested IDR");
-  if(mode==1) check(result==NG_REMOTE_CLIENT_FAILED&&f.frames==0&&f.lastStatus=="remote_decoder_stalled"&&f.keyframeRequests>=2,"repeated keyframe failure remains bounded");
-  if(mode==2) check(result==0&&f.frames==0&&f.attempts==2,"cancellation interrupts keyframe recovery");
-  if(mode==3) check(result==0&&f.audioReceived&&f.frames==1&&f.keyframeRequests>=1,"audio remains live during decoder recovery");
+  if(mode==transient) check(result==0&&f.frames==1&&f.attempts==2&&f.keyframeRequests==0,"transient pressure retries the same packet without requesting an IDR");
+  if(mode==recover) check(result==0&&f.frames==1&&f.idrAttempts==2&&f.keyframeRequests==1,"decoder retries a replacement IDR with its own timestamp");
+  if(mode==stalled) check(result==NG_REMOTE_CLIENT_FAILED&&f.frames==0&&f.lastStatus=="remote_decoder_stalled"&&f.keyframeRequests>=2&&f.keyframeRequests<=3,"repeated keyframe failure remains bounded");
+  if(mode==cancel) check(result==0&&f.frames==0&&f.idrAttempts==1,"cancellation interrupts keyframe recovery");
+  if(mode==withAudio) check(result==0&&f.audioReceived&&f.frames==1&&f.keyframeRequests==1,"audio remains live during decoder recovery");
   check(elapsed<std::chrono::seconds(3)&&f.deletes==1,"pressure cleanup is bounded");
  }
  std::cout<<"PASS video pressure recovery, timeout and cancellation over authenticated TLS\n";

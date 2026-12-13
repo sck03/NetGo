@@ -1,6 +1,7 @@
 #ifndef NETGO_REMOTE_VIDEO_FLOW_HPP
 #define NETGO_REMOTE_VIDEO_FLOW_HPP
 #include "netgo_remote_client.h"
+#include "remote_h264.hpp"
 #include <cstdint>
 #include <stdexcept>
 #include <deque>
@@ -39,92 +40,70 @@ inline std::string video_summary(unsigned fps, unsigned kbps, int rtt, unsigned 
         " · 恢复 " + std::to_string(recoveries) + " 次";
 }
 
-// One packet is retained by the caller. Keep policy separate from platform
-// decoding; retry never acknowledges or skips a compressed reference frame.
+// RETRY is normal while a platform waits for an asynchronous display callback.
+// Poll the same packet at a bounded rate. Only sustained pressure needs an IDR.
 class VideoFlow {
-    std::uint64_t since_{};
-    bool waiting_{}, recoveryWindow_{};
+    std::uint64_t since_{}, nextAttempt_{};
+    bool waiting_{};
 public:
     bool waiting() const { return waiting_; }
-    void reset() { since_ = 0; waiting_ = recoveryWindow_ = false; }
-    // A random-access frame is ready to retry, but it does not make a stuck
-    // decoder healthy. Keep the original recovery deadline until decode succeeds.
-    void resumeAtKeyframe() { waiting_ = false; }
+    bool ready(std::uint64_t now) const { return !waiting_ || now >= nextAttempt_; }
+    bool stalled(std::uint64_t now) const { return waiting_ && now - since_ >= 100; }
     bool accepted(std::int32_t result, std::uint64_t now) {
         if (result == NG_REMOTE_VIDEO_ACCEPTED) {
-            since_ = 0;
-            waiting_ = recoveryWindow_ = false;
+            waiting_ = false;
             return true;
         }
         if (result != NG_REMOTE_VIDEO_RETRY) throw std::runtime_error("remote_decoder_failed");
-        if (!recoveryWindow_) { since_ = now; recoveryWindow_ = true; }
+        if (!waiting_) since_ = now;
         waiting_ = true;
+        nextAttempt_ = now + 5;
         if (now - since_ >= 2200) throw std::runtime_error("remote_decoder_stalled");
         return false;
     }
 };
 
-// Only restart at a self-contained Annex B access unit. A bare I slice,
-// a length-prefixed stream or a packet without parameter sets is not enough.
-inline bool restart_frame(const std::vector<std::uint8_t>& frame) {
-    bool sps = false, pps = false;
-    for (std::size_t i = 2; i + 2 < frame.size(); ++i) {
-        if (frame[i] != 1 || frame[i-1] || frame[i-2]) continue;
-        const auto type = frame[i+1] & 31;
-        if (type == 7) sps = true;
-        if (type == 8 && sps) pps = true;
-        if (type >= 1 && type <= 5) return type == 5 && sps && pps;
-    }
-    return false;
-}
-
-// Retain compressed reference frames within limits. During recovery, discard new
-// dependent frames and resume only at a self-contained Annex B access unit.
+// The high-water mark requests an IDR, but only actual packet loss breaks the
+// reference chain. Keep a contiguous backlog while waiting for a decoder slot.
 class VideoInbox {
     std::deque<std::vector<std::uint8_t>> packets_;
     std::size_t bytes_ = 0;
-    bool gap_ = false, decoderRecovery_ = false, recoveryFrameQueued_ = false;
+    bool gap_ = false, recoveryFrameQueued_ = false;
     std::uint64_t gapStart_ = 0;
     unsigned recoveries_ = 0;
-    void beginGap(std::uint64_t now) {
-        if (!gap_) { gapStart_ = now; gap_ = true; }
-    }
 public:
     static constexpr std::size_t max_packets = 16, max_bytes = 8 * 1024 * 1024;
     bool empty() const { return packets_.empty(); }
     const std::vector<std::uint8_t>& front() const { return packets_.front(); }
-    bool recoveryNeeded() const { return decoderRecovery_ || gap_ || packets_.size() >= 4; }
-    bool congested() const { return recoveryNeeded(); }
+    bool congested() const { return gap_ || packets_.size() >= 4; }
     unsigned recoveries() const { return recoveries_; }
-    void beginDecoderRecovery(std::uint64_t now) {
-        decoderRecovery_ = true;
-        beginGap(now);
-    }
     void check(std::uint64_t now) const {
         if (gap_ && now - gapStart_ >= 2000) throw std::runtime_error("remote_decoder_backpressure");
     }
-    bool push(std::vector<std::uint8_t> packet, std::uint64_t now) {
+    bool push(std::vector<std::uint8_t> packet, std::uint64_t now, bool stalled = false) {
         check(now);
         if (packet.empty() || packet.size() > max_bytes)
             throw std::runtime_error("remote_decoder_backpressure");
         const bool full = packets_.size() >= max_packets || packet.size() > max_bytes - bytes_;
-        const bool congested = packets_.size() >= 4;
-        const bool recover = full || congested || gap_ || decoderRecovery_;
-        bool recovered = false;
-        if (recover && restart_frame(packet)) {
-            packets_.clear(); bytes_ = 0; gap_ = decoderRecovery_ = false; recoveryFrameQueued_ = true; ++recoveries_;
-            recovered = true;
-        } else if (full || congested || gap_ || decoderRecovery_) {
-            beginGap(now);
+        const bool restart = (full || congested() || stalled) && restart_frame(packet);
+        if (restart) {
+            packets_.clear();
+            bytes_ = 0;
+            gap_ = false;
+            recoveryFrameQueued_ = true;
+        } else if (full || gap_) {
+            if (!gap_) gapStart_ = now;
+            gap_ = true;
             return false;
         }
         const auto size = packet.size();
         packets_.push_back(std::move(packet));
         bytes_ += size;
-        return recovered;
+        return restart;
     }
     bool pop() {
         const bool recovered = recoveryFrameQueued_;
+        if (recovered) ++recoveries_;
         bytes_ -= packets_.front().size();
         packets_.pop_front();
         recoveryFrameQueued_ = false;

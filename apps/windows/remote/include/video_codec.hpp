@@ -14,7 +14,8 @@ struct FrameView {
  std::uint32_t width{}, height{}, stride{};
  std::span<const std::uint8_t> y, uv;
 };
-struct Packet { std::int64_t timestamp{}; bool keyframe{};std::vector<std::uint8_t> h264; };
+struct Packet { std::int64_t timestamp{}; std::vector<std::uint8_t> h264; };
+inline constexpr std::size_t max_packet_size = 4 * 1024 * 1024;
 struct Size {std::uint32_t width{},height{};};
 // Keep the native aspect ratio, round to NV12's even dimensions, never upscale.
 Size fit_size(std::uint32_t width,std::uint32_t height,std::uint32_t max_width=1280,std::uint32_t max_height=720);

@@ -3,7 +3,48 @@
 
 void check(bool ok, const char *) { CHECK(ok); }
 
+void encoderHeaders() {
+    using Bytes = std::vector<std::uint8_t>;
+    using namespace netgo::remote;
+    const Bytes startup{0,0,1,9,16, 0,0,0,1,0x67,1, 0,0,1,6,9, 0,0,1,0x68,2, 0,0,1,0x65,3};
+    const Bytes bare{0,0,0,1,9,16, 0,0,1,0x65,3, 0,0,1,12,4};
+    const Bytes expected{0,0,0,1,9,16, 0,0,0,1,0x67,1, 0,0,1,0x68,2, 0,0,1,0x65,3, 0,0,1,12,4};
+    EncoderHeaders headers;
+    auto packet = startup;
+    headers.complete(packet, 100);
+    check(packet == startup && restart_frame(packet), "full IDR stays intact");
+    packet = bare;
+    headers.complete(packet, expected.size() - 1);
+    check(packet == bare && !restart_frame(packet), "do not exceed the packet limit");
+    headers.complete(packet, expected.size());
+    check(packet == expected && restart_frame(packet), "insert only SPS/PPS after AUD and before the IDR");
+    packet = {0,0,1,0x41,4};
+    headers.complete(packet, 100);
+    check(packet.size() == 5 && !restart_frame(packet), "leave dependent frames alone");
+    packet = {0,0,1,0x67,8, 0,0,1,0x68,9, 0,0,1,0x65,3};
+    const auto updated = packet;
+    headers.complete(packet, 100);
+    packet = {0,0,1,0x65,3};
+    headers.complete(packet, 100);
+    check(packet == updated, "replace changed parameter sets");
+    packet = {0,0,1,0x68,7, 0,0,1,0x65,3};
+    headers.complete(packet, 100);
+    check(!restart_frame(packet), "partial update cannot borrow stale SPS");
+    packet = bare;
+    headers.complete(packet, 100);
+    check(packet == bare, "partial update invalidates both cached parameter sets");
+    packet = startup;
+    headers.complete(packet, 100);
+    packet = bare;
+    EncoderHeaders{}.complete(packet, 100);
+    check(packet == bare, "encoder instances never share parameters");
+    check(!restart_frame({0,0,1,0x68,2, 0,0,1,0x67,1, 0,0,1,0x65,3}), "reversed headers");
+    check(!restart_frame({0,0,1,0x67, 0,0,1,0x68,2, 0,0,1,0x65,3}), "empty SPS");
+    check(!restart_frame({0,0,1,0x41,2, 0,0,1,0x67,1, 0,0,1,0x68,2, 0,0,1,0x65,3}), "first slice matters");
+}
+
 int main() {
+    encoderHeaders();
     netgo::remote::VideoStats stats(10);
     stats.received(250000);
     for (int i=0; i<60; ++i) stats.accepted();
@@ -22,26 +63,32 @@ int main() {
     check(!inbox.pop() && inbox.empty(), "queue drained without a recovery marker");
     for(size_t i=0;i<inbox.max_packets;++i) inbox.push({1},0);
     inbox.push({2},1);
-    while(!inbox.empty()) inbox.pop();
+    for(size_t i=0;i<inbox.max_packets;++i) {
+        check(!inbox.empty() && inbox.front().front()==1, "high water does not drop references");
+        inbox.pop();
+    }
+    check(inbox.empty() && inbox.congested(), "packet limit starts a gap");
     inbox.push({0,0,1,0x65,2},2);
     check(inbox.empty(), "bare IDR cannot restart a broken chain");
     const std::vector<std::uint8_t> idr{0,0,0,1,0x67,1,0,0,1,0x68,2,0,0,1,0x65,3};
     check(inbox.push(idr,1000), "recover after a gap");
-    check(inbox.front()==idr && inbox.recoveries()==1, "resume at complete IDR");
-    inbox.pop(); inbox.push(std::vector<std::uint8_t>(inbox.max_bytes,1),1001);
+    check(inbox.front()==idr && inbox.recoveries()==0, "candidate is not yet a successful recovery");
+    check(inbox.pop() && inbox.recoveries()==1, "accepted recovery counted once");
+    inbox.push(std::vector<std::uint8_t>(inbox.max_bytes,1),1001);
     inbox.push({2},1002);
     bool bounded=false;
     try { inbox.check(3002); } catch(const std::runtime_error&) { bounded=true; }
     check(bounded, "byte limit and missing keyframe deadline");
     netgo::remote::VideoFlow flow;
     check(!flow.accepted(NG_REMOTE_VIDEO_RETRY, 1000), "congestion is recoverable");
+    check(!flow.ready(1004) && flow.ready(1005), "bound retry rate while servicing other messages");
+    check(!flow.stalled(1099) && flow.stalled(1100), "transient pressure does not force a keyframe");
     check(!flow.accepted(NG_REMOTE_VIDEO_RETRY, 1749), "reference frame retained within budget");
     check(flow.accepted(NG_REMOTE_VIDEO_ACCEPTED, 1749), "recovery accepted");
     check(!flow.accepted(NG_REMOTE_VIDEO_RETRY, 2000), "next frame gets independent budget");
-    flow.resumeAtKeyframe();
+    check(!flow.stalled(2000), "accepted frame cleared pressure");
     bool stalled = false;
     check(!flow.accepted(NG_REMOTE_VIDEO_RETRY, 2750), "wait for next random access unit");
-    flow.resumeAtKeyframe();
     try { flow.accepted(NG_REMOTE_VIDEO_RETRY, 4200); }
     catch (const std::runtime_error &e) { stalled = std::string(e.what()) == "remote_decoder_stalled"; }
     check(stalled, "permanent pressure is bounded");
@@ -51,13 +98,12 @@ int main() {
     check(failed, "decoder failure remains terminal");
 
     netgo::remote::VideoInbox recovery;
-    recovery.push(idr, 10);
-    recovery.beginDecoderRecovery(20);
-    check(recovery.recoveryNeeded(), "decoder retry requests recovery");
-    check(!recovery.push({0,0,1,0x41,4}, 21), "dependent frame is discarded during recovery");
-    check(recovery.push(idr, 22), "complete IDR replaces blocked frames");
-    check(recovery.front()==idr && recovery.recoveries()==1, "recovery starts at IDR");
-    check(recovery.pop() && recovery.empty(), "only the recovered IDR carries the reset marker");
+    recovery.push({1}, 10);
+    check(!recovery.push({0,0,1,0x41,4}, 21, true), "keep valid references during retry");
+    check(recovery.push(idr, 22, true), "complete IDR replaces blocked frames");
+    check(recovery.push(idr, 23, true) && recovery.recoveries()==0, "superseded IDR does not inflate stats");
+    check(recovery.front()==idr && recovery.pop() && recovery.empty() && recovery.recoveries()==1,
+          "only the accepted recovery IDR carries the reset marker");
 
     netgo::remote::KeyframeRequestPacer pacer;
     check(pacer.due(true, 100), "first keyframe request is immediate");

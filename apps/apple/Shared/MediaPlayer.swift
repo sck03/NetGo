@@ -20,6 +20,7 @@ final class MediaPlayer {
     func start() {stateLock.lock();generation &+= 1;active=true;stateLock.unlock();DispatchQueue.main.async { [weak self] in self?.layer.flushAndRemoveImage() }}
 
     private var pendingVideo: CMSampleBuffer?
+    private var pendingTime: Int64 = 0
     private var videoSubmitted = false
     private var videoResult: Int32 = 1
 
@@ -28,7 +29,12 @@ final class MediaPlayer {
         guard enabled, !bytes.isEmpty, bytes.count <= 4*1024*1024 else { return -1 }
         return queue.sync {
             guard current(version) else { return -1 }
-            if pendingVideo == nil {
+            // The core retries the same timestamp until acceptance or an IDR
+            // replaces it. Never acknowledge a new frame with an old UI result.
+            if pendingVideo == nil || pendingTime != time {
+                pendingVideo = nil
+                pendingTime = time
+                videoResult = 1
                 guard decodeBuffer(bytes, time: time, version: version) else { return -1 }
                 if pendingVideo == nil { return 0 } // parameter sets only
             }
@@ -50,7 +56,8 @@ final class MediaPlayer {
                 let delivered = result
                 self.queue.async {
                     guard self.current(version) else { return }
-                    self.videoResult = delivered; self.videoSubmitted = false
+                    self.videoSubmitted = false
+                    if self.pendingTime == time { self.videoResult = delivered }
                 }
             }
             return 1

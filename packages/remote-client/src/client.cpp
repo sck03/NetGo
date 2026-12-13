@@ -445,7 +445,7 @@ void run(ng_remote_client &c) {
             connection.flush();
             const auto frameTime = netgo::remote::monotonic_time_ms();
             videoInbox.check(frameTime);
-            if (keyframePacer.due(videoInbox.recoveryNeeded(), frameTime))
+            if (keyframePacer.due(videoInbox.congested() || videoFlow.stalled(frameTime), frameTime))
                 connection.enqueue(Message{Kind::keyframe_request, {}});
             if (stats.due(frameTime)) {
                 const auto fpsNow = stats.fps(frameTime), kbps = stats.kbps(frameTime);
@@ -454,7 +454,7 @@ void run(ng_remote_client &c) {
                     {"summary", netgo::remote::video_summary(fpsNow, kbps, stats.rtt(), videoInbox.recoveries())}});
                 connection.enqueue(Message{Kind::ping, {stats.restart(frameTime)}});
             }
-            if (!videoInbox.empty() && !videoFlow.waiting()) {
+            if (!videoInbox.empty() && videoFlow.ready(frameTime)) {
                 const auto& packet = videoInbox.front();
                 const auto decoded = c.options.video(c.options.context, packet.data(), packet.size(), stamp);
                 const auto decodedAt = netgo::remote::monotonic_time_ms();
@@ -462,8 +462,6 @@ void run(ng_remote_client &c) {
                     if (videoInbox.pop()) keyframePacer.reset();
                     stats.accepted();
                     stamp += 10000000 / fps;
-                } else {
-                    videoInbox.beginDecoderRecovery(decodedAt);
                 }
             }
             if (!connection.receive(m, videoInbox.empty() ? 20 : 5))
@@ -472,9 +470,11 @@ void run(ng_remote_client &c) {
                 break;
             if (m.kind == Kind::video) {
                 stats.received(m.body.size());
-                if (videoInbox.push(std::move(m.body), netgo::remote::monotonic_time_ms())) {
-                    videoFlow.resumeAtKeyframe();
-                }
+                const auto receivedAt = netgo::remote::monotonic_time_ms();
+                // Preserve the timestamp on every retry, but give a replacement
+                // packet a new identity even if the previous one was never accepted.
+                if (videoInbox.push(std::move(m.body), receivedAt, videoFlow.stalled(receivedAt)) && videoFlow.waiting())
+                    stamp += 10000000 / fps;
             } else if (m.kind == Kind::ping) {
                 require(m.body.size() == 1, "remote_unexpected_message");
                 stats.echo(m.body.front(), netgo::remote::monotonic_time_ms());
