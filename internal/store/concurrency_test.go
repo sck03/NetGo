@@ -12,7 +12,8 @@ import (
 )
 
 func TestWALReadersAndCancelledWriter(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +60,44 @@ func TestWALReadersAndCancelledWriter(t *testing.T) {
 	if u, err = s.User(t.Context(), "u"); err != nil || u.Name != "after" || u.EditRevision != 1 {
 		t.Fatal("commit missing", u, err)
 	}
+	t.Run("prepared identity follows external commits", func(t *testing.T) {
+		other, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, _, _, err := s.Identity(ctx, "c"); !errors.Is(err, context.Canceled) {
+			t.Fatal("cancelled identity query", err)
+		}
+		if err := other.Update(func(st *model.State) error {
+			u := st.Users["u"]
+			u.Name = "external"
+			st.Users[u.ID] = u
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, u, _, err := s.Identity(t.Context(), "c"); err != nil || u.Name != "external" {
+			t.Fatal("stale identity", u.Name, err)
+		}
+		if err := other.Update(func(st *model.State) error {
+			delete(st.Credentials, "c")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 16 {
+			wg.Go(func() {
+				if _, _, _, err := s.Identity(t.Context(), "c"); !errors.Is(err, model.ErrUnauthorized) {
+					t.Error("expected revocation on every reader", err)
+				}
+			})
+		}
+		wg.Wait()
+	})
 	// Every pooled reader must be query-only and enforce foreign keys.
 	for i := 0; i < 4; i++ {
 		conn, err := s.reader.Conn(context.Background())

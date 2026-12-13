@@ -74,6 +74,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with: {go-version-file: go.mod, cache: false}
       - if: inputs.publish
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
@@ -83,9 +85,10 @@ jobs:
       - name: Build, validate and smoke test the native image
         run: |
           set -euo pipefail
-          NETGO_IMAGE="$IMAGE:v$VERSION" docker compose -f deploy/container/compose.yml --profile managed config --quiet
+          CGO_ENABLED=0 go test -tags container_smoke -c -o "$RUNNER_TEMP/smoke" ./tests/container
           args=(--file deploy/container/Dockerfile --platform "linux/$ARCH" --build-arg "NETGO_VERSION=$VERSION" --build-arg "SOURCE_REVISION=$GITHUB_SHA")
           docker buildx build "${args[@]}" --load --tag netgo-check:local .
+          sh tests/container/smoke.sh netgo-check:local "$RUNNER_TEMP/smoke"
           docker run --rm --entrypoint /opt/netgo/current/netgoctl netgo-check:local version
           docker run --rm --entrypoint /bin/sh netgo-check:local -ec 'test -x /opt/netgo/upstream/netbird-server; test -x /opt/netgo/upstream/netbird; test -x /opt/netgo/upstream/netbird-relay; test -x /opt/netgo/upstream/caddy; test -x /opt/netgo/upstream/frpc; ! command -v go; ! command -v node'
           if [[ "$PUBLISH" == true ]]; then

@@ -26,6 +26,7 @@ type Store struct {
 	// One writer connection serializes transactions and makes pool waits cancellable.
 	db           *sql.DB
 	reader       *sql.DB
+	identityByID *sql.Stmt
 	writes       chan *pendingWrite
 	writer       chan struct{}
 	collectUntil time.Time // Only accessed while holding the writer token.
@@ -72,10 +73,13 @@ func Open(path string) (*Store, error) {
 		s.reader.SetMaxIdleConns(4)
 		s.writes = make(chan *pendingWrite, 128)
 		s.writer = make(chan struct{}, 1)
-		if e = s.reader.Ping(); e != nil {
-			s.Close()
-			return nil, e
-		}
+	}
+	// Prepare the common read once per pool connection. Every execution still
+	// reads current rows, including revocations committed by another process.
+	s.identityByID, e = s.reader.Prepare(identitySQL + "c.id=?")
+	if e != nil {
+		s.Close()
+		return nil, e
 	}
 	return s, nil
 }
@@ -120,6 +124,9 @@ func (s *Store) initialize() error {
 }
 
 func (s *Store) Close() error {
+	if s.identityByID != nil {
+		s.identityByID.Close()
+	}
 	if s.reader == s.db {
 		return s.db.Close()
 	}
@@ -155,16 +162,27 @@ func readRowsContext[T any](ctx context.Context, tx *sql.Tx, table string, targe
 	for rows.Next() {
 		var id string
 		var raw []byte
-		var item T
 		if e = rows.Scan(&id, &raw); e != nil {
 			return e
 		}
-		if e = json.Unmarshal(raw, &item); e != nil {
+		if e = decodeRow(target, id, raw); e != nil {
 			return e
 		}
-		target[id] = item
 	}
 	return rows.Err()
+}
+
+// A NULL from an outer join means the requested entity does not exist.
+func decodeRow[T any](dst map[string]T, id string, raw []byte) error {
+	if raw == nil {
+		return nil
+	}
+	var item T
+	if err := json.Unmarshal(raw, &item); err != nil {
+		return err
+	}
+	dst[id] = item
+	return nil
 }
 
 func readContext(ctx context.Context, tx *sql.Tx, tables scope) (model.State, error) {
@@ -199,7 +217,7 @@ func readContext(ctx context.Context, tx *sql.Tx, tables scope) (model.State, er
 
 // Save only changed rows; heartbeat/lease writes do not rewrite unrelated users,
 // devices or the bounded audit log. Table names are compile-time constants.
-func saveMap[T interface{ Equal(T) bool }](ctx context.Context, tx *sql.Tx, table string, before, after map[string]T) error {
+func saveMap[T interface{ Equal(T) bool }](ctx context.Context, tx sqlWriter, table string, before, after map[string]T) error {
 	for id := range before {
 		if _, exists := after[id]; !exists {
 			if _, e := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE id=?", id); e != nil {
@@ -250,7 +268,7 @@ func finishUpdate(tx *sql.Tx, err error) error {
 	return tx.Commit()
 }
 
-func applyUpdate(ctx context.Context, tx *sql.Tx, load func(*sql.Tx) (model.State, error), fn func(*model.State) error) error {
+func applyUpdate[T sqlWriter](ctx context.Context, tx T, load func(T) (model.State, error), fn func(*model.State) error) error {
 	// Acquire the write lock before reading. This fences separate processes too.
 	if _, e := tx.ExecContext(ctx, "UPDATE metadata SET id=id WHERE id=1"); e != nil {
 		return e
@@ -307,10 +325,10 @@ func (s *Store) ConsumeNonce(ctx context.Context, key string, now, expires time.
 	if len(key) != 64 || !expires.After(now) || expires.Sub(now) > 2*time.Minute {
 		return model.ErrUnauthorized
 	}
-	return s.groupWrite(ctx, func(tx *sql.Tx) error { return insertNonce(ctx, tx, key, now, expires) })
+	return s.groupWrite(ctx, func(tx *writeBatch) error { return insertNonce(ctx, tx, key, now, expires) })
 }
 
-func insertNonce(ctx context.Context, tx *sql.Tx, key string, now, expires time.Time) error {
+func insertNonce(ctx context.Context, tx *writeBatch, key string, now, expires time.Time) error {
 	// Claim the sweep under the same write lock as the insert. Don't even
 	// prepare a range delete for the common case where the sweep isn't due.
 	sweep, e := tx.ExecContext(ctx, "UPDATE metadata SET nonce_sweep_ms=? WHERE id=1 AND nonce_sweep_ms<=?", now.Add(time.Second).UnixMilli(), now.UnixMilli())

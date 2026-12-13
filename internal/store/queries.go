@@ -9,27 +9,26 @@ import (
 	"time"
 )
 
+const identitySQL = `SELECT c.id,c.data,u.data,d.data FROM credentials c
+	JOIN users u ON u.id=c.user_id JOIN devices d ON d.id=c.device_id WHERE `
+
 // Identity reads only the indexed credential and its two owners in one snapshot.
 func (s *Store) Identity(ctx context.Context, hash string) (model.Credential, model.User, model.Device, error) {
-	return s.identity(ctx, hash, false)
+	return scanIdentity(s.identityByID.QueryRowContext(ctx, hash), false)
 }
 
 // RefreshIdentity is restricted to signed refresh retries, never business APIs.
 func (s *Store) RefreshIdentity(ctx context.Context, previous string) (model.Credential, model.User, model.Device, error) {
-	return s.identity(ctx, previous, true)
+	return scanIdentity(s.reader.QueryRowContext(ctx, identitySQL+"json_extract(c.data,'$.refresh.previous_hash')=?", previous), true)
 }
 
-func (s *Store) identity(ctx context.Context, hash string, recovery bool) (model.Credential, model.User, model.Device, error) {
+func scanIdentity(row *sql.Row, recovery bool) (model.Credential, model.User, model.Device, error) {
 	var c model.Credential
 	var u model.User
 	var d model.Device
 	var cr, ur, dr []byte
-	where := "c.id=?"
-	if recovery {
-		where = "json_extract(c.data,'$.refresh.previous_hash')=?"
-	}
 	var current string
-	err := s.reader.QueryRowContext(ctx, `SELECT c.id,c.data,u.data,d.data FROM credentials c JOIN users u ON u.id=c.user_id JOIN devices d ON d.id=c.device_id WHERE `+where, hash).Scan(&current, &cr, &ur, &dr)
+	err := row.Scan(&current, &cr, &ur, &dr)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = model.ErrUnauthorized
 	}
@@ -91,7 +90,7 @@ func (s *Store) Audit(ctx context.Context, before int64, limit int) (AuditPage, 
 
 // Updates receive only newly appended events; audit history is never loaded into
 // policy transactions. Retention is enforced by SQLite after appending.
-func appendAudit(ctx context.Context, tx *sql.Tx, events []model.Event) error {
+func appendAudit(ctx context.Context, tx sqlWriter, events []model.Event) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -108,7 +107,7 @@ func appendAudit(ctx context.Context, tx *sql.Tx, events []model.Event) error {
 	return e
 }
 
-func saveRemoteSessions(ctx context.Context, tx *sql.Tx, before, after map[string]model.RemoteSession) error {
+func saveRemoteSessions(ctx context.Context, tx sqlWriter, before, after map[string]model.RemoteSession) error {
 	// SQLite partial unique indexes are immediate: release occupied hosts first.
 	for id, old := range before {
 		if next, ok := after[id]; ok && old.State != "closed" && next.State == "closed" {

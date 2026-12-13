@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"netgo/internal/model"
@@ -18,7 +17,7 @@ func TestGroupWriteBurstCancellation(t *testing.T) {
 		s := &Store{writes: make(chan *pendingWrite, 1), writer: make(chan struct{}, 1), collectUntil: start.Add(maxBurstWait)}
 		ctx, cancel := context.WithTimeout(t.Context(), maxBurstWait/2)
 		defer cancel()
-		err := s.groupWrite(ctx, func(*sql.Tx) error { t.Error("withdrawn callback ran"); return nil })
+		err := s.groupWrite(ctx, func(*writeBatch) error { t.Error("withdrawn callback ran"); return nil })
 		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) >= maxBurstWait {
 			t.Fatal("cancellation waited for the batch", err)
 		}
@@ -38,7 +37,7 @@ func TestGroupWriteBatchBoundary(t *testing.T) {
 	defer s.Close()
 	calls := 0
 	for range maxWriteBatch + 1 {
-		s.writes <- &pendingWrite{ctx: t.Context(), done: make(chan struct{}), apply: func(*sql.Tx) error { calls++; return nil }}
+		s.writes <- &pendingWrite{ctx: t.Context(), done: make(chan struct{}), apply: func(*writeBatch) error { calls++; return nil }}
 	}
 	s.drainWrites()
 	if calls != maxWriteBatch || len(s.writes) != 1 {
@@ -94,8 +93,8 @@ func TestGroupWriteSavepointsAndCommitFence(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	item := func(key string, result func() error) *pendingWrite {
-		return &pendingWrite{ctx: ctx, apply: func(tx *sql.Tx) error {
-			if _, err := tx.Exec("INSERT INTO ticket_nonces(id,expires_ms) VALUES(?,?)", model.Hash(key), 42); err != nil {
+		return &pendingWrite{ctx: ctx, apply: func(tx *writeBatch) error {
+			if _, err := tx.ExecContext(t.Context(), "INSERT INTO ticket_nonces(id,expires_ms) VALUES(?,?)", model.Hash(key), 42); err != nil {
 				return err
 			}
 			return result()
@@ -133,12 +132,12 @@ func TestGroupWriteQueueCancellation(t *testing.T) {
 	s.writer <- struct{}{}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	err = s.groupWrite(ctx, func(*sql.Tx) error { t.Error("queued callback ran"); return nil })
+	err = s.groupWrite(ctx, func(*writeBatch) error { t.Error("queued callback ran"); return nil })
 	<-s.writer
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	if err = s.groupWrite(t.Context(), func(*sql.Tx) error { return nil }); err != nil {
+	if err = s.groupWrite(t.Context(), func(*writeBatch) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -159,9 +158,9 @@ func TestGroupWriteCancelDuringPoolWait(t *testing.T) {
 	defer cancel()
 	withdrawn, live := make(chan error, 1), make(chan error, 1)
 	go func() {
-		withdrawn <- s.groupWrite(ctx, func(*sql.Tx) error { t.Error("cancelled callback ran"); return nil })
+		withdrawn <- s.groupWrite(ctx, func(*writeBatch) error { t.Error("cancelled callback ran"); return nil })
 	}()
-	go func() { live <- s.groupWrite(t.Context(), func(*sql.Tx) error { return nil }) }()
+	go func() { live <- s.groupWrite(t.Context(), func(*writeBatch) error { return nil }) }()
 	deadline := time.Now().Add(3 * time.Second)
 	wait := func(ready func() bool) {
 		for !ready() {
