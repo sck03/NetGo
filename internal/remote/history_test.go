@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,9 +43,17 @@ func TestInventoryExcludesHistoryAndHistoryIsBounded(t *testing.T) {
 	if err != nil || len(page.Sessions) != 50 || page.NextBefore == "" {
 		t.Fatal(page, err)
 	}
-	for _, r := range page.Sessions {
-		if r.ControllerAuth != "" {
-			t.Fatal("credential leaked")
+	admin, err := f.m.AdminList(context.Background(), f.c, "", "")
+	if err != nil || len(admin.Sessions) != 1 {
+		t.Fatal(admin, err)
+	}
+	wire, err := json.Marshal([]any{admin, inv, page})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"controller_auth", "binding", "controller_lease", "host_lease", "host_boot", "transport_key", "secret"} {
+		if bytes.Contains(wire, []byte(key)) {
+			t.Fatal("unexpected inventory/history field", key)
 		}
 	}
 	next, err := f.m.Store.RemoteHistory(context.Background(), page.NextBefore, 50)

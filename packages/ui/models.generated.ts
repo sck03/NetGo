@@ -138,19 +138,6 @@ export type AuditPage = {
   events: AuditEntry[]
   next_before: number
 }
-export type Host = {
-  id: string
-  name: string
-  platform: string
-  boot: string
-  transport_key: string
-  enabled: boolean
-  capabilities: number
-  require_consent: boolean
-  port: number
-  revision: number
-  last_seen: string
-}
 export type RemoteGrant = {
   edit_token: string
   id: string
@@ -160,39 +147,30 @@ export type RemoteGrant = {
   expires_at: string
   revision: number
 }
-export type RemoteSession = {
+export type LiveSession = {
   id: string
   user_id: string
-  controller_id: string
   host_id: string
-  host_boot: string
   grant_id: string
-  binding: string
-  generation: number
   policy_revision: number
-  sequence: number
   capabilities: number
-  require_consent: boolean
+  state: string
+}
+export type HistorySession = {
+  capabilities: number
+  id: string
+  user_id: string
+  host_id: string
   created_at: string
   closed_at: string
-  issued_at: string
-  expires_at: string
-  state: string
-  controller_lease: string
-  host_lease: string
-  controller_auth: string
 }
 export type HostSummary = {
+  revision: number
   id: string
   name: string
   platform: string
-  boot: string
-  transport_key: string
-  enabled: boolean
   capabilities: number
   require_consent: boolean
-  port: number
-  revision: number
   last_seen: string
   status: string
   available_capabilities: number
@@ -216,7 +194,7 @@ export type Inventory = {
 }
 export type InventoryPage = {
   hosts: HostSummary[]
-  sessions: RemoteSession[]
+  sessions: LiveSession[]
   next_after: string
   users: Record<string, string>
 }
@@ -239,7 +217,7 @@ export type ResourceChoices = {
   next_after: string
 }
 export type RemoteHistory = {
-  sessions: RemoteSession[]
+  sessions: HistorySession[]
   next_before: string
   users: Record<string, string>
   hosts: Record<string, string>

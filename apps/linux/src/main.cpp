@@ -67,6 +67,7 @@ struct State {
     Json remoteFiles = Json::array();
     bool smoke = false, loadingProfiles = false, controlReady = false;
     bool restoreChecked = false, autoResume = false, suspended = false;
+    gint64 nextIdlePoll = 0;
     std::optional<uint64_t> profilesRevision;
     int64_t nextRestore = 0, nextShare = 0;
     unsigned timer = 0;
@@ -271,6 +272,7 @@ bool point(double x, double y, bool clamp) {
 void stopViewer() {
     ++state->viewerVersion;
     if (state->alive) {
+        gtk_window_set_title(GTK_WINDOW(state->window), "NetGo");
         state->remoteActions.enable(0);
         gtk_widget_set_sensitive(state->remoteButton, TRUE);
         gtk_picture_set_paintable(GTK_PICTURE(state->picture), nullptr);
@@ -391,7 +393,10 @@ void view(std::string host) {
                         status("操作失败：" + e.at("error").get<std::string>());
                         return;
                     }
-                    if (e.value("action", "") == "clipboard.get") {
+                    if (e.value("action", "") == "video.stats") {
+                        auto title = "NetGo · " + e.at("summary").get<std::string>();
+                        gtk_window_set_title(GTK_WINDOW(state->window), title.c_str());
+                    } else if (e.value("action", "") == "clipboard.get") {
                         auto text = e.at("text").get<std::string>();
                         gdk_clipboard_set_text(
                             gdk_display_get_clipboard(gtk_widget_get_display(state->window)), text.c_str());
@@ -442,6 +447,7 @@ void view(std::string host) {
         }
         mainThread([version] {
             if (state->alive && state->viewerVersion == version) {
+                gtk_window_set_title(GTK_WINDOW(state->window), "NetGo");
                 gtk_picture_set_paintable(GTK_PICTURE(state->picture), nullptr);
                 gtk_widget_set_sensitive(state->remoteButton, TRUE);
                 state->remoteActions.enable(0);
@@ -949,6 +955,12 @@ void activate(GtkApplication *app, void *) {
                 return G_SOURCE_CONTINUE;
             bool initial = !state->restoreChecked;
             bool resume = state->autoResume && !state->suspended;
+            if (!initial && !resume && !state->viewerActive && !state->hostSession.running() &&
+                !gtk_window_is_active(GTK_WINDOW(state->window))) {
+                const auto now = g_get_monotonic_time();
+                if (now < state->nextIdlePoll) return G_SOURCE_CONTINUE;
+                state->nextIdlePoll = now + 5 * G_USEC_PER_SEC;
+            } else state->nextIdlePoll = 0;
             bool retry = g_get_monotonic_time() >= state->nextRestore;
             if (retry)
                 state->nextRestore = g_get_monotonic_time() + 30000000;
@@ -988,6 +1000,15 @@ void activate(GtkApplication *app, void *) {
                     for (const auto &r :
                          value.value("lease", Json::object()).value("resources", Json::array()))
                         resources += r.value("name", "") + " · " + r.value("cidr", "") + "  ";
+                    if (value.value("state", "") == "connected") {
+                        const auto entrance = value.value("control_candidate", "");
+                        if (!entrance.empty()) resources += "控制入口 " + entrance + " · ";
+                        const auto data = value.value("data", Json::object());
+                        const auto path = data.value("path", "");
+                        resources += path == "direct" ? "直连" : path == "local_relay" ? "本地中继" : path == "auxiliary_relay" ? "VPS 中继" : path == "relay_unknown" ? "中继（待识别）" : "等待连接";
+                        auto kib = [&](const char *key) { return std::to_string(data.value(key, int64_t(0)) / 1024); };
+                        resources += " · 接收 / 发送（KiB） 网关 " + kib("rx") + " / " + kib("tx") + " · 全部节点 " + kib("total_rx") + " / " + kib("total_tx");
+                    }
                     gtk_label_set_text(GTK_LABEL(state->resources), resources.c_str());
                     if (!state->viewerActive && !state->hostSession.running())
                         status(value.value("state", "") + "  " + (snapshot.restoreError.empty() ? value.value("error", "") : snapshot.restoreError));

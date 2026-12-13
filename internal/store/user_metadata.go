@@ -9,7 +9,7 @@ import (
 // UserMetadataUpdate loads only the edited account and the committing admin.
 // Its caller may change display metadata. Authority edits use VPNUserEdit.
 func (s *Store) UserMetadataUpdate(ctx context.Context, id string, c model.Credential, fn func(*model.State) error) error {
-	return s.updateWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
+	load := func(tx *sql.Tx) (model.State, error) {
 		st, err := readContext(ctx, tx, 0)
 		if err == nil {
 			err = readIDs(ctx, tx, "users", st.Users, "id", []string{id, c.UserID})
@@ -21,5 +21,10 @@ func (s *Store) UserMetadataUpdate(ctx context.Context, id string, c model.Crede
 			err = readIDs(ctx, tx, "credentials", st.Credentials, "id", []string{c.TokenHash})
 		}
 		return st, err
-	}, fn)
+	}
+	err := s.groupWrite(ctx, func(tx *sql.Tx) error { return applyUpdate(ctx, tx, load, fn) })
+	if err == errUnchanged {
+		return nil
+	}
+	return err
 }

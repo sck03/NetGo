@@ -9,11 +9,20 @@ import (
 	"time"
 )
 
+type HistorySession struct {
+	Capabilities uint32    `json:"capabilities"`
+	ID           string    `json:"id"`
+	UserID       string    `json:"user_id"`
+	HostID       string    `json:"host_id"`
+	CreatedAt    time.Time `json:"created_at"`
+	ClosedAt     time.Time `json:"closed_at"`
+}
+
 type RemoteHistory struct {
-	Sessions   []model.RemoteSession `json:"sessions"`
-	NextBefore string                `json:"next_before"`
-	Users      map[string]string     `json:"users"`
-	Hosts      map[string]string     `json:"hosts"`
+	Sessions   []HistorySession  `json:"sessions"`
+	NextBefore string            `json:"next_before"`
+	Users      map[string]string `json:"users"`
+	Hosts      map[string]string `json:"hosts"`
 }
 
 type NativeInventory struct {
@@ -76,7 +85,7 @@ func (s *Store) RemoteHistory(ctx context.Context, before string, limit int) (Re
 	if limit < 1 || limit > 100 {
 		limit = 100
 	}
-	page := RemoteHistory{Sessions: []model.RemoteSession{}, Users: map[string]string{}, Hosts: map[string]string{}}
+	page := RemoteHistory{Sessions: []HistorySession{}, Users: map[string]string{}, Hosts: map[string]string{}}
 	var cursor historyCursor
 	if len(before) > 512 {
 		return page, errors.New("invalid_remote_history_cursor")
@@ -107,7 +116,7 @@ func (s *Store) RemoteHistory(ctx context.Context, before string, limit int) (Re
 	defer rows.Close()
 	for rows.Next() {
 		var raw []byte
-		var session model.RemoteSession
+		var session HistorySession
 		var user, host string
 		if err = rows.Scan(&raw, &user, &host); err != nil {
 			return page, err
@@ -121,7 +130,6 @@ func (s *Store) RemoteHistory(ctx context.Context, before string, limit int) (Re
 			page.NextBefore = base64.RawURLEncoding.EncodeToString(raw)
 			break
 		}
-		session.ControllerAuth = ""
 		page.Users[session.UserID] = user
 		page.Hosts[session.HostID] = host
 		page.Sessions = append(page.Sessions, session)

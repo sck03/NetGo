@@ -27,7 +27,7 @@ func TypeScript() string {
 		api.AdminPageState{}, api.AdminSummary{}, site.Access{}, model.CleanupRetry{}, model.Resource{}, model.User{}, model.Device{}, model.DeleteResult{},
 		store.AdminSessionPage{}, store.AdminSessionRow{},
 		store.AccountCleanupTask{}, store.AccountCleanupPage{}, store.AuditEntry{}, store.AuditPage{},
-		model.Host{}, model.RemoteGrant{}, model.RemoteSession{}, remote.HostSummary{}, remote.GrantSummary{}, remote.Inventory{}, remote.InventoryPage{}, remote.GrantPage{},
+		model.RemoteGrant{}, remote.LiveSession{}, store.HistorySession{}, remote.HostSummary{}, remote.GrantSummary{}, remote.Inventory{}, remote.InventoryPage{}, remote.GrantPage{},
 		store.UserChoice{}, store.UserChoices{}, store.ResourceChoices{}, store.RemoteHistory{}, diagnostics.Check{}, diagnostics.Alert{}, diagnostics.HostResources{}, diagnostics.RuntimeReport{},
 	} {
 		t := reflect.TypeOf(value)

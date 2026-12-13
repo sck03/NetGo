@@ -210,7 +210,7 @@ new file mode 100644
 index 0000000..84ecd5b
 --- /dev/null
 +++ b/client/cmd/netgo_rpc.go
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,275 @@
 +package cmd
 +
 +import (
@@ -404,12 +404,14 @@ index 0000000..84ecd5b
 +			return nil, err
 +		}
 +		out := map[string]any{"state": v.Status, "path": "negotiating", "ip": "", "relay": "", "rx": int64(0), "tx": int64(0)}
++		var totalRX, totalTX int64
 +		if v.FullStatus != nil {
 +			if v.FullStatus.LocalPeerState != nil {
 +				out["ip"] = v.FullStatus.LocalPeerState.IP
 +			}
 +			for _, peer := range v.FullStatus.Peers {
-+				if strings.Split(peer.IP, "/")[0] != p.GatewayIP {
++				totalRX, totalTX = totalRX+peer.BytesRx, totalTX+peer.BytesTx
++				if ip, _, _ := strings.Cut(peer.IP, "/"); ip == "" || ip != p.GatewayIP {
 +					continue
 +				}
 +				out["rx"], out["tx"] = peer.BytesRx, peer.BytesTx
@@ -425,9 +427,9 @@ index 0000000..84ecd5b
 +						out["path"] = "auxiliary_relay"
 +					}
 +				}
-+				break
 +			}
 +		}
++		out["total_rx"], out["total_tx"] = totalRX, totalTX
 +		return out, nil
 +	case "routes":
 +		return netgoSelectRoutes(ctx, client, req)

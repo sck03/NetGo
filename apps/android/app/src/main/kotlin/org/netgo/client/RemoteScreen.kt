@@ -58,11 +58,13 @@ import org.json.JSONObject
             RemoteDisplay(viewContext, state)
         })
     }
+    if (videoStats.isNotEmpty()) Text(videoStats, style = MaterialTheme.typography.bodySmall)
+    val tooLong = remember(input.text) { input.text.toByteArray(Charsets.UTF_8).size > textLimit }
     OutlinedTextField(input, enabled = capabilities and 2 != 0, onValueChange = { value ->
         input = value
-    }, isError = input.text.toByteArray(Charsets.UTF_8).size > textLimit,
+    }, isError = tooLong,
        label = { Text("发送文字（每次最多 $textLimit UTF-8 字节）") }, modifier = Modifier.fillMaxWidth())
-    OutlinedButton(enabled = !textInput.pending && capabilities and 2 != 0 && input.composition == null && input.text.isNotEmpty() && input.text.toByteArray(Charsets.UTF_8).size <= textLimit,
+    OutlinedButton(enabled = !textInput.pending && capabilities and 2 != 0 && input.composition == null && input.text.isNotEmpty() && !tooLong,
         onClick = { textInput.send(remote) }) { Text(if (textInput.pending) "等待输入结果…" else "发送文字") }
     RemoteInputBar(remote, capabilities and 2 != 0)
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {

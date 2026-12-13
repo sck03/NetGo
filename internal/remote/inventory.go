@@ -12,9 +12,15 @@ import (
 // HostSummary is a live view of a registered host. Availability and effective
 // permissions use server time and are never persisted by clients.
 type HostSummary struct {
-	model.Host
-	Status                string `json:"status"`
-	AvailableCapabilities uint32 `json:"available_capabilities"`
+	Revision              uint64    `json:"revision"`
+	ID                    string    `json:"id"`
+	Name                  string    `json:"name"`
+	Platform              string    `json:"platform"`
+	Capabilities          uint32    `json:"capabilities"`
+	RequireConsent        bool      `json:"require_consent"`
+	LastSeen              time.Time `json:"last_seen"`
+	Status                string    `json:"status"`
+	AvailableCapabilities uint32    `json:"available_capabilities"`
 	// Current desktop adapters capture a signed-in user's desktop. Registration
 	// and a live VPN cannot attest OS capture permission or secure-desktop access.
 	DesktopScope string `json:"desktop_scope"`
@@ -87,11 +93,21 @@ func (m *Manager) nativeInventory(c model.Credential, page store.NativeInventory
 	return out.Inventory, nil
 }
 
+type LiveSession struct {
+	ID             string `json:"id"`
+	UserID         string `json:"user_id"`
+	HostID         string `json:"host_id"`
+	GrantID        string `json:"grant_id"`
+	PolicyRevision uint64 `json:"policy_revision"`
+	Capabilities   uint32 `json:"capabilities"`
+	State          string `json:"state"`
+}
+
 type InventoryPage struct {
-	Hosts     []HostSummary         `json:"hosts"`
-	Sessions  []model.RemoteSession `json:"sessions"`
-	NextAfter string                `json:"next_after"`
-	Users     map[string]string     `json:"users"`
+	Hosts     []HostSummary     `json:"hosts"`
+	Sessions  []LiveSession     `json:"sessions"`
+	NextAfter string            `json:"next_after"`
+	Users     map[string]string `json:"users"`
 }
 
 func (m *Manager) AdminList(ctx context.Context, c model.Credential, after, search string) (InventoryPage, error) {
@@ -113,11 +129,11 @@ func (m *Manager) AdminList(ctx context.Context, c model.Credential, after, sear
 // Sessions are an admin-only view; native discovery exposes host capabilities.
 type inventoryView struct {
 	Inventory
-	Sessions []model.RemoteSession
+	Sessions []LiveSession
 }
 
 func (m *Manager) inventory(c model.Credential, state model.State, lastGeneration uint64, includeSessions bool) (inventoryView, error) {
-	out := inventoryView{Inventory: Inventory{Hosts: []HostSummary{}}, Sessions: []model.RemoteSession{}}
+	out := inventoryView{Inventory: Inventory{Hosts: []HostSummary{}}, Sessions: []LiveSession{}}
 	e := func(st *model.State) error {
 		now := m.now()
 		if e := current(st, c, now); e != nil {
@@ -143,7 +159,7 @@ func (m *Manager) inventory(c model.Credential, state model.State, lastGeneratio
 		}
 		for _, h := range st.Hosts {
 			if admin || allowed[h.ID] {
-				summary := HostSummary{Host: h, Status: hostStatus(st, h, now), DesktopScope: "user_session"}
+				summary := HostSummary{ID: h.ID, Revision: h.Revision, Name: h.Name, Platform: h.Platform, Capabilities: h.Capabilities, RequireConsent: h.RequireConsent, LastSeen: h.LastSeen, Status: hostStatus(st, h, now), DesktopScope: "user_session"}
 				if summary.Status == "ready" && busy[h.ID] {
 					summary.Status = "busy"
 				}
@@ -163,8 +179,7 @@ func (m *Manager) inventory(c model.Credential, state model.State, lastGeneratio
 		}
 		for _, r := range st.RemoteSessions {
 			if includeSessions && r.State != "closed" {
-				r.ControllerAuth = ""
-				out.Sessions = append(out.Sessions, r)
+				out.Sessions = append(out.Sessions, LiveSession{ID: r.ID, UserID: r.UserID, HostID: r.HostID, GrantID: r.GrantID, PolicyRevision: r.PolicyRevision, Capabilities: r.Capabilities, State: r.State})
 			}
 		}
 		if lastGeneration < math.MaxInt64 {

@@ -159,12 +159,13 @@ struct ng_remote_client {
     std::atomic_bool cancelled = false, started = false;
     std::mutex controlMutex;
     netgo::remote::ControlBuffer controlBuffer;
-    netgo::remote::AsyncExchange exchange{[this](const Json &j) {
+    void event(const Json &j) {
         if (options.event) {
             auto s = j.dump();
             options.event(options.context, s.c_str());
         }
-    }};
+    }
+    netgo::remote::AsyncExchange exchange{[this](const Json &j) { event(j); }};
     bool active() { return !cancelled && options.active(options.context) != 0; }
     void status(const char *code) {
         if (options.status)
@@ -360,12 +361,13 @@ void run(ng_remote_client &c) {
         netgo::remote::CommandPacer commandPacer;
         netgo::remote::VideoFlow videoFlow;
         netgo::remote::VideoInbox videoInbox;
+        netgo::remote::VideoStats stats(netgo::remote::monotonic_time_ms());
         Message m;
         bool inputPending = false;
         std::uint64_t inputStarted = 0;
         netgo::remote::InputQueue stagedInput;
         while (monitor.live() && gate.check()) {
-            require(!inputPending || netgo::remote::monotonic_time_ms() - inputStarted < 8000,
+            require(!inputPending || netgo::remote::monotonic_time_ms() - inputStarted < netgo::remote::input_ack_ms,
                     "remote_input_result_timeout");
             auto renewal = monitor.take();
             if (!renewal.is_null()) {
@@ -385,7 +387,12 @@ void run(ng_remote_client &c) {
                 if (size) {
                     auto events = Json::parse(input.data(), input.data() + size);
                     require(events.is_array(), "remote_invalid_input");
-                    if (!events.empty()) {
+                    if (!events.empty() && events.front().contains("action")) {
+                        for (const auto &event : events) {
+                            require(event == netgo::remote::interrupted_text(event), "remote_invalid_input");
+                            c.event(event);
+                        }
+                    } else if (!events.empty()) {
                         require(netgo::remote::valid_input_batch(events), "remote_invalid_input");
                         auto afterRelease = events.begin();
                         for (auto it = events.begin(); it != events.end(); ++it)
@@ -394,25 +401,25 @@ void run(ng_remote_client &c) {
                             // Focus loss interrupts executing text without another
                             // acknowledgement. Later events retain their atomic batch.
                             connection.enqueue(Message{Kind::input_release, {}});
-                            stagedInput.clear();
+                            stagedInput.interrupt();
+                            for (auto it = events.begin(); it != afterRelease; ++it)
+                                if (it->at("type") == "text") c.event(netgo::remote::interrupted_text(*it));
                             events.erase(events.begin(), afterRelease);
                         }
                         if (!events.empty() && !stagedInput.push_batch(events)) {
                             // Preserve atomic key pairs from platform queues. On
                             // overflow release instead of applying a partial pair.
-                            stagedInput.clear();
+                            stagedInput.interrupt();
                             connection.enqueue(Message{Kind::input_release, {}});
-                            for (const auto& event : events) if (event.at("type") == "text" && c.options.event) {
-                                Json rejected{{"action", "input"}, {"type", "text"}, {"done", true}, {"error", "remote_input_interrupted"}};
-                                if (event.contains("id")) rejected["id"] = event["id"];
-                                auto text = rejected.dump();
-                                c.options.event(c.options.context, text.c_str());
-                            }
+                            for (const auto& event : events) if (event.at("type") == "text")
+                                c.event(netgo::remote::interrupted_text(event));
                         }
                     }
                 }
+                const auto now = netgo::remote::monotonic_time_ms();
+                for (const auto &result : stagedInput.receipts(now)) c.event(result);
                 if (!inputPending && !connection.outputPending()) {
-                    auto events = stagedInput.take();
+                    auto events = stagedInput.take(now);
                     if (!events.empty()) {
                         connection.enqueue(message(Kind::input, events));
                         inputPending = true;
@@ -427,18 +434,29 @@ void run(ng_remote_client &c) {
             current.abi_version = NG_REMOTE_ABI;
             require(ng_remote_gate_poll(gate.handle, &current) == NG_REMOTE_OK, "remote_closed");
             if (!connection.outputPending() && commandPacer.ready(netgo::remote::monotonic_time_ms())) {
-                for (unsigned burst = 0; burst < netgo::remote::command_burst; ++burst) {
+                const unsigned budget = videoFlow.waiting() || videoInbox.congested() ? 1 : netgo::remote::command_burst;
+                for (unsigned burst = 0; burst < budget; ++burst) {
                     auto command = c.exchange.next(current.capabilities);
                     if (command.is_null()) break;
                     connection.enqueue(message(Kind::command, command));
                 }
             }
             connection.flush();
+            const auto frameTime = netgo::remote::monotonic_time_ms();
+            videoInbox.check(frameTime);
+            if (stats.due(frameTime)) {
+                const auto fpsNow = stats.fps(frameTime), kbps = stats.kbps(frameTime);
+                if (c.options.event) c.event({{"action", "video.stats"}, {"fps", fpsNow},
+                    {"kbps", kbps}, {"rtt_ms", stats.rtt()}, {"recoveries", videoInbox.recoveries()},
+                    {"summary", netgo::remote::video_summary(fpsNow, kbps, stats.rtt(), videoInbox.recoveries())}});
+                connection.enqueue(Message{Kind::ping, {stats.restart(frameTime)}});
+            }
             if (!videoInbox.empty()) {
                 const auto& packet = videoInbox.front();
                 if (videoFlow.accepted(c.options.video(c.options.context, packet.data(), packet.size(), stamp),
                                        netgo::remote::monotonic_time_ms())) {
                     videoInbox.pop();
+                    stats.accepted();
                     stamp += 10000000 / fps;
                 }
             }
@@ -447,7 +465,11 @@ void run(ng_remote_client &c) {
             if (m.kind == Kind::close)
                 break;
             if (m.kind == Kind::video) {
-                videoInbox.push(std::move(m.body));
+                stats.received(m.body.size());
+                videoInbox.push(std::move(m.body), netgo::remote::monotonic_time_ms());
+            } else if (m.kind == Kind::ping) {
+                require(m.body.size() == 1, "remote_unexpected_message");
+                stats.echo(m.body.front(), netgo::remote::monotonic_time_ms());
             } else if (m.kind == Kind::audio) {
                 require(gate.check(NG_REMOTE_AUDIO) && c.options.audio &&
                             c.options.audio(c.options.context, m.body.data(), m.body.size()) == 0,
@@ -459,10 +481,7 @@ void run(ng_remote_client &c) {
                 inputPending = false;
                 for (const auto& result : results) {
                     require(result.is_object() && result.value("action", "") == "input", "remote_invalid_input_result");
-                    if (c.options.event) {
-                        auto text = result.dump();
-                        c.options.event(c.options.context, text.c_str());
-                    }
+                    c.event(result);
                 }
             } else if (m.kind == Kind::response)
                 c.exchange.receive(json(m));

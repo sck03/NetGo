@@ -95,7 +95,7 @@ class NativeRemote(private val site: String, private val host: String, private v
             "remote_host_busy" -> "对方正在使用远程桌面，请稍后刷新"
             "remote_host_unavailable" -> "对方暂不可连接，请检查 VPN 和桌面共享"
             "remote_view_forbidden" -> "当前账号没有观看权限"
-            "remote_decoder_stalled" -> "画面处理持续繁忙，连接已结束，请重试"
+            "remote_decoder_stalled", "remote_decoder_backpressure" -> "画面处理持续繁忙，连接已结束，请重试"
             "remote_decoder_failed" -> "无法解码远程画面，连接已结束"
             "remote_input_result_timeout" -> "对方未返回输入结果，连接已结束；请检查远端后再重试"
             else -> remoteAccessMessage(code)

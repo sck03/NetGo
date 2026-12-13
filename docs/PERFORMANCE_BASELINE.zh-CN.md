@@ -1,5 +1,27 @@
 # 按实际成本优化
 
+## 2026-12-13 文件库、远控心跳与网页
+
+`BenchmarkDiskMixed` 每组 1,000 次操作，重复两轮。每次依次持久化 nonce、实际修改显示元数据、按索引读取身份。Windows 为 i5-9400F，Debian 13 为 Core 2 Duo E7500 双核、旋转磁盘。数值单位为毫秒，斜线分隔两轮。旧代码为 `639a9a6`。
+
+| 并发调用者 | Windows 旧 P95 区间 | Windows 新 P95 | Windows 新 P99 | Debian 新 P95 | Debian 新 P99 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 58–61 | 10.64 / 10.97 | 14.62 / 12.60 | 275.9 / 333.0 | 383.8 / 408.9 |
+| 50 | 310–330 | 26.59 / 26.76 | 30.91 / 30.96 | 420.3 / 294.2 | 484.0 / 359.5 |
+| 100 | 618–620 | 55.41 / 54.57 | 59.77 / 60.13 | 485.2 / 491.1 | 534.4 / 515.5 |
+
+旧版在同一台 Debian 主机的 50 并发测试触发单次操作 10 秒截止时间，未产生有效分位数。新版两轮均完成，仍未达到该设备上 P95 小于 150 ms 的目标。基准不含公网、网关或 API 调用。`pool-wait-ms` 只累计 database/sql 池等待，应用排队计入端到端分位数，池等待为零时仍可能排队。
+
+文件数据库保留 WAL 和 FULL 同步。短写入最多排队 128 项，每组最多 32 项，直接取已有任务。批次内用保存点隔离业务失败、取消和回调异常，提交成功后才返回成功。内存库与需要网关协调的事务不参加批处理。复测时避免同步构建或其他高负载任务。
+
+Windows 上各跑 100 次，空闲主机心跳约 1.22 ms、22,457 B、304 次分配。VPN 续期全量快照约 2.768 ms、1,030,891 B，定向快照约 0.193 ms、10,941 B。16、128、1,024 个活动对象的定向续期约 0.200、0.192、0.206 ms。网页生产资源 gzip 后 JS 49.89 kB、CSS 3.05 kB。
+
+```powershell
+./scripts/run-local.ps1 go test ./internal/store -run '^$' -bench '^BenchmarkDiskMixed$' -benchtime=1000x -count=2 -timeout 480s
+./scripts/run-local.ps1 go test ./internal/store -run '^$' -bench '^BenchmarkVPNRenew' -benchmem -benchtime=100x
+./scripts/run-local.ps1 go test ./internal/remote -run '^$' -bench '^BenchmarkIdleHostHeartbeat$' -benchmem -benchtime=100x
+```
+
 ## 2026-12-04 定向优化
 
 撤销租约改用 `VPNLeaseUpdate` 活动依赖图，保留网关事务门禁。Windows/i5-9400F、100 次同等空回调的基准中，AccessMutation 约 906,569 B/op、9,252 allocs/op；LeaseRevocation 约 29,706 B/op、387 allocs/op。该测量只比较事务载入/克隆范围，不是生产容量或 HTTP 请求改善比例。

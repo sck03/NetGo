@@ -3,6 +3,20 @@ import assert from 'node:assert/strict'
 import { LatestQuery } from '../../packages/ui/query.ts'
 
 const deferred = () => Promise.withResolvers()
+test('polling joins navigation and a failed navigation never advances the page', async () => {
+  const cursor = {value: 'first'}, calls = [], result = deferred()
+  const page = LatestQuery.page(cursor, at => { calls.push(at); return result.promise }, () => {})
+  const next = page.run('second'), poll = page.run()
+  await Promise.resolve()
+  assert.deepEqual(calls, ['second'])
+  assert.equal(cursor.value, 'first')
+  result.resolve({})
+  await Promise.all([next, poll])
+  assert.equal(cursor.value, 'second')
+  const failed = LatestQuery.page(cursor, async () => { throw Error('offline') }, () => assert.fail())
+  await assert.rejects(failed.run('third'), /offline/)
+  assert.equal(cursor.value, 'second')
+})
 test('invalidating a query cancels the underlying operation', async () => {
   let signal
   const query = new LatestQuery(s => { signal = s; return new Promise((_, reject) => s.addEventListener('abort', () => reject(s.reason), {once:true})) }, () => assert.fail('cancelled value applied'))

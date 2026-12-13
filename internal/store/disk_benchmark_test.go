@@ -86,7 +86,8 @@ func BenchmarkDiskMixed(b *testing.B) {
 				b.ReportMetric(float64(latencies[(len(latencies)-1)*99/100])/1e6, "p99-ms")
 			}
 			after := s.db.Stats()
-			b.ReportMetric(float64(after.WaitDuration-before.WaitDuration)/1e6, "writer-wait-ms")
+			// The application queue is included in p95/p99, not in database/sql stats.
+			b.ReportMetric(float64(after.WaitDuration-before.WaitDuration)/1e6, "pool-wait-ms")
 		})
 	}
 }

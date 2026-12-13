@@ -15,8 +15,8 @@ int32_t ng_remote_capabilities_view_only(uint32_t capabilities);
 int32_t ng_remote_file_name_valid(const char *name, size_t size);
 /* Video callbacks never wait for display capacity. RETRY means the packet was
  * not accepted: the core retains and retries the exact packet and timestamp,
- * while servicing input, renewal and cancellation. No later video is delivered
- * until acceptance. A continuously blocked decoder is closed after 750ms. */
+ * while servicing input, renewal and cancellation. Congestion may restart at
+ * SPS + PPS + IDR. Persistent decoder pressure closes the session at 2200ms. */
 enum { NG_REMOTE_VIDEO_ACCEPTED = 0, NG_REMOTE_VIDEO_RETRY = 1, NG_REMOTE_VIDEO_FAILED = -1 };
 typedef struct ng_remote_client ng_remote_client;
 typedef struct ng_remote_input ng_remote_input;
@@ -56,6 +56,8 @@ typedef struct ng_remote_client_options {
     int32_t (*audio)(void *context, const uint8_t *pcm, size_t size);
     void (*status)(void *context, const char *code);
     /* Clipboard/list/progress/completion and input results, on the viewer worker.
+     * video.stats: fps (decoder accepts), kbps (received), rtt_ms (-1 unknown),
+     * recoveries (session total), summary (display text). Never transfer progress.
      * input: {action:"input",type:"text"|...,id?:uint,done:true,error?:code}.
      * Text may supply a positive id; clear UI text only after its success result.
      * Interrupted input can be partial and must never be automatically replayed. */

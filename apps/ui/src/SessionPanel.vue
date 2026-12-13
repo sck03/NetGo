@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { LatestQuery } from '../../../packages/ui/query'
+import { adminAPI } from '../../../packages/ui/admin-api'
 import { emptyState, type AdminSessionPage, type AdminState, type AdminRequest, type DeleteResult } from '../../../packages/ui/contracts'
 import CleanupStatus from './CleanupStatus.vue'
 import ListPager from './ListPager.vue'
@@ -11,13 +12,14 @@ const sessionAfter = ref(''), deviceAfter = ref(''), busy = ref(false), actionEr
 const sessionError = ref(''), deviceError = ref('')
 const sessionLoaded = ref(false), deviceLoaded = ref(false)
 const devices = computed(() => Object.values(inventory.value.devices))
-const sessionQuery = new LatestQuery(signal => props.request<AdminSessionPage>('/netgo/v2/admin/sessions?after=' + encodeURIComponent(sessionAfter.value), 'GET', undefined, signal), value => { sessions.value = value; sessionError.value = ''; sessionLoaded.value = true })
-const deviceQuery = new LatestQuery(signal => props.request<Partial<AdminState>>('/netgo/v2/admin/state?section=devices&after=' + encodeURIComponent(deviceAfter.value), 'GET', undefined, signal), value => { inventory.value = { ...emptyState(), ...value }; deviceError.value = ''; deviceLoaded.value = true })
+const api = adminAPI((...args) => props.request(...args))
+const sessionQuery = LatestQuery.page(sessionAfter, api.sessions, value => { sessions.value = value; sessionError.value = ''; sessionLoaded.value = true })
+const deviceQuery = LatestQuery.page(deviceAfter, (cursor, signal) => api.state('devices', cursor, signal), value => { inventory.value = { ...emptyState(), ...value }; deviceError.value = ''; deviceLoaded.value = true })
 let timer: ReturnType<typeof setInterval> | undefined
 let mounted = true
-async function load(kind: 'sessions' | 'devices') {
+async function load(kind: 'sessions' | 'devices', cursor?: string) {
   const query = kind === 'sessions' ? sessionQuery : deviceQuery
-  try { await query.run() } catch (e) {
+  try { await query.run(cursor) } catch (e) {
     if (mounted) (kind === 'sessions' ? sessionError : deviceError).value = e instanceof Error ? e.message : String(e)
   }
 }
@@ -28,11 +30,7 @@ async function refresh() {
 async function navigate(kind: 'sessions' | 'devices', after: string) {
   if (busy.value) return
   busy.value = true
-  const query = kind === 'sessions' ? sessionQuery : deviceQuery
-  query.invalidate()
-  if (kind === 'sessions') sessionAfter.value = after
-  else deviceAfter.value = after
-  try { await load(kind) } finally { busy.value = false }
+  try { await load(kind, after) } finally { busy.value = false }
 }
 async function revoke(kind: 'sessions' | 'devices', id: string) {
   if (busy.value) return

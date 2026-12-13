@@ -53,12 +53,17 @@ object NetGoRuntime {
         client = value; polling?.cancel()
         polling = scope.launch {
             var profilesRevision = -1L
+            var lastWire: String? = null
+            var lastSnapshot: JSONObject? = null
             while (isActive && client === value) {
                 combine(visible, running) { shown, active -> shown || active }.first { it }
                 val version=epoch.get()
                 try {
-                    val next = JSONObject(value.status())
+                    val wire = value.status()
+                    val next = if (wire == lastWire && lastSnapshot != null) lastSnapshot else JSONObject(wire)
                     if (client === value && version == epoch.get()) {
+                        lastWire = wire
+                        lastSnapshot = next
                         status.value = next
                         val state = next.optString("state")
                         if (starting.get() == 0L && (state == "disconnected" || state == "failed")) running.value = false

@@ -5,6 +5,7 @@ import { LatestQuery } from '../../../packages/ui/query'
 import { RequestError } from '../../../packages/ui/errors'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import RemotePanel from './RemotePanel.vue'
+import DiagnosticMetrics from './DiagnosticMetrics.vue'
 import ResourcePanel from './ResourcePanel.vue'
 import UserPanel from './UserPanel.vue'
 import AccountCreations from './AccountCreations.vue'
@@ -22,8 +23,6 @@ const serverVersion = ref('')
 const independentPage = computed(() => ['sessions', 'remote'].includes(page.value))
 const initialPassword = ref('')
 const audit = ref<AuditPage>({events:[],next_before:0}), auditBefore = ref(0)
-const auditQuery = new LatestQuery(signal => admin.request<AuditPage>('/netgo/v2/admin/audit' + (auditBefore.value ? '?before=' + auditBefore.value : ''), 'GET', undefined, signal), value => { audit.value = value })
-async function auditPage(before = 0) { auditQuery.invalidate(); auditBefore.value=before; await auditQuery.run() }
 const admin = new AdminSession((active, reason) => {
   logged.value = active
   if (!active) clearSession()
@@ -32,19 +31,20 @@ const admin = new AdminSession((active, reason) => {
 let timer: ReturnType<typeof setInterval> | undefined, refreshRevision = 0
 const request: AdminRequest = (path, method, body, signal) => admin.request(path, method, body, signal)
 const api = adminAPI(request)
+const auditQuery = LatestQuery.page(auditBefore, api.audit, value => { audit.value = value })
+function auditPage(before = 0) { return auditQuery.run(before) }
 async function exportDiagnostics() {
-  const summary = await admin.request<AdminState>('/netgo/v2/admin/summary')
+  const summary = await api.summary()
   download(summary.runtime, 'netgo-diagnostics.json')
 }
 const listAfter = ref('')
-const stateQuery = new LatestQuery(signal => admin.request<Partial<AdminState>>(['overview', 'diagnostics'].includes(page.value)
-  ? '/netgo/v2/admin/summary'
-  : '/netgo/v2/admin/state?section=' + page.value + '&after=' + encodeURIComponent(listAfter.value), 'GET', undefined, signal), value => {
+const stateQuery = LatestQuery.page<string, Partial<AdminState>>(listAfter, (cursor, signal) => ['overview', 'diagnostics'].includes(page.value)
+  ? api.summary(signal) : api.state(page.value, cursor, signal), value => {
     state.value = { ...emptyState(), ...value }; pageReady.value = true
     lastStateRefresh = Date.now()
     if (value.runtime) serverVersion.value = value.runtime.version
   })
-async function listPage(after = '') { listAfter.value = after; await refresh(true) }
+function listPage(after = '') { return refresh(true, after) }
 const users = computed(() => Object.values(state.value.users))
 const resources = computed(() => Object.values(state.value.resources))
 async function action(fn: () => Promise<void>) {
@@ -55,13 +55,13 @@ async function action(fn: () => Promise<void>) {
   busy.value = true; error.value = ''; notice.value = ''; initialPassword.value = ''
   try { await fn(); return true } catch (e) { error.value = e instanceof Error ? e.message : String(e); if (logged.value && !admin.active) logout(); return false } finally { busy.value = false }
 }
-async function refresh(fresh = false) {
+async function refresh(fresh = false, cursor?: string) {
   if (!logged.value || independentPage.value) return
   const version = ++refreshRevision
   readLoading.value = true
   if (fresh) { stateQuery.invalidate(); auditQuery.invalidate() }
   try {
-    await Promise.all([stateQuery.run(), ...(page.value === 'diagnostics' ? [auditQuery.run()] : [])])
+    await Promise.all([stateQuery.run(cursor), ...(page.value === 'diagnostics' ? [auditQuery.run()] : [])])
     if (version === refreshRevision) readError.value = ''
   } catch (e) {
     if (!admin.active && logged.value) logout()
@@ -81,12 +81,13 @@ async function login() {
     } finally { password.value = '' }
   })
 }
-function clearSession() {
-  ++refreshRevision; readError.value = ''
-  readLoading.value = false; lastStateRefresh = 0
-  pageReady.value = false; serverVersion.value = ''
+function resetPage() {
+  ++refreshRevision; readError.value = ''; readLoading.value = false; pageReady.value = false
   stateQuery.invalidate(); auditQuery.invalidate()
   state.value = emptyState(); listAfter.value = ''; audit.value = { events: [], next_before: 0 }; auditBefore.value = 0
+}
+function clearSession() {
+  resetPage(); lastStateRefresh = 0; serverVersion.value = ''
   notice.value = ''; initialPassword.value = ''; password.value = ''; error.value = ''; page.value = 'overview'
 }
 function logout() { admin.logout() }
@@ -147,7 +148,7 @@ function download(value: unknown, name: string) {
   const a = document.createElement('a'), url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }))
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
-watch(page, () => { initialPassword.value = ''; pageReady.value = false; readError.value = ''; stateQuery.invalidate(); auditQuery.invalidate(); listAfter.value = ''; state.value = emptyState(); if (logged.value) void refresh() })
+watch(page, () => { initialPassword.value = ''; resetPage(); if (logged.value) void refresh() })
 onMounted(() => {
   timer = setInterval(pollState, 5000)
   document.addEventListener('visibilitychange', refreshVisible)
@@ -197,7 +198,12 @@ onUnmounted(() => {
       </section>
       <template v-else-if="page === 'overview'">
         <p v-if="state.counts?.account_cleanups" class="alert" role="status">有 {{ state.counts.account_cleanups }} 项账号创建正在核对或清理，后台会自动重试。请勿重复创建同一用户名或邮箱。</p>
-        <div class="stats"><section class="card"><span>账号</span><strong>{{ state.counts?.users || 0 }}</strong></section><section class="card"><span>局域网资源</span><strong>{{ state.counts?.resources || 0 }}</strong></section><section class="card"><span>有效租约</span><strong>{{ state.counts?.leases || 0 }}</strong></section></div>
+        <div class="stats overview-stats">
+          <section class="card"><span>账号</span><strong>{{ state.counts?.users ?? '—' }}</strong></section>
+          <section class="card"><span>设备</span><strong>{{ state.counts?.devices ?? '—' }}</strong></section>
+          <section class="card"><span>局域网资源</span><strong>{{ state.counts?.resources ?? '—' }}</strong></section>
+          <section class="card"><span>有效租约</span><strong>{{ state.counts?.leases ?? '—' }}</strong></section>
+        </div>
         <section class="card"><h3>从这里开始</h3><div class="quick-start">
           <button class="secondary" @click="page = 'resources'"><strong>1 · 添加资源</strong><small>选择网页、文件共享或终端等常用服务</small></button>
           <button class="secondary" @click="page = 'users'"><strong>2 · 创建账号并授权</strong><small>勾选每个用户可以访问的资源</small></button>
@@ -224,7 +230,7 @@ onUnmounted(() => {
       <RemotePanel v-else-if="page === 'remote'" :request="request" />
       <template v-else-if="page === 'diagnostics'">
         <section class="card"><h3>运行诊断</h3><p>最近检查：{{ state.runtime?.sampled_at && !state.runtime.sampled_at.startsWith('0001-') ? new Date(state.runtime.sampled_at).toLocaleString() : '等待采样' }}</p>
-          <dl><dt>运行时间</dt><dd>{{ state.runtime?.uptime_seconds || 0 }} 秒</dd><dt>进程堆内存</dt><dd>{{ Math.round((state.runtime?.process_heap_bytes || 0) / 1048576) }} MiB</dd><dt>并发任务</dt><dd>{{ state.runtime?.process_goroutines || 0 }}</dd><dt>累计请求 / 错误</dt><dd>{{ state.runtime?.requests || 0 }} / {{ state.runtime?.request_errors || 0 }}</dd><dt>累计 CPU 时间</dt><dd>{{ (state.runtime?.host_resources?.process_cpu_seconds || 0).toFixed(1) }} 秒</dd><dt>峰值驻留内存</dt><dd>{{ Math.round((state.runtime?.host_resources?.process_max_rss_bytes || 0) / 1048576) }} MiB</dd><dt>数据库磁盘可用</dt><dd>{{ ((state.runtime?.host_resources?.database_disk_available_bytes || 0) / 1073741824).toFixed(1) }} GiB</dd><dt>近一分钟认证失败</dt><dd>{{ state.runtime?.authentication_failures_last_minute || 0 }}</dd></dl>
+          <DiagnosticMetrics v-if="state.runtime" :report="state.runtime" />
           <table><thead><tr><th>检查</th><th>状态</th><th>说明</th></tr></thead><tbody><tr v-for="check in (state.runtime?.checks || [])" :key="check.name"><td>{{ check.name }}</td><td>{{ check.status }}</td><td>{{ check.detail }}</td></tr></tbody></table>
           <button class="secondary" :disabled="busy" @click="action(exportDiagnostics)">导出脱敏诊断</button>
         </section>

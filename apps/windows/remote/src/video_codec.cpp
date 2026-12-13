@@ -5,6 +5,7 @@
 #include <mferror.h>
 #include <mftransform.h>
 #include <wrl/client.h>
+#include "encoder_rate.hpp"
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
@@ -71,6 +72,9 @@ struct Codec::Impl {
 };
 Codec::Codec(Mode m,std::uint32_t w,std::uint32_t h,std::uint32_t f,std::uint32_t b):impl_(std::make_unique<Impl>(m,w,h,f,b)){}
 Codec::~Codec()=default;
+bool Codec::setBitrate(uint32_t bitrate) {
+ return impl_->mode == Mode::encode && changeBitrate(impl_->transform.Get(), bitrate);
+}
 std::vector<Packet> Codec::encode(const Frame& f,std::int64_t timestamp){auto& p=*impl_;if(p.mode!=Mode::encode||f.width!=p.width||f.height!=p.height||f.nv12.size()!=size_t(p.width)*p.height*3/2)throw std::invalid_argument("encoder frame mismatch");auto s=sample(f.nv12.data(),DWORD(f.nv12.size()),timestamp,10'000'000/p.fps);check(p.transform->ProcessInput(0,s.Get(),0),"encode frame");std::vector<Packet> out;for(auto& v:p.pull()){LONGLONG time=0;v->GetSampleTime(&time);UINT32 key=0;v->GetUINT32(MFSampleExtension_CleanPoint,&key);out.push_back({time,key!=0,bytes(v.Get())});}return out;}
 void Codec::decode(const std::uint8_t* data,std::size_t length,std::int64_t stamp,const std::function<void(const FrameView&)>& receive){
  auto& p=*impl_;if(p.mode!=Mode::decode)throw std::invalid_argument("decoder mode");

@@ -25,7 +25,7 @@
 
 namespace netgo::desktop {
 namespace {
-constexpr unsigned fps = remote::desktop_fps;
+const unsigned fps = remote::desktop_fps;
 Json call(const std::string &site, const std::string &method, const std::string &path,
           const Json &body = nullptr, const std::string &idem = {},
           const std::function<bool()> &active = {}) {
@@ -49,6 +49,7 @@ struct Capture {
     std::unique_ptr<video::GpuEncoder> gpu;
     std::unique_ptr<video::Codec> software;
     bool selected = false;
+    remote::CapturePacing pacing;
     unsigned sourceWidth = 0, sourceHeight = 0;
     void resetEncoder() {
         input.release();
@@ -74,7 +75,7 @@ struct Capture {
             if (c.frame.width) { size.width = c.frame.width; size.height = c.frame.height; }
             c.frame.width = size.width;
             c.frame.height = size.height;
-            auto bitrate = remote::desktop_bitrate(size.width, size.height);
+            auto bitrate = c.pacing.bitrate(remote::desktop_bitrate(size.width, size.height));
             if (!c.selected) {
                 c.selected = true;
                 try {
@@ -311,7 +312,8 @@ void host(const std::string &site, Callbacks cb) {
                         h.capture->packets.push_back({remote::Kind::video, std::move(packet.h264)});
                 }
                 if (Clock::now() >= h.next) {
-                    h.next = Clock::now() + std::chrono::milliseconds(1000 / fps);
+                    auto now = Clock::now();
+                    auto late = std::chrono::duration_cast<std::chrono::milliseconds>(now - h.next).count();
                     if (h.captureLost != Clock::time_point{} && Clock::now()-h.captureLost > std::chrono::seconds(3)) throw Error("remote_capture_lost");
                     if (!h.captureReady) {
                         h.next = Clock::now()+std::chrono::milliseconds(250);
@@ -330,6 +332,13 @@ void host(const std::string &site, Callbacks cb) {
                     if (r == capture::Result::frame) h.captureLost = {};
                     if (!h.capture->error.empty())
                         throw Error(h.capture->error);
+                    auto &stream = *h.capture;
+                    if (stream.pacing.observe(r == capture::Result::frame, static_cast<unsigned>(late))) {
+                        const auto rate = stream.pacing.bitrate(remote::desktop_bitrate(stream.frame.width, stream.frame.height));
+                        if (stream.gpu) stream.gpu->setBitrate(rate);
+                        else if (stream.software) stream.software->setBitrate(rate);
+                    }
+                    h.next = now + std::chrono::milliseconds(stream.pacing.intervalMs());
                 }
                 if (h.audio) {
                     try {

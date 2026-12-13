@@ -1,6 +1,24 @@
 // Keep a response only while it belongs to the current view/mutation epoch.
 // Invalidating permits an immediate fresh read without waiting for a stale one.
 export class LatestQuery<T> {
+  // A navigation supersedes pending reads. Polls join it. Only an accepted
+  // response advances the cursor displayed with the rows.
+  static page<C, V>(cursor: { value: C }, load: (at: C, signal: AbortSignal) => Promise<V>, accept: (value: V, at: C) => void) {
+    const read = (at: C) => new LatestQuery(signal => load(at, signal), value => {
+      accept(value, at)
+      cursor.value = at
+    })
+    let query: LatestQuery<V> | undefined
+    function invalidate() { query?.invalidate(); query = undefined }
+    return {
+      invalidate,
+      run(at?: C) {
+        if (at !== undefined) invalidate()
+        const current = query ??= read(at ?? cursor.value)
+        return current.run().finally(() => { if (query === current) query = undefined })
+      },
+    }
+  }
   private revision = 0
   private pending: Promise<void> | undefined
   private controller: AbortController | undefined

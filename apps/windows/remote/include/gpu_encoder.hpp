@@ -9,6 +9,7 @@ class GpuEncoder {
     GpuEncoder(const GpuEncoder &) = delete;
     std::vector<Packet> encode(const capture::Surface &, int64_t timestamp);
     std::vector<Packet> drain();
+    bool setBitrate(uint32_t bitrate);
 
   private:
     struct Impl;

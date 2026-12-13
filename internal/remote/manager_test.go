@@ -37,7 +37,7 @@ type fixture struct {
 	path, boot string
 }
 
-func setup(t *testing.T) *fixture {
+func setup(t testing.TB) *fixture {
 	t.Helper()
 	f := &fixture{now: time.Now().UTC().Truncate(time.Millisecond), path: filepath.Join(t.TempDir(), "state.db"), boot: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 16))}
 	db, e := store.Open(f.path)

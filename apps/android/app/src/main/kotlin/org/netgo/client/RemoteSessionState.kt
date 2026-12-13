@@ -28,6 +28,8 @@ internal class RemoteSessionState(
         private set
     var videoRatio by mutableFloatStateOf(16f / 9f)
         private set
+    var videoStats by mutableStateOf("")
+        private set
     var capabilities by mutableStateOf(0)
         private set
     var files by mutableStateOf<List<String>>(emptyList())
@@ -55,7 +57,7 @@ internal class RemoteSessionState(
                 NativeRemote.viewerCapabilitiesNative(viewOnly, audio))
             remote = session
             session.videoSizeChanged = { videoRatio = it }
-            session.capabilitiesChanged = { capabilities = it; if (it and 2 == 0) textInput.reset() }
+            session.capabilitiesChanged = { capabilities = it; if (it and 2 == 0) textInput.interrupt() }
             session.event = ::receive
             session.finished = {
                 finished = true
@@ -65,6 +67,8 @@ internal class RemoteSessionState(
                 }
                 downloadPending = false
                 capabilities = 0
+                videoStats = ""
+                textInput.interrupt()
                 releaseTextureIfUnused()
             }
             session.start()
@@ -89,6 +93,7 @@ internal class RemoteSessionState(
             }
         }
         if (closed) return
+        if (value.optString("action") == "video.stats") { videoStats = value.optString("summary"); return }
         if (value.optString("action") == "input") { textInput.receive(value); return }
         when {
             value.has("error") -> NetGoRuntime.message.value = "操作失败：" + value.optString("error")
@@ -141,7 +146,7 @@ internal class RemoteSessionState(
         closed = true
         pendingTransfer = null
         scope.cancel()
-        textInput.reset()
+        textInput.interrupt()
         if (uploadOwner == null) { uploadPath?.delete(); uploadPath = null }
         remote?.stop()
         // Otherwise onClosed releases the texture after the native worker drains.

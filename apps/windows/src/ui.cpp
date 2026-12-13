@@ -238,8 +238,10 @@ void drawStatus(Json status) {
         entrance += L"（" + wide(candidate) + L"）";
     std::wstring details = L"连接状态：" + stateText(s) + L"\r\n\r\n控制入口：" + entrance +
                            L"\r\n\r\n数据路径：" + route + L"\r\n\r\n虚拟地址：" + wide(d.value("ip", "—")) +
-                           L"\r\n\r\n接收 / 发送：" + std::to_wstring(d.value("rx", int64_t(0)) / 1024) +
-                           L" / " + std::to_wstring(d.value("tx", int64_t(0)) / 1024) + L" KB";
+                           L"\r\n\r\n网关接收 / 发送：" + std::to_wstring(d.value("rx", int64_t(0)) / 1024) +
+                           L" / " + std::to_wstring(d.value("tx", int64_t(0)) / 1024) + L" KiB" +
+                           L"\r\n全部节点接收 / 发送：" + std::to_wstring(d.value("total_rx", int64_t(0)) / 1024) +
+                           L" / " + std::to_wstring(d.value("total_tx", int64_t(0)) / 1024) + L" KiB";
     auto error = currentStatus.value("error", "");
     if (!error.empty())
         details += L"\r\n\r\n" + errorText(error);
@@ -287,6 +289,7 @@ void command(int id) {
     case MenuShow:
         ShowWindow(window, SW_RESTORE);
         SetForegroundWindow(window);
+        if (!polling.exchange(true)) submit({{"action", "status"}});
         break;
     case IDOK:
     case Connect: {
@@ -726,7 +729,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return MAKELRESULT(Connect, DC_HASDEFID);
         case WM_TIMER:
             remoteProcess.poll();
-            if (exiting) return 0;
+            if (exiting || !IsWindowVisible(h) || IsIconic(h)) return 0;
             if (!polling.exchange(true))
                 submit({{"action", "status"}});
             if (TabCtrl_GetCurSel(controls[Tabs]) == 3 && !logsPending) {

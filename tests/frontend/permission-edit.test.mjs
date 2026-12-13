@@ -8,12 +8,13 @@ import { parse } from '@vue/compiler-sfc'
 import * as resources from '../../packages/ui/resources.ts'
 import * as remote from '../../packages/ui/remote.ts'
 import { LatestQuery } from '../../packages/ui/query.ts'
+import { useChoicePage } from '../../apps/ui/src/useChoicePage.ts'
 import { adminAPI } from '../../packages/ui/admin-api.ts'
 
 function panel(name, props, expose, emit = () => {}) {
   const { descriptor } = parse(fs.readFileSync(new URL('../../apps/ui/src/' + name + '.vue', import.meta.url), 'utf8'))
   const script = descriptor.scriptSetup.content + '\nObject.assign(exports, {' + expose + '});'
-  const context = { exports: {}, defineProps: () => props, defineEmits: () => emit, setTimeout, clearTimeout, document: { getElementById: () => null }, require: name => name === 'vue' ? { ...vue, onMounted() {}, onUnmounted() {} } : name.endsWith('/resources') ? resources : name.endsWith('/remote') ? remote : name.endsWith('/admin-api') ? { adminAPI } : { LatestQuery } }
+  const context = { exports: {}, defineProps: () => props, defineEmits: () => emit, setTimeout, clearTimeout, document: { getElementById: () => null }, require: name => name === 'vue' ? { ...vue, onMounted() {}, onUnmounted() {} } : name.endsWith('/resources') ? resources : name.endsWith('/remote') ? remote : name.endsWith('/admin-api') ? { adminAPI } : name.endsWith('/useChoicePage') ? { useChoicePage } : { LatestQuery } }
   vm.runInNewContext(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
   return context.exports
 }
@@ -28,6 +29,20 @@ test('resource conflict preserves the draft and prevents restoring disabled acce
   assert.equal(p.stale.value, true)
   assert.equal(p.form.value.name, 'My draft')
   await p.save(); assert.equal(saves, 0)
+})
+
+test('expiry-only edit retains configured audio while the host has no audio', async () => {
+  let grant = { id:'g', user_id:'u', host_id:'h', capabilities:7, edit_token:'first' }, sent
+  const props = { hosts:[{id:'h',capabilities:3}], hostId:'h', request:async (_, method, body) => {
+    if (method === 'PUT') { sent = body; return grant = {...grant,...body,edit_token:'next'} }
+    return {grants:[grant],users:{},next_after:''}
+  }}
+  const p = panel('RemoteGrants', props, 'form, editGrant, save, refresh, toggle, availablePermissions')
+  p.editGrant(grant); await p.refresh()
+  assert.ok(p.availablePermissions.value.some(p => p.bit === 4))
+  p.form.value.expiry = '2031-01-01T12:00'
+  await p.save(); assert.equal(sent.capabilities, 7)
+  p.toggle(4, false); await p.save(); assert.equal(sent.capabilities, 3)
 })
 
 test('grant refresh detects changes without overwriting draft authority or expiry', async () => {

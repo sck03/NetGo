@@ -184,14 +184,7 @@ func (b *iosBackend) Status(ctx context.Context, p site.Profile) (netbird.DataSt
 	details := node.GetStatusDetails()
 	for n := 0; n < details.Size(); n++ {
 		peer := details.Get(n)
-		out.RX += peer.BytesRx
-		out.TX += peer.BytesTx
-		if strings.Split(peer.IP, "/")[0] == p.GatewayIP && strings.EqualFold(peer.ConnStatus, "connected") {
-			out.Path = "direct"
-			if peer.Relayed {
-				out.Path = "relay"
-			}
-		}
+		out.ObservePeer(&p, peer.IP, strings.EqualFold(peer.ConnStatus, "connected"), peer.Relayed, "", peer.BytesRx, peer.BytesTx)
 	}
 	return out, nil
 }

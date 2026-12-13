@@ -156,15 +156,17 @@ func (m *Manager) Grant(ctx context.Context, c model.Credential, g model.RemoteG
 		if !ok {
 			return model.ErrNotFound
 		}
-		if g.Capabilities & ^host.Capabilities != 0 {
-			return errors.New("remote_capabilities_unavailable")
-		}
 		if !g.ExpiresAt.IsZero() && !g.ExpiresAt.After(now) {
 			return errors.New("invalid_remote_grant_expiry")
 		}
 		old, exists := st.RemoteGrants[g.ID]
 		if err := model.CheckEditToken(old.EditToken, g.EditToken, exists); err != nil {
 			return err
+		}
+		// Temporary hardware loss must not rewrite a configured grant. Only
+		// additions require support now. Runtime checks still require both.
+		if g.Capabilities & ^(host.Capabilities|old.Capabilities) != 0 {
+			return errors.New("remote_capabilities_unavailable")
 		}
 		if old.ID == g.ID && old.Capabilities == g.Capabilities && old.ExpiresAt.Equal(g.ExpiresAt) {
 			g = old

@@ -55,8 +55,7 @@ func (s *Server) adminRoutes(secured func(string, bool, http.HandlerFunc)) {
 		if monitor == nil {
 			monitor = diagnostics.NewMonitor()
 		}
-		report := monitor.Snapshot(s.Config, st)
-		report.Counts = counts
+		report := monitor.Snapshot(s.Config, st, counts)
 		reply(w, 200, AdminSummary{Counts: counts, Revision: st.Revision, ObservedRevision: st.ObservedRevision, LastError: st.LastError, Runtime: report})
 	})
 	secured("GET /netgo/v2/admin/audit", true, func(w http.ResponseWriter, r *http.Request) {

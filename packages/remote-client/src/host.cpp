@@ -391,6 +391,7 @@ void run(ng_remote_host &h) {
                 uint32_t idleWait = 0;
                 uint64_t appliedSequence = gate.offer(a.at("ticket"));
                 uint64_t pendingRenewal = 0;
+                uint64_t nextEcho = 0;
                 InputDispatch input;
                 auto applyInput = [&](const Json& event, std::function<bool()>& active) {
                     require(h.o.input, "remote_input_unavailable");
@@ -447,6 +448,13 @@ void run(ng_remote_host &h) {
                             auto update = json(m);
                             auto sequence = gate.offer(update.at("ticket"));
                             if (sequence > appliedSequence) pendingRenewal = sequence;
+                        } else if (m.kind == Kind::ping) {
+                            require(m.body.size() == 1, "remote_unexpected_message");
+                            const auto now = monotonic_time_ms();
+                            if (now >= nextEcho) {
+                                connection->enqueue(std::move(m));
+                                nextEcho = now + 500;
+                            }
                         } else if (m.kind == Kind::input_release) {
                             require(m.body.empty(), "remote_invalid_input");
                             input.interrupt();

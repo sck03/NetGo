@@ -26,14 +26,14 @@ func TestHistorySurvivesIdentityDeletionAndClosesActiveSession(t *testing.T) {
 				t.Fatal("history removed", history, err)
 			}
 			r := history.Sessions[0]
-			if r.ID != a.Session.ID || r.State != "closed" || r.ClosedAt.IsZero() || r.ControllerAuth != "" {
+			if r.ID != a.Session.ID || r.ClosedAt.IsZero() {
 				t.Fatal("invalid history", r)
 			}
 			st, err := f.m.Store.View()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(model.RemoteRoutes(st)) != 0 {
+			if st.RemoteSessions[r.ID].State != "closed" || len(model.RemoteRoutes(st)) != 0 {
 				t.Fatal("deleted identity still authorized")
 			}
 		})

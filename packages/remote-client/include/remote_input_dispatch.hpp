@@ -21,7 +21,7 @@ public:
         events_ = std::move(events);
         results_ = InputEvent::array();
         index_ = 0;
-        deadline_ = monotonic_time_ms() + 5000;
+        deadline_ = monotonic_time_ms() + input_apply_ms;
         aborted_ = false;
     }
     template<class Apply, class Allowed>

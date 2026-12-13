@@ -37,7 +37,13 @@ struct SiteItem: Identifiable, Equatable {
     private var remoteSuspended=false
     private var nextRemoteAttempt=Date.distantPast
     private var transferEpoch: UInt64 = 0
-    private func clearRemotePresentation() { transferEpoch &+= 1;transferFiles=[];remoteCapabilities=0;textInput.reset() }
+    private func clearRemotePresentation() {
+        transferEpoch &+= 1
+        transferFiles = []
+        remoteCapabilities = 0
+        videoStats = ""
+        textInput.interrupt()
+    }
     func stopRemote(suspend:Bool=true) { if suspend {remoteSuspended=true};viewer.stop();clearRemotePresentation()
 #if os(macOS)
         host.stop()
@@ -55,6 +61,7 @@ struct SiteItem: Identifiable, Equatable {
     let textInput = RemoteTextInput()
     @Published var transferFiles:[String] = []
     @Published var remoteCapabilities: UInt32 = 0
+    @Published private(set) var videoStats = ""
     @Published var remoteViewOnly = false
     @Published var remoteAudio = true
     private var selectedUpload:URL?
@@ -84,6 +91,16 @@ struct SiteItem: Identifiable, Equatable {
     var disableUnattendedAction: (() -> Void)?
     private var timer: Timer?
     private var visible = true
+    @Published private(set) var traffic = ""
+
+    private static func trafficSummary(_ status: [String:Any]) -> String {
+        guard let data = status["data"] as? [String:Any] else { return "" }
+        let candidate = status["control_candidate"] as? String ?? ""
+        let entrance = candidate.isEmpty ? "" : "控制入口 \(candidate) · "
+        let route = ["direct":"直连", "local_relay":"本地中继", "auxiliary_relay":"VPS 中继", "relay_unknown":"中继（待识别）"][data["path"] as? String ?? ""] ?? "等待连接"
+        func kib(_ key: String) -> Int64 { ((data[key] as? NSNumber)?.int64Value ?? 0) / 1024 }
+        return "\(entrance)\(route) · 接收 / 发送（KiB）\n网关 \(kib("rx")) / \(kib("tx")) · 全部节点 \(kib("total_rx")) / \(kib("total_tx"))"
+    }
 
     func setVisible(_ value: Bool) {
         visible = value
@@ -110,7 +127,8 @@ struct SiteItem: Identifiable, Equatable {
         viewer.event = { [weak self] value,current in self?.exchangeEvent(value,current:current) }
         viewer.permissionsChanged = { [weak self] bits in
             self?.remoteCapabilities=bits
-            if bits == 0 { self?.transferFiles=[]; self?.textInput.reset() }
+            if bits == 0 { self?.transferFiles = []; self?.videoStats = "" }
+            if bits & 2 == 0 { self?.textInput.interrupt() }
         }
 #if os(macOS)
         host.changed = { [weak self] text in Task { @MainActor in self?.message=text;if text.contains("系统设置") {self?.remoteSuspended=true} } }
@@ -242,6 +260,8 @@ struct SiteItem: Identifiable, Equatable {
                     let recovering = self.lastSystemPhase == .recovering
                     self.connected = recovering || !["disconnected", "failed", "disconnecting"].contains(state)
                     self.remoteReady = !recovering && object["remote_ready"] as? Bool == true
+                    let traffic = state == "connected" && !recovering ? Self.trafficSummary(object) : ""
+                    if self.traffic != traffic { self.traffic = traffic }
                     let summary = recovering ? SystemTunnelPhase.recovering.message : (object["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                         ?? ["connected":"已连接", "negotiating":"正在建立网络路径", "recovering":"正在恢复连接", "authenticating":"正在登录", "disconnecting":"正在断开"][state]
                         ?? (self.connected ? "正在连接" : "未连接")
@@ -325,6 +345,7 @@ struct SiteItem: Identifiable, Equatable {
             }
         }
         guard current else { return }
+        if value["action"] as? String == "video.stats" { videoStats = value["summary"] as? String ?? ""; return }
         if value["action"] as? String == "input" { textInput.receive(value); return }
         if let error=value["error"] as? String { message="操作失败："+error }
         else if value["action"] as? String == "clipboard.get",let text=value["text"] as? String {

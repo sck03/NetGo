@@ -3,17 +3,18 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import type { AdminRequest } from '../../../packages/ui/contracts'
 import type { AccountCleanupTask, AccountCleanupPage } from '../../../packages/ui/models.generated'
 import { LatestQuery } from '../../../packages/ui/query'
+import { adminAPI } from '../../../packages/ui/admin-api'
 import ListPager from './ListPager.vue'
 const props = defineProps<{ request: AdminRequest }>()
 const page = ref<AccountCleanupPage>({ tasks: [], next_after: '' }), after = ref('')
 const error = ref(''), actionError = ref(''), busy = ref(false)
 const statuses: Record<string, string> = { checking: '核对创建结果中', upstream_unavailable: '身份服务暂不可用', not_found: '暂未发现账号，仍保留创建预约', cleanup_failed: '上游账号清理待重试' }
-const query = new LatestQuery(signal => props.request<AccountCleanupPage>('/netgo/v2/admin/account-creations?after=' + encodeURIComponent(after.value), 'GET', undefined, signal), value => { page.value = value; error.value = '' })
+const api = adminAPI((...args) => props.request(...args))
+const query = LatestQuery.page(after, api.cleanups, value => { page.value = value; error.value = '' })
 let alive = true, timer: ReturnType<typeof setInterval> | undefined
-async function load(cursor = after.value) {
+async function load(cursor?: string) {
   if (busy.value || !alive) return
-  if (cursor !== after.value) { query.invalidate(); after.value = cursor }
-  try { await query.run() } catch (e) { if (alive) error.value = e instanceof Error ? e.message : String(e) }
+  try { await query.run(cursor) } catch (e) { if (alive) error.value = e instanceof Error ? e.message : String(e) }
 }
 async function manage(task: AccountCleanupTask, confirmed_absent = false) {
   if (busy.value || !task.can_manage) return

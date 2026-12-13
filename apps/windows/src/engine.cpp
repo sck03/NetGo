@@ -45,6 +45,7 @@ Json engineRouteResources(const Json& resources) {
 }
 Json safeDiagnostic(const Json& status,const Json& logs) {
  Json safe={{"version",appVersion},{"platform","Windows native C++"},{"state",status.value("state","disconnected")},{"error",status.value("error","")},{"control",status.value("control","")},{"generation",status.value("generation",uint64_t(0))}};
- auto d=status.value("data",Json::object());safe["data"]={{"state",d.value("state","")},{"path",d.value("path","negotiating")},{"rx",d.value("rx",int64_t(0))},{"tx",d.value("tx",int64_t(0))}};
+ auto d=status.value("data",Json::object());safe["data"]={{"state",d.value("state","")},{"path",d.value("path","negotiating")}};
+ for (const auto *key : {"rx", "tx", "total_rx", "total_tx"}) safe["data"][key] = d.value(key, int64_t(0));
  safe["events"]=logs;return safe;
 }}

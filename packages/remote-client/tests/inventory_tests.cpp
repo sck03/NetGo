@@ -4,9 +4,20 @@
 using Json = nlohmann::json;
 using namespace netgo::remote;
 int main() {
-    static_assert(desktop_bitrate(640, 360) == 800000);
-    static_assert(desktop_bitrate(1280, 720) == 3072000);
-    static_assert(desktop_bitrate(4096, 2160) == 6000000);
+    static_assert(profile("").bitrate(640, 360) == 800000);
+    static_assert(profile("balanced").bitrate(1280, 720) == 3072000);
+    static_assert(profile("detail").bitrate(1280, 720) == 4608000);
+    static_assert(profile("low").fps == 15 && profile("fast").fps == 60);
+    static_assert(profile("fast").bitrate(1280, 720) == 6000000);
+    CapturePacing pacing(30);
+    for (int i=0; i<6; ++i) pacing.observe(false, 0);
+    CHECK(pacing.intervalMs() == 100);
+    pacing.observe(true, 0);
+    CHECK(pacing.intervalMs() == 33);
+    for (int i=0; i<4; ++i) pacing.observe(true, 40);
+    CHECK(pacing.intervalMs() == 50 && pacing.bitrate(3000000) == 2000000);
+    for (int i=0; i<200; ++i) pacing.observe(true, 0);
+    CHECK(pacing.intervalMs() == 33 && pacing.bitrate(3000000) == 3000000);
     Json host{{"status", "ready"}, {"available_capabilities", 1}, {"desktop_scope", "user_session"}};
     CHECK(connectableHost(host));
     host["connect_error"] = "remote_access_disabled";

@@ -26,6 +26,8 @@ type Store struct {
 	// One writer connection serializes transactions and makes pool waits cancellable.
 	db     *sql.DB
 	reader *sql.DB
+	writes chan *pendingWrite
+	writer chan struct{}
 }
 
 func Open(path string) (*Store, error) {
@@ -67,6 +69,8 @@ func Open(path string) (*Store, error) {
 		}
 		s.reader.SetMaxOpenConns(4)
 		s.reader.SetMaxIdleConns(4)
+		s.writes = make(chan *pendingWrite, 128)
+		s.writer = make(chan struct{}, 1)
 		if e = s.reader.Ping(); e != nil {
 			s.Close()
 			return nil, e
@@ -230,8 +234,24 @@ func (s *Store) updateWithContext(ctx context.Context, load func(*sql.Tx) (model
 		return e
 	}
 	defer tx.Rollback()
+	return finishUpdate(tx, applyUpdate(ctx, tx, load, fn))
+}
+
+var errUnchanged = errors.New("unchanged transaction")
+
+func finishUpdate(tx *sql.Tx, err error) error {
+	if err == errUnchanged {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func applyUpdate(ctx context.Context, tx *sql.Tx, load func(*sql.Tx) (model.State, error), fn func(*model.State) error) error {
 	// Acquire the write lock before reading. This fences separate processes too.
-	if _, e = tx.ExecContext(ctx, "UPDATE metadata SET id=id WHERE id=1"); e != nil {
+	if _, e := tx.ExecContext(ctx, "UPDATE metadata SET id=id WHERE id=1"); e != nil {
 		return e
 	}
 	before, e := load(tx)
@@ -250,7 +270,7 @@ func (s *Store) updateWithContext(ctx context.Context, load func(*sql.Tx) (model
 		return e
 	}
 	if before.Equal(after) {
-		return nil
+		return errUnchanged
 	}
 	if model.NetworkPolicyChanged(&before, &after) {
 		after.Revision++
@@ -274,10 +294,10 @@ func (s *Store) updateWithContext(ctx context.Context, load func(*sql.Tx) (model
 			return e
 		}
 	}
-	if _, e = tx.ExecContext(ctx, "UPDATE metadata SET revision=?,observed_revision=?,last_error=? WHERE id=1", after.Revision, after.ObservedRevision, after.LastError); e != nil {
-		return e
+	if before.Revision != after.Revision || before.ObservedRevision != after.ObservedRevision || before.LastError != after.LastError {
+		_, e = tx.ExecContext(ctx, "UPDATE metadata SET revision=?,observed_revision=?,last_error=? WHERE id=1", after.Revision, after.ObservedRevision, after.LastError)
 	}
-	return tx.Commit()
+	return e
 }
 
 // ConsumeNonce atomically consumes a digest across callers and restarts. Expiry
@@ -286,11 +306,11 @@ func (s *Store) ConsumeNonce(ctx context.Context, key string, now, expires time.
 	if len(key) != 64 || !expires.After(now) || expires.Sub(now) > 2*time.Minute {
 		return model.ErrUnauthorized
 	}
-	tx, e := s.db.BeginTx(ctx, nil)
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
+	return s.groupWrite(ctx, func(tx *sql.Tx) error { return insertNonce(ctx, tx, key, now, expires) })
+}
+
+func insertNonce(ctx context.Context, tx *sql.Tx, key string, now, expires time.Time) error {
+	var e error
 	// The write statement fences concurrent processes before reading the counter.
 	// Expiry cleanup runs at most once per second, rather than on every request.
 	if _, e = tx.ExecContext(ctx, "DELETE FROM ticket_nonces WHERE expires_ms<=? AND (SELECT nonce_sweep_ms FROM metadata WHERE id=1)<=?", now.UnixMilli(), now.UnixMilli()); e != nil {
@@ -304,9 +324,6 @@ func (s *Store) ConsumeNonce(ctx context.Context, key string, now, expires time.
 		return e
 	}
 	if count >= 65536 {
-		if e = tx.Commit(); e != nil {
-			return e
-		}
 		return model.ErrControlCapacity
 	}
 	result, e := tx.ExecContext(ctx, "INSERT OR IGNORE INTO ticket_nonces(id,expires_ms) VALUES(?,?)", key, expires.UnixMilli())
@@ -320,5 +337,5 @@ func (s *Store) ConsumeNonce(ctx context.Context, key string, now, expires time.
 	if n != 1 {
 		return model.ErrUnauthorized
 	}
-	return tx.Commit()
+	return nil
 }

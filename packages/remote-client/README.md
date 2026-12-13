@@ -45,6 +45,15 @@ driver can still delay join; workers are never detached from their owners.
 The TLS test fixture exercises real sockets, key pinning and possession; its
 six-byte video marker tests protocol dispatch and is not a media benchmark.
 
+`remote_video_profile.hpp` selects a host profile at process startup via
+`NETGO_REMOTE_QUALITY` (`low`, `balanced`, `detail`, `fast`). The default is
+30 fps. `remote_video_flow.hpp` bounds the compressed backlog at 16 packets
+and 8 MiB. After a gap, resume only at an Annex B SPS/PPS/IDR access unit.
+The gap deadline is 2 s and a continuously stalled decoder gets 2.2 s.
+The viewer emits local `video.stats` events every 2 s. FPS counts decoder
+acceptances. Only the host echoes the viewer's one-byte ping sequence.
+RTT includes scheduling and transport delays. It never renews authorization.
+
 Input uses the shared thread-safe C/C++ queue (also used by Swift). It bounds both serialized bytes and event count, coalesces pointer movement, and discards pending actions on focus release, overload or a 1-second local backlog. Each NGR2 input message contains one validated event array; the host checks authorization before every event. Local expiry does not measure time already spent on the network. NGR1 is rejected; update hosts and viewers together. Cancellation closes its server session and reports normal disconnection.
 
 

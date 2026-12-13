@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { ref, computed } from 'vue'
 import { LatestQuery } from '../../packages/ui/query.ts'
+import { adminAPI } from '../../packages/ui/admin-api.ts'
 
 function remotePanel(request) {
   const source = fs.readFileSync(new URL('../../apps/ui/src/RemotePanel.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
@@ -12,6 +13,7 @@ function remotePanel(request) {
   let stop
   const context = {exports:{},Error,defineProps:()=>({request}),document:{hidden:false},setInterval,clearInterval,setTimeout,clearTimeout,require(name) {
     if (name === 'vue') return {ref,computed,watch:()=>{},onMounted:()=>{},onUnmounted:callback=>{stop=callback}}
+    if (name.endsWith('/admin-api')) return {adminAPI}
     if (name.endsWith('/query')) return {LatestQuery}
     if (name.endsWith('/remote')) return {remotePermissions:[]}
     return {}

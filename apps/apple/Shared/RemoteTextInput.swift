@@ -21,16 +21,17 @@ import SwiftUI
         let id = sequence
         changed?("文字已排队，等待对方执行")
         timeout = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(7)) } catch { return }
+            // Cover both bounded queues and the native acknowledgement deadline.
+            do { try await Task.sleep(for: .seconds(11)) } catch { return }
             guard let self, self.pending, self.sequence == id else { return }
-            self.pending = false
+            self.reset()
             self.changed?("尚未收到输入结果；请检查远端后再重试，文字已保留")
         }
     }
 
     func receive(_ value: [String:Any]) {
-        let matches = !submitted.isEmpty && (value["id"] as? NSNumber)?.uint64Value == sequence
-        if matches { pending = false; timeout?.cancel(); timeout = nil }
+        let matches = pending && (value["id"] as? NSNumber)?.uint64Value == sequence
+        if value["id"] != nil && !matches { return }
         if let error = value["error"] as? String {
             changed?(error == "remote_input_unsupported"
                 ? "对方键盘布局不支持这次输入；可尝试发送剪贴板"
@@ -39,10 +40,16 @@ import SwiftUI
             if text == submitted { text = "" }
             changed?("文字已输入")
         }
-        if matches { submitted = "" }
+        if matches { reset() }
     }
 
-    func reset() { pending = false; timeout?.cancel(); timeout = nil }
+    func interrupt() {
+        guard pending else { return }
+        reset()
+        changed?("输入已中断，文字已保留。请检查远端后再重试")
+    }
+
+    private func reset() { pending = false; submitted = ""; timeout?.cancel(); timeout = nil }
 }
 
 struct RemoteTextField: View {

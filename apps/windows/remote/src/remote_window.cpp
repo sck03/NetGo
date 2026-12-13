@@ -553,6 +553,11 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 return 0;
             }
             auto action = e->value("action", "");
+            if (action == "video.stats") {
+                const auto title = "NetGo · 远程桌面 · " + e->at("summary").get<std::string>();
+                SetWindowTextW(window, wide(title).c_str());
+                return 0;
+            }
             if (action == "input") return 0;
             if (action == "clipboard.get") {
                 desktop::clipboardText(e->at("text").get<std::string>());

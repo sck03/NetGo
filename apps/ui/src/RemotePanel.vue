@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { hostAccessLabel, hostStatusLabel, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { LatestQuery } from '../../../packages/ui/query'
+import { adminAPI } from '../../../packages/ui/admin-api'
 import RemoteHistory from './RemoteHistory.vue'
 import ListPager from './ListPager.vue'
 import RemoteGrants from './RemoteGrants.vue'
@@ -27,14 +28,24 @@ function chooseHost(host: Host) {
   document.getElementById('remote-grant')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 let alive = true, refreshVersion = 0, timer: ReturnType<typeof setInterval> | undefined
-const query = new LatestQuery(signal => props.request<RemoteInventory>('/netgo/v2/admin/remote/inventory?after=' + encodeURIComponent(after.value) + '&q=' + encodeURIComponent(search.value), 'GET', undefined, signal), data => {
+const api = adminAPI((...args) => props.request(...args))
+let appliedSearch = ''
+const query = LatestQuery.page(after, (cursor, signal) => api.inventory(cursor, search.value, signal), (data, cursor) => {
+  const selected = inventory.value.hosts.find(h => h.id === hostID.value)
+  const updatedHost = data.hosts.find(h => h.id === hostID.value)
+  if (selected && updatedHost && selected.revision !== updatedHost.revision && selected.capabilities !== updatedHost.capabilities) {
+    notice.value = '所选主机支持的权限已变化，请核对后再保存。'
+  }
+  if (cursor !== after.value || appliedSearch !== search.value) {
+    hostID.value = ''; statusFilter.value = 'all'; appliedSearch = search.value
+  }
   inventory.value = data; loadError.value = ''; loaded.value = true; updated.value = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 })
-async function refresh() {
+async function refresh(cursor?: string) {
   if (busy.value || !alive || document.hidden) return
   const version = ++refreshVersion
   loading.value = true
-  try { await query.run() }
+  try { await query.run(appliedSearch === search.value ? cursor : '') }
   catch (e) { if (alive && version === refreshVersion) loadError.value = e instanceof Error ? e.message : String(e) }
   finally { if (alive && version === refreshVersion) loading.value = false }
 }
@@ -62,9 +73,7 @@ async function change(path: string, method: string, body?: unknown, message = '�
 }
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 async function navigate(cursor = '') {
-  query.invalidate(); after.value = cursor
-  hostID.value = ''; statusFilter.value = 'all'
-  await refresh()
+  await refresh(cursor)
 }
 watch(search, () => {
   query.invalidate()
@@ -75,7 +84,7 @@ onMounted(() => { void refresh(); timer = setInterval(refresh, 5000) })
 onUnmounted(() => { alive = false; query.invalidate(); if (timer) clearInterval(timer); if (searchTimer) clearTimeout(searchTimer) })
 </script>
 <template>
-  <div class="panel-heading remote-heading"><div><h2>让远程协助更简单</h2><p>对方开启共享 → 管理员授予桌面权限 → 用户在客户端连接。</p></div><button class="secondary" :disabled="busy || loading" @click="refresh">{{ loading ? '刷新中…' : '刷新状态' }}</button></div>
+  <div class="panel-heading remote-heading"><div><h2>让远程协助更简单</h2><p>对方开启共享 → 管理员授予桌面权限 → 用户在客户端连接。</p></div><button class="secondary" :disabled="busy || loading" @click="refresh()">{{ loading ? '刷新中…' : '刷新状态' }}</button></div>
   <p v-if="error || loadError" class="alert error" role="alert">{{ error || loadError }}<span v-if="loaded && loadError"> · 当前显示上次成功获取的数据。</span></p>
   <p v-if="notice" class="alert" role="status">{{ notice }}</p>
   <div class="stats remote-stats"><section class="card"><span>本页电脑</span><strong>{{ loaded ? inventory.hosts.length : '—' }}</strong></section><section class="card"><span>本页可连接</span><strong>{{ loaded ? readyCount : '—' }}</strong></section><section class="card"><span>本页会话</span><strong>{{ loaded ? activeSessions.length : '—' }}</strong></section></div>
@@ -86,6 +95,7 @@ onUnmounted(() => { alive = false; query.invalidate(); if (timer) clearInterval(
       <article v-for="host in filteredHosts" :key="host.id" class="host-card" :class="{ selected: hostID === host.id }">
         <div class="panel-heading"><div class="host-identity"><span class="device-icon" aria-hidden="true">▣</span><div><h4>{{ host.name }}</h4><small>{{ host.platform }}</small></div></div><span class="status-pill" :class="host.status">{{ hostStatusLabel(host.status) }}</span></div>
         <p class="host-hint">{{ hints[host.status] || '请刷新状态，或检查客户端版本。' }}</p>
+        <small class="muted">最近在线：{{ host.last_seen && !host.last_seen.startsWith('0001-') ? new Date(host.last_seen).toLocaleString() : '暂无记录' }}</small>
         <div class="capability-tags"><span v-for="permission in permissions.filter(p => host.capabilities & p.bit)" :key="permission.bit">{{ permission.name }}</span></div>
         <div class="host-footer"><small>{{ hostAccessLabel(host.require_consent, host.desktop_scope) }}</small><button class="secondary" :disabled="busy" @click="chooseHost(host)">设置授权</button></div>
       </article>

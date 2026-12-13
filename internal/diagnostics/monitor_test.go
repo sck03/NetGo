@@ -25,7 +25,7 @@ func TestRuntimeAlertsAreBoundedRedactedAndNeverInventNetworkAcceptance(t *testi
 	st.LastError = "sensitive-token"
 	st.Users["private-account"] = model.User{ID: "private-account", Email: "private@example.test"}
 	st.Credentials["secret-token"] = model.Credential{UserID: "private-account"}
-	if m.Snapshot(c, st).Status != "critical" {
+	if m.Snapshot(c, st, nil).Status != "critical" {
 		t.Fatal("missing sample reported healthy")
 	}
 	m.Probe = func(context.Context, site.Config) ([]Check, HostResources) {
@@ -35,10 +35,10 @@ func TestRuntimeAlertsAreBoundedRedactedAndNeverInventNetworkAcceptance(t *testi
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Add(1)
-		go func() { defer wg.Done(); m.Observe(401, true); _ = m.Snapshot(c, st) }()
+		go func() { defer wg.Done(); m.Observe(401, true); _ = m.Snapshot(c, st, nil) }()
 	}
 	wg.Wait()
-	r := m.Snapshot(c, st)
+	r := m.Snapshot(c, st, nil)
 	b, _ := json.Marshal(r)
 	for _, secret := range []string{"private-account", "private@example.test", "secret-token", "sensitive-token", "secret-path"} {
 		if strings.Contains(string(b), secret) {
@@ -51,7 +51,7 @@ func TestRuntimeAlertsAreBoundedRedactedAndNeverInventNetworkAcceptance(t *testi
 	m.mu.Lock()
 	m.sampled = time.Now().Add(-2 * time.Minute)
 	m.mu.Unlock()
-	if m.Snapshot(c, model.NewState()).Status != "critical" {
+	if m.Snapshot(c, model.NewState(), nil).Status != "critical" {
 		t.Fatal("stale sample reported healthy")
 	}
 }

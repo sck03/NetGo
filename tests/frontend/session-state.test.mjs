@@ -11,7 +11,7 @@ import { ref, computed, watch, nextTick } from 'vue'
 
 function app() {
   const source = fs.readFileSync(new URL('../../apps/ui/src/App.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion,pollState,refreshVisible};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion,pollState,refreshVisible,listPage,listAfter,auditPage,auditBefore};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const clock = {now: Date.now()}, document = {hidden:false}
   const context = { exports: {}, console, Error, Date: class extends Date { static now() { return clock.now } }, setInterval, clearInterval, setTimeout, document, window: {confirm:()=>true}, require(name) {
     if (name==='vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:()=>{}}
@@ -25,6 +25,24 @@ function app() {
   vm.runInNewContext(code,context)
   return {...context.exports.test, clock, document}
 }
+
+test('failed navigation keeps committed rows and refresh cursor, diagnostics reopens at latest', async () => {
+  const ui = app(), calls = []
+  ui.admin.onActiveChange(true)
+  Object.defineProperty(ui.admin, 'active', {value:true})
+  ui.admin.request = async path => {
+    calls.push(path)
+    if (path.endsWith('after=bad')) throw Error('offline')
+    return { users: {u: {id:path}}, events:[] }
+  }
+  ui.page.value = 'users'; await nextTick(); await ui.listPage('good'); await ui.listPage('bad')
+  assert.equal(ui.listAfter.value,'good'); assert.match(ui.state.value.users.u.id,/after=good$/)
+  await ui.refresh(); assert.match(calls.at(-1), /after=good$/)
+  ui.page.value = 'diagnostics'; await nextTick(); await ui.refresh(); await ui.auditPage(42)
+  assert.equal(ui.auditBefore.value,42)
+  ui.page.value = 'overview'; await nextTick(); ui.page.value = 'diagnostics'; await nextTick(); await ui.refresh()
+  assert.equal(ui.auditBefore.value,0); assert.equal(calls.at(-1),'/netgo/v2/admin/audit')
+})
 
 test('account polling refreshes aged state, pauses in the background, and refreshes on focus', async () => {
   const ui = app()

@@ -5,7 +5,51 @@ import (
 	"errors"
 	"netgo/internal/model"
 	"testing"
+	"time"
 )
+
+func BenchmarkIdleHostHeartbeat(b *testing.B) {
+	f := setup(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		f.now = f.now.Add(time.Microsecond)
+		if _, err := f.m.Heartbeat(b.Context(), f.h, f.boot, ""); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestGrantPreservesUnavailablePermissionsWithoutAddingNewOnes(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	st, err := f.m.Store.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := st.Hosts["host"]
+	h.Capabilities = 1
+	if _, err := f.m.Register(ctx, f.h, h); err != nil {
+		t.Fatal(err)
+	}
+	g := st.RemoteGrants[model.Hash("user:host")]
+	g.ExpiresAt = f.now.Add(time.Hour)
+	saved, err := f.m.Grant(ctx, f.c, g)
+	if err != nil || saved.Capabilities != 3 {
+		t.Fatal(saved, err)
+	}
+	g = saved.RemoteGrant
+	g.Capabilities = 1
+	saved, err = f.m.Grant(ctx, f.c, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g = saved.RemoteGrant
+	g.Capabilities = 3
+	if _, err = f.m.Grant(ctx, f.c, g); err == nil || err.Error() != "remote_capabilities_unavailable" {
+		t.Fatal(err)
+	}
+}
 
 func TestGrantEditsFenceStaleFormsAndRecreation(t *testing.T) {
 	f := setup(t)

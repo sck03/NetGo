@@ -11,17 +11,18 @@ const props = defineProps<{ request: AdminRequest; hosts: Host[]; hostId: string
 const api = adminAPI((...args) => props.request(...args))
 const emit = defineEmits<{ 'update:hostId': [value: string]; changed: [grantID: string, revision?: number] }>()
 const selectedHost = computed(() => props.hosts.find(h => h.id === props.hostId))
-const availablePermissions = computed(() => permissions.filter(p => (selectedHost.value?.capabilities ?? 0) & p.bit))
 const page = ref<GrantPage>({ grants: [], users: {}, next_after: '' }), after = ref('')
 const form = ref({ user_id: '', capabilities: 1, expiry: '', edit_token: '' })
 const selectedGrant = ref<Grant>(), selectionReady = ref(false)
+const supported = computed(() => selectedHost.value?.capabilities ?? 0)
+const configured = computed(() => selectedGrant.value?.capabilities ?? 0)
+const availablePermissions = computed(() => permissions.filter(p => (supported.value | configured.value | form.value.capabilities) & p.bit))
 const selectedLabel = ref('')
 const error = ref(''), actionError = ref(''), notice = ref(''), busy = ref(false), loading = ref(false)
 const stale = computed(() => selectionReady.value && form.value.edit_token !== (selectedGrant.value?.edit_token ?? ''))
 const label = (bits: number) => permissions.filter(p => bits & p.bit).map(p => p.name).join('、')
-const base = () => '/netgo/v2/admin/remote/grants?host_id=' + encodeURIComponent(props.hostId)
-const query = new LatestQuery(signal => props.request<GrantPage>(base() + '&after=' + encodeURIComponent(after.value), 'GET', undefined, signal), value => { page.value = value })
-const selection = new LatestQuery(signal => props.request<GrantPage>(base() + '&user_id=' + encodeURIComponent(form.value.user_id), 'GET', undefined, signal), value => {
+const query = LatestQuery.page(after, (cursor, signal) => api.grants(props.hostId, { cursor }, signal), value => { page.value = value })
+const selection = new LatestQuery(signal => api.grants(props.hostId, { user: form.value.user_id }, signal), value => {
   acceptSelection(value.grants[0], value.users[form.value.user_id] || '')
 })
 function acceptSelection(grant: Grant | undefined, label: string) {
@@ -32,16 +33,16 @@ function acceptSelection(grant: Grant | undefined, label: string) {
 }
 let alive = true, revision = 0, timer: ReturnType<typeof setInterval> | undefined
 function reloadGrant() {
-  form.value.capabilities = remoteCapabilities(selectedGrant.value?.capabilities ?? 1, selectedHost.value?.capabilities ?? 0)
+  form.value.capabilities = selectedGrant.value?.capabilities ?? 1
   form.value.expiry = expiryInput(selectedGrant.value?.expires_at ?? '')
   form.value.edit_token = selectedGrant.value?.edit_token ?? ''
 }
-async function refresh() {
+async function refresh(cursor?: string) {
   if (!props.hostId || busy.value || !alive || document.hidden) return
   const version = ++revision
   loading.value = true
   try {
-    await query.run()
+    await query.run(cursor)
     if (!alive || version !== revision) return
     if (form.value.user_id) {
       const grant = page.value.grants.find(g => g.user_id === form.value.user_id)
@@ -55,7 +56,6 @@ async function refresh() {
   catch (e) { if (alive && version === revision) error.value = e instanceof Error ? e.message : String(e) }
   finally { if (alive && version === revision) loading.value = false }
 }
-async function navigate(cursor = '') { query.invalidate(); after.value = cursor; await refresh() }
 function toggle(bit: number, checked: boolean) { form.value.capabilities = checked ? form.value.capabilities | bit : form.value.capabilities & ~bit }
 function preset(bits: number) { form.value.capabilities = remoteCapabilities(bits, selectedHost.value?.capabilities ?? 0) }
 function editGrant(grant: Grant) {
@@ -100,7 +100,8 @@ async function save() {
   if (!selectionReady.value || stale.value || loading.value || !form.value.user_id || !selectedHost.value) return
   try {
     const { user_id, expiry, edit_token } = form.value
-    const capabilities = remoteCapabilities(form.value.capabilities, selectedHost.value.capabilities)
+    const capabilities = form.value.capabilities
+    if (capabilities & ~(supported.value | configured.value)) throw new Error('主机能力已变化，请取消当前不可用的新增权限。')
     if (capabilities) await change(() => api.saveGrant({ user_id, host_id: props.hostId, capabilities, expires_at: expiryPayload(expiry, selectedGrant.value?.expires_at), edit_token }))
   } catch (e) { actionError.value = e instanceof Error ? e.message : String(e) }
 }
@@ -126,10 +127,18 @@ onUnmounted(() => { alive = false; query.invalidate(); selection.invalidate(); i
     <form class="grant-form" @submit.prevent="save">
       <p v-if="stale" class="alert" role="status">授权已发生变化，草稿已保留。请载入最新设置并核对权限。<button type="button" class="secondary" :disabled="busy" @click="reloadGrant">载入最新设置</button></p>
       <div class="form-columns"><UserPicker v-model="form.user_id" :label="page.users[form.user_id] || selectedLabel" :request="request" :disabled="busy" /><label>电脑<select :value="hostId" @change="emit('update:hostId', ($event.target as HTMLSelectElement).value)" :disabled="busy" required><option value="" disabled>选择电脑</option><option v-for="host in hosts" :key="host.id" :value="host.id">{{ host.name }}</option></select></label></div>
-      <template v-if="selectedHost"><div class="preset-bar"><span>快捷选择</span><button type="button" class="secondary" :disabled="busy" @click="preset(1)">仅观看</button><button v-if="selectedHost.capabilities & 2" type="button" class="secondary" :disabled="busy" @click="preset(3)">观看并操作</button></div><fieldset class="permission-list"><legend>允许的操作</legend><label v-for="permission in availablePermissions" :key="permission.bit" class="check"><input type="checkbox" :checked="!!(form.capabilities & permission.bit)" :disabled="busy || permission.bit === 1" @change="toggle(permission.bit, ($event.target as HTMLInputElement).checked)">{{ permission.name }}</label></fieldset></template>
+      <template v-if="selectedHost">
+        <div class="preset-bar"><span>快捷选择</span><button type="button" class="secondary" :disabled="busy" @click="preset(1)">仅观看</button><button v-if="supported & 2" type="button" class="secondary" :disabled="busy" @click="preset(3)">观看并操作</button></div>
+        <fieldset class="permission-list"><legend>允许的操作</legend>
+          <label v-for="permission in availablePermissions" :key="permission.bit" class="check">
+            <input type="checkbox" :checked="!!(form.capabilities & permission.bit)" :disabled="busy || permission.bit === 1" @change="toggle(permission.bit, ($event.target as HTMLInputElement).checked)">{{ permission.name }}{{ supported & permission.bit ? '' : '（暂不可用）' }}
+          </label>
+        </fieldset>
+        <small v-if="configured & ~supported" class="muted">主机恢复支持后，保留的权限会重新生效。取消勾选并保存会移除该权限。</small>
+      </template>
       <div class="form-columns"><label>到期时间（可留空）<input v-model="form.expiry" type="datetime-local" :disabled="busy"><small class="muted">按当前浏览器时区填写，留空表示不设到期时间。</small></label><div class="actions"><button class="primary" :disabled="busy || loading || !selectionReady || stale || !form.user_id || !selectedHost || !(selectedHost.capabilities & 1)">{{ busy ? '处理中…' : '保存桌面授权' }}</button></div></div>
     </form>
     <div class="access-list"><div v-for="grant in page.grants" :key="grant.id" class="access-row"><div><strong>{{ page.users[grant.user_id] || grant.user_id }}</strong><small>访问 {{ selectedHost?.name || grant.host_id }}</small></div><div><span>{{ label(grant.capabilities) }}</span><small>{{ grant.active ? (expiryInput(grant.expires_at) ? '到期：' + expiryInput(grant.expires_at).replace('T', ' ') : '不设到期时间') : '授权已到期' }}</small></div><div class="actions"><button class="secondary" :disabled="busy" @click="editGrant(grant)">修改</button><button class="secondary danger-text" :disabled="busy" @click="revoke(grant)">撤销</button></div></div><p v-if="hostId && !loading && !page.grants.length" class="empty">尚未授予桌面访问权限。</p></div>
-    <ListPager :after="after" :next="page.next_after" :busy="busy || loading" @navigate="navigate" />
+    <ListPager :after="after" :next="page.next_after" :busy="busy || loading" @navigate="refresh" />
   </section>
 </template>

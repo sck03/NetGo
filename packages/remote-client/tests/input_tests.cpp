@@ -18,6 +18,17 @@ int main(){try{
  wheel.consume(90,false);wheel.reset();check(wheel.consume(30,false)==0,"release retained wheel remainder");
  check(wheel.consume(-270,false)==-2,"negative multi-step scroll");
  InputQueue q;
+ const InputEvent text{{"type","text"},{"text","private"},{"id",42u}};
+ for (auto mode : {0,1,2}) {
+  check(q.push(text,100),"accepted text");
+  if(mode==1) q.push({{"type","release"}},101);
+  if(mode==2) q.interrupt();
+  const auto result=q.take(1100);
+  check(result==InputEvent::array({interrupted_text(text)}) && !valid_input_batch(result),"local terminal receipt only");
+  const auto next=q.take(1100);
+  check(next.empty() || (next.size()==1 && next[0]["type"]=="release"),"no text replay");
+  check(q.take(1100).empty(),"single terminal receipt");
+ }
  for(unsigned x=0;x<10000;++x)check(q.push({{"type","move"},{"x",x},{"y",0}},100),"move");
  auto events=q.take(101);check(events.size()==1&&events[0]["x"]==9999,"move coalescing");
  q.push({{"type","key"},{"code",17},{"down",true}},100);

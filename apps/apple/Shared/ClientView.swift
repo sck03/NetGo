@@ -12,6 +12,23 @@ struct ClientView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var uploading = false
     var body: some View {
+        ScrollView {
+            content.padding()
+        }
+#if os(iOS)
+        .scrollDismissesKeyboard(.interactively)
+#endif
+        .onAppear { model.setVisible(scenePhase == .active) }
+        .onDisappear { model.setVisible(false) }
+        .onChange(of: scenePhase) { _, value in model.setVisible(value == .active) }
+        .modifier(ClientImport(model: model, importing: $importing, uploading: uploading))
+    }
+    private func mouseButton(_ button: Int) {
+        if !model.viewer.input([["type":"button","button":button,"down":true],["type":"button","button":button,"down":false]]) {
+            model.message="鼠标操作尚未发送，请重试"
+        }
+    }
+    private var content: some View {
         VStack(spacing: 12) {
             HStack { Text("NetGo").font(.title2.bold()); Spacer(); Button("导入站点") { uploading=false;importing = true } }
             Picker("站点",selection:$model.selected) { ForEach(model.sites) { Text($0.name).tag($0.id) } }
@@ -20,10 +37,11 @@ struct ClientView: View {
             Toggle("替换此账号的其他连接",isOn:$model.replaceSessions).disabled(model.connected)
             Toggle("通过旁路由访问互联网（需要账号授权）",isOn:$model.internet).disabled(model.connected)
             HStack { Button("连接") { model.connect() }.disabled(model.connected); Button("断开") { model.disconnect() }; Spacer(); Text(model.message).font(.caption) }
+            if model.connected && !model.traffic.isEmpty { Text(model.traffic).font(.caption).monospacedDigit() }
             ForEach(model.resources,id: \.self) { Text($0).font(.caption) }
             Divider()
             HStack { Text("远程桌面"); Spacer(); Button("刷新主机") { model.loadHosts() }.disabled(!model.remoteReady || model.hostsLoading) }
-            HStack {
+            VStack(alignment: .leading) {
                 Toggle("仅观看", isOn: $model.remoteViewOnly)
                 Toggle("播放对方声音（主机支持时）", isOn: $model.remoteAudio)
             }.disabled(model.remoteCapabilities != 0)
@@ -47,6 +65,7 @@ struct ClientView: View {
             }
             RemoteDownloadsView(store: model.downloads)
             ScreenView(viewer:model.viewer).frame(minHeight:180).background(.black)
+            if !model.videoStats.isEmpty { Text(model.videoStats).font(.caption).monospacedDigit() }
             HStack {
                 RemoteTextField(input: model.textInput, viewer: model.viewer, enabled: model.remoteCapabilities & 2 != 0)
                 Button("停止远控") { model.stopRemote() }
@@ -65,10 +84,15 @@ struct ClientView: View {
 #endif
             }.disabled(model.remoteCapabilities & 2 == 0)
         }
-        .padding()
-        .onAppear { model.setVisible(scenePhase == .active) }
-        .onDisappear { model.setVisible(false) }
-        .onChange(of: scenePhase) { _, value in model.setVisible(value == .active) }
+    }
+}
+
+private struct ClientImport: ViewModifier {
+    @ObservedObject var model: ClientModel
+    @Binding var importing: Bool
+    let uploading: Bool
+    func body(content: Content) -> some View {
+        content
         .fileImporter(isPresented:$importing,allowedContentTypes:uploading ? [.item]:[.json],allowsMultipleSelection:false) { result in
             do {
                 guard let url=try result.get().first else {return}
@@ -80,10 +104,5 @@ struct ClientView: View {
             Button("取消",role:.cancel) { model.cancelImport() }
             Button("确认管理员提供的配置") { model.approveImport() }
         } message: { Text("导入文件更改了站点地址或证书。请确认文件来自你的服务器管理员后继续。") }
-    }
-    private func mouseButton(_ button: Int) {
-        if !model.viewer.input([["type":"button","button":button,"down":true],["type":"button","button":button,"down":false]]) {
-            model.message="鼠标操作尚未发送，请重试"
-        }
     }
 }

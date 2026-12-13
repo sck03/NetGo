@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { ref, computed, watch, effectScope } from 'vue'
-import { LatestQuery } from '../../packages/ui/query.ts'
+import { useChoicePage } from '../../apps/ui/src/useChoicePage.ts'
+import { adminAPI } from '../../packages/ui/admin-api.ts'
 
 function picker(request, selected = '') {
   const source = fs.readFileSync(new URL('../../apps/ui/src/UserPicker.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
@@ -14,12 +15,29 @@ function picker(request, selected = '') {
   const props = { request, modelValue: selected, disabled: false }
   const context = {exports:{},defineProps:()=>props,defineEmits:()=>()=>{},setTimeout,clearTimeout,require(name) {
     if (name === 'vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:callback=>{unmount=callback}}
-    if (name.endsWith('/query')) return {LatestQuery}
+    if (name.endsWith('/admin-api')) return {adminAPI}
+    if (name.endsWith('/useChoicePage')) return {useChoicePage}
     return {}
   }}
   scope.run(() => vm.runInNewContext(code, context))
   return {...context.exports.test,props,stop() { unmount(); scope.stop() }}
 }
+
+test('failed choice navigation preserves rows, cursor and retry scope', async () => {
+  const ui = picker(async path => {
+    if (path.includes('after=bad')) throw Error('offline')
+    return { users: [{id:'selected'}], next_after: 'bad' }
+  })
+  try {
+    await ui.load('good')
+    const page = ui.page.value
+    await ui.load('bad')
+    assert.equal(ui.after.value, 'good')
+    assert.equal(ui.page.value, page)
+    assert.equal(ui.error.value, 'offline')
+    assert.equal(ui.busy.value, false)
+  } finally { ui.stop() }
+})
 
 test('remote account pagination preserves a selection outside the current page', async () => {
   const calls = []

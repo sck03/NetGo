@@ -7,6 +7,7 @@
 #include <mferror.h>
 #include <mftransform.h>
 #include <wrl/client.h>
+#include "encoder_rate.hpp"
 #include <stdexcept>
 #include <cstdio>
 #include <chrono>
@@ -292,6 +293,7 @@ struct GpuEncoder::Impl {
         return result;
     }
 };
+bool GpuEncoder::setBitrate(uint32_t bitrate) { return changeBitrate(impl_->encoder.Get(), bitrate); }
 GpuEncoder::GpuEncoder(const capture::Surface &s, uint32_t w, uint32_t h, uint32_t fps, uint32_t rate)
     : impl_(std::make_unique<Impl>(s, w, h, fps, rate)) {}
 GpuEncoder::~GpuEncoder() = default;

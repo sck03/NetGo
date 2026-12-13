@@ -22,6 +22,22 @@ func remoteTarget(ctx context.Context, c model.Credential, id, host string) func
 			}
 		}
 		r := st.RemoteSessions[id]
+		if id == "" && host == c.DeviceID && host != "" {
+			// Idle host heartbeat has no controller or grant dependencies.
+			if err = readRowsContext(ctx, tx, "devices", st.Devices, "WHERE id=?", host); err != nil {
+				return st, err
+			}
+			if err = readRowsContext(ctx, tx, "users", st.Users, "WHERE id=?", c.UserID); err != nil {
+				return st, err
+			}
+			if err = readRowsContext(ctx, tx, "credentials", st.Credentials, "WHERE id=?", c.TokenHash); err != nil {
+				return st, err
+			}
+			if err = readRowsContext(ctx, tx, "hosts", st.Hosts, "WHERE id=?", host); err != nil {
+				return st, err
+			}
+			return st, readRowsContext(ctx, tx, "vpn_leases", st.Leases, "WHERE device_id=?", host)
+		}
 		if r.HostID != "" {
 			host = r.HostID
 		}

@@ -28,6 +28,7 @@ public:
  // Decoder storage stays locked only until this synchronous callback returns.
  void decode(const std::uint8_t*, std::size_t, std::int64_t, const std::function<void(const FrameView&)>&);
  void reset();
+ bool setBitrate(std::uint32_t bitrate);
 private:
  struct Impl;std::unique_ptr<Impl> impl_;
 };

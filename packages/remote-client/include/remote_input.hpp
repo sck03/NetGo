@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 #include <deque>
 #include <mutex>
+#include <utility>
 
 namespace netgo::remote {
 using InputEvent = nlohmann::json;
@@ -10,6 +11,13 @@ inline constexpr std::size_t input_batch_limit = 60 * 1024;
 inline constexpr std::size_t input_event_limit = 128;
 inline constexpr std::size_t input_text_limit = 8192;
 inline constexpr std::uint64_t input_max_age_ms = 1000;
+inline constexpr std::uint64_t input_apply_ms = 5000, input_ack_ms = 8000;
+
+inline InputEvent interrupted_text(const InputEvent& event) {
+ InputEvent result{{"action", "input"}, {"type", "text"}, {"done", true}, {"error", "remote_input_interrupted"}};
+ if (event.contains("id")) result["id"] = event["id"];
+ return result;
+}
 
 inline bool valid_input(const InputEvent& event) {
  if (!event.is_object() || !event.contains("type") || !event["type"].is_string()) return false;
@@ -45,13 +53,19 @@ class InputQueue {
  struct Entry { InputEvent event; std::size_t bytes; std::uint64_t time; };
  std::mutex mutex_;
  std::deque<Entry> entries_;
+ InputEvent cancelled_ = InputEvent::array();
  std::size_t bytes_ = 2;
  void reset() { entries_.clear(); bytes_ = 2; }
  void append(InputEvent event, std::uint64_t now) {
   auto bytes = event.dump().size() + 1;
   bytes_ += bytes; entries_.push_back({std::move(event), bytes, now});
  }
- void release(std::uint64_t now) { reset(); append({{"type", "release"}}, now); }
+ void discard() {
+  for (const auto& entry : entries_) if (entry.event["type"] == "text")
+   cancelled_.push_back(interrupted_text(entry.event));
+  reset();
+ }
+ void release(std::uint64_t now) { discard(); append({{"type", "release"}}, now); }
  bool expired(std::uint64_t now) const {
   return !entries_.empty() && (now < entries_.front().time || now - entries_.front().time >= input_max_age_ms);
  }
@@ -63,7 +77,7 @@ public:
   auto bytes = events.dump().size() - 1;
   std::lock_guard lock(mutex_);
   if (expired(now)) release(now);
-  if (entries_.size() + events.size() > input_event_limit || bytes_ + bytes > input_batch_limit) return false;
+  if (cancelled_.size() + entries_.size() + events.size() > input_event_limit || bytes_ + bytes > input_batch_limit) return false;
   for (auto &event : events) append(std::move(event), now);
   return true;
  }
@@ -76,20 +90,34 @@ public:
   if (event["type"] == "move" && !entries_.empty() && entries_.back().event["type"] == "move") {
    bytes_ -= entries_.back().bytes; entries_.pop_back();
   }
-  if (entries_.size() >= input_event_limit || bytes_ + bytes > input_batch_limit) {
+  if (cancelled_.size() + entries_.size() >= input_event_limit || bytes_ + bytes > input_batch_limit) {
    // Text submissions can be retried; never erase earlier text to accept more.
    if (event["type"] != "text") release(now);
    return false;
   }
   append(std::move(event), now); return true;
  }
- InputEvent take(std::uint64_t now = monotonic_time_ms()) {
-  std::lock_guard lock(mutex_);
-  if (expired(now)) release(now);
+private:
+ InputEvent drain() {
   auto batch = InputEvent::array();
   for (auto& entry : entries_) batch.push_back(std::move(entry.event));
   reset(); return batch;
  }
- void clear() { std::lock_guard lock(mutex_); reset(); }
+public:
+ // Cancellation receipts travel only between local queues and the viewer.
+ // They are never valid input events on the wire.
+ InputEvent take(std::uint64_t now = monotonic_time_ms()) {
+  std::lock_guard lock(mutex_);
+  if (expired(now)) release(now);
+  if (!cancelled_.empty()) return std::exchange(cancelled_, InputEvent::array());
+  return drain();
+ }
+ void interrupt() { std::lock_guard lock(mutex_); discard(); }
+ InputEvent receipts(std::uint64_t now = monotonic_time_ms()) {
+  std::lock_guard lock(mutex_);
+  if (expired(now)) release(now);
+  return cancelled_.empty() ? InputEvent() : std::exchange(cancelled_, InputEvent::array());
+ }
+ void clear() { std::lock_guard lock(mutex_); reset(); cancelled_.clear(); }
 };
 }

@@ -110,7 +110,7 @@ func (m *Monitor) Run(ctx context.Context, c site.Config) {
 	}
 }
 
-func (m *Monitor) Snapshot(c site.Config, st model.State) RuntimeReport {
+func (m *Monitor) Snapshot(c site.Config, st model.State, counts map[string]int) RuntimeReport {
 	now := time.Now().UTC()
 	m.mu.Lock()
 	r := RuntimeReport{GeneratedAt: now, SampledAt: m.sampled, Version: model.Version, SiteID: c.Site.ID, ConfigRevision: c.Site.ConfigRevision, Status: "ok", Checks: append([]Check{}, m.checks...), Alerts: []Alert{}, Requests: m.requests, RequestErrors: m.failures, UptimeSeconds: int64(now.Sub(m.started).Seconds()), HostResources: m.resources, Acceptance: "NOT-RUN"}
@@ -123,12 +123,7 @@ func (m *Monitor) Snapshot(c site.Config, st model.State) RuntimeReport {
 	samples := [...]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/sched/goroutines:goroutines"}}
 	metrics.Read(samples[:])
 	r.HeapBytes, r.Goroutines = samples[0].Value.Uint64(), int(samples[1].Value.Uint64())
-	r.Counts = map[string]int{"users": len(st.Users), "devices": len(st.Devices), "leases": 0, "resources": len(st.Resources)}
-	for _, lease := range st.Leases {
-		if user, ok := st.Users[lease.UserID]; ok && now.Before(lease.ExpiresAt) && user.Active(now) {
-			r.Counts["leases"]++
-		}
-	}
+	r.Counts = counts
 	add := func(code, severity, message string) {
 		r.Alerts = append(r.Alerts, Alert{code, severity, message})
 		if severity == "critical" {

@@ -116,15 +116,6 @@ func (d *Daemon) Down(ctx context.Context) error {
 	return e
 }
 
-type DataStatus struct {
-	State string `json:"state"`
-	Path  string `json:"path"`
-	IP    string `json:"ip"`
-	Relay string `json:"relay"`
-	RX    int64  `json:"rx"`
-	TX    int64  `json:"tx"`
-}
-
 func (d *Daemon) Status(ctx context.Context, p site.Profile) (DataStatus, error) {
 	v, e := d.RPC.Status(ctx, &pb.StatusRequest{GetFullPeerStatus: true})
 	if e != nil {
@@ -136,25 +127,7 @@ func (d *Daemon) Status(ctx context.Context, p site.Profile) (DataStatus, error)
 			out.IP = l.IP
 		}
 		for _, peer := range f.Peers {
-			if strings.Split(peer.IP, "/")[0] != p.GatewayIP {
-				continue
-			}
-			out.RX = peer.BytesRx
-			out.TX = peer.BytesTx
-			if !strings.EqualFold(peer.ConnStatus, "connected") {
-				continue
-			}
-			out.Path = "direct"
-			if peer.Relayed {
-				out.Relay = peer.RelayAddress
-				out.Path = "relay_unknown"
-				if relayMatches(peer.RelayAddress, p.LocalRelay) {
-					out.Path = "local_relay"
-				} else if relayMatches(peer.RelayAddress, p.AuxiliaryRelay) {
-					out.Path = "auxiliary_relay"
-				}
-			}
-			break
+			out.ObservePeer(&p, peer.IP, strings.EqualFold(peer.ConnStatus, "connected"), peer.Relayed, peer.RelayAddress, peer.BytesRx, peer.BytesTx)
 		}
 	}
 	return out, nil

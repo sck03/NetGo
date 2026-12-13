@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { ref } from 'vue'
 import { LatestQuery } from '../../packages/ui/query.ts'
+import { adminAPI } from '../../packages/ui/admin-api.ts'
 
 function panel(request) {
   const source = fs.readFileSync(new URL('../../apps/ui/src/AccountCreations.vue', import.meta.url), 'utf8').split('<script setup lang="ts">')[1].split('</script>')[0]
@@ -13,6 +14,7 @@ function panel(request) {
   const context = { exports: {}, Error, defineProps: () => ({request}), document: {hidden:false}, window:{confirm:()=>true},
     setInterval: fn => {poll=fn; return 1}, clearInterval:()=>{}, require(name) {
       if(name==='vue') return {ref,onMounted:fn=>{mounted=fn},onUnmounted:fn=>{unmounted=fn}}
+      if (name.endsWith('/admin-api')) return {adminAPI}
       if(name.endsWith('/query'))return {LatestQuery}
       return {}
     }}

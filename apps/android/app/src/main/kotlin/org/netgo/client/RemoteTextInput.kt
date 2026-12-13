@@ -24,17 +24,18 @@ internal class RemoteTextInput(private val scope: CoroutineScope) {
         pending = true
         NetGoRuntime.message.value = "文字已排队，等待对方执行"
         timeout = scope.launch {
-            delay(7000)
+            // Cover both bounded queues and the native acknowledgement deadline.
+            delay(11000)
             if (pending && sequence == id) {
-                pending = false
+                reset()
                 NetGoRuntime.message.value = "尚未收到输入结果；请检查远端后再重试，文字已保留"
             }
         }
     }
 
     fun receive(event: JSONObject) {
-        val matches = submitted.isNotEmpty() && event.optLong("id") == sequence
-        if (matches) reset()
+        val matches = pending && event.optLong("id") == sequence
+        if (event.has("id") && !matches) return
         if (event.has("error")) NetGoRuntime.message.value =
             if (event.optString("error") == "remote_input_unsupported") "对方键盘布局不支持这次输入；可尝试发送剪贴板"
             else "输入已中断，可能已输入部分文字；请检查远端后再重试"
@@ -42,8 +43,14 @@ internal class RemoteTextInput(private val scope: CoroutineScope) {
             if (value.text == submitted) value = TextFieldValue()
             NetGoRuntime.message.value = "文字已输入"
         }
-        if (matches) submitted = ""
+        if (matches) reset()
     }
 
-    fun reset() { timeout?.cancel(); timeout = null; pending = false }
+    fun interrupt() {
+        if (!pending) return
+        reset()
+        NetGoRuntime.message.value = "输入已中断，文字已保留。请检查远端后再重试"
+    }
+
+    private fun reset() { timeout?.cancel(); timeout = null; pending = false; submitted = "" }
 }

@@ -190,15 +190,7 @@ func (b *androidBackend) Status(ctx context.Context, p site.Profile) (netbird.Da
 	peers := b.node.PeersList()
 	for i := 0; i < peers.Size(); i++ {
 		peer := peers.Get(i)
-		out.RX += peer.BytesRx
-		out.TX += peer.BytesTx
-		if strings.Split(peer.IP, "/")[0] == p.GatewayIP && peer.ConnStatus == sdk.ConnStatusConnected {
-			if peer.Relayed {
-				out.Path = "relay"
-			} else {
-				out.Path = "direct"
-			}
-		}
+		out.ObservePeer(&p, peer.IP, peer.ConnStatus == sdk.ConnStatusConnected, peer.Relayed, "", peer.BytesRx, peer.BytesTx)
 	}
 	return out, nil
 }
