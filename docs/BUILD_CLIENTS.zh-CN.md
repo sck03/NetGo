@@ -148,4 +148,4 @@ Windows 构建需要 UCRT64 GCC/CMake/Ninja 和 Python cryptography；Linux桌�
 
 `build-container.yml` 手动选择 `amd64`、`arm64` 或 `both`，默认只构建验证。勾选 `publish` 后发布 GHCR；选择新版本号，已有版本标签不会覆盖。`latest` 仅接受稳定版本且同时构建两种架构。构建使用仓库锁定的 Go/Node 归档校验和，以及已应用 NetBird/Dex 补丁的源码；最终镜像不携带 Go、Node、源码缓存和测试工具链。两个架构均成功后才合成多架构版本标签。推送包含 BuildKit SBOM 和 provenance。
 
-原有七个平台 Release 发布任务显式授予 `actions: read` 与 `contents: write`，容器发布授予 `packages: write`；下载 Actions 构建产物不再依赖未声明的令牌权限。本轮未重新执行七个平台完整流水线。
+原有七个平台 Release 发布任务显式授予 `actions: read` 与 `contents: write`，容器发布授予 `packages: write`。容器工作流在每种架构上先执行 [启动和重启测试](CONTAINERS.zh-CN.md#隔离容器验证)，通过后才进入可选发布步骤。平台构建和手动容器发布相互独立，各次构建对应的源码与运行记录见 [验证表](REFACTOR_CURRENT.zh-CN.md#github-actions-构建)。

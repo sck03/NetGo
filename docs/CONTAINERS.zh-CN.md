@@ -75,9 +75,21 @@ ng container-recover
 - `publish`：默认关闭，只构建并检查；开启后向 GHCR 推送。
 - `latest`：只有稳定版本并同时构建两种架构时可开启。
 
-工作流构建使用锁定工具链及 NetBird/Dex 补丁。先验证 Compose、执行必要测试和镜像命令冒烟，再推送按运行编号隔离的架构镜像；所有目标成功后合成版本 manifest。已有版本标签拒绝覆盖，`latest` 最后更新。发布附带 SBOM 和 provenance；安装器最终记录 digest。首次设置 GHCR 公共可见性及仓库令牌包权限属于 GitHub 仓库管理配置。
+工作流构建使用锁定工具链及 NetBird/Dex 补丁。每种架构构建后，先验证 Compose 的 `managed` 配置、运行服务启动和重启测试，再检查 CLI 版本和镜像内的运行依赖。启用发布时，先推送按运行编号隔离的架构镜像，所有目标成功后再合成版本 manifest。已有版本标签拒绝覆盖，`latest` 最后更新。发布附带 SBOM 和 provenance，安装器最终记录 digest。首次设置 GHCR 公共可见性及仓库令牌包权限属于 GitHub 仓库管理配置。
 
-本轮本机没有 Linux Docker 引擎：已做代码测试、Linux 目标编译、YAML/脚本检查，未实际安装 Docker、发布镜像或运行完整容器网络验收。新工作流提供可重复的原生构建验证入口，实际发布结果以 GitHub 运行记录为准。
+## 隔离容器验证
+
+在 Linux 仓库根目录运行。需要 Go、Docker 和 Compose，且本机已有与主机架构匹配的测试镜像。下面使用工作流构建后的本地标签 `netgo-check:local`。脚本不拉取镜像，不启动现有 Compose 项目。
+
+```sh
+mkdir -p .cache/tests/container
+CGO_ENABLED=0 go test -tags container_smoke -c -o .cache/tests/container/smoke ./tests/container
+sh tests/container/smoke.sh netgo-check:local .cache/tests/container/smoke
+```
+
+`tests/container/smoke.sh` 以 UID 991 在只读根文件系统上运行测试，禁用外部网络、全部 capabilities 和提权。配置、数据库和 helper 套接字使用独立 tmpfs。测试程序在同一容器里两次启动正式入口脚本，检查 API v2 健康响应、首页、JS、CSS、`netgoctl server probe` 和正常退出。第一次启动验证模拟网关断连及恢复，并初始化管理员。第二次启动验证重复初始化被拒绝、32 字节签名种子未变化。服务产生 `ERROR` 日志会导致测试失败。只通过脚本启动测试二进制。
+
+2026-12-13，Debian 13 amd64 在临时最小镜像中使用 `378426a` 的服务端、CLI、入口脚本与示例配置，`start` 和 `restart` 均通过。管理接口和 helper 使用测试替身。重启覆盖同一容器中的服务进程，未覆盖容器重建或宿主机重启。arm64 只编译了测试程序。正式多架构镜像、真实 NetBird 和网关、宿主网络及升级回滚仍须单独验证。本次未向 GHCR 发布镜像。
 
 ## 手动快照（2026-11-29）
 

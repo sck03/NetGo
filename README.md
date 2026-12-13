@@ -8,11 +8,11 @@ NetGo 将账号、权限、管理网页和 VPN 网关部署在局域网 Debian �
 
 管理端的设备和有效会话独立分页，每页最多 50 项，请求成功后才切页。网页隐藏时暂停定时轮询，重新可见时立即刷新。单独修改到期时间会保留已配置的远控权限。运行诊断显示设备计数、磁盘可用比例和实际网络验收状态。
 
-桌面主机默认目标为 30 FPS，可通过 [画质档位](docs/REMOTE_HOST_FEATURES.zh-CN.md) 调整。文件数据库保留 WAL 和 FULL 同步，独立短写入每批最多合并 64 项。慢盘上的等待条件和两轮实测见 [性能基准](docs/PERFORMANCE_BASELINE.zh-CN.md)。
+桌面主机默认目标为 30 FPS，可通过 [画质档位](docs/REMOTE_HOST_FEATURES.zh-CN.md) 调整。文件数据库保留 WAL 和 FULL 同步，独立短写入每批最多合并 64 项。存储层复用 SQL 语句，每次重新读取身份。机械盘 50 并发的 P95 仍未稳定低于 150 ms，详见 [性能基准](docs/PERFORMANCE_BASELINE.zh-CN.md)。
 
 schema 1–9 数据库在修改前拒绝，需要在新目录初始化，不提供迁移或双写。当前主机和查看器 C ABI 均为 3，客户端、服务端和上游补丁一起构建更新。六项远控权限仍独立协商。Linux/macOS 被控端暂不采集系统音频，结束的会话历史保留 24 小时。
 
-容器服务端通过 **Container server** 工作流手动构建并发布到 GHCR。提供 `install-container.sh` 一键安装、`ng uninstall --yes` 卸载，以及同一套 `ng` 菜单；部署要求、发布步骤和恢复方式见 [容器部署说明](docs/CONTAINERS.zh-CN.md)。当前提交并不代表镜像已发布或完成 Linux Docker 实机验收。
+容器服务端通过 **Container server** 工作流手动构建，可选发布到 GHCR。提供 `install-container.sh` 安装、`ng uninstall --yes` 卸载和统一的 `ng` 菜单。Debian 上的隔离容器已通过服务启动、探测及重启测试。正式多架构镜像和真实网关联调仍待验证，本轮未发布镜像。详见 [容器部署说明](docs/CONTAINERS.zh-CN.md)。
 
 ## 1. 下载哪个包
 

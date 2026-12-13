@@ -1,6 +1,6 @@
 # 执行方案与源码追踪
 
-修订：2026-11-28。当前 API v2 / schema 10。本轮修复 Apple 状态契约、桌面服务恢复、移动音频降级、Android 比例/解码、管理错误状态和分页索引，并拆分服务/媒体职责；定向验证与限制见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。下表历史平台证据只对应各自提交，不代表本次改动已完成平台验收。
+2026-12-13 更新。当前 API v2 / schema 10。三轮改动从 `639a9a6` 到 `378426a`，逐项验证和各平台构建记录见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。下表包含历史证据，平台结果以各自提交为准。
 
 | 需求 | 实现入口 | 已有验证证据（对应各自提交） | 仍须验收 |
 | --- | --- | --- | --- |
@@ -15,7 +15,9 @@
 | Linux图形客户端 | apps/linux、desktopinstall | GTK/FFmpeg、6 CTest、Xvfb；普通用户IPC、更新失败恢复、卸载/重装 | 物理桌面、Linux主机/X11/Wayland和音频 |
 | Android | apps/android、mobile/android.go、共享C ABI | VPN AAR/JNI/Kotlin/APK/lint及独立工作流 | Android实机VPN/远控/IME/恢复 |
 | macOS/iOS | apps/apple、mobile/ios.go、vault/darwin.go | SwiftUI/ObjC++/Packet Tunnel；独立App/模拟器/未签名设备构建 | 签名、权限、macOS/iPhone/iPad实机 |
-| 本轮一致性与性能 | accounts、store/queries、session、remote、ui/auth、原生客户端 | 容量/排序/刷新竞态、审计分页、连接池、域事务、站点取消、媒体缓冲回归；详见本轮记录 | 移动真机生命周期和跨设备长期媒体测试 |
+| 管理端一致性 | [请求](../packages/ui/admin-api.ts)、[轮询](../packages/ui/poll.ts)、[搜索分页](../apps/ui/src/useChoicePage.ts) 和生成类型 | 设备与会话独立分页、搜索与刷新竞态、隐藏恢复、审计重置、权限保留及契约重生成 | 跨设备状态与流量计数 |
+| 短写与身份读取 | internal/store 下的 group_write、write_batch、user_metadata 和 queries | 保存点隔离、批内撤权与跨连接可见性，Windows 和 Debian [磁盘基准](PERFORMANCE_BASELINE.zh-CN.md) | 机械盘 50 并发 P95 稳定低于 150 ms |
+| 容器服务 | deploy/container、tests/container、build-container.yml | Debian amd64 容器内服务及网页、CLI 探测、断连恢复、重启后管理员和签名种子状态 | 完整双架构镜像、真实管理服务与网关、升级回滚 |
 | 远控会话与媒体 | internal/remote、packages/remote-*、平台适配 | 主机/授权/持钥证明/一次消费/撤权/票据/C ABI/TLS回归；采集和媒体接入 | 完整overlay音视频、输入、多屏、硬件负载、剪贴板/文件实机及RD-A01–A14 |
 | 交付、许可和仓库 | 七个平台工作流、手动容器工作流、package-*、THIRD_PARTY_NOTICES | 运行文件白名单、Go维护、秘密/缓存忽略和稳定工具链锁定 | 发行签名、72小时和完整设备证据 |
 
