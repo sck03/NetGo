@@ -105,8 +105,14 @@ void hardware(const Surface &surface, Size size) {
     const auto start = Clock::now();
     for (unsigned i = 0; i < samples; ++i) {
         std::this_thread::sleep_until(start + i * (1000ms / fps));
+        check.consume(encoder.drain());
+        while (!encoder.reserveInput()) {
+            if (Clock::now() >= start + 3s) throw std::runtime_error("GPU input stalled");
+            std::this_thread::sleep_for(5ms);
+            check.consume(encoder.drain());
+        }
         if (i == samples / 2) check.supported = encoder.requestKeyframe();
-        check.consume(encoder.encode(surface, i * duration));
+        if (!encoder.submit(surface, i * duration)) throw std::runtime_error("GPU input busy");
     }
     while (check.packets < samples && Clock::now() < start + 3s) {
         check.consume(encoder.drain());

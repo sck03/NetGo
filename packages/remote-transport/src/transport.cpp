@@ -121,12 +121,13 @@ sockaddr_storage address(const std::string &ip, std::uint16_t port, int &length)
     }
     throw std::runtime_error("remote_numeric_address_required");
 }
-bool ready(Socket s, bool write, std::uint32_t ms, const Continue &allowed) {
-    auto until = Clock::now() + std::chrono::milliseconds(ms);
+bool readyUntil(Socket s, bool write, Clock::time_point until, const Continue &allowed) {
     do {
         permission(allowed);
-        auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
-        auto wait = std::max<std::int64_t>(0, std::min<std::int64_t>(left, 100));
+        // A positive fraction of a millisecond must still block. Rounding it
+        // down would repeatedly poll the socket until the deadline expires.
+        auto left = std::chrono::ceil<std::chrono::milliseconds>(until - Clock::now()).count();
+        auto wait = std::clamp<std::int64_t>(left, 0, 100);
 #ifdef _WIN32
         fd_set f;
         FD_ZERO(&f);
@@ -150,6 +151,9 @@ bool ready(Socket s, bool write, std::uint32_t ms, const Continue &allowed) {
         }
     } while (Clock::now() < until);
     return false;
+}
+bool ready(Socket s, bool write, std::uint32_t ms, const Continue &allowed) {
+    return readyUntil(s, write, Clock::now() + std::chrono::milliseconds(ms), allowed);
 }
 std::shared_ptr<SSL_CTX> context() {
     std::shared_ptr<SSL_CTX> ctx(SSL_CTX_new(TLS_method()), SSL_CTX_free);
@@ -250,9 +254,7 @@ struct Connection::Impl {
     void wait(int result, Clock::time_point deadline) {
         auto error = SSL_get_error(tls.get(), result);
         require(error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE, "remote_connection_failed");
-        auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-        require(left > 0, "remote_transport_timeout");
-        require(ready(socket.value, error == SSL_ERROR_WANT_WRITE, std::uint32_t(left), allowed),
+        require(Clock::now() < deadline && readyUntil(socket.value, error == SSL_ERROR_WANT_WRITE, deadline, allowed),
                 "remote_transport_timeout");
     }
     void handshake(bool server) {
@@ -434,9 +436,7 @@ bool Connection::receive(Message &message, std::uint32_t idle_ms) {
             require(error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE,
                     "remote_connection_failed");
             auto end = p.reading ? std::min(until, p.readDeadline) : until;
-            auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - Clock::now()).count();
-            if (left <= 0 ||
-                !ready(p.socket.value, error == SSL_ERROR_WANT_WRITE, std::uint32_t(left), p.allowed)) {
+            if (Clock::now() >= end || !readyUntil(p.socket.value, error == SSL_ERROR_WANT_WRITE, end, p.allowed)) {
                 if (p.reading)
                     require(Clock::now() < p.readDeadline, "remote_transport_timeout");
                 return false;

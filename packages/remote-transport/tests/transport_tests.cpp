@@ -40,9 +40,17 @@ struct RawTLS {
 };
 std::array<std::uint8_t,12> header(Kind kind,unsigned size){return {'N','G','R','2',0,0,0,uint8_t(kind),uint8_t(size>>24),uint8_t(size>>16),uint8_t(size>>8),uint8_t(size)};}
 void partialFrames(const Key& seed){
- auto live=[]{return true;};Listener listener("127.0.0.1",0,seed,live);
+ unsigned checks=0;
+ auto live=[&]{++checks;return true;};Listener listener("127.0.0.1",0,seed,live);
  auto peer=std::async(std::launch::async,[&]{return listener.accept(5000);});RawTLS raw(listener.port());auto connection=peer.get();require(bool(connection),"partial accept");
  auto h=header(Kind::video,8);Message message{Kind::ping,{99}};
+ // A sub-millisecond remainder must not turn into a loop of zero-time polls.
+ checks=0;
+ auto idle=std::chrono::steady_clock::now();
+ for(int i=0;i<8;++i)require(!connection->receive(message,1),"unexpected idle data");
+ auto elapsed=std::chrono::steady_clock::now()-idle;
+ require(elapsed>=std::chrono::milliseconds(7),"one millisecond receive became nonblocking");
+ require(checks<=64,"idle receive busy polled");
  raw.write(h.data(),5);auto start=std::chrono::steady_clock::now();
  require(!connection->receive(message,0),"incomplete header delivered");require(std::chrono::steady_clock::now()-start<std::chrono::milliseconds(200),"partial header stalled media");
  require(message.kind==Kind::ping&&message.body==std::vector<uint8_t>{99},"partial read changed caller data");

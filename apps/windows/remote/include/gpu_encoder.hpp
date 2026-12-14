@@ -7,7 +7,10 @@ class GpuEncoder {
     GpuEncoder(const capture::Surface &, uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrate);
     ~GpuEncoder();
     GpuEncoder(const GpuEncoder &) = delete;
-    std::vector<Packet> encode(const capture::Surface &, int64_t timestamp);
+    // Drain first, then reserve a pooled sample before acquiring a desktop
+    // update. A busy encoder must not consume the last update of a static screen.
+    [[nodiscard]] bool reserveInput();
+    [[nodiscard]] bool submit(const capture::Surface &, int64_t timestamp);
     bool requestKeyframe() noexcept;
     std::vector<Packet> drain();
     bool setBitrate(uint32_t bitrate);

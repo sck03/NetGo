@@ -47,6 +47,7 @@ struct GpuEncoder::Impl {
     ComPtr<IMFTransform> encoder;
     ComPtr<IMFMediaEventGenerator> events;
     ComPtr<IMFVideoSampleAllocatorEx> samples;
+    ComPtr<IMFSample> reserved;
     remote::EncoderHeaders headers;
     Impl(const capture::Surface &s, uint32_t w, uint32_t h, uint32_t rate, uint32_t bitrate)
         : width(w), height(h), fps(rate), sourceWidth(s.width), sourceHeight(s.height), device(s.device) {
@@ -129,12 +130,12 @@ struct GpuEncoder::Impl {
             // Desktop Duplication may not produce another surface for a static screen.
             // Wait boundedly for the first input slot instead of losing that first frame.
             auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-            while (!need && std::chrono::steady_clock::now() < deadline) {
+            while (std::chrono::steady_clock::now() < deadline) {
                 drain();
-                if (!need)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (reserveInput()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            if (!need)
+            if (!reserved)
                 throw std::runtime_error("gpu_encoder_not_ready");
         } catch (...) {
             cleanup();
@@ -149,6 +150,7 @@ struct GpuEncoder::Impl {
         }
         events.Reset();
         encoder.Reset();
+        reserved.Reset();
         if (samples) samples->UninitializeSampleAllocator();
         samples.Reset();
         manager.Reset();
@@ -235,18 +237,22 @@ struct GpuEncoder::Impl {
         }
         return result;
     }
-    std::vector<Packet> encode(const capture::Surface &s, int64_t stamp) {
-        auto result = drain();
+    bool reserveInput() {
+        if (reserved) return true;
         if (!need || outstanding >= 4)
-            return result;
-        if (s.device != device.Get() || s.width != sourceWidth || s.height != sourceHeight)
-            throw std::runtime_error("gpu_display_changed");
+            return false;
         // The MF allocator recycles only released samples. At most eight NV12
         // surfaces exist, including those retained by the asynchronous encoder.
-        ComPtr<IMFSample> sample;
-        const auto allocated = samples->AllocateSample(&sample);
-        if (allocated == MF_E_SAMPLEALLOCATOR_EMPTY) return result;
+        const auto allocated = samples->AllocateSample(&reserved);
+        if (allocated == MF_E_SAMPLEALLOCATOR_EMPTY) return false;
         check(allocated, "gpu pooled sample");
+        return true;
+    }
+    bool submit(const capture::Surface &s, int64_t stamp) {
+        if (s.device != device.Get() || s.width != sourceWidth || s.height != sourceHeight)
+            throw std::runtime_error("gpu_display_changed");
+        if (!reserveInput()) return false;
+        auto sample = std::move(reserved);
         ComPtr<IMFMediaBuffer> buffer;
         check(sample->GetBufferByIndex(0, &buffer), "gpu sample buffer");
         ComPtr<IMFDXGIBuffer> surface;
@@ -289,7 +295,7 @@ struct GpuEncoder::Impl {
         check(encoder->ProcessInput(0, sample.Get(), 0), "gpu encode");
         --need;
         ++outstanding;
-        return result;
+        return true;
     }
 };
 bool GpuEncoder::setBitrate(uint32_t bitrate) { return changeBitrate(impl_->encoder.Get(), bitrate); }
@@ -297,8 +303,9 @@ bool GpuEncoder::requestKeyframe() noexcept { return forceKeyframe(impl_->encode
 GpuEncoder::GpuEncoder(const capture::Surface &s, uint32_t w, uint32_t h, uint32_t fps, uint32_t rate)
     : impl_(std::make_unique<Impl>(s, w, h, fps, rate)) {}
 GpuEncoder::~GpuEncoder() = default;
-std::vector<Packet> GpuEncoder::encode(const capture::Surface &s, int64_t stamp) {
-    return impl_->encode(s, stamp);
+bool GpuEncoder::reserveInput() { return impl_->reserveInput(); }
+bool GpuEncoder::submit(const capture::Surface &s, int64_t stamp) {
+    return impl_->submit(s, stamp);
 }
 std::vector<Packet> GpuEncoder::drain() { return impl_->drain(); }
 } // namespace netgo::video

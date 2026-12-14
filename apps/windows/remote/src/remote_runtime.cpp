@@ -2,7 +2,7 @@
 #include "remote_inventory.hpp"
 #include "remote_runtime.hpp"
 #include "remote_status.hpp"
-#include "remote_video_profile.hpp"
+#include "remote_capture_pacing.hpp"
 #include "connection.hpp"
 #include "remote_transport.hpp"
 #include "remote_input.hpp"
@@ -59,6 +59,12 @@ struct Capture {
         packets.clear(); error.clear();
     }
     std::deque<remote::Message> packets;
+    void enqueue(std::vector<video::Packet> output) {
+        for (auto &p : output) {
+            if (packets.size() >= 8) throw Error("remote_encoder_backpressure");
+            packets.push_back({remote::Kind::video, std::move(p.h264)});
+        }
+    }
     std::string error;
     std::function<bool()> allowed;
     std::function<void(std::string)> status;
@@ -95,10 +101,9 @@ struct Capture {
                 if (c.gpu) (void)c.gpu->requestKeyframe();
                 else if (c.software) (void)c.software->requestKeyframe();
             }
-            std::vector<video::Packet> output;
-            if (c.gpu)
-                output = c.gpu->encode(s, stamp);
-            else {
+            if (c.gpu) {
+                if (!c.gpu->submit(s, stamp)) throw Error("remote_encoder_backpressure");
+            } else {
                 D3D11_TEXTURE2D_DESC desc{};
                 s.texture->GetDesc(&desc);
                 if (!c.texture) {
@@ -121,12 +126,7 @@ struct Capture {
                     throw;
                 }
                 s.context->Unmap(c.texture.Get(), 0);
-                output = c.software->encode(c.frame, stamp);
-            }
-            for (auto &p : output) {
-                if (c.packets.size() >= 8)
-                    throw Error("remote_encoder_backpressure");
-                c.packets.push_back({remote::Kind::video, std::move(p.h264)});
+                c.enqueue(c.software->encode(c.frame, stamp));
             }
             c.input.left = s.desktop_left;
             c.input.top = s.desktop_top;
@@ -210,7 +210,6 @@ void host(const std::string &site, Callbacks cb) {
         std::wstring display;
         std::unique_ptr<Capture> capture;
         std::unique_ptr<audio::Stream> audio;
-        Clock::time_point next;
         Clock::time_point captureLost{};
         bool captureReady = true;
         bool audioUnavailable = false;
@@ -288,7 +287,9 @@ void host(const std::string &site, Callbacks cb) {
             h.display = h.source->display_name();
             auto end = Clock::now() + std::chrono::seconds(3);
             while (!h.capture->frame.width && h.cb.running() && Clock::now() < end) {
-                h.source->next(Capture::read, h.capture.get(), 16);
+                const auto result = h.source->next(Capture::read, h.capture.get(), 16);
+                if (result != capture::Result::frame && result != capture::Result::timeout)
+                    throw Error("remote_capture_failed");
                 if (!h.capture->error.empty())
                     throw Error(h.capture->error);
             }
@@ -301,7 +302,7 @@ void host(const std::string &site, Callbacks cb) {
             *w = h.capture->frame.width;
             *height = h.capture->frame.height;
             *rate = fps;
-            h.next = Clock::now();
+            h.capture->pacing.start(Clock::now());
             return 0;
         } catch (const std::exception &e) {
             static_cast<Host *>(p)->cb.status(e.what());
@@ -313,38 +314,39 @@ void host(const std::string &site, Callbacks cb) {
             auto &h = *static_cast<Host *>(p);
             *length = 0;
             if (h.capture->packets.empty()) {
-                if (h.capture->gpu && h.captureReady) {
-                    for (auto &packet : h.capture->gpu->drain())
-                        h.capture->packets.push_back({remote::Kind::video, std::move(packet.h264)});
-                }
-                if (Clock::now() >= h.next) {
-                    auto now = Clock::now();
-                    auto late = std::chrono::duration_cast<std::chrono::milliseconds>(now - h.next).count();
-                    if (h.captureLost != Clock::time_point{} && Clock::now()-h.captureLost > std::chrono::seconds(3)) throw Error("remote_capture_lost");
+                auto &stream = *h.capture;
+                if (stream.gpu && h.captureReady) stream.enqueue(stream.gpu->drain());
+                auto now = Clock::now();
+                if (h.captureLost != Clock::time_point{} && now - h.captureLost > std::chrono::seconds(3))
+                    throw Error("remote_capture_lost");
+                if (stream.pacing.due(now) && (!h.captureReady || !stream.gpu || stream.gpu->reserveInput())) {
                     if (!h.captureReady) {
-                        h.next = Clock::now()+std::chrono::milliseconds(250);
-                        if (h.source->open(h.display)!=capture::Result::frame) return 0;
-                        h.capture->resetEncoder();
+                        if (h.source->open(h.display) != capture::Result::frame) {
+                            stream.pacing.start(Clock::now() + std::chrono::milliseconds(250));
+                            return 0;
+                        }
+                        stream.resetEncoder();
+                        now = Clock::now();
+                        stream.pacing.start(now);
                         h.captureReady = true;
                     }
-                    auto r = h.source->next(Capture::read, h.capture.get(), 5);
+                    auto r = h.source->next(Capture::read, &stream, 0);
                     if (r != capture::Result::frame && r != capture::Result::timeout) {
                         h.capture->input.release();
                         if (h.captureLost == Clock::time_point{}) h.captureLost = Clock::now();
                         h.captureReady = false;
+                        stream.pacing.start(Clock::now() + std::chrono::milliseconds(250));
                         h.cb.status("显示设备变化，正在恢复画面…");
                         return 0;
                     }
                     if (r == capture::Result::frame) h.captureLost = {};
                     if (!h.capture->error.empty())
                         throw Error(h.capture->error);
-                    auto &stream = *h.capture;
-                    if (stream.pacing.observe(r == capture::Result::frame, static_cast<unsigned>(late))) {
+                    if (stream.pacing.observe(now, r == capture::Result::frame)) {
                         const auto rate = stream.pacing.bitrate(remote::desktop_bitrate(stream.frame.width, stream.frame.height));
                         if (stream.gpu) stream.gpu->setBitrate(rate);
                         else if (stream.software) stream.software->setBitrate(rate);
                     }
-                    h.next = now + std::chrono::milliseconds(stream.pacing.intervalMs());
                 }
                 if (h.audio) {
                     try {
