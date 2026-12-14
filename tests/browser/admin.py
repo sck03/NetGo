@@ -2,6 +2,7 @@
 
 import re
 import sys
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -13,7 +14,8 @@ def check_layout(page):
         return elements.filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1 &&
             getComputedStyle(el).overflowX === 'visible').map(el => [el.tagName, el.className, el.scrollWidth])
     }''')
-    assert not overflow, (page.viewport_size, page.locator('h1').inner_text(), overflow)
+    if overflow:
+        raise AssertionError((page.viewport_size, page.locator('h1').inner_text(), overflow))
 
 
 def exercise(page, url, width):
@@ -86,6 +88,36 @@ def exercise(page, url, width):
     check_layout(page)
 
 
+def check_viewport(page, url, width):
+    api = url + '/netgo/'
+    errors = []
+    responses = 0
+
+    def received(response):
+        nonlocal responses
+        if not response.url.startswith(api):
+            return
+        responses += 1
+        if not response.ok:
+            errors.append(f'{response.request.method} {urlsplit(response.url).path}: HTTP {response.status}')
+
+    def failed(request):
+        if not request.url.startswith(api):
+            return
+        # Changing tabs, paging and logout can cancel a superseded read.
+        if request.method == 'GET' and request.failure == 'net::ERR_ABORTED':
+            return
+        errors.append(f'{request.method} {urlsplit(request.url).path}: {request.failure}')
+
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('response', received)
+    page.on('requestfailed', failed)
+    exercise(page, url, width)
+    if not responses or errors:
+        raise AssertionError(f'{width}px: {responses} API responses, errors: {errors}')
+    print(f'{width}px passed, {responses} API responses')
+
+
 def run(url, widths):
     if not url.startswith('https://127.0.0.1:'):
         raise ValueError('expected the local test server')
@@ -93,13 +125,8 @@ def run(url, widths):
         browser = pw.chromium.launch(channel='chrome', headless=True)
         for width in widths:
             page = browser.new_page(viewport={'width': width, 'height': 840}, locale='zh-CN', ignore_https_errors=True)
-            errors, requests = [], []
-            page.on('pageerror', lambda e: errors.append(str(e)))
-            page.on('response', lambda r: requests.append(r.status) if '/netgo/' in r.url else None)
             try:
-                exercise(page, url, width)
-                assert not errors and all(status < 400 for status in requests), (width, errors, requests)
-                print(f'{width}px passed, {len(requests)} API responses')
+                check_viewport(page, url, width)
             finally:
                 page.close()
         browser.close()
