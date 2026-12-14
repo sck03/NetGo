@@ -7,7 +7,7 @@ import (
 	"strconv"
 )
 
-func (s *Server) remoteRoutes(secured func(string, bool, http.HandlerFunc)) {
+func (s *Server) remoteRoutes(secured registerSecured) {
 	register := func(pattern string, admin bool, handle http.HandlerFunc) {
 		secured(pattern, admin, func(w http.ResponseWriter, r *http.Request) {
 			if s.Remote == nil {

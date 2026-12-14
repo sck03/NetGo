@@ -52,10 +52,22 @@ func (s *Server) reconcile(ctx context.Context) error {
 	return model.ControlFailure(s.Reconcile(ctx))
 }
 
+type registerSecured func(pattern string, admin bool, handler http.HandlerFunc)
+
 func (s *Server) Handler() http.Handler {
 	s.initializeServices()
-	expectedOrigin, _ := site.HTTPSOrigin(s.Config.Site.Origin)
 	m := http.NewServeMux()
+	s.publicRoutes(m)
+	s.securedRoutes(func(pattern string, admin bool, h http.HandlerFunc) {
+		m.Handle(pattern, s.authorize(admin, h))
+	})
+	if s.Web != nil {
+		m.Handle("/", s.Web)
+	}
+	return s.observe(s.checkProtocol(m))
+}
+
+func (s *Server) publicRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /netgo/v2/health", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, protocol.Health{Protocol: model.Protocol, SiteID: s.Config.Site.ID, Capabilities: protocol.Capabilities(), ServerUnix: time.Now().Unix()})
 	})
@@ -97,7 +109,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		reply(w, 200, v)
 	}))
-	secured := func(pattern string, admin bool, h http.HandlerFunc) { m.Handle(pattern, s.authorize(admin, h)) }
+}
+
+func (s *Server) securedRoutes(secured registerSecured) {
 	s.remoteRoutes(secured)
 	s.cleanupRoutes(secured)
 	secured("GET /netgo/v2/site", false, func(w http.ResponseWriter, r *http.Request) {
@@ -180,11 +194,13 @@ func (s *Server) Handler() http.Handler {
 		reply(w, 200, map[string]bool{"revoked": true})
 	})
 	s.adminRoutes(secured)
-	if s.Web != nil {
-		m.Handle("/", s.Web)
-	}
-	return s.observe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(protocol.Header, strconv.Itoa(model.Protocol))
+}
+
+func (s *Server) checkProtocol(next http.Handler) http.Handler {
+	expectedOrigin, _ := site.HTTPSOrigin(s.Config.Site.Origin)
+	version := strconv.Itoa(model.Protocol)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(protocol.Header, version)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -197,14 +213,15 @@ func (s *Server) Handler() http.Handler {
 		}
 		if strings.HasPrefix(r.URL.Path, "/netgo/") && r.URL.Path != "/netgo/v2/health" {
 			versions := r.Header.Values(protocol.Header)
-			if len(versions) != 1 || versions[0] != strconv.Itoa(model.Protocol) || !strings.HasPrefix(r.URL.Path, "/netgo/v2/") {
+			if len(versions) != 1 || versions[0] != version || !strings.HasPrefix(r.URL.Path, "/netgo/v2/") {
 				reply(w, http.StatusUpgradeRequired, map[string]any{"error": "protocol_incompatible", "protocol": model.Protocol, "capabilities": protocol.Capabilities()})
 				return
 			}
 		}
-		m.ServeHTTP(w, r)
-	}))
+		next.ServeHTTP(w, r)
+	})
 }
+
 func (s *Server) initializeServices() {
 	s.servicesOnce.Do(func() {
 		if s.Accounts == nil {

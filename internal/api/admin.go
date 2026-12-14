@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func (s *Server) adminRoutes(secured func(string, bool, http.HandlerFunc)) {
+func (s *Server) adminRoutes(secured registerSecured) {
 	secured("POST /netgo/v2/admin/reconcile", true, func(w http.ResponseWriter, r *http.Request) {
 		if e := s.reconcile(r.Context()); e != nil {
 			failure(w, e)

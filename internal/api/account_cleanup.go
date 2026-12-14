@@ -2,7 +2,7 @@ package api
 
 import "net/http"
 
-func (s *Server) cleanupRoutes(secured func(string, bool, http.HandlerFunc)) {
+func (s *Server) cleanupRoutes(secured registerSecured) {
 	secured("GET /netgo/v2/admin/account-creations", true, func(w http.ResponseWriter, r *http.Request) {
 		page, err := s.Store.AccountCleanups(r.Context(), r.URL.Query().Get("after"))
 		if err != nil {
