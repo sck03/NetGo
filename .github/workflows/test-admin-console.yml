@@ -1,0 +1,48 @@
+name: Admin console browser regression
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/test-admin-console.yml'
+      - 'apps/ui/**'
+      - 'packages/ui/**'
+      - 'internal/**'
+      - 'tests/browser/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'vite.config.ts'
+permissions:
+  contents: read
+concurrency:
+  group: admin-console-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.13.1'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Build the production UI before embedding it in Go
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Test the embedded console over loopback HTTPS
+        run: |
+          google-chrome --version
+          python -m pip install --only-binary=:all: playwright==1.63.0
+          go test -v -count=1 -timeout=4m -tags browser ./tests/browser
