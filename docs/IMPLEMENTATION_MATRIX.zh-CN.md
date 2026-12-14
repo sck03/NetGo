@@ -1,6 +1,6 @@
 # 执行方案与源码追踪
 
-2026-12-13 更新。当前 API v2 / schema 10。四轮改动从 `639a9a6` 到 `ab9f17a`，逐项验证和各平台构建记录见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。下表包含历史证据，平台结果以各自提交为准。
+2026-12-14 更新。当前 API v2 / schema 10。从 `639a9a6` 到 `4245249` 的应用改动、后续浏览器回归和各平台构建结果见[当前重构记录](REFACTOR_CURRENT.zh-CN.md)。下表包含历史证据，平台结果以各自提交为准。
 
 | 需求 | 实现入口 | 已有验证证据（对应各自提交） | 仍须验收 |
 | --- | --- | --- | --- |
@@ -15,8 +15,10 @@
 | Linux图形客户端 | apps/linux、desktopinstall | GTK/FFmpeg、6 CTest、Xvfb；普通用户IPC、更新失败恢复、卸载/重装 | 物理桌面、Linux主机/X11/Wayland和音频 |
 | Android | apps/android、mobile/android.go、共享C ABI | VPN AAR/JNI/Kotlin/APK/lint及独立工作流 | Android实机VPN/远控/IME/恢复 |
 | macOS/iOS | apps/apple、mobile/ios.go、vault/darwin.go | SwiftUI/ObjC++/Packet Tunnel；独立App/模拟器/未签名设备构建 | 签名、权限、macOS/iPhone/iPad实机 |
-| 管理端一致性 | [请求](../packages/ui/admin-api.ts)、[轮询](../packages/ui/poll.ts)、[搜索分页](../apps/ui/src/useChoicePage.ts) 和生成类型 | 设备与会话独立分页、搜索与刷新竞态、隐藏恢复、审计重置、权限保留及契约重生成 | 跨设备状态与流量计数 |
-| 短写与身份读取 | internal/store 下的 group_write、write_batch、user_metadata 和 queries | 定向改名、审计失败回滚、同名无写入、批内撤权、双连接写锁及 [两平台磁盘基准](PERFORMANCE_BASELINE.zh-CN.md) | 机械盘 50 并发 P95 稳定低于 150 ms |
+| 管理端接口 | [请求](../packages/ui/admin-api.ts)、[服务端注册](../internal/api/server.go)、[共享路由样例](../tests/contracts/admin-routes.json) 和生成类型 | 24 个方法对应 22 条管理路由和 2 条共享路由。Go 检查注册表，Node 检查请求方法、路径和查询编码，生成类型与 Go DTO 一致 | 跨设备状态与流量计数 |
+| 管理端交互 | [轮询](../packages/ui/poll.ts)、[搜索分页](../apps/ui/src/useChoicePage.ts)、[浏览器回归](../tests/browser/admin.py)及[独立工作流](../.github/workflows/test-admin-console.yml) | 设备与会话独立分页、搜索与刷新竞态、隐藏恢复、审计重置、权限保留。生产页面在 10 个视口通过 HTTPS 回归，检查页面异常、请求失败和响应状态 | 部署环境的 Dex 登录和移动端交互 |
+| 账号创建补偿 | [补偿测试](../internal/accounts/cleanup_cancel_test.go)、accounts/cleanup_admin、store/account_cleanup_admin | 查询和删除超时后重开文件库，验证持久化退避、到期重试和已解析 ID 复用 | 真实身份提供方中断与恢复 |
+| 短写与身份读取 | internal/store 下的 group_write、write_batch、user_metadata 和 queries | 定向改名、审计失败回滚、同名无写入、批内撤权、外层事务复用写锁。机械盘每次分配字节减少约 10.7%，[P95 中位数为 250.90 ms](PERFORMANCE_BASELINE.zh-CN.md#2026-12-14-sqlite-混合负载复测) | 机械盘 50 并发 P95 稳定低于 150 ms |
 | 容器服务 | deploy/container、tests/container、build-container.yml | amd64 和 arm64 正式镜像构建，隔离验证网页、CLI、模拟断连恢复、重启后管理员和签名种子状态 | 真实管理服务与网关、宿主网络、升级回滚 |
 | 远控会话与媒体 | internal/remote、packages/remote-*、平台适配 | 主机/授权/持钥证明/一次消费/撤权/票据/C ABI/TLS回归；采集和媒体接入 | 完整overlay音视频、输入、多屏、硬件负载、剪贴板/文件实机及RD-A01–A14 |
 | 交付、许可和仓库 | 七个平台工作流、容器自动验证与手动发布、package-*、THIRD_PARTY_NOTICES | 运行文件白名单、Go维护、秘密/缓存忽略和稳定工具链锁定 | 发行签名、72小时和完整设备证据 |
@@ -28,6 +30,6 @@
 | 原生刷新恢复屏障 | client/control、windows/controller、remote-client/remote_control | 丢响应后立即恢复、持续失败屏障、撤权不重试、取消与共享错误分类 |
 | 创建异常与管理契约 | accounts/cleanup_admin、store/account_cleanup_admin、api/admin_dto、ui/AccountCreations | 服务器等待边界、慢请求复用、翻页取消、错误恢复；生成类型与生产构建 |
 | 有界查询与事务 | store/admin、remote_policy、remote_dependencies、model/network_policy | 查询取消、相关实体隔离、回滚/撤权与历史保留、展示编辑不触发策略重算 |
-| 远控调度与视频 | remote-client/async_exchange、windows/remote/video_pixels、video_codec | 异步文件往返/取消/未启动清理、帧行距/颜色边界、Windows 30 帧合成编解码 |
+| 远控调度与视频 | [采集节奏](../packages/remote-client/include/remote_capture_pacing.hpp)、[视频接收](../packages/remote-client/include/remote_video_flow.hpp)、Windows GPU 编码器 | 关键帧恢复、输入样本预留、异步文件往返和取消、行距和颜色边界。Windows 30 帧合成序列在 Debian 从头解码 30 帧、中途解码 15 帧。最终显示帧率待双机验证 |
 
 2026-11-29 增量：部署渲染统一到 Go；原生安装与版本链接对齐；Compose 复用节点初始化、配置和密码维护；管理凭据自动轮换与永久清理失败状态已接入；撤销结果立即更新前端；Linux helper 使用显式组共享 IPC。容器完整部署和 Linux 新增运行测试待原生环境执行，本轮本机只做定向检查，不能套用上一轮全平台结果。

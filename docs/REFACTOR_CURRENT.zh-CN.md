@@ -1,24 +1,24 @@
 # NetGo 重构与验证 · 更新至 2026-12-14
 
-当前版本为 0.3.0-dev，API v2、schema 10。以 `639a9a6` 为基线，前四轮源码依次为 `c97b881`、`182ee9e`、`378426a` 和 `ab9f17a`。2026-12-14 的 `a95ce4c` 将主机 C ABI 升为 4，新增可选关键帧请求回调，查看器 C ABI 保持 3。`3fd39ed` 修复解码重试和硬件恢复帧，`282f9e6` 修正 TLS 测试的错误传播。下表分列已验证的行为和待验收的目标。测试结束后未保留运行中的测试服务。
+当前版本为 0.3.0-dev，API v2、schema 10，主机 C ABI 4、查看器 C ABI 3。以 `639a9a6` 为基线，前四轮源码依次为 `c97b881`、`182ee9e`、`378426a` 和 `ab9f17a`。2026-12-14 的后续提交覆盖关键帧恢复、采集和 GPU 调度、SQLite 写锁复用、管理端窄屏布局及账号创建补偿。最新源码 `4245249` 分离 HTTP 路由注册与协议检查，将管理端请求逐一对应到服务端路由。
 
 ## 13 项核对
 
 | 项目 | 本次改动与验证 | 尚需验证 |
 | --- | --- | --- |
 | 1 架构与稳定性 | 保持服务端决策、存储事务、平台桥接和共享会话分层。计数、查询、输入回执、视频反馈各有独立实现和测试 | 生产规模的资源曲线 |
-| 2 项目测试 | Go 有测试的 25 个包、竞态检测、vet 和前端 75 项通过。Python 工具测试跨平台覆盖 64 项。Debian 13 复测 API、账号和存储包 | 各平台安装和跨设备联调 |
+| 2 项目测试 | Go 默认 25 个测试包，启用 `browser` 后合计 26 个包通过。API/契约/账号包 race、vet 和模块完整性通过。前端 76/76、契约重生成、严格类型检查和生产构建通过。浏览器回归覆盖 10 个视口，账号补偿超时与重启测试独立重复 20 轮。Python 工具测试跨平台覆盖 64 项 | 各平台安装和跨设备联调 |
 | 3 七项缺陷 | 下表记录每个修复及覆盖范围 | Apple、Android 实机交互 |
-| 4 前后端一致性 | 设备与会话分别请求 `admin/devices` 和 `admin/sessions`。以 51 台设备验证跨页和会话独立性。诊断补齐设备计数、磁盘与网络状态，远控补齐主机能力变更、历史权限和时长。Go 再次生成 Web 类型时内容一致 | 各平台 SDK 的实际计数 |
-| 5 服务端性能 | 短写每批最多 64 项，慢提交后在事务外最多等 8 ms。改名只更新目标行并追加审计，同名不改写。按含管理员复核和审计的相同负载，Debian 每次混合操作的分配从 289 次降至 252 次，分配字节减少约 17.1% | 机械盘 50 并发 P95 未稳定低于 150 ms |
+| 4 前后端一致性 | 24 个管理端方法与 22 条管理路由、2 条共享路由双向核对通过。HTTPS 浏览器测试联调真实 Go API 和 SQLite，在 320–1366px 的 10 个视口收到 290 个成功 API 响应。设备和会话独立分页，诊断和远控字段与生成契约同步 | 真实 Dex 部署、各平台 SDK 的实际计数 |
+| 5 服务端性能 | 短写每批最多 64 项，慢提交后事务外最多等 8 ms。改名只更新目标行并追加审计，同名不改写；SQLite 同一外层事务在首次获得写锁后复用写锁。Debian 每次混合操作分配由 252 降至 238 次、字节下降约 10.7% | 机械盘 50 并发 P95 未稳定低于 150 ms，尾延迟无稳定改善 |
 | 6 客户端资源 | 五处网页轮询在隐藏时暂停，恢复时立即刷新。Windows 未连接时，最小化窗口的主程序及代理合计处理器周期比可见时少 78.4%。Linux 非活动空闲窗口 5 秒刷新。Android 复用未变状态 | 已连接和后台共享、其他桌面平台、长期空闲 CPU 低于 1% |
-| 7 远控对照 | 参考 [kuku-remote 对照版本](https://github.com/kukuvm/kuku-remote/tree/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b)。解码器短暂繁忙时按原时间戳重试，持续积压时限速请求完整 IDR。在一台 AMD 主机上验证独立解码恢复帧和在线调节码率 | 其他驱动、真实弱网与跨平台网络自适应 |
-| 8 模块化 | Web 请求、分页、轮询、搜索和展示分别由 `adminAPI`、`LatestQuery.page`、`visiblePoll`、`useChoicePage` 和 `DiagnosticMetrics` 管理。`writeBatch` 复用事务内 SQL，`AdvanceEditRevision` 统一账号版本规则。视频重试、收包和节流各自独立，编解码两端共用 Annex B 解析器，Windows 软硬编码共用控制接口 | 桌面主窗口仍承担部分平台调度 |
-| 9 无效代码与数据 | 设备列表仅返回展示与清理字段，移除旧设备分区和未使用的分页参数。账号没有关联资源时跳过资源查询。远控拆分主机摘要、活动会话与历史，补齐 ping 回显 | 仍由原生端消费的接口已保留 |
+| 7 远控对照 | 参考 [kuku-remote 对照版本](https://github.com/kukuvm/kuku-remote/tree/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b)。增加绝对截止时间采集节奏、自适应降档/恢复、GPU 输入样本池及 DXGI 恢复。RX 580 隔离桌面动态探针四轮共提交并解码 1,196 帧，回读序号变化 1,191 次 | 其他驱动、真实弱网、端到端显示及跨平台网络自适应 |
+| 8 模块化 | Web 请求、分页、轮询、搜索、诊断展示分层；短写、元数据和版本规则拆分。视频节流、采集节奏、编码输入保留分别封装；新增诊断面板独立组件和可重复运行的浏览器回归 | 桌面主窗口仍承担部分平台调度 |
+| 9 无效代码与数据 | 设备列表仅返回展示与清理字段，移除旧设备分区及无用分页参数；账号无关联资源时跳过资源查询；远控拆分主机摘要、会话与历史。已清理本轮确认可重建的原生测试产物、日志和缓存 | 仍由原生端消费的接口已保留 |
 | 10 版本策略 | 同版本构建。未引入旧 API、旧数据库迁移或重复实现。锁定的 NetBird `6d4814d` 上 37 个文件通过补丁检查 | 需按平台成套发布 |
-| 11 集成 | Windows 原生 CTest 30/30、Debian 25/25 通过。Windows 编码的合成序列由 Debian 从头和中途分别解出 30/30、15/15 帧。amd64 和 arm64 镜像通过隔离启动、网页、CLI、模拟网关断连恢复及重启检查 | 真实网关与宿主网络、升级回滚、双机远控、弱网、网络切换与睡眠恢复。A01–A33、I01–I10 未全部验收 |
-| 12 性能目标 | JS gzip 49.99 kB。50 并发含审计磁盘混合基准每轮 5,000 次，Windows 三轮 P95 为 19.95–23.97 ms，Debian 机械盘六轮为 170.4–300.2 ms。Windows 动态画面本机解码约 27.8–27.9 和 32.1–32.2 帧/秒。见[完整测试条件](PERFORMANCE_BASELINE.zh-CN.md) | 端到端首帧低于 2 秒、稳定显示 30/60 FPS、远控 8 小时、服务端 72 小时未验收 |
-| 13 交付与清理 | 集成契约、平台说明和基准已同步。本轮自动删除本地 8,809 个文件和 Debian 临时测试文件 1,098 个。本地文件存储约 0.72 GiB。本地和远端仅保留 `main` | 继续构建会再生成所需缓存 |
+| 11 集成 | Windows 原生 CTest 31/31、Debian 13.8 amd64 26/26 通过。Windows 合成序列由 Debian 从头和中途分别解出 30/30、15/15 帧。amd64 和 arm64 镜像通过隔离启动和恢复检查 | 真实网关与宿主网络、升级回滚、双机远控、弱网、网络切换与睡眠恢复。A01–A33、I01–I10 未全部验收 |
+| 12 性能目标 | JS gzip 50.32 kB。含审计的机械盘混合基准每轮 5,000 次，50 并发 P95 中位数从 222.55 升到 250.90 ms，未达 150 ms。Windows 动态探针均衡档解码 28.1–28.4 FPS、快速档 31.5–31.6 FPS。见[完整测试条件](PERFORMANCE_BASELINE.zh-CN.md) | 端到端首帧低于 2 秒、稳定显示 30/60 FPS、远控 8 小时、服务端 72 小时未验收 |
+| 13 交付与清理 | 本地和远端只保留 `main`。已清理测试程序、日志、截图和可重建缓存，按[各轮清点](#本地磁盘整理)分别记录。路由复测清理后工作区逻辑大小约 1.02 GiB，文件存储约 741.06 MiB | 保留仍在使用的构建依赖、业务数据和 Git 历史 |
 
 ## 七项缺陷逐条回归
 
@@ -32,6 +32,33 @@
 | 输入中断无反馈 | 原生回归覆盖队列过期、失焦、取消、仅按 ID 回执和部分输入。移动端增加等待超时、迟到回执隔离和草稿保留 |
 | Apple 小屏控件不可达 | SwiftUI 主页面改为纵向滚动，操作栏横向滚动，键盘可交互收起。源码检查已做，需真机确认触摸滚动与远控手势 |
 
+### 管理端路由契约
+
+`4245249` 将公开路由、需登录的路由和协议检查从 `Server.Handler` 拆开。注册顺序和请求处理顺序保持不变，协议版本字符串在组装处理器时计算一次。
+
+[Go 测试](../internal/api/admin_routes_test.go) 从实际注册函数收集管理路由，对照[共享样例](../tests/contracts/admin-routes.json)，同时纳入站点导出与停止远控会话两个原生端共用接口。[前端测试](../tests/frontend/admin-routes.test.mjs) 逐个调用 `adminAPI`，检查请求方法、路径、标识和查询参数编码。新增管理路由、遗漏管理方法、重复映射或样例不一致会使对应测试失败。字段类型继续由 Go DTO 生成。路由样例覆盖每个方法的一种调用，其他参数组合与业务结果由相应功能测试覆盖。
+
+### 管理端长字段溢出回归
+
+[浏览器回归](../tests/browser/admin.py) 使用生产 Vue 页面、Go HTTPS 服务、临时 SQLite 文件库和测试身份提供方，预置各 51 个账号、设备和租约，覆盖长账号名、邮箱、资源名、审计动作和完整设备标识。已修复账号、权限、资源、诊断和审计页面的横向溢出。窄屏逐字段展示长值，宽屏保留语义表格。
+
+在 320、360、390、480、481、700、701、768、1024、1366px 视口逐一检查布局、分页、页面异常和 API 状态。每个视口先改名再同名保存，共提交 20 次。[Go 断言](../tests/browser/admin_test.go) 核对最终编辑版本为 10、更新审计为 10 条、授权版本仍为 0。`61730e3` 在 Windows 上复测每个视口收到 29 个 2xx 响应，共 290 个。响应数是实测值，后台轮询可能改变总数。
+
+`61730e3` 补上了没有 HTTP 响应的请求失败检查。每个视口至少要收到一个本地 API 响应；非 2xx、页面异常、连接重置或写入中断都会使测试失败。切页和退出时允许取消旧读取，因此仅忽略 Chrome 对 GET 报告的 `net::ERR_ABORTED`。本机另用 Chrome 路由模拟正常响应、零响应、503、302、连接重置、GET 取消和 PUT 中断，七种情况均符合预期。
+
+`3954ee2` 增加[独立的浏览器工作流](../.github/workflows/test-admin-console.yml)。`main` 上的管理页面、共享 UI、Go 内部包、浏览器测试、相关依赖或构建配置变化时自动运行，也可手动触发。它只读仓库，在 Ubuntu 24.04 上用 Chrome 和 Playwright 1.63.0 运行同一套回归，不上传发行包。测试使用回环自签证书和模拟身份提供方，真实 Dex 登录与部署证书仍须单独验收。
+
+本机需安装 Chrome 和 Python Playwright。先构建生产页面，再编译测试，以便 Go 嵌入本次构建的页面：
+
+```powershell
+./scripts/run-local.ps1 npm run build
+./scripts/run-local.ps1 go test -count=1 -tags browser ./tests/browser
+```
+
+### 账号创建补偿超时回归
+
+曾有一次全量测试中 `TestLostCreationResponseRecoveredAfterRestart` 达到测试期限；独立连续 40 次、全量两轮及 race 测试均通过。未据此修改生产超时。新增确定性 HTTP transport 回归，让上游查询或删除的第一次响应丢失并返回 deadline exceeded，再关闭并重开 SQLite 文件库，验证状态、退避时间和待办期限已持久化；期限之前不会重试，到期后可恢复。查询超时时保留待确认意图并最终查找/删除；删除超时时保留已解析 ID，重试直接按 ID 删除，不重复创建或重新查询。专项连续 20 轮、账号包 race 连续 5 轮通过。
+
 ## 远控对照范围
 
 按 `5c7b137` 的源码核对三个行为。未在相同硬件和网络下运行两个产品，无法给出性能排名。
@@ -39,12 +66,15 @@
 | 对照项 | kuku-remote | NetGo 已验证范围 |
 | --- | --- | --- |
 | 解码积压 | [H.264 解码器](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src/utils/h264Decoder.ts#L896-L1004) 统计队列并限制主动请求关键帧的频率 | [VideoInbox](../packages/remote-client/include/remote_video_flow.hpp) 最多保留 16 包、8 MiB。等待 100 ms、积压 4 包或出现缺口时以 NGR2 kind 15 请求关键帧。查看端在同一恢复期内按 750 ms 节流，主机按 250 ms 节流 |
-| 采集节奏 | [Windows 主机](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src-tauri/src/desktop_host_windows.rs#L8076-L8110) 按目标帧率和屏幕刷新率调整采集间隔 | [CapturePacing](../packages/remote-client/include/remote_video_profile.hpp) 在连续错过采集期限后降档，持续正常后逐级恢复。独立调用 AMD 编码器降低和恢复目标码率时，平均包大小随之变化，见[动态画面测量](PERFORMANCE_BASELINE.zh-CN.md#2026-12-14-windows-动态画面与码率) |
+| 采集节奏 | [Windows 主机](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src-tauri/src/desktop_host_windows.rs#L8076-L8110) 按目标帧率和屏幕刷新率调整采集间隔 | [CapturePacing](../packages/remote-client/include/remote_capture_pacing.hpp) 使用单调时钟绝对期限、空闲降频和超时降档/逐级恢复；编码器输入样本池化且有界。测量边界见[动态画面基准](PERFORMANCE_BASELINE.zh-CN.md#2026-12-14-windows-采集节奏复测) |
 | 会话指标 | [远控界面](https://github.com/kukuvm/kuku-remote/blob/5c7b137423c2ebd1bbda5b9f14ff15c2095e3f4b/src/components/RemoteStageView.tsx#L3357-L3450) 显示 RTT、FPS 和传输信息 | 共享查看器每 2 秒生成 `video.stats`，Windows、Linux、Apple 和 Android 均有显示入口。FPS 统计解码器接受的帧数，实际显示帧率需另测 |
 
 ## 验证范围
 
+- `61730e3` 在 Windows 通过 `go test -count=1 -tags browser ./...`，共 26 个有测试的包，含 Chrome 回环 HTTPS 专项。前端 76/76、Vue 类型检查和生产构建复测通过。
+- `4245249` 在 Windows 通过 `go test -count=1 ./...`、API/契约/账号包 `-race`、`go vet ./...`、`go mod verify`。契约重生成无差异，前端 76/76、严格类型检查、生产构建和 HTTPS 浏览器复测通过。Debian 13.8 amd64 核对测试程序和 3 份样例的 SHA-256 后，在独立临时目录以低权限用户执行 API 包测试，23 项通过，0 项跳过。已删除远端测试目录。
 - `ab9f17a` 在 Windows 通过 Go 全量测试、`go vet ./...`、`go mod verify` 和 `go test -count=1 -race ./internal/... ./cmd/... ./mobile`。账号编辑、写锁与取消重点用例连续通过 10 轮。前端 75/75、Vue 类型检查和生产构建通过，`go generate ./internal/contracts` 未改变提交的 TypeScript 模型。API、数据库结构和 UI 保持不变。
+- `4f02843` 的持久浏览器回归使用 Chrome/Playwright 和真实 Go HTTPS 服务，10 个视口通过；Windows Go 全量连续两轮、账号包 race、vet、模块验证、前端测试/契约/构建均通过。随后 `312d2dd` 的账号创建补偿超时测试通过独立 20 轮及 race 5 轮。对应 Linux server CI 通过，最新提交工作流状态以 GitHub Actions 表格为准。
 - Debian 13 amd64 在独立临时目录通过完整存储、API 和账号测试，元数据用例追加 10 轮通过。覆盖同名提交、版本溢出、批内连续编辑和撤权、审计失败后仅回滚对应请求、另一连接无法抢写。测试结束后删除远端 14 个临时文件及目录，共 180,309,252 字节。
 
 - `378426a` 在 Windows 重新通过 `go test -count=1 ./...`、`go vet ./...`、`go test -count=1 -race ./internal/... ./cmd/... ./mobile` 和 `go mod verify`。前端 75 项、类型检查、生产构建通过，重新生成管理端契约没有差异。第三轮没有更改接口字段或界面。
@@ -59,7 +89,7 @@
 
 ## 2026-12-14 关键帧恢复回归
 
-- Windows Release 完整构建和 CTest 30/30 通过，耗时 24.61 秒。另选 7 项原生测试各复测两次，全部通过。Debian 13.8 amd64 核对 `packages` 和 `apps/linux` 的 118 个源文件后构建，CTest 25/25 通过，耗时 25.20 秒。
+- Windows Release 完整构建和 CTest 31/31 通过；Debian 13.8 amd64 核对 `packages` 和 `apps/linux` 的源文件后构建，CTest 26/26 通过。另选原生测试复测全部通过。
 - 复现并修复首次 `RETRY` 导致后续依赖帧丢失的问题。短暂繁忙时保留原包和时间戳，替换待处理帧时更新其时间戳，Apple 适配器用它区分迟到回执。只有恢复 IDR 成功送解并出队才增加恢复计数和重置节流。测试覆盖 2 秒参考帧缺口和 2.2 秒连续拥塞期限。详见[集成契约](INTEGRATION_CONTRACT.zh-CN.md#2026-12-14-关键帧恢复补充)。
 - AMD RX 580 2048SP 曾在第 16 包返回缺少 SPS/PPS 的 IDR。补齐参数后，隔离桌面上 DXGI 采集关闭重开三轮通过，1280 × 720 每帧回读 3,686,400 字节。[硬件探针](../apps/windows/remote/README.md) `--gpu` 三轮均输出 30 包、解码 30 帧，请求前后各有一个完整 IDR，新解码器均能从恢复帧启动。耗时 1,474、1,480 和 1,496 ms，含主动帧间等待。软件路径 `--run` 耗时 207 ms，合成路径 `--check` 耗时 242 ms。三种模式均重复同一张图像，时间戳按 20 fps 生成，目标码率为 3 Mbps。
 - Windows Media Foundation 软件编码器产生 30 帧动态合成序列，1280 × 720、30 fps、3.072 Mbps。第 0、15 帧均为完整 IDR。仅传输该合成序列到 Debian，由 [Linux 解码器](../apps/linux/src/decoder.cpp) 和 libavcodec 61.19.101 解出 30/30 帧，另建解码器从索引 15 解出 15/15 帧，BGRA 尺寸正确。未传输桌面图像，未测试完整双机会话。
@@ -68,13 +98,20 @@
 
 ## GitHub Actions 构建
 
-2026-12-14 三次提交各触发五个平台的客户端构建，15 次全部成功。iOS 构建包含未签名设备版和模拟器版。构建结果不覆盖移动设备上的交互和显示。
+管理端浏览器专项独立于平台打包。首次运行 [`3954ee2`](https://github.com/sck03/NetGo/actions/runs/49202561739) 和增加请求失败检查后的 [`61730e3`](https://github.com/sck03/NetGo/actions/runs/49204459260) 均通过，不计入下表的 39 次平台构建。
+
+`4245249` 的七个平台构建全部通过。下表八个提交共触发 39 次构建，全部成功。`a237ee9` 与 `622902c` 仅相差两份英文 README，账号编辑和写锁复用的服务端构建证据记在 `622902c` 行。iOS 构建包含未签名设备版和模拟器版，真机交互和显示仍待验收。
 
 | 2026-12-14 提交 | amd64 | arm64 |
 | --- | --- | --- |
 | `a95ce4c` 关键帧请求 | [Windows](https://github.com/sck03/NetGo/actions/runs/49164387336) · [Linux 桌面](https://github.com/sck03/NetGo/actions/runs/49164387242) | [Android](https://github.com/sck03/NetGo/actions/runs/49164387250) · [iOS](https://github.com/sck03/NetGo/actions/runs/49164387369) · [macOS](https://github.com/sck03/NetGo/actions/runs/49164387220) |
 | `3fd39ed` 视频恢复 | [Windows](https://github.com/sck03/NetGo/actions/runs/49179335162) · [Linux 桌面](https://github.com/sck03/NetGo/actions/runs/49179335159) | [Android](https://github.com/sck03/NetGo/actions/runs/49179335286) · [iOS](https://github.com/sck03/NetGo/actions/runs/49179335145) · [macOS](https://github.com/sck03/NetGo/actions/runs/49179335232) |
 | `282f9e6` TLS 测试 | [Windows](https://github.com/sck03/NetGo/actions/runs/49179759934) · [Linux 桌面](https://github.com/sck03/NetGo/actions/runs/49179759912) | [Android](https://github.com/sck03/NetGo/actions/runs/49179759750) · [iOS](https://github.com/sck03/NetGo/actions/runs/49179759822) · [macOS](https://github.com/sck03/NetGo/actions/runs/49179759746) |
+| `2f7f83f` 采集调度 | [Windows](https://github.com/sck03/NetGo/actions/runs/49190672052) · [Linux 桌面](https://github.com/sck03/NetGo/actions/runs/49190672053) | [Android](https://github.com/sck03/NetGo/actions/runs/49190672119) · [iOS](https://github.com/sck03/NetGo/actions/runs/49190672066) · [macOS](https://github.com/sck03/NetGo/actions/runs/49190672108) |
+| `622902c` 含账号编辑优化 | [Windows](https://github.com/sck03/NetGo/actions/runs/49191831854) · [Linux 桌面](https://github.com/sck03/NetGo/actions/runs/49191831770) · [Linux 服务端](https://github.com/sck03/NetGo/actions/runs/49191831841) | [Android](https://github.com/sck03/NetGo/actions/runs/49191831802) · [iOS](https://github.com/sck03/NetGo/actions/runs/49191831809) · [macOS](https://github.com/sck03/NetGo/actions/runs/49191831829) |
+| `4f02843` 窄屏布局 | [Linux 服务端](https://github.com/sck03/NetGo/actions/runs/49193992005) | — |
+| `312d2dd` 账号补偿超时回归 | [Linux 桌面](https://github.com/sck03/NetGo/actions/runs/49195416968) · [Linux 服务端](https://github.com/sck03/NetGo/actions/runs/49195417043) | [Android](https://github.com/sck03/NetGo/actions/runs/49195416987) · [iOS](https://github.com/sck03/NetGo/actions/runs/49195417117) · [macOS](https://github.com/sck03/NetGo/actions/runs/49195417029) |
+| `4245249` 管理路由契约 | [Windows](https://github.com/sck03/NetGo/actions/runs/49199671914) · [Linux 桌面](https://github.com/sck03/NetGo/actions/runs/49199671884) · [Linux 服务端](https://github.com/sck03/NetGo/actions/runs/49199671840) · [VPS 辅助节点](https://github.com/sck03/NetGo/actions/runs/49199671945) | [Android](https://github.com/sck03/NetGo/actions/runs/49199671905) · [iOS](https://github.com/sck03/NetGo/actions/runs/49199671855) · [macOS](https://github.com/sck03/NetGo/actions/runs/49199671867) |
 
 第四轮[源码 `ab9f17a`](https://github.com/sck03/NetGo/commit/ab9f17a880c162cab81837902fa30ca552ec5a7b) 触发的七项工作流均通过。Windows 客户端的路径过滤未匹配本轮改动，其本地测试结果见[验证范围](#验证范围)。
 
@@ -111,7 +148,13 @@
 
 工作区未发现旧部署数据库。保留源码、嵌入页面、开发工具、Go 模块、`node_modules` 和三份各 97 字节的主机公钥记录。下列数字分轮统计，重建后再次删除的缓存只计入各自轮次。文件存储按 `GetCompressedFileSizeW` 汇总，包含开发工具、依赖与 Git 数据，未计算目录和 NTFS 元数据。整盘可用空间还受项目以外的写入影响。
 
-2026-12-14 回归结束后，自动删除本地 8,809 个文件，合计 817,091,973 字节，约 779.24 MiB。包括 Windows 原生构建、视频测试程序、临时脚本、日志和 Go、Python、npm、Node 缓存。前后清点的工作区文件存储从 1,593,924,769 降至 776,832,796 字节，约 0.72 GiB。剩余逻辑大小约 1.02 GiB。另在 Debian 删除 1,098 个临时测试文件，共 37,477,713 逻辑字节，未计入本地数字。
+按 `git ls-tree -rl` 汇总版本内所有文件的未压缩字节，`639a9a6` 为 3,483,423 字节，`4245249` 为 3,654,099 字节，增加 170,676 字节。测试增加 69,454 字节，文档增加 54,346 字节，其余文件增加 46,876 字节。工作区缩减主要来自清除临时产物和压缩本地依赖。发行包大小需按平台单独测量。
+
+2026-12-14 路由契约复测后，删除本地 Go 编译缓存、Node 编译缓存、npm 日志与检查标记以及本次交叉编译的 Debian API 测试程序，共 10,418 个文件、852,220,651 逻辑字节（812.74 MiB）。保留 Go 缓存说明和维护时间戳。复点时工作区有 40,219 个文件，逻辑大小 1,096,224,870 字节（约 1.02 GiB），文件存储 777,053,162 字节（约 741.06 MiB）。Debian 的独立 API 测试目录已移除。
+
+2026-12-14 采集调度、账号补偿和浏览器测试后，删除本地 12,098 个文件、1,219,016,223 逻辑字节（约 1,162.54 MiB），包括原生测试程序、临时数据库、截图、日志与可重建缓存。当时复点为 40,200 个文件，逻辑大小 1,096,205,944 字节，文件存储 777,034,236 字节（约 741.04 MiB）。
+
+2026-12-14 早先的关键帧恢复回归结束后，删除本地 8,809 个文件，合计 817,091,973 字节，约 779.24 MiB。包括 Windows 原生构建、视频测试程序、临时脚本、日志和 Go、Python、npm、Node 缓存。前后清点的工作区文件存储从 1,593,924,769 降至 776,832,796 字节，约 0.72 GiB。剩余逻辑大小约 1.02 GiB。该阶段另在 Debian 删除 1,098 个临时测试文件，共 37,477,713 逻辑字节，未计入本地数字。
 
 清理后按逻辑大小统计，`.tools` 约 542.72 MiB，`.cache/toolchain/go` 约 416.86 MiB，`node_modules` 约 77.29 MiB。三者均为本地构建工具和依赖，不随 Git 提交。
 

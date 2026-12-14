@@ -54,7 +54,7 @@ macOS 构建脚本在原生构建前运行独立的连接协调器回归，覆�
 
 原有七个客户端/节点工作流保持独立。Container server 在 `main` 的容器构建、部署、测试或版本锁文件变更时自动验证两种架构。到 GitHub Actions 选择目标工作流，点击 **Run workflow** 后可以填写版本、架构和发布选项。
 
-如果仍只看到分支选择，请刷新工作流页面并选择 main。具体入口见下表；参数定义位于 main 上的各工作流文件。
+七个平台的构建参数见下表，定义以 `main` 上的工作流文件为准。独立的 [Admin console browser regression](../.github/workflows/test-admin-console.yml) 仅做验证，手动运行时只需选择分支，没有架构或发布选项。它先构建生产页面，再通过回环 HTTPS 测试 Go 内嵌的管理端。[本地复测命令和覆盖范围](REFACTOR_CURRENT.zh-CN.md#管理端长字段溢出回归)。
 
 ## 手动运行参数
 

@@ -1,5 +1,11 @@
 # VPN 与远程桌面的统一集成契约
 
+## 2026-12-14 管理端路由核对
+
+管理端通过 [adminAPI](../packages/ui/admin-api.ts) 调用 22 条管理路由和两条与原生客户端共用的路由：`GET /netgo/v2/site`、`DELETE /netgo/v2/remote/sessions/{id}`。登录、刷新与健康检查由会话模块处理，不在这 24 个方法之内。
+
+修改方法、路径或查询参数时，同步更新[共享请求样例](../tests/contracts/admin-routes.json)。`go test ./internal/api` 核对实际注册的 HTTP 方法和路径，`npm test` 核对管理端方法集合及请求编码。修改 DTO 时还要重新生成类型并执行 `go test ./internal/contracts`。样例不验证所有参数组合或业务结果；页面交互另跑[浏览器回归](REFACTOR_CURRENT.zh-CN.md#管理端长字段溢出回归)。
+
 ## 2026-12-14 关键帧恢复补充
 
 查看端 C ABI 为 3，主机 C ABI 为 4。NGR2 kind 15 `keyframe_request` 是查看端发往主机的空载荷消息，按交互控制消息优先发送。主机新增可选的 `request_keyframe` 回调，只负责排入请求。Windows 在采集线程向 Media Foundation 请求关键帧，macOS 在 ScreenCaptureKit 回调中向 VideoToolbox 请求，Linux 在媒体轮询中向 GStreamer 上游发送 force-key-unit 事件。平台不支持强制关键帧时继续等待自然 IDR。
