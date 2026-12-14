@@ -2,7 +2,9 @@
 
 ## 2026-12-14 关键帧恢复请求
 
-查看端 C ABI 仍为 3，主机 C ABI 升为 4。查看端通过 NGR2 kind 15 请求关键帧，空载荷、首个请求立即发出，恢复期间最多每 750 ms 重发一次；主机回调最短间隔 250 ms，且不会阻塞会话。Windows Media Foundation、macOS VideoToolbox 与 Linux GStreamer 分别尝试请求关键帧，编码器或驱动不支持时仍等待自然 IDR。恢复必须收到带 SPS、PPS 的完整 Annex B IDR 并被解码器接受；普通解码成功不重置恢复请求节流。Windows Release CTest 30/30 通过，软件编解码合成帧探针通过；Linux 原生构建/测试记录见本轮重构报告。该探针不等同于硬件路径或真实双机画面验收。
+查看端 C ABI 为 3，主机 C ABI 为 4。查看端通过 NGR2 kind 15 发送空载荷关键帧请求，首个请求立即发出，同一恢复期间的后续请求至少间隔 750 ms。主机的非阻塞回调至少间隔 250 ms。Windows Media Foundation、macOS VideoToolbox 与 Linux GStreamer 分别尝试请求关键帧，编码器或驱动不支持时等待自然 IDR。
+
+部分 Windows 硬件编码器在响应请求时只输出 IDR，省略了解码所需的 SPS/PPS。现在软硬编码器都从同一实例内的有效缓存补齐参数。已在一台 AMD RX 580 2048SP 上连续三次用全新解码器从恢复帧启动。另用 Windows 软件编码的动态合成序列验证 Linux 解码。详见[关键帧恢复回归](REFACTOR_CURRENT.zh-CN.md#2026-12-14-关键帧恢复回归)。其他驱动、跨机实时显示和弱网仍需实测。
 
 ## 2026-12-04 同步修复
 
@@ -82,7 +84,9 @@ Android/Apple 的文字框用于编辑本次要发送的草稿，点击发送后
 
 本轮新增 remote-host 集成测试，在回环真实 TLS 上运行共享主机与控制端，验证持钥证明、本机拒绝、无人值守授权、剪贴板和文件往返，无需读取真实桌面。remote-files 覆盖目录边界、偏移/令牌、哈希、覆盖拒绝、取消与传输中降权。Go 覆盖平台能力、主机传输密钥轮换、保存凭据的当前代次、显式取消及信任绑定。
 
-下一步真实设备验收须记录 GPU/驱动、实际编码后端、CPU/GPU/内存、帧延迟、不同 RTT 下传输速度、睡眠/网络变化和权限撤销。至少覆盖 Intel/AMD/NVIDIA Windows，Apple Silicon macOS，Linux X11 与 GNOME/KDE Wayland，以及 Android/iOS 文件选择器切换生命周期。当前测试没有代替这些项目。开发机 AMD RX 580 2048SP 已通过合成画面的 GPU NV12 → 硬件 H.264 → 解码 40/40 帧验证，未读取真实桌面；命令与证据见 [GPU 记录](https://github.com/sck03/NetGo/blob/92969551d3989395bcf2556702649ed9dc9c8e3b/docs/evidence/2026-11-26-remote-host/gpu-probe.txt)。
+2026-11-26 的 [GPU 记录](https://github.com/sck03/NetGo/blob/92969551d3989395bcf2556702649ed9dc9c8e3b/docs/evidence/2026-11-26-remote-host/gpu-probe.txt) 仅覆盖合成画面的硬件编解码，40/40 帧通过。2026-12-14 的 [Windows 动态画面测试](PERFORMANCE_BASELINE.zh-CN.md#2026-12-14-windows-动态画面与码率) 增加了隔离桌面采集、逐帧延迟和码率变更测量，仍未覆盖网络传输和最终显示。
+
+真实设备验收须记录 GPU/驱动、实际编码后端、CPU/GPU/内存、帧延迟、不同 RTT 下传输速度、睡眠/网络变化和权限撤销。至少覆盖 Intel/AMD/NVIDIA Windows，Apple Silicon macOS，Linux X11 与 GNOME/KDE Wayland，以及 Android/iOS 文件选择器切换生命周期。
 
 实现与参考来源见 [设计决策 0006](adr/0006-remote-host-and-exchange.md)。最新构建与设备验收范围见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。[2026-11-26 交付记录](REMOTE_FEATURES_2026-11-26.zh-CN.md) 和以下更新仅描述对应日期的验证情况。
 
@@ -104,6 +108,6 @@ Linux/macOS 主机补充 Caps Lock、数字键盘和功能键映射；Linux 发�
 
 Android 查看端支持左键触摸拖动、双指滚动、右键及滚动按钮，按键菜单提供常用组合键；外接鼠标支持左右中键、水平/垂直滚轮，外接键盘支持字母数字、方向/功能键、标点和左右修饰键。输入只在远控视图获得焦点且有输入权时发送；本地文字输入框与返回导航仍由本机处理。失去焦点、取消触摸或停止展示时释放远端按键。
 
-Android/Apple 的短暂解码或显示拥塞返回重试。共享查看器保留有界压缩队列并继续处理取消、撤权与续期；积压或解码重试时，以 NGR2 kind 15 限速请求主机发送关键帧，遇到带 SPS、PPS 的完整 IDR 且解码成功后恢复。普通解码成功不会重置请求节流。缺帧等待上限为 2 秒，连续解码拥塞上限为 2.2 秒。真正解码失败立即结束。Windows、Linux 的标题和移动端画面附近显示接收码率、送解帧率、可用的 RTT 和累计恢复次数。详细定义见 [联调契约](INTEGRATION_CONTRACT.zh-CN.md)。
+Android 解码器短暂繁忙或 Apple 等待显示确认时，共享查看器至少间隔 5 ms 重试原包，同时处理取消、撤权与续期。连续等待 100 ms、队列达到 4 包或发生参考帧缺口时请求关键帧。仅当恢复用的完整 SPS/PPS/IDR 被接受后才增加恢复次数并重置请求节流。参考帧缺口最多等待 2 秒，连续解码拥塞最多等待 2.2 秒。真正解码失败立即结束。Windows、Linux 的标题和移动端画面附近显示接收码率、送解帧率、可用的 RTT 和累计恢复次数。详细定义见[联调契约](INTEGRATION_CONTRACT.zh-CN.md#2026-12-14-关键帧恢复补充)。
 
-本轮完成共享 C++ 回环回归及 Windows 受影响文件编译检查；Android/Apple 的设备交互、显示队列和跨端输入仍需原生工具链及实机验证。
+Windows Release 和 Debian 原生测试分别通过 30/30 和 25/25。Android 和 Apple 的设备交互、显示队列和跨端输入仍需真机验证。
