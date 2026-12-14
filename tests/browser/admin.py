@@ -1,0 +1,109 @@
+"""Run via TestAdminConsole against the embedded UI on a temporary loopback server."""
+
+import re
+import sys
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def check_layout(page):
+    expect(page.get_by_role('alert')).to_have_count(0)
+    overflow = page.evaluate('''() => {
+        const elements = [document.documentElement, ...document.querySelectorAll('main,main *')]
+        return elements.filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1 &&
+            getComputedStyle(el).overflowX === 'visible').map(el => [el.tagName, el.className, el.scrollWidth])
+    }''')
+    assert not overflow, (page.viewport_size, page.locator('h1').inner_text(), overflow)
+
+
+def exercise(page, url, width):
+    def tab(name):
+        page.locator('nav button').filter(has_text=name).click()
+
+    def button(name):
+        return page.get_by_role('button', name=name, exact=True)
+
+    page.goto(url)
+    page.locator('[autocomplete=username]').fill('u000')
+    page.locator('[autocomplete=current-password]').fill('fixture')
+    button('登录管理控制台 →').click()
+    expect(page.locator('.overview-stats strong')).to_have_text(['51', '51', '1', '51'])
+    check_layout(page)
+
+    tab('账号与权限')
+    expect(button('修改权限')).to_have_count(50)
+    check_layout(page)
+    button('下一页').click()
+    expect(button('修改权限')).to_have_count(1)
+    target = f'测试账户{width}'
+    for _ in range(2):  # A rename followed by a no-op save.
+        button('修改权限').click()
+        expect(page.locator('fieldset')).to_contain_text('resource' * 8)
+        check_layout(page)
+        page.get_by_label('显示名称', exact=True).fill(f'  {target}  ')
+        with page.expect_response(lambda r: r.url.endswith('/admin/users/u050') and r.request.method == 'PUT'):
+            button('保存权限').click()
+        expect(button('保存权限')).to_have_count(0)
+        expect(page.get_by_text(target, exact=True)).to_be_visible()
+    button('第一页').click()
+    expect(button('修改权限')).to_have_count(50)
+    button('下一页').click()
+    expect(page.get_by_text(target, exact=True)).to_be_visible()
+
+    tab('局域网资源')
+    button('修改').click()
+    expect(button('保存资源')).to_be_visible()
+    check_layout(page)
+    tab('设备与会话')
+    devices = page.get_by_role('region', name='设备登记')
+    sessions = page.get_by_role('region', name='有效会话')
+    for section in (devices, sessions):
+        expect(section.locator('.resource')).to_have_count(50)
+    check_layout(page)
+    for section, label, nd, ns in [(devices, '下一页', 1, 50), (sessions, '下一页', 1, 1), (devices, '第一页', 50, 1)]:
+        section.get_by_text(label).click()
+        expect(devices.locator('.resource')).to_have_count(nd)
+        expect(sessions.locator('.resource')).to_have_count(ns)
+
+    tab('远程桌面')
+    expect(page.locator('.remote-stats strong').first).to_have_text('0')
+    check_layout(page)
+    tab('诊断与审计')
+    audit = page.get_by_role('table', name='管理审计')
+    expect(audit.locator('tbody tr')).to_have_count(100)
+    expect(audit.get_by_text('b' * 64)).to_be_visible()
+    login = audit.locator('tr').filter(has_text='auth.success').first
+    expect(login.locator('td').last).to_have_text(re.compile(r'^[a-f0-9]{64}$'))
+    check_layout(page)
+    button('更早记录').click()
+    expect(button('更早记录')).to_be_disabled()
+    expect(audit).not_to_contain_text('user.update')
+    button('最新记录').click()
+    expect(audit).to_contain_text('user.update')
+    tab('站点概览')
+    button('退出管理').click()
+    expect(page.locator('.login-card')).to_be_visible()
+    check_layout(page)
+
+
+def run(url, widths):
+    if not url.startswith('https://127.0.0.1:'):
+        raise ValueError('expected the local test server')
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome', headless=True)
+        for width in widths:
+            page = browser.new_page(viewport={'width': width, 'height': 840}, locale='zh-CN', ignore_https_errors=True)
+            errors, requests = [], []
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.on('response', lambda r: requests.append(r.status) if '/netgo/' in r.url else None)
+            try:
+                exercise(page, url, width)
+                assert not errors and all(status < 400 for status in requests), (width, errors, requests)
+                print(f'{width}px passed, {len(requests)} API responses')
+            finally:
+                page.close()
+        browser.close()
+
+
+if __name__ == '__main__':
+    run(sys.argv[1], map(int, sys.argv[2:]))

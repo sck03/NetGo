@@ -39,7 +39,7 @@ h4 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .preset-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; font-size: 13px; color: #617881; }
 .access-list { margin-top: 26px; }
 .access-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: 18px; padding: 18px 0; border-top: 1px solid #e7edef; font-size: 13px; overflow-wrap: anywhere; }
-.access-row .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.access-row .actions { gap: 8px; }
 .danger-text { color: #a34248; }
 .resource-group { margin-top: 26px; }
 .group-heading { display: flex; align-items: center; gap: 12px; }
@@ -53,7 +53,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .shell { flex-direction: column; }
   .shell > aside { position: sticky; inset: 0 0 auto; width: 100%; padding: 14px 16px 10px; z-index: 10; }
   .shell .brand { font-size: 20px; }
-  .shell .brand > div { display: block; }
   .shell .brand small { display: none; }
   .shell .mark { width: 30px; height: 30px; border-radius: 8px; font-size: 22px; }
   .shell nav { display: flex; gap: 6px; overflow-x: auto; padding: 10px 0 4px; }

@@ -151,6 +151,7 @@ p {
   white-space: nowrap;
 }
 .card {
+  overflow-wrap: anywhere;
   background: white;
   border: 1px solid #e2e8ea;
   border-radius: 13px;
@@ -236,6 +237,7 @@ dd {
 }
 .resource {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 24px;
   border-bottom: 1px solid #eef1f3;
@@ -302,48 +304,17 @@ dd {
 }
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
-}
-.number {
-  width: 70px;
 }
 .resource-form {
   display: grid;
-  grid-template-columns: repeat(3,1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
 .resource-form button {
   align-self: end;
   margin-bottom: 17px;
-}
-pre {
-  font-size: 13px;
-  line-height: 1.8;
-  background: #f5f8f9;
-  padding: 20px;
-  overflow: auto;
-  border-radius: 9px;
-}
-table {
-  width: 100%;
-  text-align: left;
-  font-size: 12px;
-  border-collapse: collapse;
-}
-th {
-  font-weight: 500;
-  color: #8c9ca3;
-  padding: 12px 8px;
-}
-td {
-  padding: 14px 8px;
-  border-top: 1px solid #edf1f3;
-}
-.truncate {
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 footer {
   display: flex;
@@ -364,20 +335,8 @@ footer {
   }
 }
 @media(max-width:700px) {
-  aside {
-    width: 66px;
-    padding: 22px 10px;
-  }
-  .brand>div,.workspace,.aside-bottom,nav {
+  .workspace,.aside-bottom {
     display: none;
-  }
-  .mark {
-    width: 42px;
-  }
-  main {
-    margin-left: 66px;
-    width: calc(100% - 66px);
-    padding: 24px 18px;
   }
   h1 {
     font-size: 22px;
@@ -390,9 +349,6 @@ footer {
   }
   .resource-form {
     grid-template-columns: 1fr;
-  }
-  .resource {
-    flex-wrap: wrap;
   }
   .badge {
     display: none;
@@ -429,6 +385,7 @@ footer {
   font-weight: 400;
 }
 .permission-list {
+  min-width: 0;
   border: 1px solid #e2e8ea;
   border-radius: 8px;
   margin: 20px 0;

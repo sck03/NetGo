@@ -6,7 +6,7 @@ import { visiblePoll } from '../../../packages/ui/poll'
 import { RequestError } from '../../../packages/ui/errors'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import RemotePanel from './RemotePanel.vue'
-import DiagnosticMetrics from './DiagnosticMetrics.vue'
+import DiagnosticsPanel from './DiagnosticsPanel.vue'
 import ResourcePanel from './ResourcePanel.vue'
 import UserPanel from './UserPanel.vue'
 import AccountCreations from './AccountCreations.vue'
@@ -234,14 +234,8 @@ onUnmounted(() => {
       <ResourcePanel v-else-if="page === 'resources' && state.network" :resources="resources" :network="state.network" :busy="busy" :save="saveResource" :remove="deleteResource" />
       <SessionPanel v-else-if="page === 'sessions'" :request="request" />
       <RemotePanel v-else-if="page === 'remote'" :request="request" />
-      <template v-else-if="page === 'diagnostics'">
-        <section class="card"><h3>运行诊断</h3><p>最近检查：{{ state.runtime?.sampled_at && !state.runtime.sampled_at.startsWith('0001-') ? new Date(state.runtime.sampled_at).toLocaleString() : '等待采样' }}</p>
-          <DiagnosticMetrics v-if="state.runtime" :report="state.runtime" />
-          <table><thead><tr><th>检查</th><th>状态</th><th>说明</th></tr></thead><tbody><tr v-for="check in (state.runtime?.checks || [])" :key="check.name"><td>{{ check.name }}</td><td>{{ check.status }}</td><td>{{ check.detail }}</td></tr></tbody></table>
-          <button class="secondary" :disabled="busy" @click="action(exportDiagnostics)">导出脱敏诊断</button>
-        </section>
-        <section class="card"><h3>管理审计</h3><table><thead><tr><th>时间</th><th>操作者</th><th>操作</th><th>对象</th></tr></thead><tbody><tr v-for="a in audit.events" :key="a.sequence"><td>{{ new Date(a.at).toLocaleString() }}</td><td class="truncate" :title="a.actor">{{ a.actor || '系统' }}</td><td>{{ a.action }}</td><td class="truncate">{{ a.object }}</td></tr></tbody></table><button class="secondary" :disabled="busy || !auditBefore" @click="action(() => auditPage())">最新记录</button><button class="secondary" :disabled="busy || !audit.next_before" @click="action(() => auditPage(audit.next_before))">更早记录</button></section>
-      </template>
+      <DiagnosticsPanel v-else-if="page === 'diagnostics'" :report="state.runtime" :audit="audit" :before="auditBefore" :busy="busy"
+        @download="action(exportDiagnostics)" @navigate="before => action(() => auditPage(before))" />
       <ListPager v-if="logged && ['users','resources'].includes(page)" :after="listAfter" :next="state.next_after || ''" :busy="busy" @navigate="action(() => listPage($event))" />
       <footer>NetGo · 账号保留在本地，连接由你掌控。</footer>
     </main>
