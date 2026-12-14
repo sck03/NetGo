@@ -49,6 +49,12 @@ six-byte video marker tests protocol dispatch and is not a media benchmark.
 `NETGO_REMOTE_QUALITY` (`low`, `balanced`, `detail`, `fast`). The default
 `balanced` profile targets 30 fps and 3.072 Mbps at 1280×720.
 
+`remote_capture_pacing.hpp` schedules raw capture against a monotonic deadline.
+The Windows host allows one short retry within an active interval, slows idle
+checks and resets the schedule when a display reopens. Four consecutive late
+frames reduce the target rate. A normal run of three seconds at the current
+rate restores up to five fps at a time. Encoded packets keep their order.
+
 `remote_video_flow.hpp` retries the same packet and timestamp at intervals of
 at least 5 ms. A pending asynchronous display acknowledgement can return
 `RETRY` without losing a reference frame. A 100 ms stall or four queued packets

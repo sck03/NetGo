@@ -6,12 +6,19 @@ The platform adapter only owns capture, encoding, input, clipboard and UI.
 The shared host in packages/remote-client owns authorization, consent, revocation,
 file exchange and the listener bound to the authenticated overlay address.
 
-The primary pipeline is a borrowed Desktop Duplication BGRA surface, D3D11 video
-processor conversion to a fresh NV12 GPU surface, then a D3D11-aware hardware MFT.
-At most four submitted frames remain pending. Each sample owns its texture until
-the asynchronous encoder releases it. Hardware initialization failure selects an
-explicit software fallback with a reused CPU staging texture. Runtime codec or
-capture failure closes the session; it never silently drops reference frames.
+The D3D11 video processor converts a borrowed Desktop Duplication BGRA surface
+to a pooled NV12 surface for the hardware MFT. Media Foundation allocates four
+samples initially, grows to eight and reuses each only after release. At most
+four submissions can await output. Initialization allows 500 ms for the first
+input slot. Hardware initialization failure selects the software encoder with
+a reusable CPU staging texture.
+
+During streaming the host drains output and reserves an input sample before
+polling DXGI without blocking. This keeps the last change on a static desktop
+available when the encoder is busy. Capture follows monotonic frame deadlines.
+After six unchanged intervals it checks every 100 ms. On display loss the host
+retries the selected display at 250 ms intervals for up to three seconds.
+Unrecoverable capture or codec errors end the session.
 The default `balanced` profile preserves aspect ratio up to 1280×720 and
 targets 30 fps with an initial 3.072 Mbps at that resolution.
 
@@ -45,11 +52,20 @@ frame in memory without saving an image.
 - `netgo-video-probe --run` reads the DXGI surface back for software encoding.
 - `netgo-video-probe --gpu` requires a hardware MFT and disables fallback.
 
-All modes repeat one image for 30 samples with fixed 20 fps timestamps and a
+All three video probe modes repeat one image for 30 samples with fixed 20 fps timestamps and a
 3 Mbps target. The GPU mode also paces submissions in real time. The probe
 requests a keyframe halfway through, classifies output by timestamp and starts
 a fresh decoder at the first subsequent complete IDR. Check `keyframe_request`,
 `idr_after` and `fresh_decode` together. A driver may decline the request.
 Elapsed time does not measure continuous capture, network or display latency.
 
-See docs/REMOTE_HOST_FEATURES.zh-CN.md for scope and acceptance limits.
+For a manual motion test, configure CMake with `-DNETGO_CAPTURE_PROBE=ON` and
+build `netgo-motion-probe`. Run `netgo-motion-probe.exe balanced` or
+`netgo-motion-probe.exe fast` only on an isolated 1280×720 interactive desktop.
+It covers the screen with a numbered pattern for ten seconds and requires a
+hardware encoder. The probe prints counters and keeps all images in memory.
+`changes` counts nonzero decoded sequence numbers different from the preceding
+one, including the first valid number. Each capture loop sleeps 8 ms. Live
+session polling, network transfer and viewer presentation are outside the test.
+
+See [remote host features](../../../docs/REMOTE_HOST_FEATURES.zh-CN.md) for scope and acceptance limits.
