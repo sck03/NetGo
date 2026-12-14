@@ -130,16 +130,33 @@ func TestMetadataWriterFenceAndNoOp(t *testing.T) {
 	}
 	before := changes()
 	checked := false
-	saved, err := db.UserMetadataUpdate(ctx, u.ID, u.Name, func(model.User) error {
+	checkFence := func(model.User) error {
 		checked = true
 		_, err := other.db.Exec("UPDATE metadata SET revision=revision+1 WHERE id=1")
 		if err == nil || !strings.Contains(err.Error(), "SQLITE_BUSY") {
 			return errors.New("second writer was not fenced")
 		}
 		return nil
-	})
+	}
+	saved, err := db.UserMetadataUpdate(ctx, u.ID, u.Name, checkFence)
 	if err != nil || !checked || !saved.Equal(u) || changes() != before {
 		t.Fatal("no-op must validate under the writer lock without changing rows", err)
+	}
+	// Roll back the first member after acquiring the lock. The second must
+	// still exclude a different connection while validating its current row.
+	checked = false
+	edit := func(id string) *pendingWrite {
+		return &pendingWrite{ctx: ctx, apply: func(b *writeBatch) error {
+			_, err := b.renameUser(ctx, id, u.Name, checkFence)
+			return err
+		}}
+	}
+	missing, same := edit("missing"), edit(u.ID)
+	if err := db.commitGroup([]*pendingWrite{missing, same}); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(missing.err, model.ErrNotFound) || same.err != nil || same.panicValue != nil || !checked || changes() != before {
+		t.Fatal("writer fence after savepoint rollback", missing.err, same.err, same.panicValue)
 	}
 	_, err = db.UserMetadataUpdate(ctx, u.ID, "overflow", func(model.User) error { return nil })
 	if !errors.Is(err, model.ErrEditConflict) || changes() != before {

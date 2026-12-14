@@ -15,6 +15,18 @@ type sqlWriter interface {
 type writeBatch struct {
 	*sql.Tx
 	statements map[string]*sql.Stmt
+	locked     bool
+}
+
+// A SQLite write lock belongs to the outer transaction, including when a
+// request rolls back to its savepoint. A failed lock attempt must be retried.
+func (b *writeBatch) ensureWriterLock(ctx context.Context) error {
+	if b.locked {
+		return nil
+	}
+	err := lockWriter(ctx, b)
+	b.locked = err == nil
+	return err
 }
 
 func (b *writeBatch) prepare(ctx context.Context, query string) (*sql.Stmt, error) {
