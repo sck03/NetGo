@@ -4,7 +4,7 @@
 namespace netgo::video {
 class GpuEncoder {
   public:
-    GpuEncoder(const capture::Surface &, uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrate);
+    GpuEncoder(MediaRuntime &, const capture::Surface &, uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrate);
     ~GpuEncoder();
     GpuEncoder(const GpuEncoder &) = delete;
     // Drain first, then reserve a pooled sample before acquiring a desktop

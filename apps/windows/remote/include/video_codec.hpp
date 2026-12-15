@@ -1,4 +1,5 @@
 #pragma once
+#include "media_runtime.hpp"
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -22,7 +23,7 @@ Size fit_size(std::uint32_t width,std::uint32_t height,std::uint32_t max_width=1
 class Codec final {
 public:
  enum class Mode { encode,decode };
- Codec(Mode,std::uint32_t width,std::uint32_t height,std::uint32_t fps=30,std::uint32_t bitrate=4'000'000);
+ Codec(MediaRuntime &,Mode,std::uint32_t width,std::uint32_t height,std::uint32_t fps=30,std::uint32_t bitrate=4'000'000);
  ~Codec();
  Codec(const Codec&)=delete;Codec& operator=(const Codec&)=delete;
  std::vector<Packet> encode(const Frame&,std::int64_t timestamp);

@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "media_runtime.hpp"
 #include <functional>
 #include <optional>
 
@@ -23,7 +24,7 @@ struct Callbacks {
     std::function<Json(const Json &, const std::function<bool()>&)> control;
 };
 std::string clipboardText(const std::optional<std::string> &value = std::nullopt);
-void host(const std::string &site, Callbacks callbacks);
-void view(const std::string &site, const std::string &host, uint32_t capabilities, Callbacks callbacks);
+void host(video::MediaRuntime &media, const std::string &site, Callbacks callbacks);
+void view(video::MediaRuntime &media, const std::string &site, const std::string &host, uint32_t capabilities, Callbacks callbacks);
 Json inventory(const std::string &site, const std::string &after, const std::function<bool()> &active = {});
 } // namespace netgo::desktop

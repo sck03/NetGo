@@ -44,6 +44,8 @@ Json context(const std::string &site, const std::function<bool()> &active = {}) 
 }
 
 struct Capture {
+    explicit Capture(video::MediaRuntime &runtime) : media(runtime) {}
+    video::MediaRuntime &media;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     video::Frame frame;
     HostInput input;
@@ -89,10 +91,10 @@ struct Capture {
                 const auto bitrate = c.pacing.bitrate(c.quality.bitrate(size.width, size.height));
                 c.selected = true;
                 try {
-                    c.gpu = std::make_unique<video::GpuEncoder>(s, size.width, size.height, fps, bitrate);
+                    c.gpu = std::make_unique<video::GpuEncoder>(c.media, s, size.width, size.height, fps, bitrate);
                     c.status("编码：GPU 直接硬件 H.264");
                 } catch (...) {
-                    c.software = std::make_unique<video::Codec>(video::Codec::Mode::encode, size.width,
+                    c.software = std::make_unique<video::Codec>(c.media, video::Codec::Mode::encode, size.width,
                                                                 size.height, fps, bitrate);
                     c.status("硬件编码不可用，使用软件 H.264");
                 }
@@ -204,21 +206,20 @@ std::string clipboardText(const std::optional<std::string> &value) {
         throw;
     }
 }
-void host(const std::string &site, Callbacks cb) {
+void host(video::MediaRuntime &media, const std::string &site, Callbacks cb) {
     struct Host {
+        video::MediaRuntime &media;
         std::string site;
         Callbacks cb;
-        std::unique_ptr<capture::DesktopCapture> source;
-        std::wstring display;
-        std::unique_ptr<Capture> capture;
-        std::unique_ptr<audio::Stream> audio;
+        std::unique_ptr<capture::DesktopCapture> source{};
+        std::wstring display{};
+        std::unique_ptr<Capture> capture{};
+        std::unique_ptr<audio::Stream> audio{};
         Clock::time_point captureLost{};
         bool captureReady = true;
         bool audioUnavailable = false;
     };
-    Host h{};
-    h.site = site;
-    h.cb = std::move(cb);
+    Host h{media, site, std::move(cb)};
     auto exchange = dataRoot() / L"Exchange";
     secureDirectory(exchange);
     auto folder = remote::path_text(exchange);
@@ -277,7 +278,7 @@ void host(const std::string &site, Callbacks cb) {
     o.open = [](void *p, uint32_t caps, uint32_t *w, uint32_t *height, uint32_t *rate) -> int32_t {
         try {
             auto &h = *static_cast<Host *>(p);
-            h.capture = std::make_unique<Capture>();
+            h.capture = std::make_unique<Capture>(h.media);
             h.capture->allowed = h.cb.running;
             h.capture->status = h.cb.status;
             h.source = std::make_unique<capture::DesktopCapture>();
@@ -439,8 +440,9 @@ void host(const std::string &site, Callbacks cb) {
     ng_remote_host_run(host.get());
 }
 
-void view(const std::string &site, const std::string &hostID, uint32_t capabilities, Callbacks cb) {
+void view(video::MediaRuntime &media, const std::string &site, const std::string &hostID, uint32_t capabilities, Callbacks cb) {
     struct Bridge {
+        video::MediaRuntime &media;
         std::string site;
         Callbacks cb;
         ng_remote_client *client = nullptr;
@@ -449,7 +451,7 @@ void view(const std::string &site, const std::string &hostID, uint32_t capabilit
         uint32_t capabilities = 0;
         std::array<std::shared_ptr<Frame>, 3> frames{};
     };
-    Bridge bridge{site, std::move(cb), nullptr, {}, {}};
+    Bridge bridge{media, site, std::move(cb), nullptr, {}, {}};
     ng_remote_client_options options{};
     options.struct_size = sizeof(options);
     options.abi_version = NG_REMOTE_CLIENT_ABI;
@@ -545,7 +547,7 @@ void view(const std::string &site, const std::string &hostID, uint32_t capabilit
     options.format = [](void *p, uint32_t w, uint32_t h, uint32_t rate, uint32_t caps) -> int32_t {
         try {
             auto &b = *static_cast<Bridge *>(p);
-            b.decoder = std::make_unique<video::Codec>(video::Codec::Mode::decode, w, h, rate);
+            b.decoder = std::make_unique<video::Codec>(b.media, video::Codec::Mode::decode, w, h, rate);
             b.capabilities = caps;
             if (caps & NG_REMOTE_AUDIO) {
                 try { b.sound = std::make_unique<audio::Stream>(false); }

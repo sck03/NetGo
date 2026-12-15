@@ -1,4 +1,5 @@
 #include "video_codec.hpp"
+#include "media_worker.hpp"
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -28,12 +29,10 @@ std::vector<std::uint8_t> bytes(IMFSample* s){ComPtr<IMFMediaBuffer>b;check(s->C
 }
 struct Codec::Impl {
  remote::EncoderHeaders headers;
- Mode mode;std::uint32_t width,height,fps;std::uint32_t decoded_stride{},decoded_height{};ComPtr<IMFTransform> transform;bool com=false,mf=false;
- Impl(Mode m,std::uint32_t w,std::uint32_t h,std::uint32_t f,std::uint32_t bitrate):mode(m),width(w),height(h),fps(f){
-  dimensions(w,h);decoded_stride=w;decoded_height=h;if(f<1||f>60||bitrate<100'000||bitrate>40'000'000)throw std::invalid_argument("invalid video limits");
-  HRESULT co=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(co))check(co,"codec worker COM");com=true;
-  try {
-   check(MFStartup(MF_VERSION,MFSTARTUP_FULL),"Media Foundation startup");mf=true;
+ MediaWorker worker;
+ Mode mode;std::uint32_t width,height,fps;std::uint32_t decoded_stride{},decoded_height{};ComPtr<IMFTransform> transform;
+ Impl(MediaRuntime &runtime,Mode m,std::uint32_t w,std::uint32_t h,std::uint32_t f,std::uint32_t bitrate)
+     :worker(runtime),mode(m),width(w),height(h),fps(f),decoded_stride(w),decoded_height(h){
    MFT_REGISTER_TYPE_INFO in{MFMediaType_Video,m==Mode::encode?MFVideoFormat_NV12:MFVideoFormat_H264};
    MFT_REGISTER_TYPE_INFO out{MFMediaType_Video,m==Mode::encode?MFVideoFormat_H264:MFVideoFormat_NV12};
    IMFActivate** list=nullptr;UINT32 count=0;check(MFTEnumEx(m==Mode::encode?MFT_CATEGORY_VIDEO_ENCODER:MFT_CATEGORY_VIDEO_DECODER,MFT_ENUM_FLAG_SYNCMFT|MFT_ENUM_FLAG_SORTANDFILTER,&in,&out,&list,&count),"codec discovery");
@@ -44,9 +43,8 @@ struct Codec::Impl {
    if(m==Mode::encode){check(transform->SetOutputType(0,compressed.Get(),0),"encoder output");check(transform->SetInputType(0,raw.Get(),0),"encoder input");}
    else{check(transform->SetInputType(0,compressed.Get(),0),"decoder input");check(transform->SetOutputType(0,raw.Get(),0),"decoder output");}
    check(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,0),"begin streaming");check(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM,0),"start stream");
-  }catch(...){transform.Reset();if(mf)MFShutdown();if(com)CoUninitialize();throw;}
  }
- ~Impl(){if(transform){transform->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH,0);transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING,0);transform.Reset();}if(mf)MFShutdown();if(com)CoUninitialize();}
+ ~Impl(){transform->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH,0);transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING,0);}
  std::vector<ComPtr<IMFSample>> pull(){
   std::vector<ComPtr<IMFSample>> out;
   for(int attempt=0;attempt<8;attempt++){
@@ -71,7 +69,11 @@ struct Codec::Impl {
   }return out;
  }
 };
-Codec::Codec(Mode m,std::uint32_t w,std::uint32_t h,std::uint32_t f,std::uint32_t b):impl_(std::make_unique<Impl>(m,w,h,f,b)){}
+Codec::Codec(MediaRuntime &runtime,Mode m,std::uint32_t w,std::uint32_t h,std::uint32_t f,std::uint32_t b){
+ dimensions(w,h);
+ if(f<1||f>60||b<100'000||b>40'000'000)throw std::invalid_argument("invalid video limits");
+ impl_=std::make_unique<Impl>(runtime,m,w,h,f,b);
+}
 Codec::~Codec()=default;
 bool Codec::requestKeyframe() noexcept { return impl_->mode == Mode::encode && forceKeyframe(impl_->transform.Get()); }
 bool Codec::setBitrate(uint32_t bitrate) {

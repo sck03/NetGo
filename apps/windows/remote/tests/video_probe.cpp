@@ -1,8 +1,10 @@
 #include "gpu_encoder.hpp"
 #include "remote_h264.hpp"
 #include <windows.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <charconv>
 #include <chrono>
 #include <exception>
 #include <iostream>
@@ -43,8 +45,9 @@ Frame readback(const Surface &surface, Size size) {
 // Check output timestamps, not the iteration that drained a possibly delayed sample.
 // The second decoder has never seen the original SPS, PPS or reference pictures.
 struct Verification {
+    MediaRuntime &media;
     Size size;
-    Codec decoder{Codec::Mode::decode, size.width, size.height, fps};
+    Codec decoder{media, Codec::Mode::decode, size.width, size.height, fps};
     std::unique_ptr<Codec> fresh;
     std::vector<std::uint8_t> bgra;
     unsigned packets = 0, frames = 0, before = 0, after = 0, recovered = 0;
@@ -57,7 +60,7 @@ struct Verification {
             bytes += packet.h264.size();
             if (netgo::remote::restart_frame(packet.h264)) {
                 if (packet.timestamp < requestTime) ++before;
-                else if (++after == 1) fresh = std::make_unique<Codec>(Codec::Mode::decode, size.width, size.height, fps);
+                else if (++after == 1) fresh = std::make_unique<Codec>(media, Codec::Mode::decode, size.width, size.height, fps);
             }
             auto validate = [&](const FrameView &frame) {
                 nv12_to_bgra(frame, bgra);
@@ -88,9 +91,9 @@ struct Verification {
     }
 };
 
-void software(const Frame &frame, std::string_view source) {
-    Codec encoder(Codec::Mode::encode, frame.width, frame.height, fps, bitrate);
-    Verification check{{frame.width, frame.height}};
+void software(MediaRuntime &media, const Frame &frame, std::string_view source) {
+    Codec encoder(media, Codec::Mode::encode, frame.width, frame.height, fps, bitrate);
+    Verification check{media, {frame.width, frame.height}};
     const auto start = Clock::now();
     for (unsigned i = 0; i < samples; ++i) {
         if (i == samples / 2) check.supported = encoder.requestKeyframe();
@@ -99,9 +102,25 @@ void software(const Frame &frame, std::string_view source) {
     check.report(source, start);
 }
 
-void hardware(const Surface &surface, Size size) {
-    GpuEncoder encoder(surface, size.width, size.height, fps, bitrate);
-    Verification check{size};
+void synthetic(MediaRuntime &media, unsigned cycles) {
+    Frame frame{1280, 720, std::vector<std::uint8_t>(1280 * 720 * 3 / 2, 128)};
+    for (unsigned i = 0; i < 1280 * 720; ++i) frame.nv12[i] = std::uint8_t(16 + i % 220);
+    for (unsigned i = 1; i <= cycles; ++i) {
+        software(media, frame, "synthetic software");
+        // Sample after the encoder, both decoders and the converted frames leave scope.
+        PROCESS_MEMORY_COUNTERS_EX memory{};
+        DWORD handles = 0;
+        if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&memory), sizeof(memory)) ||
+            !GetProcessHandleCount(GetCurrentProcess(), &handles))
+            throw std::runtime_error("process counters unavailable");
+        std::cout << "released cycle=" << i << " handles=" << handles << " private_bytes=" << memory.PrivateUsage
+                  << " working_set=" << memory.WorkingSetSize << '\n';
+    }
+}
+
+void hardware(MediaRuntime &media, const Surface &surface, Size size) {
+    GpuEncoder encoder(media, surface, size.width, size.height, fps, bitrate);
+    Verification check{media, size};
     const auto start = Clock::now();
     for (unsigned i = 0; i < samples; ++i) {
         std::this_thread::sleep_until(start + i * (1000ms / fps));
@@ -122,6 +141,7 @@ void hardware(const Surface &surface, Size size) {
 }
 
 struct Capture {
+    MediaRuntime &media;
     bool gpu;
     std::exception_ptr error;
     static void run(void *context, const Surface &surface) noexcept {
@@ -129,30 +149,39 @@ struct Capture {
         try {
             if (surface.clockwise_rotation) throw std::runtime_error("capture orientation was not normalized");
             auto size = fit_size(surface.width, surface.height);
-            if (self.gpu) hardware(surface, size);
-            else software(readback(surface, size), "DXGI software");
+            if (self.gpu) hardware(self.media, surface, size);
+            else software(self.media, readback(surface, size), "DXGI software");
         } catch (...) { self.error = std::current_exception(); }
     }
 };
 } // namespace
 
 int main(int argc, char **argv) {
-    const std::string_view mode = argc == 2 ? argv[1] : "";
+    const std::string_view mode = argc >= 2 ? argv[1] : "";
     try {
-        if (mode == "--check") {
-            Frame frame{1280, 720, std::vector<std::uint8_t>(1280 * 720 * 3 / 2, 128)};
-            for (unsigned i = 0; i < 1280 * 720; ++i) frame.nv12[i] = std::uint8_t(16 + i % 220);
-            software(frame, "synthetic software");
+        MediaRuntime media;
+        if (mode == "--check" && argc <= 3) {
+            unsigned cycles = 1;
+            if (argc == 3) {
+                const std::string_view text = argv[2];
+                const auto end = text.data() + text.size();
+                const auto parsed = std::from_chars(text.data(), end, cycles);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || cycles == 0 || cycles > 1000) {
+                    std::cerr << "expected 1 to 1000 cycles\n";
+                    return 2;
+                }
+            }
+            synthetic(media, cycles);
             return 0;
         }
-        if (mode != "--run" && mode != "--gpu") {
-            std::cerr << "--check synthetic | --run desktop software | --gpu desktop hardware only, no images saved\n";
+        if (argc != 2 || (mode != "--run" && mode != "--gpu")) {
+            std::cerr << "--check [cycles] synthetic | --run desktop software | --gpu desktop hardware only, no images saved\n";
             return 2;
         }
         using netgo::capture::Result;
         netgo::capture::DesktopCapture capture;
         if (capture.open() != Result::frame) throw std::runtime_error("interactive desktop unavailable");
-        Capture source{mode == "--gpu"};
+        Capture source{media, mode == "--gpu"};
         const auto until = Clock::now() + 5s;
         while (Clock::now() < until) {
             const auto result = capture.next(Capture::run, &source, 16);

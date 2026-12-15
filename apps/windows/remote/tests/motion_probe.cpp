@@ -43,9 +43,10 @@ struct Pattern {
 
 struct Probe {
     remote::VideoProfile profile;
+    video::MediaRuntime media;
     remote::CapturePacing pacing{profile.fps};
     std::unique_ptr<video::GpuEncoder> encoder;
-    video::Codec decoder{video::Codec::Mode::decode, 1280, 720, profile.fps};
+    video::Codec decoder{media, video::Codec::Mode::decode, 1280, 720, profile.fps};
     std::vector<std::uint8_t> pixels;
     std::exception_ptr failure;
     unsigned timeouts = 0, busy = 0, submitted = 0, packets = 0, decoded = 0, changes = 0, last = 0;
@@ -56,7 +57,7 @@ struct Probe {
         try {
             if (s.width != 1280 || s.height != 720) throw std::runtime_error("display changed");
             if (!p.encoder)
-                p.encoder = std::make_unique<video::GpuEncoder>(s, 1280, 720, p.profile.fps, p.profile.bitrate(1280, 720));
+                p.encoder = std::make_unique<video::GpuEncoder>(p.media, s, 1280, 720, p.profile.fps, p.profile.bitrate(1280, 720));
             const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - p.start).count() / 100;
             if (p.encoder->submit(s, stamp)) ++p.submitted;
             else ++p.busy;

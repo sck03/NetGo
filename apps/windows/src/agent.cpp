@@ -20,6 +20,7 @@ int agentMain(const std::filesystem::path& root,bool test) {
    auto ready=WaitNamedPipeW(L"\\\\.\\pipe\\netgo-netbird",100);
    if(ready||GetLastError()!=ERROR_FILE_NOT_FOUND)try{controller.recoverEngine();}catch(...){}
   }
+  netgo::video::MediaRuntime media;
   std::unique_ptr<netgo::HostSupervisor> host;
   if(!test){
    const auto prefs=netgo::UiPreferences::load(root);
@@ -37,7 +38,7 @@ int agentMain(const std::filesystem::path& root,bool test) {
     callbacks.unattended=true;
     // Cleanup must not depend on free workers in our own bounded IPC pool.
     callbacks.control=[&](const netgo::Json& request,const auto& active){return controller.dispatch(request,active);};
-    netgo::desktop::host(site,std::move(callbacks));
+    netgo::desktop::host(media,site,std::move(callbacks));
    });
   }
   netgo::servePipe(stop,[&](const netgo::Json& r){

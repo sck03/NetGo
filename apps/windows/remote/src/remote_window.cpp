@@ -240,7 +240,7 @@ void syncSharing(bool resetChoice = false) {
     if (background != wasBackground)
         SetWindowTextW(sharingNotice, background ? L"已配置登录恢复，后台共享状态见主窗口" : L"后台共享已关闭");
 }
-void changeSharing(bool disable) {
+void changeSharing(video::MediaRuntime &media, bool disable) {
     if (closing || sharing.pending()) return;
     const bool unattended = !disable && SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) == BST_CHECKED;
     EnableWindow(unattendedOption, FALSE);
@@ -248,7 +248,7 @@ void changeSharing(bool disable) {
     SetWindowTextW(hostButton, L"停止本机共享");
     SetWindowTextW(sharingNotice, disable ? L"正在停止后台共享…" : L"正在开启本机共享…");
     try {
-        sharing.start([disable, unattended] {
+        sharing.start([&media, disable, unattended] {
             try {
                 if (unattended) {
                     enableUnattended();
@@ -264,7 +264,7 @@ void changeSharing(bool disable) {
                 cb.running = [] { return sharing.active(); };
                 cb.status = sharingStatus;
                 cb.consent = requestConsent;
-                if (sharing.active()) desktop::host(site, std::move(cb));
+                if (sharing.active()) desktop::host(media, site, std::move(cb));
             } catch (const std::exception &e) { sharingStatus(std::string("本机共享：") + e.what()); }
         }, [] { PostMessageW(window, sharingDone, 0, 0); });
     } catch (const std::exception &e) { syncSharing(true); SetWindowTextW(sharingNotice, wide(e.what()).c_str()); }
@@ -298,7 +298,7 @@ desktop::Callbacks viewerCallbacks() {
             },
             [target] { return IsWindowVisible(target) && !IsIconic(target); }, {}};
 }
-void startViewer(const std::string &id) {
+void startViewer(video::MediaRuntime &media, const std::string &id) {
     if (busy.exchange(true))
         return;
     if (worker.joinable())
@@ -320,9 +320,9 @@ void startViewer(const std::string &id) {
         EnableWindow(control, FALSE);
     EnableWindow(stopButton, TRUE);
     postStatus("正在连接远程主机…");
-    worker = std::thread([id, caps] {
+    worker = std::thread([&media, id, caps] {
         try {
-            desktop::view(site, id, caps, viewerCallbacks());
+            desktop::view(media, site, id, caps, viewerCallbacks());
         } catch (const std::exception &e) {
             postStatus(std::string("远程桌面已停止：") + e.what());
         }
@@ -456,6 +456,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     switch (m) {
     case WM_CREATE: {
+        const auto data = reinterpret_cast<CREATESTRUCTW *>(l)->lpCreateParams;
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(data));
         window = h;
         list = CreateWindowW(WC_COMBOBOXW, L"",
                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 12, 12, 280,
@@ -501,14 +503,15 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             SetWindowTheme(child, L"Explorer", nullptr);
         return 0;
     }
-    case WM_COMMAND:
-        if (closing) return 0;
+    case WM_COMMAND: {
+        auto *media = reinterpret_cast<video::MediaRuntime *>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (closing || !media) return 0;
         if (LOWORD(w) == 1 && HIWORD(w) == CBN_SELCHANGE && !busy)
             selectionChanged(true);
         else if (LOWORD(w) == 2 && !busy) {
             auto host = selectedHost();
             if (remote::connectableHost(host))
-                startViewer(host.at("id"));
+                startViewer(*media, host.at("id"));
         } else if (LOWORD(w) == 3) {
             if (sharing.pending()) {
                 sharing.cancel();
@@ -516,21 +519,21 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 SetWindowTextW(sharingNotice, L"正在停止本机共享…");
                 return 0;
             }
-            if (background) { changeSharing(true); return 0; }
+            if (background) { changeSharing(*media, true); return 0; }
             if (MessageBoxW(h,
                             L"允许站点管理员授权的账号申请查看和控制当前桌面？\n未勾选无人值守时，每次连接需"
                             L"要本机确认。\n文件仅在 NetGo "
                             L"交换目录内收发；剪贴板由控制端显式操作。\n无人值守共享会在关闭窗口后继续；"
                             L"点击“停止后台共享”或退出 NetGo 可停止。",
                             L"启用远程桌面", MB_YESNO | MB_ICONQUESTION) == IDYES)
-                changeSharing(false);
+                changeSharing(*media, false);
         } else if (LOWORD(w) == 4 && !busy)
             refresh();
         else if (LOWORD(w) == 5 && viewing) stop();
         else if (LOWORD(w) == 8)
             toggleFullscreen();
         else if (LOWORD(w) == 9 && background && SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) != BST_CHECKED)
-            changeSharing(true);
+            changeSharing(*media, true);
         else if (LOWORD(w) == 10)
             exchangeMenu();
         else if (LOWORD(w) == 11 && !busy)
@@ -547,6 +550,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
         }
         return 0;
+    }
     case eventMessage: {
         std::unique_ptr<Json> e(reinterpret_cast<Json *>(l));
         try {
@@ -868,6 +872,18 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
+// Workers borrow the window's runtime. Stop them before MF shutdown, including on exceptions.
+struct WindowSession {
+    video::MediaRuntime media;
+    ~WindowSession() {
+        closing = true;
+        running = false;
+        sharing.cancel();
+        sharing.join();
+        if (worker.joinable()) worker.join();
+        if (IsWindow(window)) DestroyWindow(window);
+    }
+};
 } // namespace
 int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue) {
     try {
@@ -884,6 +900,7 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue) {
         WSADATA ws{};
         if (WSAStartup(MAKEWORD(2, 2), &ws))
             return 1;
+        struct SocketCleanup { ~SocketCleanup() { WSACleanup(); } } sockets;
         INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES};
         InitCommonControlsEx(&common);
         WNDCLASSW cls{};
@@ -898,9 +915,10 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue) {
         dpi = GetDpiForSystem();
         RECT initial{0, 0, scale(960), scale(620)};
         AdjustWindowRectExForDpi(&initial, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+        WindowSession session;
         window = CreateWindowExW(0, cls.lpszClassName, L"NetGo · 远程桌面", WS_OVERLAPPEDWINDOW,
                                  CW_USEDEFAULT, CW_USEDEFAULT, initial.right - initial.left,
-                                 initial.bottom - initial.top, nullptr, nullptr, instance, nullptr);
+                                 initial.bottom - initial.top, nullptr, nullptr, instance, &session.media);
         if (!window)
             throw Error("remote_window_failed");
         ShowWindow(window, show);
@@ -918,12 +936,6 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        running = false;
-        sharing.cancel();
-        sharing.join();
-        if (worker.joinable())
-            worker.join();
-        WSACleanup();
         return 0;
     } catch (const std::exception &e) {
         MessageBoxW(nullptr, wide(e.what()).c_str(), L"NetGo 远程桌面", MB_ICONERROR);

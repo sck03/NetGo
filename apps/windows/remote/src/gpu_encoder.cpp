@@ -1,4 +1,5 @@
 #include "gpu_encoder.hpp"
+#include "media_worker.hpp"
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d10.h>
@@ -37,7 +38,7 @@ ComPtr<IMFMediaType> media(GUID format, uint32_t w, uint32_t h, uint32_t fps) {
 struct GpuEncoder::Impl {
     uint32_t width, height, fps, sourceWidth, sourceHeight;
     unsigned need = 0, outstanding = 0;
-    bool com = false, mf = false;
+    MediaWorker worker;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11VideoDevice> video;
     ComPtr<ID3D11VideoContext> context;
@@ -49,13 +50,9 @@ struct GpuEncoder::Impl {
     ComPtr<IMFVideoSampleAllocatorEx> samples;
     ComPtr<IMFSample> reserved;
     remote::EncoderHeaders headers;
-    Impl(const capture::Surface &s, uint32_t w, uint32_t h, uint32_t rate, uint32_t bitrate)
-        : width(w), height(h), fps(rate), sourceWidth(s.width), sourceHeight(s.height), device(s.device) {
-        check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "gpu COM");
-        com = true;
+    Impl(MediaRuntime &runtime, const capture::Surface &s, uint32_t w, uint32_t h, uint32_t rate, uint32_t bitrate)
+        : width(w), height(h), fps(rate), sourceWidth(s.width), sourceHeight(s.height), worker(runtime), device(s.device) {
         try {
-            check(MFStartup(MF_VERSION), "gpu MF startup");
-            mf = true;
             ComPtr<ID3D10Multithread> multithread;
             check(s.context->QueryInterface(IID_PPV_ARGS(&multithread)), "gpu multithread protection");
             multithread->SetMultithreadProtected(TRUE);
@@ -159,14 +156,6 @@ struct GpuEncoder::Impl {
         context.Reset();
         video.Reset();
         device.Reset();
-        if (mf) {
-            MFShutdown();
-            mf = false;
-        }
-        if (com) {
-            CoUninitialize();
-            com = false;
-        }
     }
     std::vector<Packet> drain() {
         std::vector<Packet> result;
@@ -300,8 +289,8 @@ struct GpuEncoder::Impl {
 };
 bool GpuEncoder::setBitrate(uint32_t bitrate) { return changeBitrate(impl_->encoder.Get(), bitrate); }
 bool GpuEncoder::requestKeyframe() noexcept { return forceKeyframe(impl_->encoder.Get()); }
-GpuEncoder::GpuEncoder(const capture::Surface &s, uint32_t w, uint32_t h, uint32_t fps, uint32_t rate)
-    : impl_(std::make_unique<Impl>(s, w, h, fps, rate)) {}
+GpuEncoder::GpuEncoder(MediaRuntime &runtime, const capture::Surface &s, uint32_t w, uint32_t h, uint32_t fps, uint32_t rate)
+    : impl_(std::make_unique<Impl>(runtime, s, w, h, fps, rate)) {}
 GpuEncoder::~GpuEncoder() = default;
 bool GpuEncoder::reserveInput() { return impl_->reserveInput(); }
 bool GpuEncoder::submit(const capture::Surface &s, int64_t stamp) {
