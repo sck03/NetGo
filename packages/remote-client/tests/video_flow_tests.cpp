@@ -43,8 +43,57 @@ void encoderHeaders() {
     check(!restart_frame({0,0,1,0x41,2, 0,0,1,0x67,1, 0,0,1,0x68,2, 0,0,1,0x65,3}), "first slice matters");
 }
 
+// Drive the same order as the receive loop with a virtual clock. A burst fills
+// the inbox while the decoder is busy. The first two IDR requests go unanswered.
+void delayedRecovery() {
+    using namespace netgo::remote;
+    using Bytes = std::vector<std::uint8_t>;
+    VideoInbox inbox;
+    VideoFlow flow;
+    KeyframeRequestPacer pacer;
+    VideoStats stats(0);
+    const auto oldProbe = stats.restart(2000);
+    const auto probe = stats.restart(4000);
+    std::vector<std::uint64_t> requests;
+    std::vector<unsigned> decoded;
+    const auto receive = [&](Bytes packet, std::uint64_t now) {
+        packet.resize(500, 0x55);
+        stats.received(packet.size());
+        inbox.push(std::move(packet), now, flow.stalled(now));
+    };
+    for (std::uint64_t now = 4000; now < 6000; now += 5) {
+        inbox.check(now);
+        if (pacer.due(inbox.congested() || flow.stalled(now), now)) requests.push_back(now);
+        if (!inbox.empty() && flow.ready(now)) {
+            const auto result = now < 4280 ? NG_REMOTE_VIDEO_RETRY : NG_REMOTE_VIDEO_ACCEPTED;
+            if (flow.accepted(result, now)) {
+                decoded.push_back(inbox.front()[4]);
+                if (inbox.pop()) pacer.reset();
+                stats.accepted();
+            }
+        }
+        if (now < 4100) receive({0,0,1,0x41,static_cast<std::uint8_t>((now-4000)/5)}, now);
+        if (now == 4400) {
+            CHECK(inbox.empty() && inbox.congested() && decoded.size() == 16);
+            stats.echo(oldProbe, now);
+            CHECK(stats.rtt() == -1);
+        }
+        if (now == 4500 || now == 5450) receive({0,0,1,0x41,20}, now);
+        if (now == 5350) stats.echo(probe, now);
+        if (now == 5785) receive({0,0,1,0x67,21,0,0,1,0x68,2,0,0,1,0x65,3}, now);
+        if (now == 5820) receive({0,0,1,0x41,22}, now);
+    }
+    CHECK(requests == std::vector<std::uint64_t>({4020,4770,5520}));
+    CHECK(decoded.size() == 18 && decoded[16] == 21 && decoded[17] == 22);
+    for (unsigned i = 0; i < 16; ++i) CHECK(decoded[i] == i);
+    CHECK(inbox.empty() && !inbox.congested() && inbox.recoveries() == 1);
+    CHECK(stats.due(6000) && stats.rtt() == 1350 && stats.fps(6000) == 9 && stats.kbps(6000) == 48);
+    CHECK(pacer.due(true, 6000));
+}
+
 int main() {
     encoderHeaders();
+    delayedRecovery();
     netgo::remote::VideoStats stats(10);
     stats.received(250000);
     for (int i=0; i<60; ++i) stats.accepted();
