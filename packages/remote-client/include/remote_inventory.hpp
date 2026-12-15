@@ -38,12 +38,16 @@ nlohmann::json inventoryPage(Call&& call, const std::string& after = {}, const s
         throw std::runtime_error("remote_invalid_page");
     const auto path = std::string("/netgo/v2/remote") + (!host.empty() ? "?host_id=" + host : !after.empty() ? "?after=" + after : "");
     auto value = call(path);
+    if (!value.is_object() || !value.contains("hosts") || !value.at("hosts").is_array() ||
+        (value.contains("next_after") ? !value.at("next_after").is_string() : host.empty()))
+        throw std::runtime_error("remote_invalid_page");
     const auto next = value.value("next_after", std::string());
-    if ((host.empty() && !value.contains("next_after")) || !value.at("hosts").is_array() || value.at("hosts").size() > (host.empty() ? 50 : 1) ||
+    if (value.at("hosts").size() > (host.empty() ? 50 : 1) ||
         (!next.empty() && (!host.empty() || !inventoryID(next) || next <= after)))
         throw std::runtime_error("remote_invalid_page");
     // Reject malformed rows on the worker, before the UI mutates its last good snapshot.
     for (const auto &item : value.at("hosts")) {
+        if (!item.contains("id") || !item.at("id").is_string()) throw std::runtime_error("remote_invalid_page");
         const auto id = item.value("id", std::string());
         const auto caps = item.find("available_capabilities");
         if (!inventoryID(id) || (!host.empty() && id != host) || caps == item.end() ||

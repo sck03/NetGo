@@ -357,7 +357,7 @@ void refresh(bool more = false) {
             postStatus(hosts.empty() ? (nextAfter.empty() ? "暂无已授权主机；请让对方开启共享，并由管理员授予桌面权限。" : "本页没有可连接主机，可继续加载更多。")
                                      : "选择主机开始远程协助；灰色连接按钮表示该主机暂不可连接。");
         } catch (const std::exception &e) {
-            postStatus(std::string("无法刷新主机，请检查 VPN 后重试：") + e.what());
+            postStatus("无法刷新主机。" + netgo::remote::accessMessage(e.what()));
         }
         PostMessageW(window, done, 0, 0);
     });

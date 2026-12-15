@@ -4,6 +4,12 @@
 using Json = nlohmann::json;
 using namespace netgo::remote;
 int main() {
+    std::ifstream messages("remote-status.json");
+    CHECK(messages.good());
+    const auto catalog = Json::parse(messages);
+    CHECK(catalog.is_object() && !catalog.empty());
+    for (const auto& [code, text] : catalog.items()) CHECK(accessMessage(code) == text.get<std::string>());
+    CHECK(accessMessage("future_code") == "future_code");
     auto contract = inventoryPage([](const std::string& path) {
         CHECK(path == "/netgo/v2/remote?after=a");
         std::ifstream input("remote-inventory.json");
@@ -46,10 +52,13 @@ int main() {
     CHECK(calls == 2);
     auto invalid = [&](Json response) {
         try { inventoryPage([&](const std::string&) { return response; }); }
-        catch (const std::exception &) { return true; }
+        catch (const std::runtime_error &e) { return std::string(e.what()) == "remote_invalid_page"; }
         return false;
     };
     auto broken = page;
+    CHECK(invalid(nullptr) && invalid(Json::object()));
+    broken["next_after"] = nullptr;
+    CHECK(invalid(broken));
     broken.erase("next_after");
     CHECK(invalid(broken));
     for (const auto &value : Json::array({true, -1, 4294967296ULL, 1.25, "1"})) {
@@ -57,7 +66,7 @@ int main() {
         broken["hosts"][0]["available_capabilities"] = value;
         CHECK(invalid(broken));
     }
-    for (const auto* field : {"status", "name", "desktop_scope", "connect_error"}) {
+    for (const auto* field : {"id", "status", "name", "desktop_scope", "connect_error"}) {
         broken = page;
         broken["hosts"][0][field] = nullptr;
         CHECK(invalid(broken));

@@ -158,7 +158,7 @@ Work guarded(Work action) {
         try {
             action();
         } catch (const std::exception &e) {
-            status(e.what());
+            status(netgo::remote::accessMessage(e.what()));
         }
         if (state->forgetUnattended.exchange(false)) {
             try {
@@ -408,13 +408,9 @@ void view(std::string host) {
         };
         o.status = [](void *p, const char *code) {
             const auto& playback = static_cast<ViewerContext *>(p)->audio;
-            status(std::string(code) == "remote_connected"          ? (playback && !playback->available() ? "远程桌面已连接（声音不可用）" : "远程桌面已连接")
-                   : std::string(code) == "remote_waiting_consent"  ? "等待主机确认…"
-                   : std::string(code) == "remote_host_busy"        ? "对方正在使用远程桌面，请稍后刷新"
-                   : std::string(code) == "remote_host_unavailable" ? "对方暂不可连接，请检查 VPN 和桌面共享"
-                   : std::string(code) == "remote_view_forbidden"   ? "当前账号没有观看权限"
-                   : std::string(code) == "remote_input_result_timeout" ? "对方未返回输入结果，连接已结束；请检查远端后再重试"
-                                                                    : netgo::remote::accessMessage(code));
+            auto text = netgo::remote::accessMessage(code);
+            if (std::string_view(code) == "remote_connected" && playback && !playback->available()) text += "（声音不可用）";
+            status(text);
         };
         ng_remote_client *client = nullptr;
         if (ng_remote_client_create(&o, &client) == 0) {

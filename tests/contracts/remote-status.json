@@ -1,0 +1,21 @@
+{
+  "remote_connected": "远程桌面已连接",
+  "remote_waiting_consent": "等待主机确认…",
+  "remote_disconnected": "远程桌面已结束",
+  "remote_host_busy": "对方正在使用远程桌面，请稍后刷新",
+  "remote_host_unavailable": "对方暂不可连接，请检查 VPN 和桌面共享",
+  "remote_view_forbidden": "当前账号没有观看权限",
+  "remote_invalid_page": "主机列表响应无效，请刷新后重试",
+  "remote_clock_invalid": "服务端远控信息不完整，请同步更新服务端与客户端",
+  "remote_generation_invalid": "服务端远控信息不完整，请同步更新服务端与客户端",
+  "remote_failed": "远程桌面连接失败，请重试",
+  "remote_audio_unavailable": "远程音频不可用",
+  "remote_decoder_stalled": "画面处理持续繁忙，连接已结束，请重试",
+  "remote_decoder_backpressure": "画面处理持续繁忙，连接已结束，请重试",
+  "remote_decoder_failed": "无法解码远程画面，连接已结束",
+  "remote_decoder_unavailable": "当前系统无法解码此远程画面",
+  "remote_input_result_timeout": "对方未返回输入结果，连接已结束。请检查远端后再重试",
+  "remote_access_disabled": "此账号未启用远程桌面，请联系管理员调整远控限额",
+  "remote_session_limit": "远控连接数已达上限，请先结束已有连接",
+  "remote_capacity_exceeded": "远控服务暂时繁忙，请稍后重试"
+}

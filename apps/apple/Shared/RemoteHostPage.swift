@@ -3,6 +3,20 @@ import CoreFoundation
 
 func remoteAccessMessage(_ code: String) -> String {
     switch code {
+    case "remote_connected": return "远程桌面已连接"
+    case "remote_waiting_consent": return "等待主机确认…"
+    case "remote_disconnected": return "远程桌面已结束"
+    case "remote_host_busy": return "对方正在使用远程桌面，请稍后刷新"
+    case "remote_host_unavailable": return "对方暂不可连接，请检查 VPN 和桌面共享"
+    case "remote_view_forbidden": return "当前账号没有观看权限"
+    case "remote_invalid_page": return "主机列表响应无效，请刷新后重试"
+    case "remote_clock_invalid", "remote_generation_invalid": return "服务端远控信息不完整，请同步更新服务端与客户端"
+    case "remote_failed": return "远程桌面连接失败，请重试"
+    case "remote_audio_unavailable": return "远程音频不可用"
+    case "remote_decoder_backpressure", "remote_decoder_stalled": return "画面处理持续繁忙，连接已结束，请重试"
+    case "remote_decoder_failed": return "无法解码远程画面，连接已结束"
+    case "remote_decoder_unavailable": return "当前系统无法解码此远程画面"
+    case "remote_input_result_timeout": return "对方未返回输入结果，连接已结束。请检查远端后再重试"
     case "remote_access_disabled": return "此账号未启用远程桌面，请联系管理员调整远控限额"
     case "remote_session_limit": return "远控连接数已达上限，请先结束已有连接"
     case "remote_capacity_exceeded": return "远控服务暂时繁忙，请稍后重试"
@@ -50,17 +64,18 @@ struct RemoteHostPage {
     }
 
     static func load(site: String, after: String, request: (String, String, String) throws -> String) throws -> RemoteHostPage {
-        let invalid = NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "主机列表响应无效，请刷新后重试"])
+        let invalid = NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: remoteAccessMessage("remote_invalid_page")])
         guard after.isEmpty || validID(after) else { throw invalid }
         let path = "/netgo/v2/remote" + (after.isEmpty ? "" : "?after=" + after)
         let data = try JSONSerialization.data(withJSONObject: ["Site": site, "Method": "GET", "Path": path, "Body": NSNull(), "Idempotency": ""])
         let raw = try request("POST", "/desktop/remote/call", String(decoding: data, as: UTF8.self))
-        guard let object = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+        guard let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
               let hosts = object["hosts"] as? [[String: Any]], hosts.count <= 50, let next = object["next_after"] as? String,
               next.isEmpty || (next > after && validID(next)) else { throw invalid }
         let items = try hosts.map { item -> HostItem in
             guard let id = item["id"] as? String, validID(id), let number = item["available_capabilities"] as? NSNumber,
-                  CFGetTypeID(number) != CFBooleanGetTypeID(), let caps = number as? UInt32 else { throw invalid }
+                  CFGetTypeID(number) != CFBooleanGetTypeID(), !CFNumberIsFloatType(number),
+                  let caps = number as? UInt32 else { throw invalid }
             func text(_ key: String, default fallback: String = "") throws -> String {
                 guard let value = item[key] else { return fallback }
                 guard let string = value as? String else { throw invalid }

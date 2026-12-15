@@ -3,6 +3,10 @@ import Foundation
 @main
 struct RemoteHostPageTests {
     static func main() throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
+        let messages = try JSONDecoder().decode([String: String].self, from: data)
+        precondition(!messages.isEmpty && remoteAccessMessage("future_code") == "future_code")
+        for (code, message) in messages { precondition(remoteAccessMessage(code) == message, code) }
         let contract = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
         let page = try RemoteHostPage.load(site: "test", after: "a") { method, path, body in
             precondition(method == "POST" && path == "/desktop/remote/call")
@@ -55,7 +59,8 @@ struct RemoteHostPageTests {
         precondition(list.items.allSatisfy { $0.requireConsent == nil && $0.label.contains("确认方式未知") })
         precondition(list.items[0].label.hasPrefix("d · 状态未知") && !list.items[0].ready)
         let rows = Array(repeating: #"{"id":"b","available_capabilities":0}"#, count: 51).joined(separator: ",")
-        for raw in [#"{"hosts":[],"next_after":"f"}"#, #"{"hosts":[],"next_after":"g\n"}"#,
+        for raw in ["{", #"{"hosts":[],"next_after":"f"}"#, #"{"hosts":[],"next_after":"g\n"}"#,
+                    #"{"hosts":[{"id":"b","available_capabilities":1.0}],"next_after":""}"#,
                     #"{"hosts":[{"id":"b","available_capabilities":true}],"next_after":""}"#,
                     #"{"hosts":[{"id":"b","available_capabilities":1,"status":"ready","connect_error":null}],"next_after":""}"#,
                     #"{"hosts":[{"id":"b","available_capabilities":1,"name":42}],"next_after":""}"#,
@@ -65,6 +70,7 @@ struct RemoteHostPageTests {
                 preconditionFailure("invalid inventory page accepted")
             } catch let error as NSError {
                 precondition(error.domain == "NetGo")
+                precondition(error.localizedDescription == messages["remote_invalid_page"])
             }
         }
     }

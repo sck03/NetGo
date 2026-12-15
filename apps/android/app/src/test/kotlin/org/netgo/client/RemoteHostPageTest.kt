@@ -5,8 +5,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONObject
 
 class RemoteHostPageTest {
+    @Test fun remoteStatusContract() {
+        val messages = JSONObject(checkNotNull(javaClass.getResourceAsStream("/remote-status.json"))
+            .bufferedReader().use { it.readText() })
+        assertTrue(messages.length() > 0)
+        for (code in messages.keys()) assertEquals(code, messages.getString(code), remoteAccessMessage(code))
+        assertEquals("future_code", remoteAccessMessage("future_code"))
+    }
+
     @Test fun nativeInventoryContract() {
         val raw = checkNotNull(javaClass.getResourceAsStream("/remote-inventory.json"))
             .bufferedReader().use { it.readText() }
@@ -71,12 +80,14 @@ class RemoteHostPageTest {
         assertTrue(!host.ready && host.label.startsWith("b · 状态未知"))
         assertThrows(IllegalStateException::class.java) { RemoteHostPage.parse(minimal, "?") }
         val rows = List(51) { """{"id":"b","available_capabilities":0}""" }.joinToString(",")
-        for (raw in listOf("""{"hosts":[],"next_after":"g\n"}""",
+        for (raw in listOf("{", """{"hosts":[],"next_after":"g\n"}""",
+                """{"hosts":[{"id":"b","available_capabilities":1.0}],"next_after":""}""",
                 """{"hosts":[{"id":"b","available_capabilities":true}],"next_after":""}""",
                 """{"hosts":[{"id":"b","available_capabilities":1,"status":"ready","connect_error":null}],"next_after":""}""",
                 """{"hosts":[{"id":"b","available_capabilities":1,"name":42}],"next_after":""}""",
                 """{"hosts":[$rows],"next_after":""}""")) {
-            assertThrows(IllegalStateException::class.java) { RemoteHostPage.parse(raw, "f") }
+            val error = assertThrows(IllegalStateException::class.java) { RemoteHostPage.parse(raw, "f") }
+            assertEquals("remote_invalid_page", error.message)
         }
     }
 }

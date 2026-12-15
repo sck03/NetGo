@@ -29,7 +29,7 @@ def main():
     run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/Shared/DesktopConnectionCoordinator.swift',ROOT/'apps/apple/tests/ConnectionCoordinatorTests.swift','-o',tests/'connections'],env=env)
     run([tests/'connections'],env=env)
     run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/Shared/RemoteHostPage.swift',ROOT/'apps/apple/tests/RemoteHostPageTests.swift','-o',tests/'remote-host-page'],env=env)
-    run([tests/'remote-host-page',ROOT/'tests/contracts/remote-inventory.json'],env=env)
+    run([tests/'remote-host-page',ROOT/'tests/contracts/remote-inventory.json',ROOT/'tests/contracts/remote-status.json'],env=env)
     archive=native('macosx',args.arch,'14.0',env)
     target='arm64' if args.arch=='arm64' else 'amd64'
     env.update(GOOS='darwin',GOARCH=target,CGO_ENABLED='1',CC='clang -arch '+args.arch)

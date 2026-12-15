@@ -137,7 +137,9 @@ object NetGoRuntime {
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
                 synchronized(NetGoRuntime) {
-                    if (version == epoch.get() && inventory.value.pending === query) message.value = error.message ?: "读取主机列表失败"
+                    if (version == epoch.get() && inventory.value.pending === query) {
+                        message.value = error.message?.let(::remoteAccessMessage) ?: "读取主机列表失败"
+                    }
                 }
             }
         }.invokeOnCompletion {
