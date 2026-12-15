@@ -40,9 +40,28 @@ int main() {
     CHECK(calls == 1 && page.at("next_after") == "a");
     inventoryPage([&](const std::string& path) {
         ++calls; CHECK(path == "/netgo/v2/remote?host_id=z");
-        return Json{{"hosts", Json::array({{{"id", "z"}}})}};
+        return Json{{"hosts", Json::array({{{"id", "z"}, {"available_capabilities", 1}}})}};
     }, {}, "z");
     CHECK(calls == 2);
+    auto invalid = [&](Json response) {
+        try { inventoryPage([&](const std::string&) { return response; }); }
+        catch (const std::exception &) { return true; }
+        return false;
+    };
+    auto broken = page;
+    broken.erase("next_after");
+    CHECK(invalid(broken));
+    for (const auto &value : Json::array({true, -1, 4294967296ULL, 1.25, "1"})) {
+        broken = page;
+        broken["hosts"][0]["available_capabilities"] = value;
+        CHECK(invalid(broken));
+    }
+    broken = page;
+    broken["hosts"][0]["status"] = false;
+    CHECK(invalid(broken));
+    broken = page;
+    while (broken["hosts"].size() < 51) broken["hosts"].push_back(page["hosts"][0]);
+    CHECK(invalid(broken));
     for (const auto& cursor : {"a", "../admin", "?bad=1"}) {
         bool rejected = false;
         try { inventoryPage([&](const std::string&) { return Json{{"hosts", Json::array()}, {"next_after", cursor}}; }, "a"); }

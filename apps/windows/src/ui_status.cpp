@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include <ctime>
 #include <map>
 
 namespace netgo {
@@ -62,5 +63,76 @@ std::wstring stateText(const std::string &s) {
         {"recovering", L"正在恢复连接"},      {"failed", L"连接失败"}};
     auto i = names.find(s);
     return i == names.end() ? L"等待状态" : i->second;
+}
+
+std::wstring connectionLog(const Json &events) {
+    std::wstring value;
+    for (const auto &e : events) {
+        std::time_t t = e.value("time", std::time_t(0));
+        std::tm local{};
+        if (localtime_s(&local, &t) != 0) continue;
+        wchar_t time[64]{};
+        if (!wcsftime(time, 64, L"%m-%d %H:%M:%S", &local)) continue;
+        value += time;
+        value += L"  " + stateText(e.value("state", ""));
+        auto error = e.value("error", "");
+        if (!error.empty())
+            value += L" · " + errorText(error);
+        value += L"\r\n";
+    }
+    if (value.empty())
+        value = L"暂无连接记录。";
+    return value;
+}
+
+static const Json &objectField(const Json &value, const char *key) {
+    static const Json empty = Json::object();
+    const auto it = value.find(key);
+    return it != value.end() && it->is_object() ? *it : empty;
+}
+
+const Json &connectionResources(const Json &status) {
+    static const Json empty = Json::array();
+    const auto &lease = objectField(status, "lease");
+    const auto resources = lease.find("resources");
+    return resources != lease.end() && resources->is_array() ? *resources : empty;
+}
+
+ConnectionText connectionText(const Json &status, bool selected) {
+    const auto s = status.value("state", "disconnected");
+    const auto &d = objectField(status, "data");
+    auto path = d.value("path", "negotiating");
+    std::wstring route = path == "direct"            ? L"直连"
+                         : path == "local_relay"     ? L"本地中继"
+                         : path == "auxiliary_relay" ? L"VPS 中继"
+                         : path == "relay_unknown"   ? L"中继（待识别）"
+                                                     : L"等待连接";
+    auto control = status.value("control", "");
+    std::wstring entrance = control == "direct"      ? L"服务器直达入口"
+                            : control == "auxiliary" ? L"VPS 备用入口"
+                                                     : L"等待探测";
+    auto candidate = status.value("control_candidate", "");
+    if (!candidate.empty())
+        entrance += L"（" + wide(candidate) + L"）";
+    std::wstring details = L"连接状态：" + stateText(s) + L"\r\n\r\n控制入口：" + entrance +
+                           L"\r\n\r\n数据路径：" + route + L"\r\n\r\n虚拟地址：" + wide(d.value("ip", "—")) +
+                           L"\r\n\r\n网关接收 / 发送：" + std::to_wstring(d.value("rx", int64_t(0)) / 1024) +
+                           L" / " + std::to_wstring(d.value("tx", int64_t(0)) / 1024) + L" KiB" +
+                           L"\r\n全部节点接收 / 发送：" + std::to_wstring(d.value("total_rx", int64_t(0)) / 1024) +
+                           L" / " + std::to_wstring(d.value("total_tx", int64_t(0)) / 1024) + L" KiB";
+    auto error = status.value("error", "");
+    if (!error.empty())
+        details += L"\r\n\r\n" + errorText(error);
+    const auto &host = objectField(status, "remote_host");
+    if (!host.value("site", "").empty()) {
+        details += L"\r\n\r\n后台桌面共享：" + std::wstring(host.value("running", false) ? L"运行中" : L"等待恢复");
+        const auto message = host.value("message", "");
+        if (!message.empty()) details += L"\r\n" + wide(message);
+    }
+    auto summary = !error.empty() ? errorText(error)
+                   : s == "connected" ? route + L" · 仅转发获准的局域网流量"
+                   : selected ? L"选择服务器，填写账号和密码后连接。"
+                              : L"从“导入”或“配置”菜单添加服务器。";
+    return {std::move(details), std::move(summary)};
 }
 }

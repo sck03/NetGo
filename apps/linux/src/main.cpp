@@ -1,6 +1,7 @@
 #include "remote_bridge.hpp"
 #include "audio.hpp"
-#include "remote_inventory.hpp"
+#include "host_picker.hpp"
+#include "remote_viewport.hpp"
 #include "client.hpp"
 #include "frame_presenter.hpp"
 #include "operation_epoch.hpp"
@@ -46,8 +47,9 @@ struct State {
     GtkWidget *internet = nullptr;
     GtkWidget *replace = nullptr, *viewOnly = nullptr, *audio = nullptr;
     GtkWidget *resources = nullptr;
-    std::string root, socket, site, hostAfter;
-    Json profileList = Json::array(), hostList = Json::array();
+    std::string root, socket, site;
+    Json profileList = Json::array();
+    netgo::desktop_linux::HostPicker picker;
     std::atomic_bool alive = true, viewerActive = false, renderPending = false,
                      viewerStopping = false;
     std::atomic_uint64_t viewerVersion = 0;
@@ -177,34 +179,30 @@ void task(Work action) {
 }
 void clearRemoteHosts() {
     state->controlReady = false;
-    if (state->hostList.empty() && state->hostAfter.empty()) return;
-    state->hostList = Json::array();
-    state->hostAfter.clear();
-    names(state->hosts, state->hostList, "name");
+    if (state->picker.empty() && state->picker.after().empty()) return;
+    state->picker = {};
+    gtk_drop_down_set_model(GTK_DROP_DOWN(state->hosts), nullptr);
     gtk_widget_set_sensitive(state->hostMore, FALSE);
 }
 void refreshRemoteHosts(bool more = false) {
-    if (!state->controlReady || state->site.empty() || (more && state->hostAfter.empty())) return;
+    if (!state->controlReady || state->site.empty() || (more && state->picker.after().empty())) return;
     auto version = state->epoch.current();
     auto site = state->site;
-    auto previous = selected(state->hosts, state->hostList, "id");
-    task([version, site, previous, more, after = more ? state->hostAfter : std::string()] {
+    task([version, site, more, after = more ? state->picker.after() : std::string()] {
         auto result = netgo::remote::inventoryPage([&](const std::string& path) {
             return call("POST", "/desktop/remote/call", {{"site", site}, {"method", "GET"}, {"path", path}, {"body", nullptr}, {"idempotency", ""}});
         }, after);
-        mainThread([result = std::move(result), version, site, previous, more] {
+        mainThread([result = std::move(result), version, site, more] {
             if (!state->alive || !state->controlReady || !state->epoch.matches(version) || state->site != site) return;
-            netgo::remote::mergeInventoryHosts(state->hostList, result, more);
-            state->hostAfter = result.value("next_after", "");
+            auto dropdown = GTK_DROP_DOWN(state->hosts);
+            const auto index = state->picker.merge(result, more, gtk_drop_down_get_selected(dropdown));
             auto labels = gtk_string_list_new(nullptr);
-            for (const auto& host : state->hostList)
-                gtk_string_list_append(labels, netgo::remote::hostLabel(host).c_str());
-            gtk_drop_down_set_model(GTK_DROP_DOWN(state->hosts), G_LIST_MODEL(labels));
+            state->picker.labels([&](const auto &text) { gtk_string_list_append(labels, text.c_str()); });
+            gtk_drop_down_set_model(dropdown, G_LIST_MODEL(labels));
             g_object_unref(labels);
-            for (size_t i = 0; i < state->hostList.size(); ++i)
-                if (state->hostList[i].value("id", "") == previous) gtk_drop_down_set_selected(GTK_DROP_DOWN(state->hosts), i);
-            gtk_widget_set_sensitive(state->hostMore, !state->hostAfter.empty());
-            if (state->hostList.empty()) status(state->hostAfter.empty() ? "暂无已授权主机；请确认对方已连接 VPN 并开启共享。" : "本页没有可连接主机，可继续加载更多。");
+            gtk_drop_down_set_selected(dropdown, index ? guint(*index) : GTK_INVALID_LIST_POSITION);
+            gtk_widget_set_sensitive(state->hostMore, !state->picker.after().empty());
+            if (state->picker.empty()) status(state->picker.after().empty() ? "暂无已授权主机，请确认对方在线并开启共享。" : "本页没有可连接主机，可继续加载更多。");
         });
     });
 }
@@ -261,18 +259,10 @@ bool point(double x, double y, bool clamp) {
         w = state->frame->width;
         h = state->frame->height;
     }
-    if (!w || !h)
-        return false;
-    double vw = gtk_widget_get_width(state->picture), vh = gtk_widget_get_height(state->picture),
-           scale = std::min(vw / w, vh / h);
-    if (scale <= 0)
-        return false;
-    auto left = (vw - w * scale) / 2, top = (vh - h * scale) / 2;
-    if (!clamp && (x < left || y < top || x >= left + w * scale || y >= top + h * scale))
-        return false;
-    queue({{"type", "move"},
-           {"x", uint32_t(std::clamp((x - left) / (w * scale), 0.0, 1.0) * 65535)},
-           {"y", uint32_t(std::clamp((y - top) / (h * scale), 0.0, 1.0) * 65535)}});
+    auto position = netgo::desktop_linux::framePoint(w, h, gtk_widget_get_width(state->picture),
+                                                     gtk_widget_get_height(state->picture), x, y, clamp);
+    if (!position) return false;
+    queue({{"type", "move"}, {"x", position->x}, {"y", position->y}});
     return true;
 }
 void stopViewer() {
@@ -705,11 +695,9 @@ void activate(GtkApplication *app, void *) {
     state->remoteButton = gtk_button_new_with_label("打开远程桌面");
     gtk_box_append(GTK_BOX(row), state->remoteButton);
     g_signal_connect(state->remoteButton, "clicked", callback(+[](GtkButton *, void *) {
-                         auto id = selected(state->hosts, state->hostList, "id");
-                         auto index = gtk_drop_down_get_selected(GTK_DROP_DOWN(state->hosts));
-                         if (!id.empty() && index < state->hostList.size() &&
-                              netgo::remote::connectableHost(state->hostList[index]))
-                             view(id);
+                         auto id = state->picker.target(gtk_drop_down_get_selected(GTK_DROP_DOWN(state->hosts)));
+                         if (!id.empty()) view(id);
+                         else status("请选择一台可连接的主机");
                      }),
                      nullptr);
     row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);

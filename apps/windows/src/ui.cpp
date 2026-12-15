@@ -82,7 +82,6 @@ bool saved = false, exiting = false, firstLoad = true, pending = false, logsPend
 bool startupConnectPending = false;
 std::atomic_bool polling = false;
 UINT taskbarCreated = 0;
-std::string lastResources;
 UiWorker pump;
 RemoteProcess remoteProcess;
 std::wstring text(HWND h) {
@@ -157,25 +156,6 @@ void editProfile(bool create, bool advanced = false) {
         submit({{"action", "import"}, {"profile", *result}});
     }
 }
-void logsDialog(const Json &events) {
-    std::wstring value;
-    for (const auto &e : events) {
-        std::time_t t = e.value("time", std::time_t(0));
-        std::tm local{};
-        localtime_s(&local, &t);
-        wchar_t time[64];
-        wcsftime(time, 64, L"%m-%d %H:%M:%S", &local);
-        value += time;
-        value += L"  " + stateText(e.value("state", ""));
-        auto error = e.value("error", "");
-        if (!error.empty())
-            value += L" · " + errorText(error);
-        value += L"\r\n";
-    }
-    if (value.empty())
-        value = L"暂无连接记录。";
-    set(LogText, value);
-}
 void persist() {
     preferences = UiPreferences::update([](auto& next) { next.selected = chosen; });
 }
@@ -211,8 +191,7 @@ void refreshSelection() {
     preferences.selected = chosen;
     persist();
 }
-void drawStatus(Json status) {
-    currentStatus = std::move(status);
+void drawStatus() {
     auto s = currentStatus.value("state", "disconnected");
     set(StatusText, stateText(s));
     bool busy = active();
@@ -222,63 +201,32 @@ void drawStatus(Json status) {
     EnableWindow(controls[Import], !busy);
     for (int id : {Alias, Password, Remember, Replace, Internet, Edit, ShowPassword})
         EnableWindow(controls[id], !busy && selected() != nullptr);
-    auto d = currentStatus.value("data", Json::object());
-    auto path = d.value("path", "negotiating");
-    std::wstring route = path == "direct"            ? L"直连"
-                         : path == "local_relay"     ? L"本地中继"
-                         : path == "auxiliary_relay" ? L"VPS 中继"
-                         : path == "relay_unknown"   ? L"中继（待识别）"
-                                                     : L"等待连接";
-    auto control = currentStatus.value("control", "");
-    std::wstring entrance = control == "direct"      ? L"服务器直达入口"
-                            : control == "auxiliary" ? L"VPS 备用入口"
-                                                     : L"等待探测";
-    auto candidate = currentStatus.value("control_candidate", "");
-    if (!candidate.empty())
-        entrance += L"（" + wide(candidate) + L"）";
-    std::wstring details = L"连接状态：" + stateText(s) + L"\r\n\r\n控制入口：" + entrance +
-                           L"\r\n\r\n数据路径：" + route + L"\r\n\r\n虚拟地址：" + wide(d.value("ip", "—")) +
-                           L"\r\n\r\n网关接收 / 发送：" + std::to_wstring(d.value("rx", int64_t(0)) / 1024) +
-                           L" / " + std::to_wstring(d.value("tx", int64_t(0)) / 1024) + L" KiB" +
-                           L"\r\n全部节点接收 / 发送：" + std::to_wstring(d.value("total_rx", int64_t(0)) / 1024) +
-                           L" / " + std::to_wstring(d.value("total_tx", int64_t(0)) / 1024) + L" KiB";
-    auto error = currentStatus.value("error", "");
-    if (!error.empty())
-        details += L"\r\n\r\n" + errorText(error);
-    const auto host = currentStatus.value("remote_host", Json::object());
-    if (!host.value("site", "").empty()) {
-        details += L"\r\n\r\n后台桌面共享：" + std::wstring(host.value("running", false) ? L"运行中" : L"等待恢复");
-        const auto message = host.value("message", "");
-        if (!message.empty()) details += L"\r\n" + wide(message);
-    }
-    set(Info, details);
-    set(StatusDetail, !error.empty() ? errorText(error)
-                                     : (s == "connected" ? route + L" · 仅转发获准的局域网流量"
-                                        : selected()     ? L"选择服务器，填写账号和密码后连接。"
-                                                         : L"从“导入”或“配置”菜单添加服务器。"));
-    auto lease = currentStatus.value("lease", Json::object());
-    int row = 0;
-    auto resources = lease.value("resources", Json::array());
-    auto serialized = resources.dump();
-    if (serialized != lastResources) {
-        lastResources = serialized;
-        ListView_DeleteAllItems(controls[Resources]);
-        for (const auto &r : resources) {
-            std::wstring name = wide(r.value("name", ""));
-            LVITEMW item{};
-            item.mask = LVIF_TEXT;
-            item.iItem = row;
-            item.pszText = name.data();
-            ListView_InsertItem(controls[Resources], &item);
-            std::wstring cidr = wide(r.value("cidr", "")), protocol = wide(r.value("protocol", ""));
-            for (const auto &port : r.value("ports", Json::array()))
-                protocol += L" " + wide(port.dump());
-            ListView_SetItemText(controls[Resources], row, 1, cidr.data());
-            ListView_SetItemText(controls[Resources], row, 2, protocol.data());
-            ++row;
-        }
-    }
+    auto text = connectionText(currentStatus, selected() != nullptr);
+    set(Info, text.details);
+    set(StatusDetail, text.summary);
     tray(false);
+}
+void updateStatus(Json status) {
+    const bool changed = connectionResources(currentStatus) != connectionResources(status);
+    currentStatus = std::move(status);
+    drawStatus();
+    if (!changed) return;
+    int row = 0;
+    ListView_DeleteAllItems(controls[Resources]);
+    for (const auto &r : connectionResources(currentStatus)) {
+        std::wstring name = wide(r.value("name", ""));
+        LVITEMW item{};
+        item.mask = LVIF_TEXT;
+        item.iItem = row;
+        item.pszText = name.data();
+        ListView_InsertItem(controls[Resources], &item);
+        std::wstring cidr = wide(r.value("cidr", "")), protocol = wide(r.value("protocol", ""));
+        for (const auto &port : r.value("ports", Json::array()))
+            protocol += L" " + wide(port.dump());
+        ListView_SetItemText(controls[Resources], row, 1, cidr.data());
+        ListView_SetItemText(controls[Resources], row, 2, protocol.data());
+        ++row;
+    }
 }
 void command(int id) {
     if ((id == MenuNew || id == Import || id == MenuImport || id == Edit || id == MenuEdit ||
@@ -298,7 +246,7 @@ void command(int id) {
         if (active()) {
             pending = true;
             submit({{"action", "disconnect"}});
-            drawStatus(currentStatus);
+            drawStatus();
             break;
         }
         if (!selected())
@@ -321,7 +269,7 @@ void command(int id) {
         pending = true;
         wipe(password);
         set(Password, L"");
-        drawStatus(currentStatus);
+        drawStatus();
         preferences.selected = chosen;
         persist();
         break;
@@ -330,7 +278,7 @@ void command(int id) {
         if (!pending) {
             pending = true;
             submit({{"action", "disconnect"}});
-            drawStatus(currentStatus);
+            drawStatus();
         }
         break;
     case ShowPassword:
@@ -788,7 +736,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     set(Info, errorText(r->error));
                     set(StatusDetail, errorText(r->error));
                 } else {
-                    drawStatus(currentStatus);
+                    drawStatus();
                     MessageBoxW(h, errorText(r->error).c_str(), L"NetGo", MB_ICONWARNING);
                 }
                 return 0;
@@ -823,7 +771,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             } else if (r->action == "status" || r->action == "connect" || r->action == "disconnect") {
                 bool wasConnected = currentStatus.value("state", "") == "connected";
                 const auto previousSite = currentStatus.value("site_id", "");
-                drawStatus(r->value);
+                updateStatus(std::move(r->value));
                 if (!currentStatus.value("remote_active", false) ||
                     (!previousSite.empty() && previousSite != currentStatus.value("site_id", "")))
                     remoteProcess.stop();
@@ -836,7 +784,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                         command(Connect);
                 }
             } else if (r->action == "logs")
-                logsDialog(r->value);
+                set(LogText, connectionLog(r->value));
             else if (r->action == "clear-logs") {
                 logsPending = true;
                 submit({{"action", "logs"}});
