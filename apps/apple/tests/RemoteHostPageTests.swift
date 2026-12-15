@@ -53,9 +53,12 @@ struct RemoteHostPageTests {
         precondition(list.finish(refresh, page: malformed))
         precondition(list.items.map(\.id) == ["d", "e"])
         precondition(list.items.allSatisfy { $0.requireConsent == nil && $0.label.contains("确认方式未知") })
+        precondition(list.items[0].label.hasPrefix("d · 状态未知") && !list.items[0].ready)
         let rows = Array(repeating: #"{"id":"b","available_capabilities":0}"#, count: 51).joined(separator: ",")
         for raw in [#"{"hosts":[],"next_after":"f"}"#, #"{"hosts":[],"next_after":"g\n"}"#,
                     #"{"hosts":[{"id":"b","available_capabilities":true}],"next_after":""}"#,
+                    #"{"hosts":[{"id":"b","available_capabilities":1,"status":"ready","connect_error":null}],"next_after":""}"#,
+                    #"{"hosts":[{"id":"b","available_capabilities":1,"name":42}],"next_after":""}"#,
                     "{\"hosts\":[\(rows)],\"next_after\":\"\"}"] {
             do {
                 _ = try RemoteHostPage.load(site: "test", after: "f") { _, _, _ in raw }

@@ -29,7 +29,14 @@ class RemoteHostPage private constructor(private val changes: List<RemoteHost>, 
 
     companion object {
         private val cursor = Regex("[A-Za-z0-9_-]{1,128}")
+        private fun JSONObject.text(key: String, fallback: String = ""): String {
+            val value = opt(key) ?: return fallback
+            check(value is String) { "remote_invalid_page" }
+            return value
+        }
+
         fun parse(raw: String, after: String): RemoteHostPage {
+            check(after.isEmpty() || cursor.matches(after)) { "remote_invalid_page" }
             val page = JSONObject(raw)
             val next = page.opt("next_after")
             check(next is String && (next.isEmpty() || (next > after && cursor.matches(next)))) { "remote_invalid_page" }
@@ -41,8 +48,8 @@ class RemoteHostPage private constructor(private val changes: List<RemoteHost>, 
                 val caps = host.opt("available_capabilities")
                 check(id is String && cursor.matches(id) && caps is Number && (caps is Int || caps is Long) &&
                     caps.toLong() in 0L..0xffffffffL) { "remote_invalid_page" }
-                RemoteHost(id, host.optString("name", id), host.optString("status", "offline"), caps.toInt(),
-                    host.optString("desktop_scope"), host.optString("connect_error"), host.opt("require_consent") as? Boolean)
+                RemoteHost(id, host.text("name", id), host.text("status"), caps.toInt(),
+                    host.text("desktop_scope"), host.text("connect_error"), host.opt("require_consent") as? Boolean)
             }
             return RemoteHostPage(hosts, next)
         }

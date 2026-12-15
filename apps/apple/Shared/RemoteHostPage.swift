@@ -61,9 +61,14 @@ struct RemoteHostPage {
         let items = try hosts.map { item -> HostItem in
             guard let id = item["id"] as? String, validID(id), let number = item["available_capabilities"] as? NSNumber,
                   CFGetTypeID(number) != CFBooleanGetTypeID(), let caps = number as? UInt32 else { throw invalid }
+            func text(_ key: String, default fallback: String = "") throws -> String {
+                guard let value = item[key] else { return fallback }
+                guard let string = value as? String else { throw invalid }
+                return string
+            }
             let consent = (item["require_consent"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil }
-            return HostItem(id: id, name: item["name"] as? String ?? id, status: item["status"] as? String ?? "offline", capabilities: Int(caps),
-                            desktopScope: item["desktop_scope"] as? String ?? "", connectError: item["connect_error"] as? String ?? "", requireConsent: consent)
+            return try HostItem(id: id, name: text("name", default: id), status: text("status"), capabilities: Int(caps),
+                                desktopScope: text("desktop_scope"), connectError: text("connect_error"), requireConsent: consent)
         }
         return RemoteHostPage(changes: items, after: next)
     }

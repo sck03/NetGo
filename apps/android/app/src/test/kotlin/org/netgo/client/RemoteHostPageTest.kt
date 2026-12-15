@@ -66,9 +66,15 @@ class RemoteHostPageTest {
     }
 
     @Test fun rejectMalformedOrOversizedPages() {
+        val minimal = """{"hosts":[{"id":"b","available_capabilities":1}],"next_after":""}"""
+        val host = RemoteHostPage.parse(minimal, "").merged().single()
+        assertTrue(!host.ready && host.label.startsWith("b · 状态未知"))
+        assertThrows(IllegalStateException::class.java) { RemoteHostPage.parse(minimal, "?") }
         val rows = List(51) { """{"id":"b","available_capabilities":0}""" }.joinToString(",")
         for (raw in listOf("""{"hosts":[],"next_after":"g\n"}""",
                 """{"hosts":[{"id":"b","available_capabilities":true}],"next_after":""}""",
+                """{"hosts":[{"id":"b","available_capabilities":1,"status":"ready","connect_error":null}],"next_after":""}""",
+                """{"hosts":[{"id":"b","available_capabilities":1,"name":42}],"next_after":""}""",
                 """{"hosts":[$rows],"next_after":""}""")) {
             assertThrows(IllegalStateException::class.java) { RemoteHostPage.parse(raw, "f") }
         }

@@ -38,6 +38,7 @@ int main() {
         return Json{{"hosts", Json::array({{{"id", "a"}, {"available_capabilities", 1}}})}, {"next_after", "a"}};
     });
     CHECK(calls == 1 && page.at("next_after") == "a");
+    CHECK(hostLabel(page.at("hosts")[0]).find("a · 状态未知") == 0 && !connectableHost(page.at("hosts")[0]));
     inventoryPage([&](const std::string& path) {
         ++calls; CHECK(path == "/netgo/v2/remote?host_id=z");
         return Json{{"hosts", Json::array({{{"id", "z"}, {"available_capabilities", 1}}})}};
@@ -56,9 +57,11 @@ int main() {
         broken["hosts"][0]["available_capabilities"] = value;
         CHECK(invalid(broken));
     }
-    broken = page;
-    broken["hosts"][0]["status"] = false;
-    CHECK(invalid(broken));
+    for (const auto* field : {"status", "name", "desktop_scope", "connect_error"}) {
+        broken = page;
+        broken["hosts"][0][field] = nullptr;
+        CHECK(invalid(broken));
+    }
     broken = page;
     while (broken["hosts"].size() < 51) broken["hosts"].push_back(page["hosts"][0]);
     CHECK(invalid(broken));

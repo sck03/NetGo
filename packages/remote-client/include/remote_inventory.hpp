@@ -17,7 +17,8 @@ inline std::string hostLabel(const nlohmann::json& host) {
     const auto consent = host.find("require_consent");
     const auto policy = consent == host.end() || !consent->is_boolean() ? "确认方式未知" :
         consent->get<bool>() ? "需本机确认" : "授权免确认";
-    return host.value("name", "") + " · " + state + " · " + policy + " · " + desktopScope(host.value("desktop_scope", ""));
+    const auto name = host.contains("name") ? host.at("name").get<std::string>() : host.value("id", "");
+    return name + " · " + state + " · " + policy + " · " + desktopScope(host.value("desktop_scope", ""));
 }
 
 inline bool connectableHost(const nlohmann::json& host) {
