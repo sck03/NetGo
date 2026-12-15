@@ -1,4 +1,5 @@
 import type { Resource } from './models.generated'
+import { validID } from './editor.ts'
 export type { Resource } from './models.generated'
 export type ResourceForm = Omit<Resource, 'ports'> & { ports: string }
 export type { Access as NetworkAccess } from './models.generated'
@@ -33,7 +34,7 @@ export const resourcePresets = [
 export function resourcePayload(form: ResourceForm): Resource {
   const name = form.name.trim()
   if (!name) throw Error('请填写资源名称')
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(form.id)) throw Error('资源编号无效，请重新添加资源')
+  if (!validID.test(form.id)) throw Error('资源编号无效，请重新添加资源')
   if (!['tcp', 'udp', 'icmp', 'internet'].includes(form.protocol)) throw Error('请选择服务类型')
   let cidr = '0.0.0.0/0'
   if (form.protocol !== 'internet') {

@@ -2,12 +2,43 @@ package remote
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"netgo/internal/model"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestHostWireFields(t *testing.T) {
+	common := []string{"id", "name", "capabilities", "status", "require_consent", "desktop_scope"}
+	for _, tc := range []struct {
+		host  any
+		extra []string
+	}{
+		{NativeHost{}, []string{"available_capabilities", "connect_error"}},
+		{HostSummary{}, []string{"revision", "platform", "last_seen"}},
+	} {
+		data, err := json.Marshal(tc.host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		want := slices.Concat(common, tc.extra)
+		for _, key := range want {
+			if _, ok := fields[key]; !ok {
+				t.Errorf("%T missing %s", tc.host, key)
+			}
+		}
+		if len(fields) != len(want) || string(fields["require_consent"]) != "false" {
+			t.Errorf("unexpected %T response: %s", tc.host, data)
+		}
+	}
+}
 
 func TestInventoryUsesServerStateAndEffectiveGrants(t *testing.T) {
 	cases := []struct {

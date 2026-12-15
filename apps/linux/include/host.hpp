@@ -1,8 +1,11 @@
 #pragma once
 #include "client.hpp"
+#include <atomic>
 #include <filesystem>
 #include <stdexcept>
 namespace netgo::desktop_linux {
+// The UI changes the next capture only. Active encoders keep their negotiated rate.
+inline std::atomic_uint nextHostQuality{0};
 struct UnsupportedInput : std::runtime_error {
     UnsupportedInput() : std::runtime_error("remote_key_unavailable") {}
 };

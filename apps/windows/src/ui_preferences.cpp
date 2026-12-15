@@ -24,6 +24,7 @@ UiPreferences UiPreferences::decode(const Json& value) {
     result.selected = site("selected");
     result.autoConnectSite = site("auto_connect_site");
     result.unattendedSite = site("unattended_site");
+    result.remoteQuality = site("remote_quality");
     result.startup = flag("startup", false);
     result.closeToTray = flag("close_to_tray", true);
     result.minimizeToTray = flag("minimize_to_tray", false);
@@ -67,6 +68,7 @@ UiPreferences UiPreferences::update(const std::function<void(UiPreferences&)>& e
     try {
         const Json value = {{"selected", next.selected}, {"auto_connect_site", next.autoConnectSite},
                             {"unattended_site", next.unattendedSite},
+                            {"remote_quality", next.remoteQuality},
                             {"startup", next.startup}, {"auto_connect", next.autoConnect},
                             {"close_to_tray", next.closeToTray}, {"minimize_to_tray", next.minimizeToTray}};
         atomicFile(root / L".preferences", value.dump(2));

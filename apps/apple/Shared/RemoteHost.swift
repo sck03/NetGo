@@ -12,14 +12,16 @@ final class RemoteHost {
     private var media: UnsafeMutableRawPointer?
     private var control: RemoteControl?
     private var site = ""
-    var changed: ((String) -> Void)?
-    func start(site: String, unattended: Bool, control: @escaping RemoteControl) {
+    private var workerGeneration: UInt64 = 0
+    var changed: (@MainActor (HostEvent) -> Void)?
+    @MainActor func start(site: String, unattended: Bool, control: @escaping RemoteControl) {
         stop()
         let capabilities = ng_apple_host_capabilities(1)
-        guard capabilities & 1 != 0 else { changed?("请在系统设置中允许 NetGo 屏幕录制，再重新开启共享"); return }
+        guard capabilities & 1 != 0 else { changed?(.permissionRequired); return }
         lock.lock(); let epoch=generation; lock.unlock()
         queue.async { [self] in
             lock.lock(); guard generation==epoch else { lock.unlock(); return }; running=true; lock.unlock()
+            workerGeneration = epoch
             self.site=site; self.control=control; media=ng_apple_host_media_create()
             guard media != nil else { lock.lock();running=false;lock.unlock();self.control=nil;report("无法创建屏幕采集器"); return }
             defer { ng_apple_host_media_destroy(media); media=nil; self.control=nil; lock.lock(); running=false; lock.unlock() }
@@ -59,7 +61,14 @@ final class RemoteHost {
             lock.lock();handle=created;if !running { ng_remote_host_cancel(created) };lock.unlock();_ = ng_remote_host_run(created);lock.lock();handle=nil;lock.unlock();ng_remote_host_destroy(created)
         }
     }
-    private func report(_ text:String) { DispatchQueue.main.async { [weak self] in self?.changed?(text) } }
+    private func report(_ text: String) {
+        let epoch = workerGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); let current = self.generation == epoch; self.lock.unlock()
+            if current { self.changed?(.message(text)) }
+        }
+    }
     var isRunning:Bool {lock.lock();defer {lock.unlock()};return running}
     func stop() { lock.lock();generation &+= 1;running=false;if let handle { ng_remote_host_cancel(handle) };lock.unlock() }
 }

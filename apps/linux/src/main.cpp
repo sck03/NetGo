@@ -28,6 +28,7 @@ using netgo::desktop_linux::extendedKey;
 #include <sys/stat.h>
 #include <unistd.h>
 #include "host_session.hpp"
+#include "host.hpp"
 #include "remote_files.hpp"
 #include "connection_snapshot.hpp"
 #include <X11/Xlib.h>
@@ -66,7 +67,7 @@ struct State {
     GtkWidget *unattended = nullptr, *files = nullptr, *hostNotice = nullptr;
     Json remoteFiles = Json::array();
     bool smoke = false, loadingProfiles = false, controlReady = false;
-    bool restoreChecked = false, autoResume = false, suspended = false;
+    bool restoreChecked = false, autoResume = false, suspended = false, resettingStartup = false;
     gint64 nextIdlePoll = 0;
     std::optional<uint64_t> profilesRevision;
     int64_t nextRestore = 0, nextShare = 0;
@@ -114,16 +115,20 @@ void mainThread(std::function<void()> action) {
         },
         new MainAction{std::move(action)});
 }
+void updateLabel(GtkWidget *widget, const std::string &text) {
+    auto label = GTK_LABEL(widget);
+    if (text != gtk_label_get_text(label)) gtk_label_set_text(label, text.c_str());
+}
 void status(std::string text) {
     mainThread([text = std::move(text)] {
         if (state->alive)
-            gtk_label_set_text(GTK_LABEL(state->notice), text.c_str());
+            updateLabel(state->notice, text);
     });
 }
 void hostStatus(std::string text) {
     mainThread([text = std::move(text)] {
         if (state->alive && state->hostNotice)
-            gtk_label_set_text(GTK_LABEL(state->hostNotice), text.c_str());
+            updateLabel(state->hostNotice, text);
     });
 }
 Json call(const std::string &method, const std::string &path, const Json &body = nullptr) {
@@ -172,6 +177,7 @@ void task(Work action) {
 }
 void clearRemoteHosts() {
     state->controlReady = false;
+    if (state->hostList.empty() && state->hostAfter.empty()) return;
     state->hostList = Json::array();
     state->hostAfter.clear();
     names(state->hosts, state->hostList, "name");
@@ -187,14 +193,14 @@ void refreshRemoteHosts(bool more = false) {
             return call("POST", "/desktop/remote/call", {{"site", site}, {"method", "GET"}, {"path", path}, {"body", nullptr}, {"idempotency", ""}});
         }, after);
         mainThread([result = std::move(result), version, site, previous, more] {
-            if (!state->alive || !state->epoch.matches(version) || state->site != site) return;
+            if (!state->alive || !state->controlReady || !state->epoch.matches(version) || state->site != site) return;
             netgo::remote::mergeInventoryHosts(state->hostList, result, more);
             state->hostAfter = result.value("next_after", "");
-            auto labels = state->hostList;
-            for (auto& host : labels) host["name"] = host.value("name", "") + " · " +
-                (host.value("connect_error", "").empty() ? host.value("status", "") : netgo::remote::accessMessage(host.value("connect_error", ""))) +
-                " · " + netgo::remote::desktopScope(host.value("desktop_scope", ""));
-            names(state->hosts, labels, "name");
+            auto labels = gtk_string_list_new(nullptr);
+            for (const auto& host : state->hostList)
+                gtk_string_list_append(labels, netgo::remote::hostLabel(host).c_str());
+            gtk_drop_down_set_model(GTK_DROP_DOWN(state->hosts), G_LIST_MODEL(labels));
+            g_object_unref(labels);
             for (size_t i = 0; i < state->hostList.size(); ++i)
                 if (state->hostList[i].value("id", "") == previous) gtk_drop_down_set_selected(GTK_DROP_DOWN(state->hosts), i);
             gtk_widget_set_sensitive(state->hostMore, !state->hostAfter.empty());
@@ -712,14 +718,23 @@ void activate(GtkApplication *app, void *) {
         gtk_check_button_new_with_label("无人值守：保存登录凭据并在系统登录后恢复（连接前勾选）");
     gtk_box_append(GTK_BOX(row), state->unattended);
     g_signal_connect(state->unattended, "toggled", callback(+[](GtkCheckButton *button, void *) {
+                         if (state->resettingStartup) return;
                          bool enabled = gtk_check_button_get_active(button);
-                         state->autoResume = enabled;
-                         state->suspended = !enabled;
                          try {
                              configureStartup(enabled);
                          } catch (const std::exception &e) {
                              status(e.what());
+                             if (enabled) {
+                                 state->resettingStartup = true;
+                                 gtk_check_button_set_active(button, FALSE);
+                                 state->resettingStartup = false;
+                                 state->autoResume = false;
+                                 state->suspended = true;
+                                 return;
+                             }
                          }
+                         state->autoResume = enabled;
+                         state->suspended = !enabled;
                          if (!enabled) {
                              state->hostSession.stop();
                              state->forgetUnattended = true;
@@ -744,6 +759,15 @@ void activate(GtkApplication *app, void *) {
     auto share = gtk_button_new_with_label("共享此电脑");
     gtk_box_append(GTK_BOX(row), share);
     g_signal_connect(share, "clicked", callback(+[](GtkButton *, void *) { shareDesktop(); }), nullptr);
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_append(GTK_BOX(box), row);
+    const char *profiles[] = {"共享画质 · 默认", "省流 15 FPS", "均衡 30 FPS", "清晰 30 FPS", "流畅 60 FPS", nullptr};
+    auto quality = gtk_drop_down_new_from_strings(profiles);
+    gtk_widget_set_tooltip_text(quality, "下次对方连接时生效");
+    gtk_box_append(GTK_BOX(row), quality);
+    g_signal_connect(quality, "notify::selected", callback(+[](GObject *object, GParamSpec *, void *) {
+        netgo::desktop_linux::nextHostQuality.store(gtk_drop_down_get_selected(GTK_DROP_DOWN(object)));
+    }), nullptr);
     auto clipSend = gtk_button_new_with_label("发送剪贴板");
     gtk_box_append(GTK_BOX(row), clipSend);
     state->remoteActions.add(clipSend, NG_REMOTE_CLIPBOARD);
@@ -987,7 +1011,6 @@ void activate(GtkApplication *app, void *) {
                         auto saved = snapshot.settings.value("site", "");
                         if (!saved.empty()) {
                             state->site = saved;
-                            state->autoResume = true;
                             state->loadingProfiles = true;
                             for (size_t i = 0; i < state->profileList.size(); ++i)
                                 if (state->profileList[i].value("ID", "") == saved)
@@ -996,27 +1019,13 @@ void activate(GtkApplication *app, void *) {
                             gtk_check_button_set_active(GTK_CHECK_BUTTON(state->unattended), TRUE);
                         }
                     }
-                    std::string resources;
-                    for (const auto &r :
-                         value.value("lease", Json::object()).value("resources", Json::array()))
-                        resources += r.value("name", "") + " · " + r.value("cidr", "") + "  ";
-                    if (value.value("state", "") == "connected") {
-                        const auto entrance = value.value("control_candidate", "");
-                        if (!entrance.empty()) resources += "控制入口 " + entrance + " · ";
-                        const auto data = value.value("data", Json::object());
-                        const auto path = data.value("path", "");
-                        resources += path == "direct" ? "直连" : path == "local_relay" ? "本地中继" : path == "auxiliary_relay" ? "VPS 中继" : path == "relay_unknown" ? "中继（待识别）" : "等待连接";
-                        auto kib = [&](const char *key) { return std::to_string(data.value(key, int64_t(0)) / 1024); };
-                        resources += " · 接收 / 发送（KiB） 网关 " + kib("rx") + " / " + kib("tx") + " · 全部节点 " + kib("total_rx") + " / " + kib("total_tx");
-                    }
-                    gtk_label_set_text(GTK_LABEL(state->resources), resources.c_str());
+                    updateLabel(state->resources, snapshot.resources);
                     if (!state->viewerActive && !state->hostSession.running())
-                        status(value.value("state", "") + "  " + (snapshot.restoreError.empty() ? value.value("error", "") : snapshot.restoreError));
+                        updateLabel(state->notice, value.value("state", "") + "  " + (snapshot.restoreError.empty() ? value.value("error", "") : snapshot.restoreError));
                     state->controlReady = value.value("remote_ready", false) && value.value("site_id", "") == state->site;
                     if (!value.value("remote_active", false)) {
                         clearRemoteHosts();
                     } else if (state->controlReady && state->autoResume && !state->suspended && !state->hostSession.running() &&
-                               value.value("site_id", "") == state->site &&
                                g_get_monotonic_time() >= state->nextShare) {
                         state->nextShare = g_get_monotonic_time() + 30000000;
                         shareDesktop();

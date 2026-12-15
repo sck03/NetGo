@@ -10,11 +10,12 @@ fun remoteAccessMessage(code: String): String = when (code) {
 }
 
 data class RemoteHost(val id: String, val name: String, val status: String, val capabilities: Int,
-                      val desktopScope: String = "", val connectError: String = "") {
+                      val desktopScope: String = "", val connectError: String = "", val requireConsent: Boolean? = null) {
+    private val consent get() = when (requireConsent) { true -> "需本机确认"; false -> "授权免确认"; null -> "确认方式未知" }
     val ready get() = status == "ready" && capabilities and 1 != 0 && connectError.isEmpty()
     val label get() = name + " · " + (if (connectError.isNotEmpty()) remoteAccessMessage(connectError) else when (status) {
-        "ready" -> "可连接"; "busy" -> "使用中"; "offline" -> "离线"; "vpn_offline" -> "VPN 未连接"; "disabled" -> "已停用"; else -> status
-    }) + " · " + if (desktopScope == "user_session") "已登录用户桌面" else "桌面范围未知"
+        "ready" -> "可连接"; "busy" -> "正在使用"; "offline" -> "主机失联"; "vpn_offline" -> "VPN 未连接"; "disabled" -> "共享已关闭"; else -> "状态未知"
+    }) + " · $consent · " + if (desktopScope == "user_session") "已登录用户桌面" else "桌面范围未知"
 }
 
 data class RemoteHostPage(val hosts: List<RemoteHost>, val after: String) {
@@ -29,7 +30,7 @@ data class RemoteHostPage(val hosts: List<RemoteHost>, val after: String) {
                 val host = data.getJSONObject(index)
                 val caps = host.getInt("available_capabilities")
                 if (caps and 1 == 0) null else RemoteHost(host.getString("id"), host.getString("name"), host.optString("status", "offline"), caps,
-                    host.optString("desktop_scope"), host.optString("connect_error"))
+                    host.optString("desktop_scope"), host.optString("connect_error"), host.opt("require_consent") as? Boolean)
             }
             return RemoteHostPage(hosts, next)
         }

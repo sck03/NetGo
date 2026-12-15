@@ -12,6 +12,13 @@ type RemoteAcquireLimits struct {
 	Retained   int
 }
 
+const remoteGenerationSQL = `SELECT coalesce(max(json_extract(data,'$.generation')),0) FROM remote_sessions WHERE controller_id=?`
+
+// Match each partial index separately. OR forces a JSON scan under the writer lock.
+const retainedSessionsSQL = `SELECT
+ (SELECT count(*) FROM remote_sessions WHERE state IN ('issued','active')) +
+ (SELECT count(*) FROM remote_sessions WHERE state='closed' AND julianday(json_extract(data,'$.closed_at'))>=julianday(?))`
+
 // RemoteAcquireUpdate loads only the sessions that can compete with this user or
 // host, plus their complete authorization graph. Aggregate replay/capacity checks
 // share the write transaction; retained history is never decoded or cloned.
@@ -35,10 +42,10 @@ func (s *Store) RemoteAcquireUpdate(ctx context.Context, c model.Credential, hos
 			},
 			func() error { return remoteDependencies(ctx, tx, &st, c) },
 			func() error {
-				return tx.QueryRowContext(ctx, "SELECT coalesce(max(json_extract(data,'$.generation')),0) FROM remote_sessions WHERE controller_id=?", c.DeviceID).Scan(&limits.Generation)
+				return tx.QueryRowContext(ctx, remoteGenerationSQL, c.DeviceID).Scan(&limits.Generation)
 			},
 			func() error {
-				return tx.QueryRowContext(ctx, "SELECT count(*) FROM remote_sessions WHERE state!='closed' OR julianday(json_extract(data,'$.closed_at'))>=julianday(?)", now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano)).Scan(&limits.Retained)
+				return tx.QueryRowContext(ctx, retainedSessionsSQL, now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano)).Scan(&limits.Retained)
 			},
 		} {
 			if err = load(); err != nil {

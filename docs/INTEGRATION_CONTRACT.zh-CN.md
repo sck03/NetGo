@@ -99,7 +99,22 @@ VPN 活动事务及主机/授权变更可跳过已关闭历史，必须保留当
 
 I01–I10 尚未完成。门禁单元测试、采集探针、VPN 网络测试分别提供局部证据，三者相加也不能替代 I02 的真实端到端会话。
 
+### 2026-12-15 跨设备与部署验收矩阵
+
+以下真机项目本轮均为 **NOT-RUN**。沿用 `tests/network` 的 A01–A33 网络记录，关联 I01–I10 的远控证据。每次记录提交号、两端系统与硬件、账号关系、授权能力、网络路径、起止时间、预期及实测结果，附脱敏日志或测量数据。缺少证据的项目保留未执行状态。
+
+| 优先级 | 场景 | 执行与判定 |
+| --- | --- | --- |
+| P0 | Windows ↔ Windows、Windows ↔ Linux、Android → Windows | 双向箭头按两个方向执行。核对画面、输入、剪贴板、文件、受支持的音频及正常退出。只查看时检查输入和传输不可用。 |
+| P1 | Windows ↔ macOS、Android → Linux、iPhone → Windows | 记录系统授权和实测能力，验证拒绝、重新授权和重新连接。 |
+| P0 | 同账号多设备、跨账号授权、同时观看和共享 | 对照仅 VPN、仅远控、组合授权。分别停止观看、停止共享和撤销单向授权，检查另一方向及 VPN 状态。记录撤权后最后一次实际操作时间。 |
+| P0 | 登录恢复和系统状态变化 | 开启与关闭无人值守后分别重新登录。覆盖系统拒绝登录项、锁屏、休眠唤醒、切换用户及权限撤销。仅在已登录且获准的桌面恢复。 |
+| P0 | 局域网直连、外网中继、网络切换与弱网 | 记录首帧、中断、恢复时延和路径。限速、丢包时并行传输文件并中途取消，检查交互、队列、资源回收和旧会话终止。 |
+| P0 | 长稳与性能 | 服务端、无人值守分别连续 72 小时，远控连续 8 小时。采集空闲和运行中 CPU、内存、线程、句柄及退出残留。正常局域网首帧目标低于 2 秒，按设备验证显示端稳定 30/60 FPS。目标服务器 50 并发端到端 P95 低于 150 ms。 |
+
 ## 6. 当前接口与后续验收
+
+主机响应共享 `id`、`name`、`capabilities`、`require_consent`、`status`、`desktop_scope`。管理端 `HostSummary` 另含 `revision`、`platform`、`last_seen`，原生端 `NativeHost` 另含 `available_capabilities`、`connect_error`。原生清单 `Inventory` 不再生成到 Web 类型。客户端只对明确的布尔值显示“需本机确认”或“授权免确认”，缺失或格式错误时显示“确认方式未知”。建立连接时仍重新校验当前授权、主机状态与配额。
 
 - 概览和诊断轮询 `GET /netgo/v2/admin/summary`。网页隐藏时暂停定时轮询，恢复可见时立即刷新，卸载时释放定时器与监听器。账号和资源使用 `GET /netgo/v2/admin/state?section=users|resources&after=<cursor>`，每页最多 50 项。`section=devices` 返回 HTTP 400。用户编辑和远控管理分别使用资源、主机与账号选择接口。
 - 管理员通过 `GET /netgo/v2/admin/devices?after=<cursor>` 读取 `{devices,next_after}`。按设备 ID 升序，每页最多 50 项，排除网页管理员登记。还有下一页时，`next_after` 为本页最后一个 ID，否则为空字符串。空页的 `devices` 为 `[]`。每行包含 `id`、`owner`、`ip`、`created_at`、`delete_pending`、`cleanup_after`，可选 `cleanup_blocked`、`cleanup_attempts`。`owner` 优先使用账号别名，未设置时使用账号 ID。响应不包含完整账号、设备公钥、WireGuard 密钥或 peer ID。

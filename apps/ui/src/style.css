@@ -307,6 +307,12 @@ dd {
   flex-wrap: wrap;
   gap: 12px;
 }
+.editor-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
 .resource-form {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

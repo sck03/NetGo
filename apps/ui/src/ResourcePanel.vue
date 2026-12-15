@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { submitDraft } from '../../../packages/ui/editor'
 import { resourcePayload, resourcePresets, validateResourceNetwork, type NetworkAccess, type Resource, type ResourceForm } from '../../../packages/ui/resources'
 const props = defineProps<{ resources: Resource[]; network: NetworkAccess; busy: boolean; save: (resource: Resource) => Promise<boolean>; remove: (resource: Resource) => Promise<boolean> }>()
 const form = ref<ResourceForm | null>(null), preset = ref('web'), error = ref(''), editing = ref(false)
@@ -30,12 +31,15 @@ function applyPreset() {
   else if (form.value?.protocol === 'internet') { form.value.protocol = 'tcp'; form.value.ports = '' }
 }
 async function save() {
-  if (!form.value || stale.value) return
+  if (props.busy || !form.value || stale.value) return
   error.value = ''
   try {
-    const resource = resourcePayload(form.value)
-    validateResourceNetwork(resource, props.network)
-    if (await props.save(resource)) form.value = null
+    const saved = await submitDraft(() => form.value, snapshot => {
+      const resource = resourcePayload(snapshot)
+      validateResourceNetwork(resource, props.network)
+      return props.save(resource)
+    })
+    if (saved) form.value = null
   } catch (e) { error.value = e instanceof Error ? e.message : String(e) }
 }
 async function remove(resource: Resource) {
@@ -66,7 +70,8 @@ async function remove(resource: Resource) {
   <section v-if="form" class="card">
     <h3>{{ editing ? '修改资源' : '添加资源' }}</h3>
     <p v-if="error" class="alert error" role="alert">{{ error }}</p>
-    <form class="resource-form" @submit.prevent="save">
+    <form @submit.prevent="save">
+      <fieldset class="editor-fields resource-form" :disabled="busy">
       <label>资源名称<input v-model="form.name" required placeholder="例如：办公室文件服务器"></label>
       <label>服务类型<select v-model="preset" @change="applyPreset"><option v-for="item in resourcePresets" :key="item.id" :value="item.id">{{ item.name }}</option><option value="custom">自定义协议和端口</option></select></label>
       <label v-if="form.protocol !== 'internet'">设备 IP 或网段<input v-model="form.cidr" required placeholder="例如：192.168.18.20"><small class="muted">可用范围：{{ network.local_cidrs.join('、') }}</small></label>
@@ -76,6 +81,7 @@ async function remove(resource: Resource) {
       <label class="check"><input v-model="form.enabled" type="checkbox">启用此资源</label>
       <p v-if="stale" class="alert" role="status">资源已发生变化，草稿已保留。请重新载入并核对最新设置。<button v-if="latest" type="button" class="secondary" :disabled="busy" @click="edit(latest)">载入最新设置</button></p>
       <div class="actions"><button class="primary" :disabled="busy || stale">保存资源</button><button type="button" class="secondary" :disabled="busy" @click="form = null">取消</button></div>
+      </fieldset>
     </form>
     <details><summary>技术信息</summary><p>资源编号：{{ form.id }}（自动生成）</p></details>
   </section>

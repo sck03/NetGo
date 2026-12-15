@@ -34,13 +34,20 @@ def exercise(page, url, width):
 
     tab('账号与权限')
     expect(button('修改权限')).to_have_count(50)
+    button('创建账号').click()
+    alias = page.locator('.create-user input[pattern]')
+    for value, valid in [('a_9.-', True), ('-bad', False), ('a' * 64, False)]:
+        alias.fill(value)
+        assert alias.evaluate('(input) => input.checkValidity()') == valid
+    check_layout(page)
+    button('收起').click()
     check_layout(page)
     button('下一页').click()
     expect(button('修改权限')).to_have_count(1)
     target = f'测试账户{width}'
     for _ in range(2):  # A rename followed by a no-op save.
         button('修改权限').click()
-        expect(page.locator('fieldset')).to_contain_text('resource' * 8)
+        expect(page.locator('fieldset.permission-list')).to_contain_text('resource' * 8)
         check_layout(page)
         page.get_by_label('显示名称', exact=True).fill(f'  {target}  ')
         with page.expect_response(lambda r: r.url.endswith('/admin/users/u050') and r.request.method == 'PUT'):

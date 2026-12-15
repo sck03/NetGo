@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <string_view>
@@ -18,13 +19,18 @@ constexpr VideoProfile profile(std::string_view name) {
     if (name == "fast") return {60, 9};
     return {30, 9};
 }
-inline const VideoProfile desktop_profile = [] {
+inline constexpr std::array<std::string_view, 5> qualityNames{"", "low", "balanced", "detail", "fast"};
+inline constexpr unsigned qualityIndex(std::string_view name) {
+    for (unsigned i = 1; i < qualityNames.size(); ++i)
+        if (qualityNames[i] == name) return i;
+    return 0;
+}
+inline const VideoProfile defaultProfile = [] {
     auto value = std::getenv("NETGO_REMOTE_QUALITY");
     return profile(value ? value : "");
 }();
-inline const unsigned desktop_fps = desktop_profile.fps;
-inline unsigned desktop_bitrate(unsigned width, unsigned height) {
-    return desktop_profile.bitrate(width, height);
+inline VideoProfile selectedProfile(unsigned choice) {
+    return choice > 0 && choice < qualityNames.size() ? profile(qualityNames[choice]) : defaultProfile;
 }
 
 }

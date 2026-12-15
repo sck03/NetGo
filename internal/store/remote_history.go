@@ -59,7 +59,7 @@ func (s *Store) remoteInventory(ctx context.Context, c model.Credential, after, 
 	if err != nil {
 		return out, err
 	}
-	err = tx.QueryRowContext(ctx, "SELECT coalesce(max(json_extract(data,'$.generation')),0) FROM remote_sessions WHERE controller_id=?", c.DeviceID).Scan(&out.Generation)
+	err = tx.QueryRowContext(ctx, remoteGenerationSQL, c.DeviceID).Scan(&out.Generation)
 	if err != nil {
 		return out, err
 	}

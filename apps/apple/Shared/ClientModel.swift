@@ -1,7 +1,6 @@
 import Foundation
 #if os(macOS)
 import AppKit
-import ServiceManagement
 #else
 import UIKit
 #endif
@@ -33,7 +32,16 @@ struct SiteItem: Identifiable, Equatable {
     private var lastSystemPhase: SystemTunnelPhase?
     private var profilesRevision: UInt64?
     private var connectionSummary = ""
-    private func invalidate() { epoch &+= 1; clearHosts(); resources=[]; connected=false; remoteReady=false; stopRemote() }
+    private var remoteActive = false
+    private func invalidate() {
+        epoch &+= 1
+        clearHosts()
+        resources = []
+        connected = false
+        remoteReady = false
+        remoteActive = false
+        stopRemote()
+    }
     private var remoteSuspended=false
     private var nextRemoteAttempt=Date.distantPast
     private var transferEpoch: UInt64 = 0
@@ -44,9 +52,14 @@ struct SiteItem: Identifiable, Equatable {
         videoStats = ""
         textInput.interrupt()
     }
-    func stopRemote(suspend:Bool=true) { if suspend {remoteSuspended=true};viewer.stop();clearRemotePresentation()
+    func stopViewer() {
+        viewer.stop()
+        clearRemotePresentation()
+    }
+    private func stopRemote(suspend: Bool = true) {
+        stopViewer()
 #if os(macOS)
-        host.stop()
+        stopSharing(suspend: suspend)
 #endif
     }
     @Published var alias = ""
@@ -69,11 +82,25 @@ struct SiteItem: Identifiable, Equatable {
     let downloads = RemoteDownloads()
 #if os(macOS)
     let host = RemoteHost()
-    @Published var unattended=UserDefaults.standard.bool(forKey:"remoteUnattended") { didSet {
-        UserDefaults.standard.set(unattended,forKey:"remoteUnattended")
-        do {if unattended {try SMAppService.mainApp.register()} else {try SMAppService.mainApp.unregister()}} catch {message="登录启动设置："+error.localizedDescription}
-        if !unattended {stopRemote();disableUnattendedAction?()}
-    }}
+    @Published var hostQuality = UserDefaults.standard.integer(forKey: "remoteQuality") {
+        didSet { UserDefaults.standard.set(hostQuality, forKey: "remoteQuality") }
+    }
+    @Published private(set) var sharing = DesktopSharing()
+    @Published private(set) var sharingMessage = "本机共享尚未开启"
+    var unattended: Bool { sharing.enabled }
+    func setUnattended(_ value: Bool) {
+        if !value { stopSharing(); disableUnattendedAction?() }
+        do {
+            try sharing.setEnabled(value)
+            if value && !sharing.requested { sharingMessage = "登录启动注册失败，请检查系统登录项" }
+        } catch { sharingMessage = "登录启动设置失败：" + error.localizedDescription }
+    }
+    func stopSharing(suspend: Bool = true) {
+        if suspend { remoteSuspended = true }
+        host.stop()
+        let text = suspend ? "本机共享已停止" : "等待网络连接"
+        if sharingMessage != text { sharingMessage = text }
+    }
     func shareDesktop() {
         guard remoteReady,let request=remoteRequest else { return };remoteSuspended=false;let site=selected
         host.start(site:site,unattended:unattended) { method,_,body,_,active in
@@ -103,6 +130,9 @@ struct SiteItem: Identifiable, Equatable {
     }
 
     func setVisible(_ value: Bool) {
+#if os(macOS)
+        if value { refreshSharing() }
+#endif
         visible = value
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: value ? 2 : 15, repeats: true) { [weak self] _ in
@@ -114,10 +144,21 @@ struct SiteItem: Identifiable, Equatable {
     private func refreshIfNeeded() {
         var backgroundNeeded = connected || remoteCapabilities != 0
 #if os(macOS)
+        if sharing.requested { refreshSharing() }
         backgroundNeeded = backgroundNeeded || unattended || host.isRunning
 #endif
         if visible || backgroundNeeded { refresh() }
     }
+
+#if os(macOS)
+    private func refreshSharing() {
+        var updated = sharing
+        updated.refresh()
+        guard updated.registration != sharing.registration else { return }
+        if unattended && !updated.enabled { stopSharing() }
+        sharing = updated
+    }
+#endif
 
     init() {
         sites = (UserDefaults.standard.stringArray(forKey:"sites") ?? []).compactMap { raw in guard let object = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any], let id = object["ID"] as? String else { return nil }; return SiteItem(id:id,name:object["Name"] as? String ?? id,raw:raw,importID:(UserDefaults.standard.dictionary(forKey:"siteImportIDs")?[id] as? String) ?? "",needsImport:UserDefaults.standard.stringArray(forKey:"pendingSites")?.contains(id) ?? false,trusted:UserDefaults.standard.stringArray(forKey:"trustedSites")?.contains(id) ?? false) }
@@ -131,7 +172,14 @@ struct SiteItem: Identifiable, Equatable {
             if bits & 2 == 0 { self?.textInput.interrupt() }
         }
 #if os(macOS)
-        host.changed = { [weak self] text in Task { @MainActor in self?.message=text;if text.contains("系统设置") {self?.remoteSuspended=true} } }
+        host.changed = { [weak self] event in
+            switch event {
+            case .permissionRequired:
+                self?.remoteSuspended = true
+                self?.sharingMessage = "请在系统设置中允许 NetGo 屏幕录制，再重新开启共享"
+            case .message(let text): self?.sharingMessage = text
+            }
+        }
 #endif
         setVisible(true)
     }
@@ -258,16 +306,25 @@ struct SiteItem: Identifiable, Equatable {
                     guard let self, self.finishRefresh(version) else { return }
                     let state = object["state"] as? String ?? "disconnected"
                     let recovering = self.lastSystemPhase == .recovering
-                    self.connected = recovering || !["disconnected", "failed", "disconnecting"].contains(state)
-                    self.remoteReady = !recovering && object["remote_ready"] as? Bool == true
+                    let connected = recovering || !["disconnected", "failed", "disconnecting"].contains(state)
+                    if self.connected != connected { self.connected = connected }
+                    let active = object["remote_active"] as? Bool == true
+                    let ready = active && !recovering && object["remote_ready"] as? Bool == true
+                    if self.remoteReady != ready { self.remoteReady = ready }
                     let traffic = state == "connected" && !recovering ? Self.trafficSummary(object) : ""
                     if self.traffic != traffic { self.traffic = traffic }
                     let summary = recovering ? SystemTunnelPhase.recovering.message : (object["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                         ?? ["connected":"已连接", "negotiating":"正在建立网络路径", "recovering":"正在恢复连接", "authenticating":"正在登录", "disconnecting":"正在断开"][state]
                         ?? (self.connected ? "正在连接" : "未连接")
                     if summary != self.connectionSummary { self.connectionSummary=summary;self.message=summary }
-                    self.resources=((object["lease"] as? [String:Any])?["resources"] as? [[String:Any]] ?? []).map{($0["name"] as? String ?? "") + " · " + ($0["cidr"] as? String ?? "")}
-                    if object["remote_active"] as? Bool != true { self.clearHosts(); self.stopRemote(suspend:false) }
+                    let resources = ((object["lease"] as? [String:Any])?["resources"] as? [[String:Any]] ?? [])
+                        .map { ($0["name"] as? String ?? "") + " · " + ($0["cidr"] as? String ?? "") }
+                    if self.resources != resources { self.resources = resources }
+                    if self.remoteActive && !active {
+                        self.clearHosts()
+                        self.stopRemote(suspend: false)
+                    }
+                    self.remoteActive = active
 #if os(macOS)
                     if self.unattended && !self.remoteSuspended && Date()>=self.nextRemoteAttempt {
                         if self.remoteReady,object["site_id"] as? String == self.selected,!self.host.isRunning {

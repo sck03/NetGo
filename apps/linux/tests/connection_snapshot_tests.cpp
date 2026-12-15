@@ -40,4 +40,16 @@ int main() {
     check(failed);
     offline = false;
     check(readConnectionSnapshot(request, false, false, 4, [] { return true; }).profiles.has_value());
+    check(first.resources.empty());
+    Json status = {{"state", "connected"}, {"control_candidate", "home"},
+                   {"lease", {{"resources", Json::array({{{"name", "NAS"}, {"cidr", "192.168.1.1/32"}}})}}},
+                   {"data", {{"path", "auxiliary_relay"}, {"rx", 2048}, {"total_tx", 3072}}}};
+    auto summary = [&] {
+        return readConnectionSnapshot([&](const char *, const char *) { return status; },
+                                      false, false, 0, [] { return true; }).resources;
+    };
+    check(summary() == "NAS · 192.168.1.1/32  控制入口 home · VPS 中继 · 接收 / 发送（KiB） 网关 2 / 0 · 全部节点 0 / 3");
+    status.erase("lease");
+    status["data"] = nullptr;
+    check(summary() == "控制入口 home · 等待连接");
 }

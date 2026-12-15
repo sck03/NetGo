@@ -49,7 +49,24 @@ struct ClientView: View {
             if model.hostsLoading { ProgressView("正在加载主机…") }
             if model.hostsHaveMore { Button("加载更多主机") { model.loadHosts(more: true) }.disabled(model.hostsLoading || !model.remoteReady) }
 #if os(macOS)
-            HStack { Toggle("无人值守：保存凭据并在登录后恢复（连接前开启）",isOn:$model.unattended);Button("共享此 Mac") { model.shareDesktop() }.disabled(!model.remoteReady) }
+            Divider()
+            Text("此 Mac 的桌面共享")
+            Toggle("无人值守：保存凭据并在登录后恢复（连接前开启）", isOn: Binding(get: { model.sharing.requested }, set: model.setUnattended))
+                .disabled(model.connected && !model.sharing.requested)
+            Text(model.sharing.status).font(.caption)
+            Picker("本机共享画质（下次连接生效）", selection: $model.hostQuality) {
+                Text("默认").tag(0)
+                Text("省流 15 FPS").tag(1)
+                Text("均衡 30 FPS").tag(2)
+                Text("清晰 30 FPS").tag(3)
+                Text("流畅 60 FPS").tag(4)
+            }
+            HStack {
+                Button("共享此 Mac") { model.shareDesktop() }.disabled(!model.remoteReady)
+                Button("停止本机共享") { model.stopSharing() }
+            }
+            Text(model.sharingMessage).font(.caption)
+            Divider()
 #endif
             ScrollView(.horizontal) {
                 HStack {
@@ -68,7 +85,7 @@ struct ClientView: View {
             if !model.videoStats.isEmpty { Text(model.videoStats).font(.caption).monospacedDigit() }
             HStack {
                 RemoteTextField(input: model.textInput, viewer: model.viewer, enabled: model.remoteCapabilities & 2 != 0)
-                Button("停止远控") { model.stopRemote() }
+                Button("停止观看") { model.stopViewer() }
             }
             Text("每次最多 \(RemoteViewer.textLimit) UTF-8 字节，超限请分段发送").font(.caption)
             HStack {

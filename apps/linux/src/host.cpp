@@ -148,6 +148,7 @@ void response(GDBusConnection *, const gchar *, const gchar *, const gchar *, co
 }
 } // namespace
 struct HostPlatform::Impl {
+    netgo::remote::VideoProfile quality = netgo::remote::defaultProfile;
     std::function<bool()> active;
     std::filesystem::path restorePath;
     bool persistent = false;
@@ -393,8 +394,9 @@ struct HostPlatform::Impl {
         std::string source = wayland ? "pipewiresrc fd=" + std::to_string(fd) +
                                            " path=" + std::to_string(node) + " do-timestamp=true"
                                      : "ximagesrc use-damage=false show-pointer=true";
-        const auto bitrate = std::to_string(netgo::remote::desktop_bitrate(width, height) / 1000);
-        const auto frames = std::to_string(netgo::remote::desktop_fps);
+        quality = netgo::remote::selectedProfile(nextHostQuality.load());
+        const auto bitrate = std::to_string(quality.bitrate(width, height) / 1000);
+        const auto frames = std::to_string(quality.fps);
         std::vector<std::string> codecs = {
             "vapostproc ! video/x-raw(memory:VAMemory),format=NV12,width=" + std::to_string(width) +
                 ",height=" + std::to_string(height) + " ! vah264enc bitrate=" + bitrate + " key-int-max=" + frames,
@@ -454,7 +456,7 @@ void HostPlatform::open(uint32_t caps, uint32_t &w, uint32_t &h, uint32_t &fps) 
     impl_->open(caps);
     w = impl_->width;
     h = impl_->height;
-    fps = netgo::remote::desktop_fps;
+    fps = impl_->quality.fps;
 }
 bool HostPlatform::poll(uint8_t *out, size_t cap, size_t &length) {
     length = 0;

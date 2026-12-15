@@ -3,6 +3,7 @@
 #include "remote_runtime.hpp"
 #include "remote_status.hpp"
 #include "remote_capture_pacing.hpp"
+#include "ui_preferences.hpp"
 #include "connection.hpp"
 #include "remote_transport.hpp"
 #include "remote_input.hpp"
@@ -26,7 +27,6 @@
 
 namespace netgo::desktop {
 namespace {
-const unsigned fps = remote::desktop_fps;
 Json call(const std::string &site, const std::string &method, const std::string &path,
           const Json &body = nullptr, const std::string &idem = {},
           const std::function<bool()> &active = {}) {
@@ -51,7 +51,8 @@ struct Capture {
     std::unique_ptr<video::Codec> software;
     bool selected = false;
     std::atomic_bool keyframeRequested{false};
-    remote::CapturePacing pacing;
+    const remote::VideoProfile quality = remote::selectedProfile(remote::qualityIndex(UiPreferences::load().remoteQuality));
+    remote::CapturePacing pacing{quality.fps};
     unsigned sourceWidth = 0, sourceHeight = 0;
     void resetEncoder() {
         input.release();
@@ -83,8 +84,9 @@ struct Capture {
             if (c.frame.width) { size.width = c.frame.width; size.height = c.frame.height; }
             c.frame.width = size.width;
             c.frame.height = size.height;
-            auto bitrate = c.pacing.bitrate(remote::desktop_bitrate(size.width, size.height));
             if (!c.selected) {
+                const auto fps = c.quality.fps;
+                const auto bitrate = c.pacing.bitrate(c.quality.bitrate(size.width, size.height));
                 c.selected = true;
                 try {
                     c.gpu = std::make_unique<video::GpuEncoder>(s, size.width, size.height, fps, bitrate);
@@ -301,7 +303,7 @@ void host(const std::string &site, Callbacks cb) {
             }
             *w = h.capture->frame.width;
             *height = h.capture->frame.height;
-            *rate = fps;
+            *rate = h.capture->quality.fps;
             h.capture->pacing.start(Clock::now());
             return 0;
         } catch (const std::exception &e) {
@@ -343,7 +345,7 @@ void host(const std::string &site, Callbacks cb) {
                     if (!h.capture->error.empty())
                         throw Error(h.capture->error);
                     if (stream.pacing.observe(now, r == capture::Result::frame)) {
-                        const auto rate = stream.pacing.bitrate(remote::desktop_bitrate(stream.frame.width, stream.frame.height));
+                        const auto rate = stream.pacing.bitrate(stream.quality.bitrate(stream.frame.width, stream.frame.height));
                         if (stream.gpu) stream.gpu->setBitrate(rate);
                         else if (stream.software) stream.software->setBitrate(rate);
                     }

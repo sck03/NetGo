@@ -9,6 +9,16 @@ int main() {
     static_assert(profile("detail").bitrate(1280, 720) == 4608000);
     static_assert(profile("low").fps == 15 && profile("fast").fps == 60);
     static_assert(profile("fast").bitrate(1280, 720) == 6000000);
+    static_assert(qualityIndex("unknown") == 0 && qualityIndex("") == 0);
+    for (auto choice : {0u, 5u, ~0u}) {
+        CHECK(selectedProfile(choice).fps == defaultProfile.fps);
+        CHECK(selectedProfile(choice).divisor == defaultProfile.divisor);
+    }
+    for (unsigned i = 1; i < qualityNames.size(); ++i) {
+        CHECK(qualityIndex(qualityNames[i]) == i);
+        CHECK(selectedProfile(i).fps == profile(qualityNames[i]).fps);
+        CHECK(selectedProfile(i).divisor == profile(qualityNames[i]).divisor);
+    }
     const std::chrono::steady_clock::time_point start{1s};
     for (auto fps : {15u, 30u, 60u}) {
         CapturePacing pacing(fps);

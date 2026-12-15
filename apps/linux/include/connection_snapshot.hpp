@@ -12,7 +12,7 @@ struct ConnectionSnapshot {
     nlohmann::json status, settings;
     std::optional<nlohmann::json> profiles;
     uint64_t profilesRevision = 0;
-    std::string restoreError;
+    std::string restoreError, resources;
 };
 
 // Runs on the serialized connection worker. The UI owns the revision only after

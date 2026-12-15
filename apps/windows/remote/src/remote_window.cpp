@@ -1,4 +1,5 @@
 #include "remote_runtime.hpp"
+#include "sharing_worker.hpp"
 #include "remote_input_feedback.hpp"
 #include "ui_preferences.hpp"
 #include "remote_process.hpp"
@@ -8,6 +9,7 @@
 #include <windowsx.h>
 #include "remote_input.hpp"
 #include "remote_inventory.hpp"
+#include "remote_video_profile.hpp"
 #include <mutex>
 #include <future>
 #include "netgo_remote.h"
@@ -21,12 +23,14 @@
 using namespace netgo;
 namespace {
 constexpr UINT update = WM_APP + 51, ask = WM_APP + 52, done = WM_APP + 53, eventMessage = WM_APP + 54;
+constexpr UINT sharingDone = WM_APP + 55, sharingUpdate = WM_APP + 56;
 HWND window = nullptr, list = nullptr, connectButton = nullptr, hostButton = nullptr, stopButton = nullptr,
      notice = nullptr;
 HWND refreshButton = nullptr, moreButton = nullptr, viewOnly = nullptr, audioOption = nullptr, fullButton = nullptr;
 HWND unattendedOption = nullptr, exchangeButton = nullptr;
-bool unattendedMode = false;
-bool preservePreferences = false;
+HWND qualityOption = nullptr, sharingNotice = nullptr;
+desktop::SharingWorker sharing;
+bool background = false;
 std::deque<Json> commands;
 Json remoteFiles = Json::array();
 bool fullscreen = false;
@@ -43,7 +47,7 @@ void updateFont() {
     if (!next)
         return;
     for (auto child : {list, connectButton, hostButton, refreshButton, stopButton, viewOnly, audioOption,
-                       fullButton, notice, unattendedOption, exchangeButton, moreButton})
+                       fullButton, notice, sharingNotice, unattendedOption, exchangeButton, qualityOption, moreButton})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
     if (font)
         DeleteObject(font);
@@ -57,7 +61,8 @@ std::atomic_bool updatePending = false;
 void postUpdate() {
     if (!updatePending.exchange(true) && !PostMessageW(window, update, 0, 0)) updatePending = false;
 }
-std::string status = "正在加载远程主机…", site;
+std::string status, site;
+bool statusChanged = false; // protected by mutex, independent of frame notifications
 Json hosts = Json::array();
 netgo::remote::InputQueue inputs;
 bool viewing = false, listing = false, composing = false, releasingCapture = false;
@@ -70,7 +75,7 @@ struct Consent {
 };
 HRESULT CALLBACK consentTimer(HWND dialog, UINT event, WPARAM elapsed, LPARAM, LONG_PTR data) {
     auto *request = reinterpret_cast<Consent *>(data);
-    if (event == TDN_TIMER && (!running || closing || request->expired || elapsed >= 15000))
+    if (event == TDN_TIMER && (!sharing.active() || closing || request->expired || elapsed >= 15000))
         SendMessageW(dialog, TDM_CLICK_BUTTON, IDNO, 0);
     return S_OK;
 }
@@ -79,14 +84,16 @@ void postStatus(std::string value) {
         value += "（仅观看）";
     {
         std::lock_guard lock(mutex);
+        if (status == value) return;
         status = std::move(value);
+        statusChanged = true;
     }
     postUpdate();
 }
 RECT displayRect() {
     RECT r{};
     GetClientRect(window, &r);
-    r.top = scale(148);
+    r.top = scale(170);
     r.left = scale(12);
     r.right -= scale(12);
     r.bottom -= scale(12);
@@ -113,7 +120,9 @@ void layout() {
     move(fullButton, std::max(314, width - 162), 48, 150, 28);
     move(unattendedOption, 12, 80, 270, 28);
     move(exchangeButton, 300, 80, 180, 28);
+    move(qualityOption, 492, 80, std::max(140, std::min(250, width - 504)), 200);
     move(notice, 12, 114, std::max(10, width - 24), 24);
+    move(sharingNotice, 12, 138, std::max(10, width - 24), 24);
     InvalidateRect(window, nullptr, TRUE);
 }
 desktop::layout::Rect imageRectLocked() {
@@ -125,21 +134,6 @@ desktop::layout::Rect imageRect() {
     return imageRectLocked();
 }
 bool inputEnabled() { return viewing && receiving && running && (activeCaps & NG_REMOTE_INPUT); }
-std::string hostLabel(const Json &host) {
-    if (!host.value("connect_error", "").empty()) return remote::accessMessage(host.value("connect_error", ""));
-    auto value = host.value("status", "");
-    if (value == "ready")
-        return "可连接";
-    if (value == "busy")
-        return "正在使用";
-    if (value == "offline")
-        return "主机失联";
-    if (value == "vpn_offline")
-        return "VPN 未连接";
-    if (value == "disabled")
-        return "共享已关闭";
-    return "状态未知";
-}
 Json selectedHost() {
     auto index = SendMessageW(list, CB_GETCURSEL, 0, 0);
     std::lock_guard lock(mutex);
@@ -153,9 +147,7 @@ void selectionChanged(bool explain) {
     EnableWindow(viewOnly, !busy && (caps & NG_REMOTE_VIEW));
     EnableWindow(audioOption, !busy && (caps & NG_REMOTE_AUDIO));
     if (explain && !host.is_null())
-        postStatus(host.value("name", "") + " · " + hostLabel(host) + " · " + remote::desktopScope(host.value("desktop_scope", "")) +
-                   (host.value("status", "") == "ready" ? "；可选择仅观看或收听声音后连接。"
-                                                        : "；请在对方恢复共享后刷新。"));
+        postStatus(remote::hostLabel(host) + (remote::connectableHost(host) ? "；可选择仅观看后连接。" : ""));
 }
 void toggleFullscreen() {
     if (!fullscreen && (!viewing || !receiving))
@@ -186,31 +178,19 @@ void toggleFullscreen() {
     }
     SetWindowTextW(fullButton, fullscreen ? L"退出全屏 (F11)" : L"全屏 (F11)");
 }
-void saveUnattended(bool enabled) {
-    if (enabled) {
-        auto saved = pipeCall({{"action", "credential-info"}, {"site", site}}, [] { return running.load(); });
-        if (!saved.value("remembered", false))
-            throw Error("请先在主界面勾选记住密码并成功连接，再开启登录恢复");
-    }
+void enableUnattended() {
+    auto saved = pipeCall({{"action", "credential-info"}, {"site", site}}, [] { return sharing.active(); });
+    if (!saved.value("remembered", false))
+        throw Error("请先在主界面勾选记住密码并成功连接，再开启登录恢复");
     UiPreferences::update([&](auto& next) {
-        if (enabled) {
-            if (!running || closing) throw Error("cancelled");
-            next.startup = next.autoConnect = true;
-            next.autoConnectSite = next.unattendedSite = site;
-        } else if (next.unattendedSite == site) next.unattendedSite.clear();
+        if (!sharing.active() || closing) throw Error("cancelled");
+        next.startup = next.autoConnect = true;
+        next.autoConnectSite = next.unattendedSite = site;
     });
 }
 void stop() {
     running = false;
-    if (!preservePreferences && !listing && (!busy || !viewing) && UiPreferences::load().unattendedSite == site) {
-        try {
-            saveUnattended(false);
-        } catch (const std::exception &e) {
-            postStatus(e.what());
-        }
-    }
     receiving = false;
-    running = false;
     activeCaps = 0;
     {
         std::lock_guard lock(mutex);
@@ -218,67 +198,93 @@ void stop() {
         inputs.clear();
     }
     EnableWindow(stopButton, FALSE);
-    postStatus("正在停止远程桌面并清理会话…");
+    postStatus("正在停止观看…");
 }
 void queue(Json value) {
     if (!inputEnabled())
         return;
     if (!inputs.push(std::move(value))) postStatus("输入队列繁忙或内容超限，请重试");
 }
-void stopBackground() {
-    if (busy.exchange(true)) return;
-    if (worker.joinable()) worker.join();
-    running = true;
-    EnableWindow(stopButton, FALSE);
-    EnableWindow(hostButton, FALSE);
-    postStatus("正在停止后台共享…");
-    worker = std::thread([] {
-        try {
-            pipeCall({{"action", "remote-host-stop"}, {"site", site}});
-            postStatus("后台共享已停止");
-        } catch (const std::exception& e) {
-            postStatus(std::string("后台共享停止失败：") + e.what());
-        }
-        PostMessageW(window, done, 0, 0);
-    });
+void sharingStatus(std::string value) {
+    auto message = std::make_unique<std::wstring>(wide(value));
+    if (PostMessageW(window, sharingUpdate, 0, reinterpret_cast<LPARAM>(message.get()))) message.release();
 }
-desktop::Callbacks callbacks() {
-    const auto target = window;
-    return {[] { return running.load(); },
-            postStatus,
-            [](std::shared_ptr<const desktop::Frame> value) {
-                if (!running || closing)
+bool requestConsent(const std::string &user, uint32_t caps) {
+    auto request = std::make_shared<Consent>();
+    request->user = user;
+    request->caps = caps;
+    auto future = request->result.get_future();
+    auto p = std::make_unique<std::shared_ptr<Consent>>(request);
+    if (!PostMessageW(window, ask, 0, reinterpret_cast<LPARAM>(p.get()))) return false;
+    p.release();
+    auto until = Clock::now() + std::chrono::seconds(15);
+    while (sharing.active() && Clock::now() < until) {
+        if (future.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready)
+            return future.get() && sharing.active();
+    }
+    request->expired = true;
+    return false;
+}
+void syncSharing(bool resetChoice = false) {
+    const auto prefs = UiPreferences::load();
+    const bool wasBackground = background;
+    background = prefs.unattendedSite == site;
+    if (background != wasBackground || resetChoice)
+        SendMessageW(unattendedOption, BM_SETCHECK, background ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(qualityOption, CB_SETCURSEL, remote::qualityIndex(prefs.remoteQuality), 0);
+    if (!sharing.pending()) {
+        EnableWindow(unattendedOption, TRUE);
+        EnableWindow(hostButton, TRUE);
+        SetWindowTextW(hostButton, background ? L"停止后台共享" : L"共享此电脑…");
+    }
+    if (background != wasBackground)
+        SetWindowTextW(sharingNotice, background ? L"已配置登录恢复，后台共享状态见主窗口" : L"后台共享已关闭");
+}
+void changeSharing(bool disable) {
+    if (closing || sharing.pending()) return;
+    const bool unattended = !disable && SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    EnableWindow(unattendedOption, FALSE);
+    EnableWindow(hostButton, !disable && !unattended);
+    SetWindowTextW(hostButton, L"停止本机共享");
+    SetWindowTextW(sharingNotice, disable ? L"正在停止后台共享…" : L"正在开启本机共享…");
+    try {
+        sharing.start([disable, unattended] {
+            try {
+                if (unattended) {
+                    enableUnattended();
                     return;
+                }
+                if (disable) {
+                    pipeCall({{"action", "remote-host-stop"}, {"site", site}});
+                    sharingStatus("后台共享已停止");
+                    return;
+                }
+                if (UiPreferences::load().unattendedSite == site) throw Error("请先停止后台共享");
+                desktop::Callbacks cb{};
+                cb.running = [] { return sharing.active(); };
+                cb.status = sharingStatus;
+                cb.consent = requestConsent;
+                if (sharing.active()) desktop::host(site, std::move(cb));
+            } catch (const std::exception &e) { sharingStatus(std::string("本机共享：") + e.what()); }
+        }, [] { PostMessageW(window, sharingDone, 0, 0); });
+    } catch (const std::exception &e) { syncSharing(true); SetWindowTextW(sharingNotice, wide(e.what()).c_str()); }
+}
+desktop::Callbacks viewerCallbacks() {
+    const auto target = window;
+    return {[] { return running.load(); }, postStatus,
+            [](std::shared_ptr<const desktop::Frame> value) {
+                if (!running || closing) return;
                 {
                     std::lock_guard lock(mutex);
-                    if (!running || closing)
-                        return;
+                    if (!running || closing) return;
                     frame = std::move(value);
                 }
                 receiving = true;
                 postUpdate();
-            },
-            [](const std::string &user, uint32_t caps) {
-                auto request = std::make_shared<Consent>();
-                request->user = user;
-                request->caps = caps;
-                auto future = request->result.get_future();
-                auto p = new std::shared_ptr<Consent>(request);
-                if (!PostMessageW(window, ask, 0, reinterpret_cast<LPARAM>(p))) {
-                    delete p;
-                    return false;
-                }
-                auto until = Clock::now() + std::chrono::seconds(15);
-                while (running && Clock::now() < until) {
-                    if (future.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready)
-                        return future.get();
-                }
-                request->expired = true;
-                return false;
-            },
+            }, {},
             [] { return inputs.take().get<std::vector<Json>>(); },
             [](uint32_t caps) { activeCaps = caps; },
-            unattendedMode,
+            false,
             [] {
                 std::lock_guard lock(mutex);
                 std::vector<Json> out(commands.begin(), commands.end());
@@ -292,7 +298,7 @@ desktop::Callbacks callbacks() {
             },
             [target] { return IsWindowVisible(target) && !IsIconic(target); }, {}};
 }
-void start(bool host, const std::string &id = {}) {
+void startViewer(const std::string &id) {
     if (busy.exchange(true))
         return;
     if (worker.joinable())
@@ -300,7 +306,6 @@ void start(bool host, const std::string &id = {}) {
     const auto caps = ng_remote_viewer_capabilities(
         SendMessageW(viewOnly, BM_GETCHECK, 0, 0) == BST_CHECKED,
         SendMessageW(audioOption, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    unattendedMode = SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) == BST_CHECKED;
     {
         std::lock_guard lock(mutex);
         commands.clear();
@@ -310,26 +315,14 @@ void start(bool host, const std::string &id = {}) {
     receiving = false;
     activeCaps = 0;
     composing = false;
-    viewing = !host;
-    for (auto control :
-         {connectButton, hostButton, list, refreshButton, moreButton, viewOnly, audioOption, unattendedOption})
+    viewing = true;
+    for (auto control : {connectButton, list, refreshButton, moreButton, viewOnly, audioOption})
         EnableWindow(control, FALSE);
     EnableWindow(stopButton, TRUE);
-    SetWindowTextW(stopButton, L"停止会话");
-    postStatus(host ? "正在开启本机共享…" : "正在连接远程主机…");
-    worker = std::thread([host, id, caps] {
+    postStatus("正在连接远程主机…");
+    worker = std::thread([id, caps] {
         try {
-            if (host) {
-                saveUnattended(unattendedMode);
-                if (!running) throw Error("cancelled");
-                if (unattendedMode) {
-                    postStatus("后台共享已启用；关闭窗口后继续运行。需要已登录的桌面，退出 NetGo 或断开 VPN 会停止共享。");
-                } else {
-                    pipeCall({{"action", "remote-host-stop"}, {"site", site}}, [] { return running.load(); });
-                    desktop::host(site, callbacks());
-                }
-            } else
-                desktop::view(site, id, caps, callbacks());
+            desktop::view(site, id, caps, viewerCallbacks());
         } catch (const std::exception &e) {
             postStatus(std::string("远程桌面已停止：") + e.what());
         }
@@ -346,7 +339,7 @@ void refresh(bool more = false) {
     selectedID = previous.is_null() ? "" : previous.value("id", "");
     listing = true;
     running = true;
-    for (auto control : {connectButton, hostButton, list, refreshButton, moreButton, viewOnly, audioOption})
+    for (auto control : {connectButton, list, refreshButton, moreButton, viewOnly, audioOption})
         EnableWindow(control, FALSE);
     postStatus("正在刷新主机状态…");
     worker = std::thread([after = more ? nextAfter : std::string(), more] {
@@ -454,17 +447,11 @@ void exchangeMenu() {
 LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == remoteShutdownMessage()) {
         // Application exit preserves the user's next-login preference.
-        preservePreferences = true;
         PostMessageW(h, WM_CLOSE, 0, 0);
         return 0;
     }
     if (m == UiPreferences::changedMessage()) {
-        const bool enabled = UiPreferences::load().unattendedSite == site;
-        SendMessageW(unattendedOption, BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-        if (!busy) {
-            EnableWindow(stopButton, enabled);
-            SetWindowTextW(stopButton, L"停止后台共享");
-        }
+        if (!closing) syncSharing();
         return 0;
     }
     switch (m) {
@@ -475,17 +462,16 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                              200, h, reinterpret_cast<HMENU>(1), nullptr, nullptr);
         connectButton = CreateWindowW(L"BUTTON", L"连接主机", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 300, 8, 100,
                                       28, h, reinterpret_cast<HMENU>(2), nullptr, nullptr);
-        hostButton = CreateWindowW(L"BUTTON", L"允许本机远控…", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 412, 8,
+        hostButton = CreateWindowW(L"BUTTON", L"共享此电脑…", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 412, 8,
                                    130, 28, h, reinterpret_cast<HMENU>(3), nullptr, nullptr);
         refreshButton = CreateWindowW(L"BUTTON", L"刷新", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 554, 8, 70, 28,
                                       h, reinterpret_cast<HMENU>(4), nullptr, nullptr);
         moreButton = CreateWindowW(L"BUTTON", L"加载更多", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 314, 48, 100, 28,
                                    h, reinterpret_cast<HMENU>(11), nullptr, nullptr);
         EnableWindow(moreButton, FALSE);
-        stopButton = CreateWindowW(L"BUTTON", L"停止", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 636, 8, 80, 28, h,
+        stopButton = CreateWindowW(L"BUTTON", L"停止观看", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 636, 8, 80, 28, h,
                                    reinterpret_cast<HMENU>(5), nullptr, nullptr);
-        EnableWindow(stopButton, UiPreferences::load().unattendedSite == site);
-        SetWindowTextW(stopButton, L"停止后台共享");
+        EnableWindow(stopButton, FALSE);
         viewOnly = CreateWindowW(L"BUTTON", L"仅观看", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                                  12, 48, 110, 28, h, reinterpret_cast<HMENU>(6), nullptr, nullptr);
         audioOption =
@@ -500,46 +486,66 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                                          28, h, reinterpret_cast<HMENU>(9), nullptr, nullptr);
         exchangeButton = CreateWindowW(L"BUTTON", L"剪贴板与文件…", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 300,
                                        80, 180, 28, h, reinterpret_cast<HMENU>(10), nullptr, nullptr);
+        qualityOption = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+                                      492, 80, 200, 200, h, reinterpret_cast<HMENU>(12), nullptr, nullptr);
+        for (auto label : {L"共享画质 · 默认", L"共享 · 省流 15 FPS", L"共享 · 均衡 30 FPS", L"共享 · 清晰 30 FPS", L"共享 · 流畅 60 FPS"})
+            SendMessageW(qualityOption, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
         notice = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS, 12, 82, 790, 24, h,
                                nullptr, nullptr, nullptr);
+        sharingNotice = CreateWindowW(L"STATIC", L"本机共享尚未开启", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS,
+                                      12, 138, 790, 24, h, nullptr, nullptr, nullptr);
         dpi = GetDpiForWindow(h);
         updateFont();
         for (auto child : {list, connectButton, hostButton, refreshButton, stopButton, viewOnly, audioOption,
-                           fullButton, notice, moreButton})
+                           fullButton, notice, moreButton, sharingNotice, qualityOption, unattendedOption, exchangeButton})
             SetWindowTheme(child, L"Explorer", nullptr);
         return 0;
     }
     case WM_COMMAND:
+        if (closing) return 0;
         if (LOWORD(w) == 1 && HIWORD(w) == CBN_SELCHANGE && !busy)
             selectionChanged(true);
         else if (LOWORD(w) == 2 && !busy) {
             auto host = selectedHost();
             if (remote::connectableHost(host))
-                start(false, host.at("id"));
-        } else if (LOWORD(w) == 3 && !busy) {
+                startViewer(host.at("id"));
+        } else if (LOWORD(w) == 3) {
+            if (sharing.pending()) {
+                sharing.cancel();
+                EnableWindow(hostButton, FALSE);
+                SetWindowTextW(sharingNotice, L"正在停止本机共享…");
+                return 0;
+            }
+            if (background) { changeSharing(true); return 0; }
             if (MessageBoxW(h,
                             L"允许站点管理员授权的账号申请查看和控制当前桌面？\n未勾选无人值守时，每次连接需"
                             L"要本机确认。\n文件仅在 NetGo "
                             L"交换目录内收发；剪贴板由控制端显式操作。\n无人值守共享会在关闭窗口后继续；"
                             L"点击“停止后台共享”或退出 NetGo 可停止。",
                             L"启用远程桌面", MB_YESNO | MB_ICONQUESTION) == IDYES)
-                start(true);
+                changeSharing(false);
         } else if (LOWORD(w) == 4 && !busy)
             refresh();
-        else if (LOWORD(w) == 5) {
-            if (busy) stop();
-            else stopBackground();
-        }
+        else if (LOWORD(w) == 5 && viewing) stop();
         else if (LOWORD(w) == 8)
             toggleFullscreen();
-        else if (LOWORD(w) == 9 && !busy &&
-                 SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) != BST_CHECKED &&
-                 UiPreferences::load().unattendedSite == site)
-            stopBackground();
+        else if (LOWORD(w) == 9 && background && SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) != BST_CHECKED)
+            changeSharing(true);
         else if (LOWORD(w) == 10)
             exchangeMenu();
         else if (LOWORD(w) == 11 && !busy)
             refresh(true);
+        else if (LOWORD(w) == 12 && HIWORD(w) == CBN_SELCHANGE) {
+            const auto choice = static_cast<size_t>(SendMessageW(qualityOption, CB_GETCURSEL, 0, 0));
+            if (choice >= remote::qualityNames.size()) return 0;
+            try {
+                UiPreferences::update([choice](auto& prefs) { prefs.remoteQuality = remote::qualityNames[choice]; });
+                postStatus("本机共享画质已保存，下次对方连接时生效。");
+            } catch (const std::exception& error) {
+                SendMessageW(qualityOption, CB_SETCURSEL, remote::qualityIndex(UiPreferences::load().remoteQuality), 0);
+                postStatus(error.what());
+            }
+        }
         return 0;
     case eventMessage: {
         std::unique_ptr<Json> e(reinterpret_cast<Json *>(l));
@@ -579,18 +585,35 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case update: {
         updatePending = false;
         std::string text;
-        { std::lock_guard lock(mutex); text = status; }
-        SetWindowTextW(notice, wide(text).c_str());
-        EnableWindow(fullButton, fullscreen || (viewing && receiving));
+        bool changed;
+        {
+            std::lock_guard lock(mutex);
+            changed = std::exchange(statusChanged, false);
+            if (changed) text = status;
+        }
+        if (changed) SetWindowTextW(notice, wide(text).c_str());
+        const bool canExpand = fullscreen || (viewing && receiving);
+        if (bool(IsWindowEnabled(fullButton)) != canExpand) EnableWindow(fullButton, canExpand);
         auto rect = displayRect();
         InvalidateRect(h, &rect, FALSE);
         return 0;
     }
+    case sharingUpdate: {
+        std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring *>(l));
+        SetWindowTextW(sharingNotice, text->c_str());
+        return 0;
+    }
+    case sharingDone:
+        sharing.join();
+        if (closing) {
+            if (!busy) DestroyWindow(h);
+        } else syncSharing(true);
+        return 0;
     case ask: {
         std::unique_ptr<std::shared_ptr<Consent>> p(reinterpret_cast<std::shared_ptr<Consent> *>(l));
         auto &request = **p;
         int button = IDNO;
-        if (running && !closing && !request.expired) {
+        if (sharing.active() && !closing && !request.expired) {
             auto content = L"站点账号 " + wide(request.user) + L" 请求查看屏幕。";
             if (request.caps & NG_REMOTE_INPUT)
                 content += L"\n允许操作键盘鼠标。";
@@ -615,7 +638,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (FAILED(TaskDialogIndirect(&dialog, &button, nullptr, nullptr)))
                 button = IDNO;
         }
-        request.result.set_value(button == IDYES && running && !closing && !request.expired);
+        request.result.set_value(button == IDYES && sharing.active() && !closing && !request.expired);
         return 0;
     }
     case done: {
@@ -625,10 +648,9 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         running = false;
         receiving = false;
         activeCaps = 0;
-        EnableWindow(stopButton, UiPreferences::load().unattendedSite == site);
-        SetWindowTextW(stopButton, L"停止后台共享");
+        EnableWindow(stopButton, FALSE);
         if (closing) {
-            DestroyWindow(h);
+            if (!sharing.pending()) DestroyWindow(h);
             return 0;
         }
         if (fullscreen)
@@ -639,7 +661,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             std::lock_guard lock(mutex);
             int selected = 0, index = 0;
             for (const auto &item : hosts) {
-                auto name = wide(item.value("name", "") + " · " + hostLabel(item));
+                auto name = wide(remote::hostLabel(item));
                 SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
                 if (item.value("id", "") == selectedID)
                     selected = index;
@@ -651,10 +673,13 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             std::lock_guard lock(mutex);
             frame = {};
             inputs.clear();
+            commands.clear();
+            remoteFiles = Json::array();
         }
+        SetWindowTextW(h, L"NetGo · 远程桌面");
         viewing = false;
         EnableWindow(fullButton, FALSE);
-        for (auto control : {hostButton, list, refreshButton, unattendedOption})
+        for (auto control : {list, refreshButton})
             EnableWindow(control, TRUE);
         EnableWindow(moreButton, !nextAfter.empty());
         selectionChanged(false);
@@ -684,9 +709,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         PAINTSTRUCT paint{};
         auto dc = BeginPaint(h, &paint);
         auto area = displayRect();
-        auto brush = CreateSolidBrush(RGB(20, 32, 44));
-        FillRect(dc, &area, brush);
-        DeleteObject(brush);
+        SetDCBrushColor(dc, RGB(20, 32, 44));
+        FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         std::shared_ptr<const desktop::Frame> visible;
         { std::lock_guard lock(mutex); visible = frame; }
         auto r = desktop::layout::fit({area.left,area.top,area.right,area.bottom},visible ? visible->width : 0,visible ? visible->height : 0);
@@ -707,8 +731,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             auto oldFont = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
             DrawTextW(dc,
                       listing ? L"正在读取主机状态…"
-                      : busy  ? (viewing ? L"连接后，远程画面将在这里显示"
-                                         : L"共享状态见上方提示 · 来访连接需要你的同意")
+                      : viewing ? L"连接后，远程画面将在这里显示"
                               : L"选择主机开始远程协助 · 画面自动适应窗口",
                       -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(dc, oldFont);
@@ -826,10 +849,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_CLOSE:
         running = false;
-        preservePreferences = true;
         closing = true;
-        if (busy) {
-            stop();
+        sharing.cancel();
+        if (busy || sharing.pending()) {
+            if (viewing) stop();
             EnableWindow(connectButton, FALSE);
             EnableWindow(hostButton, FALSE);
         } else
@@ -881,9 +904,7 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue) {
         if (!window)
             throw Error("remote_window_failed");
         ShowWindow(window, show);
-        const bool enabled = UiPreferences::load().unattendedSite == site;
-        if (enabled)
-            SendMessageW(unattendedOption, BM_SETCHECK, BST_CHECKED, 0);
+        syncSharing(true);
         refresh();
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -898,6 +919,8 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue) {
             DispatchMessageW(&msg);
         }
         running = false;
+        sharing.cancel();
+        sharing.join();
         if (worker.joinable())
             worker.join();
         WSACleanup();

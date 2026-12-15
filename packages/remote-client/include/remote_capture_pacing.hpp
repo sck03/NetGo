@@ -12,7 +12,7 @@ class CapturePacing {
     auto period() const { return std::chrono::nanoseconds(1'000'000'000 / rate_); }
 
 public:
-    explicit CapturePacing(unsigned limit = desktop_fps) : limit_(limit), rate_(limit) {}
+    explicit CapturePacing(unsigned limit = defaultProfile.fps) : limit_(limit), rate_(limit) {}
     unsigned bitrate(unsigned initial) const { return std::max(800000u, initial * rate_ / limit_); }
     bool due(Time now) const { return now >= std::max(deadline_, retry_); }
     void start(Time now) {

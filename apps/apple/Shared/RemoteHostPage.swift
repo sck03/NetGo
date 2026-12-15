@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 func remoteAccessMessage(_ code: String) -> String {
     switch code {
@@ -16,10 +17,12 @@ struct HostItem: Identifiable {
     let capabilities: Int
     var desktopScope: String = ""
     var connectError: String = ""
+    var requireConsent: Bool? = nil
     var ready: Bool { status == "ready" && capabilities & 1 != 0 && connectError.isEmpty }
     var label: String {
-        let state = connectError.isEmpty ? (["ready": "可连接", "busy": "使用中", "offline": "离线", "vpn_offline": "VPN 未连接", "disabled": "已停用"][status] ?? status) : remoteAccessMessage(connectError)
-        return name + " · " + state + " · " + (desktopScope == "user_session" ? "已登录用户桌面" : "桌面范围未知")
+        let state = connectError.isEmpty ? (["ready": "可连接", "busy": "正在使用", "offline": "主机失联", "vpn_offline": "VPN 未连接", "disabled": "共享已关闭"][status] ?? "状态未知") : remoteAccessMessage(connectError)
+        let policy = requireConsent.map { $0 ? "需本机确认" : "授权免确认" } ?? "确认方式未知"
+        return name + " · " + state + " · " + policy + " · " + (desktopScope == "user_session" ? "已登录用户桌面" : "桌面范围未知")
     }
 }
 
@@ -37,8 +40,9 @@ struct RemoteHostPage {
         }
         let items = hosts.compactMap { item -> HostItem? in
             guard let id = item["id"] as? String, let caps = item["available_capabilities"] as? Int, caps & 1 != 0 else { return nil }
+            let consent = (item["require_consent"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil }
             return HostItem(id: id, name: item["name"] as? String ?? id, status: item["status"] as? String ?? "offline", capabilities: caps,
-                            desktopScope: item["desktop_scope"] as? String ?? "", connectError: item["connect_error"] as? String ?? "")
+                            desktopScope: item["desktop_scope"] as? String ?? "", connectError: item["connect_error"] as? String ?? "", requireConsent: consent)
         }
         return RemoteHostPage(items: items, after: next)
     }

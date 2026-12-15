@@ -7,6 +7,19 @@
 #include "remote_status.hpp"
 
 namespace netgo::remote {
+inline std::string hostLabel(const nlohmann::json& host) {
+    const auto error = host.value("connect_error", "");
+    const auto status = host.value("status", "");
+    const auto state = !error.empty() ? accessMessage(error) :
+        status == "ready" ? "可连接" : status == "busy" ? "正在使用" :
+        status == "offline" ? "主机失联" : status == "vpn_offline" ? "VPN 未连接" :
+        status == "disabled" ? "共享已关闭" : "状态未知";
+    const auto consent = host.find("require_consent");
+    const auto policy = consent == host.end() || !consent->is_boolean() ? "确认方式未知" :
+        consent->get<bool>() ? "需本机确认" : "授权免确认";
+    return host.value("name", "") + " · " + state + " · " + policy + " · " + desktopScope(host.value("desktop_scope", ""));
+}
+
 inline bool connectableHost(const nlohmann::json& host) {
     return !host.is_null() && host.value("status", "") == "ready" &&
            (host.value("available_capabilities", 0u) & 1u) && host.value("connect_error", "").empty();

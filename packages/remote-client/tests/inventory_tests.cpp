@@ -5,6 +5,13 @@ using namespace netgo::remote;
 int main() {
     Json host{{"status", "ready"}, {"available_capabilities", 1}, {"desktop_scope", "user_session"}};
     CHECK(connectableHost(host));
+    CHECK(hostLabel(host).find("确认方式未知") != std::string::npos);
+    host["require_consent"] = false;
+    CHECK(hostLabel(host).find("授权免确认") != std::string::npos);
+    host["require_consent"] = true;
+    CHECK(hostLabel(host).find("需本机确认") != std::string::npos);
+    host["require_consent"] = 0;
+    CHECK(hostLabel(host).find("确认方式未知") != std::string::npos);
     host["connect_error"] = "remote_access_disabled";
     CHECK(!connectableHost(host));
     CHECK(accessMessage(host.at("connect_error").get<std::string>()) != "remote_access_disabled");

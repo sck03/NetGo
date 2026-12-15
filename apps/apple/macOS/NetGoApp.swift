@@ -9,7 +9,10 @@ import NetGoApple
         WindowGroup {
             ClientView(model:model).frame(minWidth:560,minHeight:560)
                 .onAppear { runtime.attach(model) }
-                .onDisappear { if !model.unattended {model.stopRemote()} }
+                .onDisappear {
+                    model.stopViewer()
+                    if !model.unattended { model.stopSharing() }
+                }
         }.defaultSize(width:640,height:700)
     }
 }

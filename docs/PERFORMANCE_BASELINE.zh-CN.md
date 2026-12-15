@@ -1,5 +1,48 @@
 # 按实际成本优化
 
+## 2026-12-15 本机 HTTPS 管理端接口
+
+在 Windows 和 Intel Core i5-9400F 上运行[用户列表基准](../internal/api/https_benchmark_test.go)。50 个独立测试账号各发起一个请求，完成后立即发起下一个。每轮累计 5,000 个请求。客户端和 Go 服务位于同一台机器，使用 HTTPS 回环、可复用连接及独立文件数据库。从客户端签名计时，覆盖 TLS、服务端鉴权、nonce 落盘、分页查询和 JSON 编解码。每次都核对返回 50 个账号且无下一页，出错则整轮失败。
+
+| 轮次 | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| 1 | 22.64 ms | 57.05 ms | 90.22 ms |
+| 2 | 21.91 ms | 45.12 ms | 120.00 ms |
+| 3 | 20.57 ms | 36.84 ms | 53.03 ms |
+
+三轮共 15,000 次请求通过，本机列表接口 P95 均低于 150 ms。目标服务器的混合业务、反向代理和真实网络仍需单独验收。复测命令如下。
+
+```powershell
+./scripts/run-local.ps1 go test -run '^$' -bench '^BenchmarkHTTPSAdminPage$' -benchtime=5000x -count=3 ./internal/api
+```
+
+## 2026-12-15 Windows 存储与客户端空闲复测
+
+参考机为 Intel Core i5-9400F，使用项目 Go 驱动和文件数据库。[容量基准](../internal/store/remote_capacity_test.go)写入 60,000 条已关闭会话，每条附加 420 字符，45,000 条位于保留范围。每次迭代校验计数。活动会话和已关闭历史分开统计，分别使用活动索引和 `remote_history_expiry`。另有测试检查查询计划、截止时刻及带时区的时间。
+
+| 单次容量统计 | 第 1 轮 | 第 2 轮 |
+| --- | ---: | ---: |
+| 原扫描查询 | 104.567 ms | 105.297 ms |
+| 分开计数 | 2.238 ms | 2.306 ms |
+
+两轮平均耗时之比约 46 倍，范围仅限上述计数查询。另一次 `BenchmarkDiskMixed` 在 50 并发下执行 5,000 次，平均吞吐折算为每操作 278,911 ns，P95 为 19.61 ms，P99 为 25.23 ms。该基准只覆盖本机存储层。此前 Debian 机械盘同类基准的 P95 中位数为 250.90 ms，仍需在目标硬件复测，并另外验证服务端端到端延迟。
+
+```powershell
+./scripts/run-local.ps1 go test -run TestRemoteCapacity -bench BenchmarkRemoteCapacity -benchtime=1s -count=2 ./internal/store
+./scripts/run-local.ps1 go test -run '^$' -bench 'BenchmarkDiskMixed/clients=50$' -benchtime=5000x -count=1 ./internal/store
+```
+
+隔离桌面使用空配置便携版，未连接站点，未开启共享。每 10 秒合计一次主程序和连接代理的进程数据，每组 7 个样本。
+
+| 窗口 | 观察时长 | 私有内存 | 工作集 | 句柄 | 线程 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 可见 | 60.12 s | 4.98 MiB | 23.56 MiB | 474 | 11 |
+| 最小化 | 60.10 s | 4.92 MiB | 23.64 MiB | 470 | 7 |
+
+两段采样期间进程累计 CPU 时间均未出现可测增量。采样分辨率和观察时长不足以判定长期 CPU 占用。关闭并重开远控窗口后仍显示之前选择的画质，退出客户端后未发现残留 NetGo 进程。联网、后台共享、长时间视频与文件并行仍需单独测量。
+
+本轮 Windows 主程序 `NetGo.exe` 为 7,542,272 字节，完整安装包另计。管理端生产构建 JS 为 143.37 kB，gzip 后 50.67 kB。CSS 为 10.38 kB，gzip 后 3.11 kB。
+
 ## 2026-12-14 Windows 采集节奏复测
 
 在同一台 RX 580 2048SP、驱动 `31.0.14051.5006`、1280 × 720 隔离桌面上，按 balanced、fast、fast、balanced 的顺序各运行 10 秒。[动态探针](../apps/windows/remote/tests/motion_probe.cpp) 用 GDI 更新图案与序号，调用 `source.next(..., 0)` 非阻塞读取 DXGI。活跃期未取得新画面且当前帧还有足够时间时，[CapturePacing](../packages/remote-client/include/remote_capture_pacing.hpp) 安排一次最早 5 ms 后的重试。探针的绘图线程和采集循环各自每轮固定休眠 8 ms，实际重试可能更晚。四轮共提交并解码 1,196 帧，回读序号变化 1,191 次。

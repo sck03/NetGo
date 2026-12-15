@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { visiblePoll } from '../../../packages/ui/poll'
-import { expiryInput, expiryPayload, remoteCapabilities, remotePermissions as permissions } from '../../../packages/ui/remote'
+import { remoteCapabilities, remotePermissions as permissions } from '../../../packages/ui/remote'
+import { expiryInput, expiryPayload } from '../../../packages/ui/editor'
 import { LatestQuery } from '../../../packages/ui/query'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import type { AdminRequest, RemoteHost as Host, RemoteGrant as Grant } from '../../../packages/ui/contracts'

@@ -7,12 +7,41 @@ import * as vue from 'vue'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { renderToString } from '@vue/server-renderer'
 import { adminAPI } from '../../packages/ui/admin-api.ts'
+import * as editor from '../../packages/ui/editor.ts'
+
+test('account requests cannot overwrite later edits or send invalid aliases', async () => {
+  const user = {id:'u', name:'old', resources:['nas'], edit_revision:1}
+  const gate = Promise.withResolvers()
+  let sent, created
+  const props = {users:[user], save: value => { sent = value; return gate.promise }, create: async a => { created = a; return true }}
+  const {descriptor} = parse(fs.readFileSync(new URL('../../apps/ui/src/UserPanel.vue', import.meta.url),'utf8'))
+  const script = descriptor.scriptSetup.content + '\nObject.assign(exports,{draft,edit,save,account,create,validationError});'
+  const context = {Blob, exports:{}, defineProps:()=>props, require:name=>name==='vue' ? vue : editor}
+  vm.runInNewContext(ts.transpileModule(script,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,context)
+  const p = context.exports
+  p.edit(user)
+  const pending = p.save()
+  p.draft.value.resources.push('printer')
+  gate.resolve(true)
+  await pending
+  assert.deepEqual([...sent.resources],['nas'])
+  assert.deepEqual([...p.draft.value.resources],['nas','printer'])
+  for (const Alias of ['', '-invalid', 'a b', '中', 'x'.repeat(64)]) {
+    p.account.value.Alias = Alias
+    await p.create()
+    assert.match(p.validationError.value,/用户名/)
+    assert.equal(created,undefined)
+  }
+  p.account.value.Alias = 'a_.-' + '9'.repeat(59)
+  await p.create()
+  assert.equal(created.Name.length,63)
+})
 
 test('account status renders the server decision and is omitted from mutation input', async () => {
   const user = { id: 'expired', alias: 'user', name: 'User', resources: [], role: 'user', status: 'expired', expires_at: '2099-01-01T00:00:00Z', disabled: false, delete_pending: false }
   const { descriptor } = parse(fs.readFileSync(new URL('../../apps/ui/src/UserPanel.vue', import.meta.url), 'utf8'))
   const script = compileScript(descriptor, { id: 'account-status', inlineTemplate: true })
-  const context = { exports: {}, require: name => name === 'vue' ? vue : {} }
+  const context = { exports: {}, require: name => name.endsWith('/editor') ? editor : name === 'vue' ? vue : {} }
   vm.runInNewContext(ts.transpileModule(script.content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
   const html = await renderToString(vue.createSSRApp(context.exports.default, {
     users: [user], resources: [], request: async () => ({}), busy: false, create: async () => true, save: async () => true, remove: async () => true,
@@ -32,7 +61,7 @@ test('an open account editor detects a new revision without replacing the draft'
   const source = fs.readFileSync(new URL('../../apps/ui/src/UserPanel.vue', import.meta.url), 'utf8')
   const { descriptor } = parse(source)
   const script = descriptor.scriptSetup.content + '\nObject.assign(exports, { edit, draft, stale, latest, save });'
-  const editing = { Blob, exports: {}, defineProps: () => props, require: name => name === 'vue' ? vue : {} }
+  const editing = { Blob, exports: {}, defineProps: () => props, require: name => name.endsWith('/editor') ? editor : name === 'vue' ? vue : {} }
   vm.runInNewContext(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, editing)
   const panel = editing.exports
   panel.edit(user)
@@ -56,7 +85,7 @@ test('display name validation uses UTF-8 bytes before saving', async () => {
   const source = fs.readFileSync(new URL('../../apps/ui/src/UserPanel.vue', import.meta.url), 'utf8')
   const { descriptor } = parse(source)
   const script = descriptor.scriptSetup.content + '\nObject.assign(exports, { edit, save, validationError });'
-  const context = {Blob, exports: {}, defineProps: () => props, require: name => name === 'vue' ? vue : {}}
+  const context = {Blob, exports: {}, defineProps: () => props, require: name => name.endsWith('/editor') ? editor : name === 'vue' ? vue : {}}
   vm.runInNewContext(ts.transpileModule(script, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText, context)
   const user = {id: 'u', name: '中'.repeat(86), resources: [], edit_revision: 1}
   props.users = [user]

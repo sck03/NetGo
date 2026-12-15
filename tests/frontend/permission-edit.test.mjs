@@ -6,6 +6,7 @@ import ts from 'typescript'
 import * as vue from 'vue'
 import { parse } from '@vue/compiler-sfc'
 import * as resources from '../../packages/ui/resources.ts'
+import * as editor from '../../packages/ui/editor.ts'
 import * as remote from '../../packages/ui/remote.ts'
 import { LatestQuery } from '../../packages/ui/query.ts'
 import { useChoicePage } from '../../apps/ui/src/useChoicePage.ts'
@@ -14,10 +15,27 @@ import { adminAPI } from '../../packages/ui/admin-api.ts'
 function panel(name, props, expose, emit = () => {}) {
   const { descriptor } = parse(fs.readFileSync(new URL('../../apps/ui/src/' + name + '.vue', import.meta.url), 'utf8'))
   const script = descriptor.scriptSetup.content + '\nObject.assign(exports, {' + expose + '});'
-  const context = { exports: {}, defineProps: () => props, defineEmits: () => emit, setTimeout, clearTimeout, document: { getElementById: () => null }, require: name => name === 'vue' ? { ...vue, onMounted() {}, onUnmounted() {} } : name.endsWith('/resources') ? resources : name.endsWith('/remote') ? remote : name.endsWith('/admin-api') ? { adminAPI } : name.endsWith('/useChoicePage') ? { useChoicePage } : { LatestQuery } }
+  const context = { exports: {}, defineProps: () => props, defineEmits: () => emit, setTimeout, clearTimeout, document: { getElementById: () => null }, require: name => name.endsWith('/editor') ? editor : name === 'vue' ? { ...vue, onMounted() {}, onUnmounted() {} } : name.endsWith('/resources') ? resources : name.endsWith('/remote') ? remote : name.endsWith('/admin-api') ? { adminAPI } : name.endsWith('/useChoicePage') ? { useChoicePage } : { LatestQuery } }
   vm.runInNewContext(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
   return context.exports
 }
+
+test('resource save keeps a newer draft while submitting a stable snapshot', async () => {
+  const resource = { id:'nas', name:'NAS', cidr:'192.168.18.2/32', protocol:'tcp', ports:[443], enabled:true, edit_token:'first' }
+  const gate = Promise.withResolvers()
+  let sent
+  const props = { resources:[resource], network:{local_cidrs:['192.168.18.0/24']}, save:r=>{sent=r;return gate.promise} }
+  const p = panel('ResourcePanel',props,'edit, form, save')
+  p.edit(resource)
+  const pending = p.save()
+  p.form.value.name = 'changed'
+  gate.resolve(true)
+  await pending
+  assert.equal(sent.name,'NAS')
+  assert.equal(p.form.value.name,'changed')
+  await p.save()
+  assert.equal(p.form.value,null)
+})
 
 test('resource conflict preserves the draft and prevents restoring disabled access', async () => {
   const resource = { id: 'nas', name: 'NAS', cidr: '192.168.18.2/32', protocol: 'tcp', ports: [443], enabled: true, edit_token: 'first' }

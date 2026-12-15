@@ -9,23 +9,30 @@ import (
 	"time"
 )
 
-// HostSummary is a live view of a registered host. Availability and effective
-// permissions use server time and are never persisted by clients.
+// HostInfo contains the common discovery fields, evaluated at server time.
+// Registration cannot attest OS capture permission or secure-desktop access.
+type HostInfo struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Capabilities   uint32 `json:"capabilities"`
+	RequireConsent bool   `json:"require_consent"`
+	Status         string `json:"status"`
+	DesktopScope   string `json:"desktop_scope"`
+}
+
 type HostSummary struct {
-	Revision              uint64    `json:"revision"`
-	ID                    string    `json:"id"`
-	Name                  string    `json:"name"`
-	Platform              string    `json:"platform"`
-	Capabilities          uint32    `json:"capabilities"`
-	RequireConsent        bool      `json:"require_consent"`
-	LastSeen              time.Time `json:"last_seen"`
-	Status                string    `json:"status"`
-	AvailableCapabilities uint32    `json:"available_capabilities"`
-	// Current desktop adapters capture a signed-in user's desktop. Registration
-	// and a live VPN cannot attest OS capture permission or secure-desktop access.
-	DesktopScope string `json:"desktop_scope"`
-	// Advisory only: Acquire rechecks live permissions and quota atomically.
-	ConnectError string `json:"connect_error"`
+	HostInfo
+	Revision uint64    `json:"revision"`
+	Platform string    `json:"platform"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+// NativeHost contains only discovery and connection advice. Acquire checks
+// live permissions and quota again in its write transaction.
+type NativeHost struct {
+	HostInfo
+	AvailableCapabilities uint32 `json:"available_capabilities"`
+	ConnectError          string `json:"connect_error"`
 }
 
 type GrantSummary struct {
@@ -56,9 +63,9 @@ func grantActive(g model.RemoteGrant, now time.Time) bool {
 }
 
 type Inventory struct {
-	NextAfter      string        `json:"next_after"`
-	Hosts          []HostSummary `json:"hosts"`
-	NextGeneration uint64        `json:"next_generation"`
+	NextAfter      string       `json:"next_after"`
+	Hosts          []NativeHost `json:"hosts"`
+	NextGeneration uint64       `json:"next_generation"`
 }
 
 func (m *Manager) List(ctx context.Context, c model.Credential, after string) (Inventory, error) {
@@ -78,19 +85,62 @@ func (m *Manager) Lookup(ctx context.Context, c model.Credential, host string) (
 }
 
 func (m *Manager) nativeInventory(c model.Credential, page store.NativeInventory) (Inventory, error) {
-	out, err := m.inventory(c, page.State, page.Generation, false)
-	if err != nil {
-		return out.Inventory, err
+	out := Inventory{NextAfter: page.NextAfter, Hosts: make([]NativeHost, 0, len(page.Hosts))}
+	st := &page.State
+	now := m.now()
+	if err := current(st, c, now); err != nil {
+		return Inventory{}, err
 	}
-	hosts := out.Hosts[:0]
-	for _, h := range out.Hosts {
-		if page.Hosts[h.ID] {
-			hosts = append(hosts, h)
+	m.sweep(st, now)
+	if page.Generation < math.MaxInt64 {
+		out.NextGeneration = page.Generation + 1
+	}
+	user := st.Users[c.UserID]
+	active := 0
+	busy := make(map[string]bool)
+	for _, r := range st.RemoteSessions {
+		if r.State == "closed" {
+			continue
+		}
+		busy[r.HostID] = true
+		if r.UserID == c.UserID {
+			active++
 		}
 	}
-	out.Hosts = hosts
-	out.NextAfter = page.NextAfter
-	return out.Inventory, nil
+	// The dependency graph may include hosts outside the requested page.
+	for id, visible := range page.Hosts {
+		h, exists := st.Hosts[id]
+		if !visible || !exists {
+			continue
+		}
+		g, granted := st.RemoteGrants[model.Hash(c.UserID+":"+id)]
+		if user.Role != "admin" && id != c.DeviceID && !granted {
+			continue
+		}
+		item := NativeHost{HostInfo: discoveryHost(st, h, busy[id], now)}
+		if granted && grantActive(g, now) && id != c.DeviceID {
+			item.AvailableCapabilities = g.Capabilities & h.Capabilities
+			if item.AvailableCapabilities != 0 {
+				switch {
+				case user.MaxRemoteSessions == 0:
+					item.ConnectError = ErrDisabled.Error()
+				case active >= user.MaxRemoteSessions:
+					item.ConnectError = ErrLimit.Error()
+				}
+			}
+		}
+		out.Hosts = append(out.Hosts, item)
+	}
+	sort.Slice(out.Hosts, func(i, j int) bool { return out.Hosts[i].ID < out.Hosts[j].ID })
+	return out, nil
+}
+
+func discoveryHost(st *model.State, h model.Host, busy bool, now time.Time) HostInfo {
+	status := hostStatus(st, h, now)
+	if status == "ready" && busy {
+		status = "busy"
+	}
+	return HostInfo{ID: h.ID, Name: h.Name, Capabilities: h.Capabilities, RequireConsent: h.RequireConsent, Status: status, DesktopScope: "user_session"}
 }
 
 type LiveSession struct {
@@ -118,76 +168,27 @@ func (m *Manager) AdminList(ctx context.Context, c model.Credential, after, sear
 	if st.Users[c.UserID].Role != "admin" {
 		return InventoryPage{}, model.ErrForbidden
 	}
-	inventory, err := m.inventory(c, st, 0, true)
-	labels := make(map[string]string, len(st.Users))
-	for id, u := range st.Users {
-		labels[id] = u.Alias
+	now := m.now()
+	if err := current(&st, c, now); err != nil {
+		return InventoryPage{}, err
 	}
-	return InventoryPage{Hosts: inventory.Hosts, Sessions: inventory.Sessions, NextAfter: next, Users: labels}, err
-}
-
-// Sessions are an admin-only view; native discovery exposes host capabilities.
-type inventoryView struct {
-	Inventory
-	Sessions []LiveSession
-}
-
-func (m *Manager) inventory(c model.Credential, state model.State, lastGeneration uint64, includeSessions bool) (inventoryView, error) {
-	out := inventoryView{Inventory: Inventory{Hosts: []HostSummary{}}, Sessions: []LiveSession{}}
-	e := func(st *model.State) error {
-		now := m.now()
-		if e := current(st, c, now); e != nil {
-			return e
+	m.sweep(&st, now)
+	out := InventoryPage{Hosts: make([]HostSummary, 0, len(st.Hosts)), Sessions: []LiveSession{}, NextAfter: next, Users: make(map[string]string, len(st.Users))}
+	for id, u := range st.Users {
+		out.Users[id] = u.Alias
+	}
+	busy := make(map[string]bool)
+	for _, r := range st.RemoteSessions {
+		if r.State == "closed" {
+			continue
 		}
-		m.sweep(st, now)
-		admin := st.Users[c.UserID].Role == "admin"
-		allowed := map[string]bool{c.DeviceID: true}
-		for _, g := range st.RemoteGrants {
-			if admin || g.UserID == c.UserID {
-				allowed[g.HostID] = true
-			}
-		}
-		busy := map[string]bool{}
-		active := 0
-		for _, r := range st.RemoteSessions {
-			if r.State != "closed" {
-				busy[r.HostID] = true
-				if r.UserID == c.UserID {
-					active++
-				}
-			}
-		}
-		for _, h := range st.Hosts {
-			if admin || allowed[h.ID] {
-				summary := HostSummary{ID: h.ID, Revision: h.Revision, Name: h.Name, Platform: h.Platform, Capabilities: h.Capabilities, RequireConsent: h.RequireConsent, LastSeen: h.LastSeen, Status: hostStatus(st, h, now), DesktopScope: "user_session"}
-				if summary.Status == "ready" && busy[h.ID] {
-					summary.Status = "busy"
-				}
-				g, granted := st.RemoteGrants[model.Hash(c.UserID+":"+h.ID)]
-				if granted && grantActive(g, now) && h.ID != c.DeviceID {
-					summary.AvailableCapabilities = g.Capabilities & h.Capabilities
-				}
-				if !includeSessions && summary.AvailableCapabilities != 0 {
-					if st.Users[c.UserID].MaxRemoteSessions == 0 {
-						summary.ConnectError = ErrDisabled.Error()
-					} else if active >= st.Users[c.UserID].MaxRemoteSessions {
-						summary.ConnectError = ErrLimit.Error()
-					}
-				}
-				out.Hosts = append(out.Hosts, summary)
-			}
-		}
-		for _, r := range st.RemoteSessions {
-			if includeSessions && r.State != "closed" {
-				out.Sessions = append(out.Sessions, LiveSession{ID: r.ID, UserID: r.UserID, HostID: r.HostID, GrantID: r.GrantID, PolicyRevision: r.PolicyRevision, Capabilities: r.Capabilities, State: r.State})
-			}
-		}
-		if lastGeneration < math.MaxInt64 {
-			out.NextGeneration = lastGeneration + 1
-		}
-		return nil
-	}(&state)
+		busy[r.HostID] = true
+		out.Sessions = append(out.Sessions, LiveSession{ID: r.ID, UserID: r.UserID, HostID: r.HostID, GrantID: r.GrantID, PolicyRevision: r.PolicyRevision, Capabilities: r.Capabilities, State: r.State})
+	}
+	for _, h := range st.Hosts {
+		out.Hosts = append(out.Hosts, HostSummary{HostInfo: discoveryHost(&st, h, busy[h.ID], now), Revision: h.Revision, Platform: h.Platform, LastSeen: h.LastSeen})
+	}
 	sort.Slice(out.Hosts, func(i, j int) bool { return out.Hosts[i].ID < out.Hosts[j].ID })
 	sort.Slice(out.Sessions, func(i, j int) bool { return out.Sessions[i].ID < out.Sessions[j].ID })
-	return out, e
+	return out, nil
 }

@@ -21,6 +21,7 @@ struct HostMedia;
 @property(nonatomic, assign) HostMedia *owner;
 @end
 struct HostMedia {
+    netgo::remote::VideoProfile quality = netgo::remote::defaultProfile;
     netgo::remote::WheelAccumulator wheel;
     SCStream *stream = nil;
     NetGoScreenSink *sink = nil;
@@ -188,7 +189,7 @@ struct HostMedia {
         }
         ++pending;
         auto pts = CMSampleBufferGetPresentationTimeStamp(sample);
-        auto duration = CMTimeMake(1, netgo::remote::desktop_fps);
+        auto duration = CMTimeMake(1, quality.fps);
         auto status = VTCompressionSessionEncodeFrame(encoder, image, pts, duration, options, nullptr, nullptr);
         if (options) CFRelease(options);
         // An encoder that rejects the force option must still encode the frame;
@@ -346,6 +347,7 @@ extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w,
         if (!CGPreflightScreenCaptureAccess() || ((caps & 2) && !AXIsProcessTrusted()))
             return -1;
         h.failed = false;
+        h.quality = netgo::remote::selectedProfile([[NSUserDefaults standardUserDefaults] integerForKey:@"remoteQuality"]);
         h.caps = caps;
         __block SCShareableContent *content = nil;
         dispatch_semaphore_t ready = dispatch_semaphore_create(0);
@@ -382,11 +384,11 @@ extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w,
         VTSessionSetProperty(h.encoder, kVTCompressionPropertyKey_ProfileLevel,
                              kVTProfileLevel_H264_Baseline_AutoLevel);
         VTSessionSetProperty(h.encoder, kVTCompressionPropertyKey_AverageBitRate,
-                             (__bridge CFNumberRef) @(netgo::remote::desktop_bitrate(h.width, h.height)));
+                             (__bridge CFNumberRef) @(h.quality.bitrate(h.width, h.height)));
         VTSessionSetProperty(h.encoder, kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                             (__bridge CFNumberRef) @(netgo::remote::desktop_fps));
+                             (__bridge CFNumberRef) @(h.quality.fps));
         VTSessionSetProperty(h.encoder, kVTCompressionPropertyKey_ExpectedFrameRate,
-                             (__bridge CFNumberRef) @(netgo::remote::desktop_fps));
+                             (__bridge CFNumberRef) @(h.quality.fps));
         if (VTCompressionSessionPrepareToEncodeFrames(h.encoder) != noErr) {
             h.close();
             return -1;
@@ -395,7 +397,7 @@ extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w,
         SCStreamConfiguration *config = [SCStreamConfiguration new];
         config.width = h.width;
         config.height = h.height;
-        config.minimumFrameInterval = CMTimeMake(1, netgo::remote::desktop_fps);
+        config.minimumFrameInterval = CMTimeMake(1, h.quality.fps);
         config.queueDepth = 3;
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         config.showsCursor = YES;
@@ -423,7 +425,7 @@ extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w,
         }
         *w = h.width;
         *height = h.height;
-        *fps = netgo::remote::desktop_fps;
+        *fps = h.quality.fps;
         return 0;
     }
 }

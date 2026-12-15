@@ -13,6 +13,7 @@ const events = { at: '时间', actor: '操作者', action: '操作', object: '�
     <h3>运行诊断</h3>
     <p>最近检查：{{ report?.sampled_at && !report.sampled_at.startsWith('0001-') ? new Date(report.sampled_at).toLocaleString() : '等待采样' }}</p>
     <DiagnosticMetrics v-if="report" :report="report" />
+    <p v-if="report?.generated_at" class="muted">报告生成于 {{ new Date(report.generated_at).toLocaleString() }} · 配置版本 {{ report.config_revision }}</p>
     <table aria-label="运行诊断">
       <thead><tr><th v-for="label in checks" :key="label" scope="col">{{ label }}</th></tr></thead>
       <tbody>

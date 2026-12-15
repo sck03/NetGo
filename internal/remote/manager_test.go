@@ -30,14 +30,19 @@ func (p peerSet) Verify(_ context.Context, id string) (session.Binding, error) {
 }
 
 type fixture struct {
-	m          *Manager
-	c, h       model.Credential
-	controller ed25519.PrivateKey
-	now        time.Time
-	path, boot string
+	m                   *Manager
+	c, h                model.Credential
+	controller, hostKey ed25519.PrivateKey
+	now                 time.Time
+	path, boot          string
 }
 
 func setup(t testing.TB) *fixture {
+	t.Helper()
+	return setupWithOwner(t, "owner")
+}
+
+func setupWithOwner(t testing.TB, owner string) *fixture {
 	t.Helper()
 	f := &fixture{now: time.Now().UTC().Truncate(time.Millisecond), path: filepath.Join(t.TempDir(), "state.db"), boot: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 16))}
 	db, e := store.Open(f.path)
@@ -47,21 +52,22 @@ func setup(t testing.TB) *fixture {
 	t.Cleanup(func() { f.m.Store.Close() })
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	f.controller = key
-	hp, _, _ := ed25519.GenerateKey(rand.Reader)
+	hp, hostKey, _ := ed25519.GenerateKey(rand.Reader)
+	f.hostKey = hostKey
 	_, sign, _ := ed25519.GenerateKey(rand.Reader)
 	f.c = model.Credential{TokenHash: model.Hash("controller"), UserID: "user", DeviceID: "controller", ExpiresAt: f.now.Add(time.Hour)}
-	f.h = model.Credential{TokenHash: model.Hash("host"), UserID: "owner", DeviceID: "host", ExpiresAt: f.now.Add(time.Hour)}
-	peers := peerSet{"pc": {ID: "pc", UserID: "user", IP: "100.96.0.2", PublicKey: "wc", Connected: true}, "ph": {ID: "ph", UserID: "owner", IP: "100.96.0.3", PublicKey: "wh", Connected: true}}
+	f.h = model.Credential{TokenHash: model.Hash("host"), UserID: owner, DeviceID: "host", ExpiresAt: f.now.Add(time.Hour)}
+	peers := peerSet{"pc": {ID: "pc", UserID: "user", IP: "100.96.0.2", PublicKey: "wc", Connected: true}, "ph": {ID: "ph", UserID: owner, IP: "100.96.0.3", PublicKey: "wh", Connected: true}}
 	f.m = &Manager{Store: db, SiteID: "site", Key: sign, Peers: peers, Now: func() time.Time { return f.now }}
 	e = db.Update(func(st *model.State) error {
 		st.Users["user"] = model.User{ID: "user", Role: "admin", MaxDevices: 3, MaxSessions: 3, MaxRemoteSessions: 3}
 		st.Users["owner"] = model.User{ID: "owner", Role: "user", MaxDevices: 3, MaxSessions: 3, MaxRemoteSessions: 3}
 		st.Devices["controller"] = model.Device{ID: "controller", UserID: "user", PublicKey: base64.RawURLEncoding.EncodeToString(pub), WireGuardKey: "wc", PeerID: "pc", IP: "100.96.0.2"}
-		st.Devices["host"] = model.Device{ID: "host", UserID: "owner", PublicKey: base64.RawURLEncoding.EncodeToString(hp), WireGuardKey: "wh", PeerID: "ph", IP: "100.96.0.3"}
+		st.Devices["host"] = model.Device{ID: "host", UserID: owner, PublicKey: base64.RawURLEncoding.EncodeToString(hp), WireGuardKey: "wh", PeerID: "ph", IP: "100.96.0.3"}
 		st.Credentials[f.c.TokenHash] = f.c
 		st.Credentials[f.h.TokenHash] = f.h
 		st.Leases["lc"] = model.Lease{ID: "lc", UserID: "user", DeviceID: "controller", PeerID: "pc", IP: "100.96.0.2", Generation: 1, ExpiresAt: f.now.Add(time.Minute)}
-		st.Leases["lh"] = model.Lease{ID: "lh", UserID: "owner", DeviceID: "host", PeerID: "ph", IP: "100.96.0.3", Generation: 1, ExpiresAt: f.now.Add(time.Minute)}
+		st.Leases["lh"] = model.Lease{ID: "lh", UserID: owner, DeviceID: "host", PeerID: "ph", IP: "100.96.0.3", Generation: 1, ExpiresAt: f.now.Add(time.Minute)}
 		return nil
 	})
 	if e != nil {

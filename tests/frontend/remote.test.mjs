@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { expiryInput, expiryPayload, hostAccessLabel, hostStatusLabel, remoteCapabilities } from '../../packages/ui/remote.ts'
+import { expiryInput, expiryPayload } from '../../packages/ui/editor.ts'
+import { hostAccessLabel, hostStatusLabel, remoteCapabilities } from '../../packages/ui/remote.ts'
 
 test('remote availability uses authoritative states independently of the client clock', () => {
   const original = Date.now
@@ -18,6 +19,9 @@ test('unattended consent is distinct from a pre-login host service', () => {
   assert.equal(hostAccessLabel(false, 'user_session'), '已授权连接免本机确认 · 需要已登录的桌面')
   assert.match(hostAccessLabel(true, 'user_session'), /每次连接需要对方同意/)
   assert.match(hostAccessLabel(false, 'future-mode'), /运行条件未知/)
+  for (const invalid of [undefined, null, 0, 'false']) {
+    assert.match(hostAccessLabel(invalid, 'user_session'), /确认方式未知/)
+  }
 })
 test('grant edits retain view and remove unsupported capabilities', () => {
   assert.equal(remoteCapabilities(63, 7), 7)

@@ -164,17 +164,15 @@ export type HistorySession = {
   closed_at: string
 }
 export type HostSummary = {
-  revision: number
   id: string
   name: string
-  platform: string
   capabilities: number
   require_consent: boolean
-  last_seen: string
   status: string
-  available_capabilities: number
   desktop_scope: string
-  connect_error: string
+  revision: number
+  platform: string
+  last_seen: string
 }
 export type GrantSummary = {
   edit_token: string
@@ -185,11 +183,6 @@ export type GrantSummary = {
   expires_at: string
   revision: number
   active: boolean
-}
-export type Inventory = {
-  next_after: string
-  hosts: HostSummary[]
-  next_generation: number
 }
 export type InventoryPage = {
   hosts: HostSummary[]

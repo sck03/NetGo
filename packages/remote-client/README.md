@@ -45,9 +45,11 @@ driver can still delay join; workers are never detached from their owners.
 The TLS test fixture exercises real sockets, key pinning and possession; its
 six-byte video marker tests protocol dispatch and is not a media benchmark.
 
-`remote_video_profile.hpp` selects a host profile at process startup via
-`NETGO_REMOTE_QUALITY` (`low`, `balanced`, `detail`, `fast`). The default
-`balanced` profile targets 30 fps and 3.072 Mbps at 1280×720.
+Each capture stream snapshots the host's UI selection when it opens. Windows
+and macOS persist the selection. Linux keeps it for the current process.
+The default option uses `NETGO_REMOTE_QUALITY` from process startup (`low`,
+`balanced`, `detail`, `fast`). Missing or unknown values resolve to
+`balanced`, targeting 30 fps and 3.072 Mbps at 1280×720.
 
 `remote_capture_pacing.hpp` schedules raw capture against a monotonic deadline.
 The Windows host allows one short retry within an active interval, slows idle
