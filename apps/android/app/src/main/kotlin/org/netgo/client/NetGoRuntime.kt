@@ -17,18 +17,11 @@ object NetGoRuntime {
         private set
     val message = MutableStateFlow("正在准备客户端…")
     val profiles = MutableStateFlow<List<Pair<String, String>>>(emptyList())
-    val hosts = MutableStateFlow<List<RemoteHost>>(emptyList())
-    val hostsLoading = MutableStateFlow(false)
-    val hostsHaveMore = MutableStateFlow(false)
-    private var hostAfter = ""
-    @Synchronized private fun clearHosts() {
-        hostRequest.incrementAndGet(); hosts.value = emptyList()
-        hostAfter = ""; hostsLoading.value = false; hostsHaveMore.value = false
-    }
+    val inventory = MutableStateFlow(RemoteHostInventory())
+    @Synchronized private fun clearHosts() { inventory.value = RemoteHostInventory() }
     val status = MutableStateFlow(JSONObject().put("state", "disconnected"))
     private val connections = Mutex()
     private val epoch = AtomicLong()
-    private val hostRequest = AtomicLong()
     @Volatile var selectedSite = ""
         set(value) { if (field != value) { field=value; disconnect() } }
     private var polling: Job? = null
@@ -50,6 +43,7 @@ object NetGoRuntime {
         }
     }
     @Synchronized fun attach(value: Client) {
+        if (client !== value) clearHosts()
         client = value; polling?.cancel()
         polling = scope.launch {
             var profilesRevision = -1L
@@ -122,27 +116,33 @@ object NetGoRuntime {
     fun refreshHosts() = loadHosts(false)
     fun loadMoreHosts() = loadHosts(true)
     @Synchronized private fun loadHosts(more: Boolean) {
-        if (hostsLoading.value || !status.value.optBoolean("remote_ready") || (more && !hostsHaveMore.value)) return
-        val site = selectedSite; val version = epoch.get(); val request = hostRequest.incrementAndGet()
-        val after = if (more) hostAfter else ""
-        hostsLoading.value = true
-        val job = execute { client ->
+        if (!status.value.optBoolean("remote_ready")) return
+        val client = this.client ?: return
+        val loading = inventory.value.begin(more) ?: return
+        val query = checkNotNull(loading.pending)
+        val site = selectedSite
+        val version = epoch.get()
+        inventory.value = loading
+        scope.launch {
             try {
-                val path = "/netgo/v2/remote" + if (after.isEmpty()) "" else "?after=$after"
-                val page = RemoteHostPage.parse(client.remoteCall(site, "GET", path, "", "", null), after)
-                synchronized(this) {
-                    if (version == epoch.get() && request == hostRequest.get() && this.client === client) {
-                        hosts.value = ((if (more) hosts.value else emptyList()) + page.hosts).distinctBy { it.id }
-                        hostAfter = page.after; hostsHaveMore.value = page.after.isNotEmpty()
-                        if (hosts.value.isEmpty()) message.value = if (page.after.isEmpty()) "暂无已授权主机" else "本页暂无可观看主机，可继续加载"
-                    }
+                if (version != epoch.get() || inventory.value.pending !== query) return@launch
+                val path = "/netgo/v2/remote" + if (query.after.isEmpty()) "" else "?after=${query.after}"
+                val page = RemoteHostPage.parse(client.remoteCall(site, "GET", path, "", "", null), query.after)
+                synchronized(NetGoRuntime) {
+                    if (version != epoch.get() || NetGoRuntime.client !== client || inventory.value.pending !== query) return@synchronized
+                    val updated = inventory.value.finish(query, page)
+                    inventory.value = updated
+                    if (updated.hosts.isEmpty()) message.value = if (updated.hasMore) "本页暂无可观看主机，可继续加载" else "暂无已授权主机"
                 }
-            } finally {
-                synchronized(this) { if (request == hostRequest.get()) hostsLoading.value = false }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
+                synchronized(NetGoRuntime) {
+                    if (version == epoch.get() && inventory.value.pending === query) message.value = error.message ?: "读取主机列表失败"
+                }
             }
+        }.invokeOnCompletion {
+            synchronized(NetGoRuntime) { inventory.value = inventory.value.finish(query) }
         }
-        // Initialization can fail before execute invokes its action.
-        job.invokeOnCompletion { synchronized(this) { if (request == hostRequest.get()) hostsLoading.value = false } }
     }
     @Synchronized fun detach(value: Client) {
         value.cancel()

@@ -12,8 +12,9 @@ class RemoteHostPageTest {
             .bufferedReader().use { it.readText() }
         val page = RemoteHostPage.parse(raw, "a")
         assertEquals("e", page.after)
-        assertEquals(listOf("b", "c", "d"), page.hosts.map { it.id })
-        val (ready, busy, limited) = page.hosts
+        val items = page.merged()
+        assertEquals(listOf("b", "c", "d"), items.map { it.id })
+        val (ready, busy, limited) = items
         assertTrue(ready.ready && ready.label.contains("需本机确认"))
         assertTrue(!busy.ready && busy.label.contains("授权免确认"))
         assertTrue(!limited.ready && limited.label.contains("已达上限"))
@@ -26,11 +27,50 @@ class RemoteHostPageTest {
             {"id":"b","name":"B","available_capabilities":1,"require_consent":"false"},
             {"id":"c","name":"C","available_capabilities":1}
         ]}"""
-        val items = RemoteHostPage.parse(raw, "").hosts
+        val items = RemoteHostPage.parse(raw, "").merged()
         assertEquals(3, items.size)
         for (item in items) {
             assertFalse(item.ready)
             assertTrue(item.requireConsent == null && item.label.contains("确认方式未知"))
+        }
+    }
+
+    @Test fun mergeRevocationsAndRejectStaleCallbacks() {
+        val raw = checkNotNull(javaClass.getResourceAsStream("/remote-inventory.json"))
+            .bufferedReader().use { it.readText() }
+        val first = RemoteHostPage.parse(raw, "")
+        val empty = RemoteHostInventory()
+        assertTrue(empty.begin(true) == null)
+        val stale = empty.begin(false)!!.pending!!
+        val loading = empty.begin(false)!!
+        assertTrue(loading.finish(stale, first) === loading)
+        val initial = loading.finish(loading.pending!!, first)
+        val failed = initial.begin(false)!!
+        assertEquals(initial, failed.finish(failed.pending!!))
+        val more = initial.begin(true)!!
+        assertTrue(more.begin(false) == null && more.finish(stale).loading)
+        val query = more.pending!!
+        assertEquals("e", query.after)
+        val updates = RemoteHostPage.parse("""{"next_after":"","hosts":[
+            {"id":"b","available_capabilities":1,"status":"busy","require_consent":false},
+            {"id":"c","available_capabilities":2},
+            {"id":"f","available_capabilities":1},
+            {"id":"f","available_capabilities":1,"status":"ready"}
+        ]}""", query.after)
+        val merged = more.finish(query, updates)
+        assertFalse(merged.loading || merged.hasMore)
+        assertEquals(listOf("b", "d", "f"), merged.hosts.map { it.id })
+        assertTrue(!merged.hosts.first().ready && merged.hosts.first().requireConsent == false && merged.hosts.last().ready)
+        val refresh = merged.begin(false)!!
+        assertEquals(initial, refresh.finish(refresh.pending!!, first))
+    }
+
+    @Test fun rejectMalformedOrOversizedPages() {
+        val rows = List(51) { """{"id":"b","available_capabilities":0}""" }.joinToString(",")
+        for (raw in listOf("""{"hosts":[],"next_after":"g\n"}""",
+                """{"hosts":[{"id":"b","available_capabilities":true}],"next_after":""}""",
+                """{"hosts":[$rows],"next_after":""}""")) {
+            assertThrows(IllegalStateException::class.java) { RemoteHostPage.parse(raw, "f") }
         }
     }
 }

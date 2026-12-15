@@ -27,23 +27,75 @@ struct HostItem: Identifiable {
 }
 
 struct RemoteHostPage {
-    let items: [HostItem]
+    private let changes: [HostItem]
     let after: String
+
+    func merged(with previous: [HostItem] = []) -> [HostItem] {
+        var order = previous.map(\.id)
+        var byID = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
+        for host in changes {
+            if byID[host.id] == nil {
+                guard host.capabilities & 1 != 0 else { continue }
+                order.append(host.id)
+            }
+            byID[host.id] = host
+        }
+        return order.compactMap { byID[$0] }.filter { $0.capabilities & 1 != 0 }
+    }
+
+    private static func validID(_ value: String) -> Bool {
+        (1...128).contains(value.utf8.count) && value.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
     static func load(site: String, after: String, request: (String, String, String) throws -> String) throws -> RemoteHostPage {
+        let invalid = NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "主机列表响应无效，请刷新后重试"])
+        guard after.isEmpty || validID(after) else { throw invalid }
         let path = "/netgo/v2/remote" + (after.isEmpty ? "" : "?after=" + after)
         let data = try JSONSerialization.data(withJSONObject: ["Site": site, "Method": "GET", "Path": path, "Body": NSNull(), "Idempotency": ""])
         let raw = try request("POST", "/desktop/remote/call", String(decoding: data, as: UTF8.self))
         guard let object = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
-              let hosts = object["hosts"] as? [[String: Any]], let next = object["next_after"] as? String,
-              next.isEmpty || (next > after && next.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil) else {
-            throw NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "主机列表响应无效，请刷新后重试"])
-        }
-        let items = hosts.compactMap { item -> HostItem? in
-            guard let id = item["id"] as? String, let caps = item["available_capabilities"] as? Int, caps & 1 != 0 else { return nil }
+              let hosts = object["hosts"] as? [[String: Any]], hosts.count <= 50, let next = object["next_after"] as? String,
+              next.isEmpty || (next > after && validID(next)) else { throw invalid }
+        let items = try hosts.map { item -> HostItem in
+            guard let id = item["id"] as? String, validID(id), let number = item["available_capabilities"] as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID(), let caps = number as? UInt32 else { throw invalid }
             let consent = (item["require_consent"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil }
-            return HostItem(id: id, name: item["name"] as? String ?? id, status: item["status"] as? String ?? "offline", capabilities: caps,
+            return HostItem(id: id, name: item["name"] as? String ?? id, status: item["status"] as? String ?? "offline", capabilities: Int(caps),
                             desktopScope: item["desktop_scope"] as? String ?? "", connectError: item["connect_error"] as? String ?? "", requireConsent: consent)
         }
-        return RemoteHostPage(items: items, after: next)
+        return RemoteHostPage(changes: items, after: next)
+    }
+}
+
+struct RemoteHostInventory {
+    final class Query: Sendable {
+        let after: String
+        init(after: String) { self.after = after }
+    }
+    private var pending: Query?
+    private var after = ""
+    private(set) var items: [HostItem] = []
+    var loading: Bool { pending != nil }
+    var hasMore: Bool { !after.isEmpty }
+
+    mutating func begin(more: Bool) -> Query? {
+        guard !loading, !more || hasMore else { return nil }
+        pending = Query(after: more ? after : "")
+        return pending
+    }
+
+    mutating func cancel() { pending = nil }
+
+    // A cancelled reply cannot finish another request, even for the same cursor.
+    mutating func finish(_ query: Query, page: RemoteHostPage? = nil) -> Bool {
+        guard pending === query else { return false }
+        pending = nil
+        if let page {
+            items = page.merged(with: query.after.isEmpty ? [] : items)
+            after = page.after
+        }
+        return true
     }
 }

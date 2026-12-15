@@ -59,8 +59,8 @@ class MainActivity : ComponentActivity(), DocumentPicker {
 }
 
 @Composable private fun Screen(model: ClientViewModel, picker: DocumentPicker, connect: (String, String, String, Boolean, Boolean) -> Unit) {
-    val profiles by NetGoRuntime.profiles.collectAsState(); val hosts by NetGoRuntime.hosts.collectAsState()
-    val hostsLoading by NetGoRuntime.hostsLoading.collectAsState(); val hostsHaveMore by NetGoRuntime.hostsHaveMore.collectAsState()
+    val profiles by NetGoRuntime.profiles.collectAsState()
+    val inventory by NetGoRuntime.inventory.collectAsState()
     val status by NetGoRuntime.status.collectAsState(); val message by NetGoRuntime.message.collectAsState()
     var site by rememberSaveable { mutableStateOf(NetGoRuntime.selectedSite) }; var alias by rememberSaveable { mutableStateOf("") }; var password by remember { mutableStateOf("") }
     var select by remember { mutableStateOf(false) }; val target = model.remote?.host ?: ""
@@ -113,12 +113,12 @@ class MainActivity : ComponentActivity(), DocumentPicker {
             Text("$path · 接收 / 发送（KiB）\n网关 ${data.optLong("rx") / 1024} / ${data.optLong("tx") / 1024} · 全部节点 ${data.optLong("total_rx") / 1024} / ${data.optLong("total_tx") / 1024}")
         }
         Text(message); HorizontalDivider()
-        OutlinedButton(onClick = { NetGoRuntime.selectedSite = site; NetGoRuntime.refreshHosts() }, enabled = status.optBoolean("remote_ready") && !hostsLoading) { Text("更新远程主机") }
+        OutlinedButton(onClick = { NetGoRuntime.selectedSite = site; NetGoRuntime.refreshHosts() }, enabled = status.optBoolean("remote_ready") && !inventory.loading) { Text("更新远程主机") }
         Row { Checkbox(checked = viewOnly, onCheckedChange = { viewOnly = it }, enabled = target.isEmpty()); Text("仅观看") }
         Row { Checkbox(checked = audio, onCheckedChange = { audio = it }, enabled = target.isEmpty()); Text("播放对方声音（主机支持时）") }
-        hosts.forEach { host -> OutlinedButton(enabled = host.ready && status.optBoolean("remote_ready"), onClick = { model.openRemote(context, site, host.id, viewOnly, audio) }) { Text(host.label) } }
-        if (hostsLoading) Text("正在加载主机…")
-        if (hostsHaveMore) OutlinedButton(onClick = { NetGoRuntime.loadMoreHosts() }, enabled = !hostsLoading && status.optBoolean("remote_ready")) { Text("加载更多主机") }
+        inventory.hosts.forEach { host -> OutlinedButton(enabled = host.ready && status.optBoolean("remote_ready"), onClick = { model.openRemote(context, site, host.id, viewOnly, audio) }) { Text(host.label) } }
+        if (inventory.loading) Text("正在加载主机…")
+        if (inventory.hasMore) OutlinedButton(onClick = { NetGoRuntime.loadMoreHosts() }, enabled = !inventory.loading && status.optBoolean("remote_ready")) { Text("加载更多主机") }
         LaunchedEffect(site, status.optBoolean("remote_active")) { if (!status.optBoolean("remote_active")) model.closeRemote() }
         status.optJSONObject("lease")?.optJSONArray("resources")?.let { values ->
             if (values.length() > 0) Text("已授权资源")

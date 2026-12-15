@@ -18,21 +18,50 @@ data class RemoteHost(val id: String, val name: String, val status: String, val 
     }) + " · $consent · " + if (desktopScope == "user_session") "已登录用户桌面" else "桌面范围未知"
 }
 
-data class RemoteHostPage(val hosts: List<RemoteHost>, val after: String) {
+class RemoteHostPage private constructor(private val changes: List<RemoteHost>, val after: String) {
+    fun merged(previous: List<RemoteHost> = emptyList()): List<RemoteHost> {
+        val byId = previous.associateByTo(linkedMapOf()) { it.id }
+        for (host in changes) {
+            if (host.capabilities and 1 != 0 || host.id in byId) byId[host.id] = host
+        }
+        return byId.values.filter { it.capabilities and 1 != 0 }
+    }
+
     companion object {
         private val cursor = Regex("[A-Za-z0-9_-]{1,128}")
         fun parse(raw: String, after: String): RemoteHostPage {
             val page = JSONObject(raw)
-            val next = page.getString("next_after")
-            check(next.isEmpty() || (next > after && cursor.matches(next))) { "remote_invalid_page" }
+            val next = page.opt("next_after")
+            check(next is String && (next.isEmpty() || (next > after && cursor.matches(next)))) { "remote_invalid_page" }
             val data = page.getJSONArray("hosts")
-            val hosts = (0 until data.length()).mapNotNull { index ->
+            check(data.length() <= 50) { "remote_invalid_page" }
+            val hosts = (0 until data.length()).map { index ->
                 val host = data.getJSONObject(index)
-                val caps = host.getInt("available_capabilities")
-                if (caps and 1 == 0) null else RemoteHost(host.getString("id"), host.getString("name"), host.optString("status", "offline"), caps,
+                val id = host.opt("id")
+                val caps = host.opt("available_capabilities")
+                check(id is String && cursor.matches(id) && caps is Number && (caps is Int || caps is Long) &&
+                    caps.toLong() in 0L..0xffffffffL) { "remote_invalid_page" }
+                RemoteHost(id, host.optString("name", id), host.optString("status", "offline"), caps.toInt(),
                     host.optString("desktop_scope"), host.optString("connect_error"), host.opt("require_consent") as? Boolean)
             }
             return RemoteHostPage(hosts, next)
         }
+    }
+}
+
+data class RemoteHostInventory(val hosts: List<RemoteHost> = emptyList(), private val after: String = "", val pending: Query? = null) {
+    class Query(val after: String)
+    val loading get() = pending != null
+    val hasMore get() = after.isNotEmpty()
+
+    fun begin(more: Boolean): RemoteHostInventory? {
+        if (loading || (more && !hasMore)) return null
+        return copy(pending = Query(if (more) after else ""))
+    }
+
+    fun finish(query: Query, page: RemoteHostPage? = null): RemoteHostInventory {
+        if (pending !== query) return this
+        if (page == null) return copy(pending = null)
+        return RemoteHostInventory(page.merged(if (query.after.isEmpty()) emptyList() else hosts), page.after)
     }
 }

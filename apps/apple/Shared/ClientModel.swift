@@ -17,16 +17,15 @@ struct SiteItem: Identifiable, Equatable {
 }
 @MainActor final class ClientModel: ObservableObject {
     @Published var sites: [SiteItem] = []
-    @Published var hosts: [HostItem] = []
-    @Published var hostsLoading = false
-    @Published var hostsHaveMore = false
-    private var hostAfter = ""
-    private func clearHosts() { hostEpoch &+= 1; hosts = []; hostAfter = ""; hostsHaveMore = false; hostsLoading = false }
+    @Published private var inventory = RemoteHostInventory()
+    var hosts: [HostItem] { inventory.items }
+    var hostsLoading: Bool { inventory.loading }
+    var hostsHaveMore: Bool { inventory.hasMore }
+    private func clearHosts() { inventory = RemoteHostInventory() }
     @Published var selected = "" { didSet { if selected != oldValue { if oldValue.isEmpty {invalidate()} else {disconnect()} } } }
     @Published var replaceSessions = false
     @Published var resources: [String] = []
     private var epoch: UInt64 = 0
-    private var hostEpoch: UInt64 = 0
     private var refreshEpoch: UInt64?
     var systemPhase: (() -> SystemTunnelPhase)?
     private var lastSystemPhase: SystemTunnelPhase?
@@ -282,7 +281,7 @@ struct SiteItem: Identifiable, Equatable {
                 if continuing {
                     // Fence replies during path recovery while the viewer keeps its session.
                     epoch &+= 1
-                    hostsLoading = false
+                    inventory.cancel()
                     remoteReady = false
                 } else { invalidate() }
                 connectionSummary = phase.message
@@ -353,27 +352,18 @@ struct SiteItem: Identifiable, Equatable {
         return true
     }
     func loadHosts(more: Bool = false) {
-        guard remoteReady, let request = request, !hostsLoading, !more || hostsHaveMore else { return }
-        hostEpoch &+= 1
-        let version = epoch, query = hostEpoch, site = selected, after = more ? hostAfter : ""
-        hostsLoading = true
+        guard remoteReady, let request, let query = inventory.begin(more: more) else { return }
+        let version = epoch, site = selected
         DispatchQueue.global(qos: .utility).async { [weak self] in
             do {
-                let page = try RemoteHostPage.load(site: site, after: after, request: request)
+                let page = try RemoteHostPage.load(site: site, after: query.after, request: request)
                 Task { @MainActor in
-                    guard let self = self, version == self.epoch, query == self.hostEpoch else { return }
-                    let previous = more ? self.hosts : []
-                    let known = Set(previous.map { $0.id })
-                    self.hosts = previous + page.items.filter { !known.contains($0.id) }
-                    self.hostAfter = page.after
-                    self.hostsHaveMore = !page.after.isEmpty
-                    self.hostsLoading = false
+                    guard let self, version == self.epoch, self.inventory.finish(query, page: page) else { return }
                     if self.hosts.isEmpty { self.message = page.after.isEmpty ? "暂无已授权主机" : "本页暂无可观看主机，可继续加载" }
                 }
             } catch {
                 Task { @MainActor in
-                    guard let self = self, version == self.epoch, query == self.hostEpoch else { return }
-                    self.hostsLoading = false
+                    guard let self, version == self.epoch, self.inventory.finish(query) else { return }
                     self.message = error.localizedDescription
                 }
             }
