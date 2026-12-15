@@ -15,15 +15,22 @@ func TestReleaseRequestCancellation(t *testing.T) {
 	for _, body := range []bool{false, true} {
 		t.Run(map[bool]string{false: "headers", true: "body"}[body], func(t *testing.T) {
 			entered := make(chan struct{})
+			stop := make(chan struct{})
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if body {
-					w.WriteHeader(http.StatusOK)
+					w.Header().Set("Content-Length", "2")
+					_, _ = io.WriteString(w, "a")
 					w.(http.Flusher).Flush()
+				} else {
+					close(entered)
 				}
-				close(entered)
-				<-r.Context().Done()
+				select {
+				case <-r.Context().Done():
+				case <-stop:
+				}
 			}))
 			defer server.Close()
+			defer close(stop)
 			previous := releaseHTTP
 			releaseHTTP = server.Client()
 			defer func() { releaseHTTP = previous }()
@@ -34,12 +41,24 @@ func TestReleaseRequestCancellation(t *testing.T) {
 				response, err := releaseRequest(ctx, server.URL)
 				if err == nil {
 					defer response.Body.Close()
-					_, err = io.ReadAll(response.Body)
+					// A server flush doesn't guarantee the client has read the headers.
+					// Cancel only after reading part of a known, unfinished response.
+					if body {
+						var first [1]byte
+						if _, err = io.ReadFull(response.Body, first[:]); err == nil {
+							close(entered)
+						}
+					}
+					if err == nil {
+						_, err = io.ReadAll(response.Body)
+					}
 				}
 				result <- err
 			}()
 			select {
 			case <-entered:
+			case err := <-result:
+				t.Fatalf("request finished before cancellation: %v", err)
 			case <-time.After(3 * time.Second):
 				t.Fatal("request did not start")
 			}
