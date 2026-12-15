@@ -1,5 +1,57 @@
 # 按实际成本优化
 
+## 2026-12-15 Windows 反复创建和释放编解码器
+
+Windows Release，在同一进程内使用[合成视频探针](../apps/windows/remote/tests/video_probe.cpp)。每轮创建一套 H.264 软件编码器、解码器，送入 30 帧重复的 1280×720 图像，在第 16 帧请求关键帧并用新解码器检查恢复。编码器、解码器和转换缓冲区离开作用域后记录当前进程计数。每组独立启动进程，组内连续 100 轮。
+
+修复前两组的句柄数从第 1 轮到第 100 轮分别为 180 → 377 和 180 → 495。单独反复初始化和释放 COM 时为 140 → 140。加上 Media Foundation 启停、但不创建编解码器时为 144 → 243，额外等待 3 秒后仍为 243。
+
+`98662ca` 改为在每个进程首次创建视频编解码器时启动一次 Media Foundation。观看、共享和 GPU 失败后的软件回退复用同一运行环境，工作线程仍逐个释放自己的 COM 引用。窗口或后台进程退出时，先结束工作线程，再关闭框架。纯 VPN 和仅查询列表不启动媒体框架。下表记录修复后最终版本的实测值，内存列为每组 100 个采样点的最小值和最大值。
+
+| 组 | 句柄数（第 1 → 100 轮） | 句柄范围 | 私有内存（字节） | 工作集（字节） |
+| --- | --- | --- | --- | --- |
+| 1 | 263 → 262 | 261–263 | 4,874,240–25,632,768 | 13,467,648–25,010,176 |
+| 2 | 259 → 257 | 257–259 | 4,841,472–23,674,880 | 13,242,368–28,508,160 |
+| 3 | 259 → 257 | 257–259 | 4,993,024–23,175,168 | 13,230,080–25,853,952 |
+
+300 轮每轮主解码器均输出 30 帧，新的解码器均从关键帧恢复。首次使用后的框架常驻开销高于每轮关闭框架的初始读数，未再观察到句柄随轮数持续增加。私有内存和工作集有波动。此测试没有桌面采集、网络、GPU 实际编码和显示，不能证明长稳达标。另用[生命周期测试](../apps/windows/remote/tests/media_runtime_tests.cpp)替代框架启停函数，验证未使用、启动失败、并发重试、COM 释放和异常退出，连续 100 次通过。
+
+```powershell
+. ./scripts/project-environment.ps1
+cmake --build .cache/native-build --target netgo-video-probe netgo-media-runtime-tests -j 4
+ctest --test-dir .cache/native-build -C Release -R '^remote-media-runtime$' --no-tests=error --repeat until-fail:100 --output-on-failure
+1..3 | ForEach-Object { ./.cache/native-build/remote/netgo-video-probe.exe --check 100 }
+```
+
+## 2026-12-15 空闲时的租约清理预检查
+
+Windows、Intel Core i5-9400F、文件 SQLite。[清理基准](../internal/store/cleanup_benchmark_test.go)建立 5,000 个账号、5,000 台设备和 5,000 份有效租约，不含待清理项。每轮执行 30 次，报告每次查询平均耗时。降幅按三轮中位数计算。
+
+| 每个活跃账号的租约数 | 原查询三轮（ms） | 新查询三轮（ms） | 中位数降幅 |
+| --- | --- | --- | ---: |
+| 1 | 38.940、37.967、37.756 | 22.831、22.960、22.781 | 39.9% |
+| 5 | 24.182、24.799、24.696 | 7.483、7.363、7.403 | 70.0% |
+
+`0e1bb18` 将租约到期检查改为查 `vpn_lease_expiry` 索引，再按不同的租约所有者检查账号停用与到期。仍需读取所有者 ID。每 5 秒一次的检查周期和实际清理写事务保持不变。回归覆盖查询计划、多设备共用账号、单个租约到期、账号停用、零值到期时间和 UTC+8 时间边界。
+
+```powershell
+./scripts/run-local.ps1 go test -run '^TestSessionCleanup' -bench '^BenchmarkSessionCleanupDue$' -benchtime=30x -count=3 ./internal/store
+```
+
+## 2026-12-15 文件传输、视频排队和延迟恢复
+
+[TLS 回环用例](../packages/remote-client/tests/host_tests.cpp)先上传再下载 4,194,333 字节的文件，两个方向都校验内容。传输期间每 50 ms 尝试发送一帧 12 KiB 的合成视频。连续三轮上传期间分别收到 23、24、23 帧，下载期间分别收到 22、22、23 帧。每轮都核对媒体开启与关闭次数。`remote-video-pressure` 的恢复、超时和取消用例也连续三轮通过。
+
+[虚拟时钟用例](../packages/remote-client/tests/video_flow_tests.cpp)模拟解码器忙、20 帧突发进入 16 帧队列、前两次关键帧请求无响应和 1,350 ms 的往返延迟。验证过期回包不参与当前采样，关键帧请求间隔 750 ms，缺帧后等待完整关键帧，恢复只计一次，随后可继续送解。本机连跑 100 次通过。
+
+两组测试分别验证传输期间视频仍有进展和流控状态变化。收到的帧数是每次传输中的累计值，客户端统计的 FPS 是解码器接收帧的速率。实际显示帧率、长时间编解码资源占用、弱网流畅性和中断恢复需要在真机上测量。以下命令使用已构建的 Windows 原生测试目录。
+
+```powershell
+. ./scripts/project-environment.ps1
+ctest --test-dir .cache/native-build -C Release -R '^(remote-host|remote-video-pressure)$' --no-tests=error --repeat until-fail:3 -V
+ctest --test-dir .cache/native-build -C Release -R '^remote-video_flow$' --no-tests=error --repeat until-fail:100 --output-on-failure
+```
+
 ## 2026-12-15 本机 HTTPS 管理端接口
 
 在 Windows 和 Intel Core i5-9400F 上运行[用户列表基准](../internal/api/https_benchmark_test.go)。50 个独立测试账号各发起一个请求，完成后立即发起下一个。每轮累计 5,000 个请求。客户端和 Go 服务位于同一台机器，使用 HTTPS 回环、可复用连接及独立文件数据库。从客户端签名计时，覆盖 TLS、服务端鉴权、nonce 落盘、分页查询和 JSON 编解码。每次都核对返回 50 个账号且无下一页，出错则整轮失败。
@@ -14,6 +66,22 @@
 
 ```powershell
 ./scripts/run-local.ps1 go test -run '^$' -bench '^BenchmarkHTTPSAdminPage$' -benchtime=5000x -count=3 ./internal/api
+```
+
+### 四个管理端接口的混合读取
+
+`3b9b5da` 在上述回环环境增加 50 份有效租约和共享诊断监视器。50 个调用方按全局请求序号轮换四个 GET 接口，每轮每个接口 1,250 次。每次请求核对概览的三项计数或分页的行数和结束游标。下表单位均为 ms。
+
+| 轮次 | 总体 P50 | 总体 P95 | 总体 P99 | 账号 P95 | 设备 P95 | 会话 P95 | 概览 P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.77 | 22.51 | 31.64 | 21.79 | 20.98 | 22.57 | 23.55 |
+| 2 | 11.87 | 22.97 | 37.47 | 23.08 | 22.50 | 23.04 | 22.94 |
+| 3 | 12.74 | 24.33 | 33.45 | 23.84 | 25.05 | 24.73 | 23.84 |
+
+三轮 15,000 次请求全部成功。基准只包括管理端读取和请求签名对应的写入。目标服务器上的账号修改、租约续期、远控负载、代理和真实网络仍待实测。另用 `-race` 对两个基准各执行 200 次检查并发正确性，未将插桩耗时用于性能判断。
+
+```powershell
+./scripts/run-local.ps1 go test -run '^$' -bench '^BenchmarkHTTPSAdminMixed$' -benchtime=5000x -count=3 ./internal/api
 ```
 
 ## 2026-12-15 Windows 存储与客户端空闲复测
@@ -41,7 +109,7 @@
 
 两段采样期间进程累计 CPU 时间均未出现可测增量。采样分辨率和观察时长不足以判定长期 CPU 占用。关闭并重开远控窗口后仍显示之前选择的画质，退出客户端后未发现残留 NetGo 进程。联网、后台共享、长时间视频与文件并行仍需单独测量。
 
-本轮 Windows 主程序 `NetGo.exe` 为 7,542,272 字节，完整安装包另计。管理端生产构建 JS 为 143.37 kB，gzip 后 50.67 kB。CSS 为 10.38 kB，gzip 后 3.11 kB。
+空闲采样使用的 Windows 主程序 `NetGo.exe` 为 7,542,272 字节，`98662ca` 本机 Release 重新构建后为 7,547,904 字节，完整安装包另计。管理端生产构建 JS 为 143.37 kB，gzip 后 50.67 kB。CSS 为 10.38 kB，gzip 后 3.11 kB。
 
 ## 2026-12-14 Windows 采集节奏复测
 
