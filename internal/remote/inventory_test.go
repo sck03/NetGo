@@ -6,10 +6,36 @@ import (
 	"errors"
 	"fmt"
 	"netgo/internal/model"
+	"os"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 )
+
+func TestNativeInventoryContract(t *testing.T) {
+	data, err := os.ReadFile("../../tests/contracts/remote-inventory.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page Inventory
+	if err := json.Unmarshal(data, &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.NextAfter != "e" || page.NextGeneration != 7 || len(page.Hosts) != 4 ||
+		!page.Hosts[0].RequireConsent || page.Hosts[1].RequireConsent ||
+		page.Hosts[2].ConnectError != ErrLimit.Error() || page.Hosts[3].AvailableCapabilities != 0 {
+		t.Fatalf("unexpected native inventory: %+v", page)
+	}
+	encoded, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got any
+	if json.Unmarshal(data, &want) != nil || json.Unmarshal(encoded, &got) != nil || !reflect.DeepEqual(want, got) {
+		t.Fatalf("native response no longer matches client fixture: %s", encoded)
+	}
+}
 
 func TestHostWireFields(t *testing.T) {
 	common := []string{"id", "name", "capabilities", "status", "require_consent", "desktop_scope"}

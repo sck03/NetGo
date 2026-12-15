@@ -5,6 +5,7 @@ plugins {
 
 android {
   namespace = "org.netgo.client"
+  sourceSets.getByName("test").resources.srcDir(rootProject.file("../../tests/contracts"))
   compileSdk { version = release(37) { minorApiLevel = 2 } }
   ndkVersion = "30.0.16248370"
   defaultConfig {
@@ -47,6 +48,8 @@ kotlin {
 }
 
 dependencies {
+  testImplementation("junit:junit:4.13.2")
+  testImplementation("org.json:json:20240303")
   implementation(files("libs/netgo-mobile.aar"))
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)

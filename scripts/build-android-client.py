@@ -131,7 +131,7 @@ def main():
             # anet v0.0.5 documents this flag for Go 1.23+; its zone-cache ABI
             # matches the pinned Go 1.27.4 source. It does not alter TLS checks.
             run([gomobile,'bind','-target=android/arm64','-androidapi=31','-ldflags='+project_ldflags(build['version'],'-checklinkname=0'),'-javapkg=org.netgo.runtime','-o',libs / 'netgo-mobile.aar','./mobile'],cwd=source,env=env)
-    gradle(gradle_args + ['assembleDebug','assembleRelease','lintDebug'], cwd=project, env=env,
+    gradle(gradle_args + ['testDebugUnitTest','assembleDebug','assembleRelease','lintDebug'], cwd=project, env=env,
            log=ROOT/'.cache/build-logs/android/assemble.log')
     output = ROOT / 'dist/android-client'; output.mkdir(parents=True, exist_ok=True)
     for source, name in [('app/build/outputs/apk/debug/app-debug.apk',f"NetGo-{build['version']}-android-{build['arch']}-debug.apk"), ('app/build/outputs/apk/release/app-release-unsigned.apk',f"NetGo-{build['version']}-android-{build['arch']}-unsigned.apk")]:

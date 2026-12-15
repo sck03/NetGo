@@ -1,0 +1,10 @@
+{
+  "next_after": "e",
+  "next_generation": 7,
+  "hosts": [
+    {"id":"b","name":"工作站","capabilities":3,"require_consent":true,"status":"ready","desktop_scope":"user_session","available_capabilities":1,"connect_error":""},
+    {"id":"c","name":"Studio","capabilities":3,"require_consent":false,"status":"busy","desktop_scope":"user_session","available_capabilities":3,"connect_error":""},
+    {"id":"d","name":"Office","capabilities":1,"require_consent":true,"status":"ready","desktop_scope":"user_session","available_capabilities":1,"connect_error":"remote_session_limit"},
+    {"id":"e","name":"Offline","capabilities":3,"require_consent":true,"status":"offline","desktop_scope":"user_session","available_capabilities":0,"connect_error":""}
+  ]
+}

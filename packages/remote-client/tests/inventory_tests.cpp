@@ -1,8 +1,21 @@
 #include "remote_inventory.hpp"
 #include "test_check.hpp"
+#include <fstream>
 using Json = nlohmann::json;
 using namespace netgo::remote;
 int main() {
+    auto contract = inventoryPage([](const std::string& path) {
+        CHECK(path == "/netgo/v2/remote?after=a");
+        std::ifstream input("remote-inventory.json");
+        CHECK(input.good());
+        return Json::parse(input);
+    }, "a");
+    Json items;
+    mergeInventoryHosts(items, contract, false);
+    CHECK(contract.at("next_after") == "e" && items.size() == 3);
+    CHECK(items[0].at("id") == "b" && connectableHost(items[0]) && hostLabel(items[0]).find("需本机确认") != std::string::npos);
+    CHECK(items[1].at("id") == "c" && !connectableHost(items[1]) && hostLabel(items[1]).find("授权免确认") != std::string::npos);
+    CHECK(items[2].at("id") == "d" && !connectableHost(items[2]) && hostLabel(items[2]).find("已达上限") != std::string::npos);
     Json host{{"status", "ready"}, {"available_capabilities", 1}, {"desktop_scope", "user_session"}};
     CHECK(connectableHost(host));
     CHECK(hostLabel(host).find("确认方式未知") != std::string::npos);
