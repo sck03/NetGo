@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <thread>
 #ifdef _WIN32
@@ -55,12 +56,15 @@ struct Fixture {
     std::atomic_bool initialVideoSent = false, forceKeyframe = false, videoRecovered = false;
     std::atomic_bool initialWasDependent = false;
     std::atomic_uint videoFrames = 0, keyframeRequests = 0;
+    std::chrono::steady_clock::time_point nextFrame{};
+    unsigned transferStart = 0, uploadFrames = 0, downloadFrames = 0;
+    std::string payload = "bounded authenticated transfer";
     bool keyframeScenario = false;
     bool denied = false, unattended = false;
     std::string clipboard = "initial", failure, hostStatus;
     std::filesystem::path root;
     ng_remote_client *client = nullptr;
-    Fixture() {
+    explicit Fixture(bool unattended) : unattended(unattended) {
         siteSeed.fill(8);
         controllerSeed.fill(9);
         siteKey = publicKey(siteSeed);
@@ -71,7 +75,21 @@ struct Fixture {
                ("run-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::filesystem::create_directories(root / "host");
         std::filesystem::create_directories(root / "viewer");
-        std::ofstream(root / "viewer" / "source.txt") << "bounded authenticated transfer";
+        if (unattended) {
+            // Include binary data and a partial final chunk in both directions.
+            payload.resize(4 * 1024 * 1024 + 29);
+            for (size_t i = 0; i < payload.size(); ++i)
+                payload[i] = char((i * 31 + i / 32768) & 255);
+        }
+        std::ofstream source(root / "viewer" / "source.txt", std::ios::binary);
+        source << payload;
+        source.close();
+        check(source.good(), "write test payload");
+    }
+    void verifyFile(const std::filesystem::path &path) const {
+        std::ifstream stream(path, std::ios::binary);
+        check(stream.good() && std::string(std::istreambuf_iterator<char>(stream), {}) == payload,
+              "transfer content mismatch");
     }
     void issue() {
         std::string site = "site", user = "user", host = "host", controller = "controller";
@@ -210,17 +228,21 @@ struct Fixture {
             submit({{"action", "clipboard.get"}});
         else if (action == "clipboard.get") {
             check(e.at("text") == "hello UTF-8 世界", "clipboard");
+            transferStart = videoFrames.load();
             submit({{"action", "upload"},
                     {"name", "received.txt"},
                     {"path", path_text(root / "viewer" / "source.txt")}});
-        } else if (action == "upload")
+        } else if (action == "upload") {
+            uploadFrames = videoFrames.load() - transferStart;
             submit({{"action", "file.list"}});
-        else if (action == "file.list") {
+        } else if (action == "file.list") {
             check(e.at("files").size() == 1 && e.at("files")[0].at("name") == "received.txt", "list");
+            transferStart = videoFrames.load();
             submit({{"action", "download"},
                     {"name", "received.txt"},
                     {"path", path_text(root / "viewer" / "download.txt")}});
         } else if (action == "download") {
+            downloadFrames = videoFrames.load() - transferStart;
             completed = true;
         }
     }
@@ -250,8 +272,7 @@ int main() {
         check(WSAStartup(MAKEWORD(2, 2), &ws) == 0, "winsock");
 #endif
         for (unsigned scenario = 0; scenario < 3; ++scenario) {
-            Fixture f;
-            f.unattended = scenario == 1;
+            Fixture f(scenario == 1);
             f.denied = scenario == 2;
             f.keyframeScenario = scenario == 0;
             Context hostContext{&f, true}, clientContext{&f, false};
@@ -289,10 +310,22 @@ int main() {
                 auto &f = *static_cast<Context *>(p)->f;
                 *kind = 5;
                 *size = 0;
-                if (!f.keyframeScenario) return 0;
                 static constexpr uint8_t dependent[] = {0, 0, 0, 1, 0x41, 1};
                 static constexpr uint8_t idr[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2,
                                                   0, 0, 1, 0x65, 3};
+                if (f.unattended) {
+                    // Exercise media scheduling over TLS, without a hardware codec.
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now < f.nextFrame) return 0;
+                    f.nextFrame = now + std::chrono::milliseconds(50);
+                    constexpr size_t bytes = 12 * 1024;
+                    if (capacity < bytes) return -1;
+                    std::copy_n(idr, sizeof(idr), out);
+                    std::fill(out + sizeof(idr), out + bytes, 0x55);
+                    *size = bytes;
+                    return 0;
+                }
+                if (!f.keyframeScenario) return 0;
                 const uint8_t *frame = nullptr;
                 size_t length = 0;
                 if (f.forceKeyframe.exchange(false)) {
@@ -447,8 +480,13 @@ int main() {
                 if (f.keyframeScenario)
                     check(f.initialWasDependent && f.keyframeRequests > 0 && f.videoRecovered && f.videoFrames >= 2,
                           "decoder retry did not request and recover at a complete IDR");
-                check(std::filesystem::file_size(f.root / "viewer" / "download.txt") == 30,
-                      "download integrity");
+                f.verifyFile(f.root / "host" / "received.txt");
+                f.verifyFile(f.root / "viewer" / "download.txt");
+                if (f.unattended) {
+                    std::cout << f.payload.size() << " bytes each way, synthetic frames during upload: "
+                              << f.uploadFrames << ", download: " << f.downloadFrames << '\n';
+                    check(f.uploadFrames && f.downloadFrames, "video stalled during file transfer");
+                }
             }
             check(!f.registered, "host unregister");
             std::filesystem::remove_all(f.root);
