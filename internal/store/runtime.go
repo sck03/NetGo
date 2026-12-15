@@ -83,16 +83,18 @@ func pending[T any](ctx context.Context, s *Store, table string, now time.Time, 
 	return out, rows.Err()
 }
 
-// The idle scheduler checks expiry without cloning every domain table. All
-// mutations still revalidate ownership inside the original commit fence.
-func (s *Store) SessionCleanupDue(ctx context.Context, now time.Time) (bool, error) {
-	var due bool
-	err := s.reader.QueryRowContext(ctx, `SELECT
+// Check the expiry index first. IN evaluates account policy once per distinct
+// lease owner, without scanning unrelated accounts. The write path revalidates.
+const sessionCleanupSQL = `SELECT
 	 EXISTS(SELECT 1 FROM operation_keys WHERE julianday(json_extract(data,'$.expires_at')) <= julianday(?1)) OR
 	 EXISTS(SELECT 1 FROM credentials WHERE julianday(json_extract(data,'$.expires_at')) <= julianday(?1)) OR
-	 EXISTS(SELECT 1 FROM vpn_leases l JOIN users u ON u.id=l.user_id WHERE
-	 julianday(json_extract(l.data,'$.expires_at')) <= julianday(?1) OR json_extract(u.data,'$.disabled')=1 OR
-	 (json_extract(u.data,'$.expires_at') NOT LIKE '0001-%' AND julianday(json_extract(u.data,'$.expires_at')) <= julianday(?1))) OR
-	 EXISTS(SELECT 1 FROM devices d WHERE json_extract(d.data,'$.client_type')='admin' AND NOT EXISTS(SELECT 1 FROM credentials c WHERE c.device_id=d.id))`, now.UTC().Format(time.RFC3339Nano)).Scan(&due)
+	 EXISTS(SELECT 1 FROM vpn_leases WHERE julianday(json_extract(data,'$.expires_at')) <= julianday(?1)) OR
+	 EXISTS(SELECT 1 FROM users u WHERE u.id IN (SELECT user_id FROM vpn_leases) AND (json_extract(u.data,'$.disabled')=1 OR
+	 (json_extract(u.data,'$.expires_at') NOT LIKE '0001-%' AND julianday(json_extract(u.data,'$.expires_at')) <= julianday(?1)))) OR
+	 EXISTS(SELECT 1 FROM devices d WHERE json_extract(d.data,'$.client_type')='admin' AND NOT EXISTS(SELECT 1 FROM credentials c WHERE c.device_id=d.id))`
+
+func (s *Store) SessionCleanupDue(ctx context.Context, now time.Time) (bool, error) {
+	var due bool
+	err := s.reader.QueryRowContext(ctx, sessionCleanupSQL, now.UTC().Format(time.RFC3339Nano)).Scan(&due)
 	return due, err
 }
