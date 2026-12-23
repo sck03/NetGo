@@ -39,6 +39,9 @@ const query = LatestQuery.page(after, (cursor, signal) => api.inventory(cursor, 
   }
   if (cursor !== after.value || appliedSearch !== search.value) {
     hostID.value = ''; statusFilter.value = 'all'; appliedSearch = search.value
+  } else if (hostID.value && !updatedHost) {
+    hostID.value = ''
+    notice.value = '所选主机已不在本页，请重新选择后设置授权。'
   }
   inventory.value = data; loadError.value = ''; loaded.value = true; updated.value = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 })
@@ -93,7 +96,7 @@ onUnmounted(() => { alive = false; query.invalidate(); stopPoll?.(); clearTimeou
   <p v-if="notice" class="alert" role="status">{{ notice }}</p>
   <div class="stats remote-stats"><section class="card"><span>本页电脑</span><strong>{{ loaded ? inventory.hosts.length : '—' }}</strong></section><section class="card"><span>本页可连接</span><strong>{{ loaded ? readyCount : '—' }}</strong></section><section class="card"><span>本页会话</span><strong>{{ loaded ? activeSessions.length : '—' }}</strong></section></div>
   <section class="card" :aria-busy="loading">
-    <div class="panel-heading"><div><h3>远程主机</h3><p>桌面权限需要单独授予。这里管理授权，实际画面在 NetGo 客户端打开。</p></div><small class="muted" v-if="updated">更新于 {{ updated }}</small></div>
+    <div class="panel-heading"><div><h3>远程主机</h3><p>桌面权限需要单独授予。这里只管理站点授权。独立直连由被控端在本机确认，不经过站点。</p></div><small class="muted" v-if="updated">更新于 {{ updated }}</small></div>
     <div class="filter-bar"><label class="search-field">查找电脑<input v-model="search" type="search" maxlength="128" placeholder="搜索所有电脑的名称或系统"></label><label>本页状态<select v-model="statusFilter"><option value="all">全部状态</option><option value="ready">可连接</option><option value="busy">正在使用</option><option value="offline">主机失联</option><option value="vpn_offline">VPN 未连接</option><option value="disabled">共享已关闭</option></select></label></div>
     <div class="host-grid">
       <article v-for="host in filteredHosts" :key="host.id" class="host-card" :class="{ selected: hostID === host.id }">

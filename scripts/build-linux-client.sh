@@ -24,8 +24,9 @@ python3 -c 'import hashlib,json,pathlib,urllib.request; c=json.load(open("upstre
 bash scripts/build-linux-native.sh
 go test ./internal/client ./internal/ipc
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X netgo/internal/model.Version=$version" -o dist/linux-desktop-amd64/netgo-client-service ./cmd/netgo-client-service
+nb_flags=$(python3 -B scripts/build_config.py --target linux-client --field netbird-ldflags)
 upstream=$(python3 -B scripts/prepare-upstream.py --path-only)
-(cd "$upstream" && CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o "$root/dist/linux-desktop-amd64/netbird" ./client)
+(cd "$upstream" && CGO_ENABLED=0 go build -trimpath -ldflags "$nb_flags" -o "$root/dist/linux-desktop-amd64/netbird" ./client)
 cp apps/linux/netgo.desktop THIRD_PARTY_NOTICES.md dist/linux-desktop-amd64/
 cp apps/linux/README.md dist/linux-desktop-amd64/README.md
 mkdir -p dist/linux-desktop-amd64/licenses

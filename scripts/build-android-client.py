@@ -11,13 +11,13 @@ import sys
 import tempfile
 import urllib.request
 import zipfile
-from build_config import config, project_ldflags, write_buildinfo
+from build_config import config, gomobile_version, netbird_ldflags, project_ldflags, write_buildinfo
 from native_cache import fingerprint, reusable, record, OPENSSL_OUTPUTS
 from build_diagnostics import gradle
 
 ROOT = Path(__file__).resolve().parents[1]
 NDK = '30.0.16248370'
-MOBILE = 'v0.0.0-20260816165457-f98cc9b3c733'
+MOBILE = gomobile_version()
 
 def prepare_json():
     item = json.loads((ROOT / 'upstream/versions.lock.json').read_text())['json']
@@ -129,8 +129,8 @@ def main():
             run([sys.executable,'-B',ROOT / 'scripts/prepare-mobile-inputs.py','--output',source,'--go',go],env=env)
             gomobile = Path(env['GOBIN']) / ('gomobile.exe' if os.name == 'nt' else 'gomobile')
             # anet v0.0.5 documents this flag for Go 1.23+; its zone-cache ABI
-            # matches the pinned Go 1.27.4 source. It does not alter TLS checks.
-            run([gomobile,'bind','-target=android/arm64','-androidapi=31','-ldflags='+project_ldflags(build['version'],'-checklinkname=0'),'-javapkg=org.netgo.runtime','-o',libs / 'netgo-mobile.aar','./mobile'],cwd=source,env=env)
+            # matches the pinned Go 1.27.5 source. It does not alter TLS checks.
+            run([gomobile,'bind','-target=android/arm64','-androidapi=31','-ldflags='+project_ldflags(build['version'],netbird_ldflags()+' -checklinkname=0'),'-javapkg=org.netgo.runtime','-o',libs / 'netgo-mobile.aar','./mobile'],cwd=source,env=env)
     gradle(gradle_args + ['testDebugUnitTest','assembleDebug','assembleRelease','lintDebug'], cwd=project, env=env,
            log=ROOT/'.cache/build-logs/android/assemble.log')
     output = ROOT / 'dist/android-client'; output.mkdir(parents=True, exist_ok=True)

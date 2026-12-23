@@ -1,5 +1,5 @@
 #pragma once
-#include "netgo_remote_host.h"
+#include "netgo_remote_direct.h"
 #include <functional>
 #include <string>
 #include <atomic>
@@ -18,6 +18,9 @@ public:
         std::function<void(std::function<void()>)> dispatch;
         std::function<void(std::string)> status;
         std::function<void()> permissionBlocked;
+        const ng_direct_identity *direct = nullptr;
+        std::string bindAddress{};
+        std::function<void()> finished{};
     };
     ~HostSession();
     bool start(std::string site, std::string socket, std::string root, bool unattended, Callbacks callbacks);

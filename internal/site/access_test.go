@@ -38,7 +38,7 @@ func TestResourceMustFitConfiguredLAN(t *testing.T) {
 }
 
 func TestAccessSummaryIsIndependentAndLimited(t *testing.T) {
-	c := Config{LANInterface: "eth0", LocalCIDRs: []string{"192.168.18.0/23"}, Bypass: Bypass{Enabled: true, Gateway: "192.168.19.254", DNS: []string{"192.168.19.254"}, FakeIPCIDR: "198.18.0.0/15"}}
+	c := Config{OverlayCIDR: "100.96.0.0/16", LANInterface: "eth0", LocalCIDRs: []string{"192.168.18.0/23"}, Bypass: Bypass{Enabled: true, Gateway: "192.168.19.254", DNS: []string{"192.168.19.254"}, FakeIPCIDR: "198.18.0.0/15"}}
 	a := c.Access()
 	a.LocalCIDRs[0] = "changed"
 	a.DNS[0] = "changed"
@@ -51,7 +51,7 @@ func TestAccessSummaryIsIndependentAndLimited(t *testing.T) {
 	}
 	var fields map[string]any
 	_ = json.Unmarshal(raw, &fields)
-	if len(fields) != 6 || !strings.Contains(string(raw), "fake_ip_cidr") {
+	if len(fields) != 7 || fields["overlay_cidr"] != c.OverlayCIDR || !strings.Contains(string(raw), "fake_ip_cidr") {
 		t.Fatal(string(raw))
 	}
 	empty, _ := json.Marshal((Config{}).Access())

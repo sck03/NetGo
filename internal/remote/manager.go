@@ -302,6 +302,7 @@ func (m *Manager) Consume(ctx context.Context, c model.Credential, id string, se
 			return ErrProof
 		}
 		r.State = "active"
+		r.ActivatedAt = now.UTC()
 		st.RemoteSessions[id] = r
 		st.Record(c.UserID, "remote.session.accept", id)
 		out, e = m.authorization(st, r)

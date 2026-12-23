@@ -1,5 +1,18 @@
 # 各平台构建与 Releases 发布
 
+## Windows 仅构建独立远程桌面
+
+在项目根目录运行（按本机工具链路径修改参数）：
+
+```powershell
+. ./scripts/project-environment.ps1
+./scripts/build-native.ps1 -RemoteOnly -Toolchain 'D:\msys64\ucrt64' -Python (Get-Command python).Source
+```
+
+只构建 `netgo-direct` 和两项直连测试，准备依赖时跳过 Wintun，不下载或构建 NetBird。使用同一套 OpenSSL、JSON、原生媒体库及 UI，不链接 VPN 连接目标 `netgo-connection`。产物在 `dist/remote-windows-amd64`：`NetGoRemote.exe`、版本化 ZIP、`SHA256SUMS`。重新打包已有 EXE 用 `python -B scripts/package-windows-client.py --remote-only`，不能代替重新编译和测试。
+
+完整 Windows 工作流额外构建安装版与绿色版，发布暂存要求三种包齐全。直连 ZIP 只含独立 EXE、操作说明、第三方通知、OpenSSL 许可及包内摘要；暂存还要核对内部摘要和 EXE 与构建结果一致。独立 EXE 预算 8 MiB，完整 EXE 预算 10 MiB；均检查 PE 依赖，预算不包含 VPN 引擎或安装器。
+
 ## 2026-12-04 构建可靠性
 
 Android 在原生编译前运行 Gradle 配置预检；日志保存在 `.cache/build-logs/android/`，配置失败也会上传。Compose 直接解析锁定的 compiler implementation，只有明确的下载超时/连接重置/429/502/503/504 才有最多三次尝试；其他配置、源码、版本错误立即失败。
@@ -128,11 +141,11 @@ python3 scripts/build-ios-client.py --version 0.3.1-dev --arch arm64 --sdk iphon
 
 去掉 Plan/--plan 即执行构建。环境变量 NETGO_VERSION、NETGO_ARCH 可传入公共构建设置，脚本参数优先；具体架构仍以支持表为准。
 
-Windows 输出 Setup 和绿色版，文件名包含 windows-amd64；日常仍只有 NetGo.exe。Linux 桌面包保留3个程序、desktop入口、摘要和许可证；LAN/VPS运行维护使用Go，最终用户不需要Python。Android输出调试及未签名APK，iOS输出模拟器ZIP/未签名设备IPA，macOS输出App ZIP。
+Windows 站点版输出 Setup 和绿色版（入口 NetGo.exe），另有独立直连 ZIP（入口 NetGoRemote.exe）。Linux 桌面包保留3个程序、desktop入口、摘要和许可证；LAN/VPS运行维护使用Go，最终用户不需要Python。Android输出调试及未签名APK，iOS输出模拟器ZIP/未签名设备IPA，macOS输出App ZIP。
 
 ## 工具链和验证范围
 
-Actions 固定官方稳定版提交 SHA。当前锁定 Go 1.27.4、Node 26.13.1 LTS、OpenSSL 4.1.0、AGP 9.5.2、Gradle 9.9.2、Kotlin 2.4.21、Compose BOM 2026.11.01、SDK 37.2、NDK 30.0.16248370；Apple 使用稳定 Xcode。锁定输入见 upstream/versions.lock.json。
+Actions 固定官方稳定版提交 SHA。当前锁定 Go 1.27.5、Node 26.15.1 LTS、OpenSSL 4.1.1、AGP 9.5.3、Gradle 9.9.4、Kotlin 2.5.0、Compose BOM 2026.12.00、SDK 37.2、NDK 30.0.16248370；Apple 使用稳定 Xcode。锁定输入见 upstream/versions.lock.json 及 apps/android/gradle/。
 
 Windows 构建需要 UCRT64 GCC/CMake/Ninja 和 Python cryptography；Linux桌面需要 GTK4/OpenSSL/FFmpeg/libcurl、GStreamer core/base、gio-unix、X11/XTest 开发包，运行依赖与硬件插件见 [Linux 说明](../apps/linux/README.md)。Python用于开发侧构建、打包和发布，不是最终用户安装维护的依赖。
 

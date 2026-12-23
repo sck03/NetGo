@@ -9,6 +9,7 @@ import (
 // Access describes only the settings an administrator needs to create usable
 // resources. Never serialize Config: it also contains private service settings.
 type Access struct {
+	OverlayCIDR     string   `json:"overlay_cidr"`
 	LANInterface    string   `json:"lan_interface"`
 	LocalCIDRs      []string `json:"local_cidrs"`
 	InternetEnabled bool     `json:"internet_enabled"`
@@ -18,7 +19,7 @@ type Access struct {
 }
 
 func (c Config) Access() Access {
-	return Access{c.LANInterface, append([]string{}, c.LocalCIDRs...), c.Bypass.Enabled,
+	return Access{c.OverlayCIDR, c.LANInterface, append([]string{}, c.LocalCIDRs...), c.Bypass.Enabled,
 		c.Bypass.Gateway, append([]string{}, c.Bypass.DNS...), c.Bypass.FakeIPCIDR}
 }
 

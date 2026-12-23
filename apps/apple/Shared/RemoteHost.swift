@@ -14,7 +14,7 @@ final class RemoteHost {
     private var site = ""
     private var workerGeneration: UInt64 = 0
     var changed: (@MainActor (HostEvent) -> Void)?
-    @MainActor func start(site: String, unattended: Bool, control: @escaping RemoteControl) {
+    @MainActor func start(site: String, unattended: Bool, direct: DirectDevice? = nil, address: String = "", control: RemoteControl? = nil) {
         stop()
         let capabilities = ng_apple_host_capabilities(1)
         guard capabilities & 1 != 0 else { changed?(.permissionRequired); return }
@@ -22,10 +22,11 @@ final class RemoteHost {
         queue.async { [self] in
             lock.lock(); guard generation==epoch else { lock.unlock(); return }; running=true; lock.unlock()
             workerGeneration = epoch
+            defer { emit(.stopped) }
             self.site=site; self.control=control; media=ng_apple_host_media_create()
             guard media != nil else { lock.lock();running=false;lock.unlock();self.control=nil;report("无法创建屏幕采集器"); return }
             defer { ng_apple_host_media_destroy(media); media=nil; self.control=nil; lock.lock(); running=false; lock.unlock() }
-            let directory=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("NetGo/Exchange",isDirectory:true)
+            let directory=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent(direct == nil ? "NetGo/Exchange" : "NetGo/DirectExchange",isDirectory:true)
             do { try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]) } catch { report("无法创建文件交换目录"); return }
             let sitePointer=strdup(site), name=strdup(Host.current().localizedName ?? "Mac"), platform=strdup("macos"), folder=strdup(directory.path)
             defer { free(sitePointer); free(name); free(platform); free(folder) }
@@ -43,11 +44,11 @@ final class RemoteHost {
                 }
             }
             o.consent = { ctx,user,caps in
-                let h=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();let reply=HostConsent();let account=String(cString:user!)
-                DispatchQueue.main.async { reply.lock.lock();let expired=reply.expired;reply.lock.unlock();guard !expired else { reply.done.signal();return };let alert=NSAlert();alert.messageText="是否允许远程连接？";alert.informativeText="站点账号 \(account) 申请访问桌面。权限：\(caps & 2 != 0 ? "键鼠控制，" : "")\(caps & 8 != 0 ? "剪贴板，" : "")\(caps & 48 != 0 ? "交换目录文件，" : "")屏幕查看。";alert.addButton(withTitle:"拒绝");alert.addButton(withTitle:"允许");reply.alert=alert
+                let h=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();let reply=HostConsent();let account=(h.site.isEmpty ? "请核对直连设备码：" : "站点账号 ") + String(cString:user!)
+                DispatchQueue.main.async { reply.lock.lock();let expired=reply.expired;reply.lock.unlock();guard !expired else { reply.done.signal();return };let alert=NSAlert();alert.messageText="是否允许远程连接？";alert.informativeText="\(account) 申请访问桌面。权限：\(caps & 2 != 0 ? "键鼠控制，" : "")\(caps & 4 != 0 ? "系统声音，" : "")\(caps & 8 != 0 ? "剪贴板，" : "")\(caps & 48 != 0 ? "交换目录文件，" : "")屏幕查看。";alert.addButton(withTitle:"拒绝");alert.addButton(withTitle:"允许");reply.alert=alert
                     guard let window=NSApp.windows.first else { reply.done.signal();return };alert.beginSheetModal(for:window) { response in reply.lock.lock();reply.allowed=response == .alertSecondButtonReturn && !reply.expired;reply.lock.unlock();reply.done.signal() }
                 }
-                let deadline=Date().addingTimeInterval(15);while Date()<deadline { h.lock.lock();let live=h.running;h.lock.unlock();if !live { break };if reply.done.wait(timeout:.now()+0.1) == .success { reply.lock.lock();let allowed=reply.allowed;reply.lock.unlock();return allowed ? 1:0 } }
+                let deadline = DispatchTime.now() + .seconds(15); while DispatchTime.now() < deadline { h.lock.lock();let live=h.running;h.lock.unlock();if !live { break };if reply.done.wait(timeout:.now()+0.1) == .success { reply.lock.lock();let allowed=reply.allowed;reply.lock.unlock();return allowed ? 1:0 } }
                 reply.lock.lock();reply.expired=true;reply.lock.unlock();DispatchQueue.main.async { if let alert=reply.alert,let parent=alert.window.sheetParent { parent.endSheet(alert.window,returnCode:.alertFirstButtonReturn) } };return 0
             }
             o.open = { ctx,caps,w,h,fps in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();return ng_apple_host_media_open(host.media,caps,w,h,fps) }
@@ -56,17 +57,23 @@ final class RemoteHost {
             o.input = { ctx,text,size,active,activity in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();return ng_apple_host_media_input(host.media,text,size,active,activity) }
             o.close = { ctx in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();ng_apple_host_media_close(host.media) }
             o.clipboard=ng_apple_host_clipboard
-            o.status = { ctx,code in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();let value=String(cString:code!);let messages=["remote_host_waiting":"桌面共享已开启，等待本机确认连接","remote_host_unattended":"无人值守共享已开启，仅接受站点授权账号","remote_host_connected":"正在共享桌面","remote_host_stopped":"桌面共享已停止"];let hint = ng_apple_host_capabilities(0) & 2 == 0 && value != "remote_host_stopped" ? "；仅查看，允许辅助功能后重新共享可启用键鼠" : "";host.report((messages[value] ?? value)+hint) }
-            var created:OpaquePointer?;guard ng_remote_host_create(&o,&created)==0,let created else { report("无法启动桌面共享");return }
+            o.status = { ctx,code in let host=Unmanaged<RemoteHost>.fromOpaque(ctx!).takeUnretainedValue();let value=String(cString:code!);if value == "remote_host_waiting" { host.emit(.listening) };let messages=["remote_host_waiting":"桌面共享已开启，等待本机确认连接","remote_host_unattended":"无人值守共享已开启，仅接受站点授权账号","remote_host_connected":"正在共享桌面","remote_host_stopped":"桌面共享已停止"];let hint = ng_apple_host_capabilities(0) & 2 == 0 && value != "remote_host_stopped" ? "；仅查看，允许辅助功能后重新共享可启用键鼠" : "";host.report((messages[value] ?? remoteAccessMessage(value))+hint) }
+            var created: OpaquePointer?
+            let result: Int32
+            if let direct {
+                result = address.withCString { ng_direct_host_create(&o, direct.identity, $0, UInt16(NG_DIRECT_PORT), &created) }
+            } else { result = ng_remote_host_create(&o, &created) }
+            guard result == 0, let created else { report("无法启动桌面共享");return }
             lock.lock();handle=created;if !running { ng_remote_host_cancel(created) };lock.unlock();_ = ng_remote_host_run(created);lock.lock();handle=nil;lock.unlock();ng_remote_host_destroy(created)
         }
     }
-    private func report(_ text: String) {
+    private func report(_ text: String) { emit(.message(text)) }
+    private func emit(_ event: HostEvent) {
         let epoch = workerGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.lock.lock(); let current = self.generation == epoch; self.lock.unlock()
-            if current { self.changed?(.message(text)) }
+            if current { self.changed?(event) }
         }
     }
     var isRunning:Bool {lock.lock();defer {lock.unlock()};return running}

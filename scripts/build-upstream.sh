@@ -3,15 +3,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 -B scripts/linux_preflight.py --mode build
 arch=$(python3 -B scripts/linux_arch.py)
+nb_flags=$(python3 -B scripts/build_config.py --target linux-server --field netbird-ldflags)
 source=$(python3 -B scripts/prepare-upstream.py --path-only)
 mkdir -p dist/upstream-linux-$arch
 root=$PWD
 cd "$source"
 [[ $(uname -s) == Linux ]] || { echo 'Build SQLite IdP natively on Linux with CGO'; exit 1; }
 CGO_ENABLED=1 go test ./client/firewall/nftables ./client/firewall/uspfilter ./client/cmd ./client/grpc ./client/server ./client/internal/peer ./shared/relay/client ./shared/relay/tls ./shared/relay/client/dialer/ws ./shared/relay/client/dialer/quic ./management/internals/shared/grpc ./management/server/http/handlers/peers ./management/internals/server ./combined/cmd ./relay/cmd -run 'TestNetGo|TestLogin|TestFragment|Test.*Relay' -count=1
-CGO_ENABLED=1 go build -trimpath -ldflags '-s -w' -o "$root/dist/upstream-linux-$arch/netbird-server" ./combined
-CGO_ENABLED=1 go build -trimpath -ldflags '-s -w' -o "$root/dist/upstream-linux-$arch/netbird" ./client
-CGO_ENABLED=1 go build -trimpath -ldflags '-s -w' -o "$root/dist/upstream-linux-$arch/netbird-relay" ./relay
+CGO_ENABLED=1 go build -trimpath -ldflags "$nb_flags" -o "$root/dist/upstream-linux-$arch/netbird-server" ./combined
+CGO_ENABLED=1 go build -trimpath -ldflags "$nb_flags" -o "$root/dist/upstream-linux-$arch/netbird" ./client
+CGO_ENABLED=1 go build -trimpath -ldflags "$nb_flags" -o "$root/dist/upstream-linux-$arch/netbird-relay" ./relay
 cd ../dex
 CGO_ENABLED=1 go test ./server -run TestNetGo -count=1
 cd "$root"

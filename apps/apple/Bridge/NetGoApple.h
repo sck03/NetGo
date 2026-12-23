@@ -1,7 +1,7 @@
 #ifndef NETGO_APPLE_H
 #define NETGO_APPLE_H
 #include "netgo_remote_client.h"
-#include "netgo_remote_host.h"
+#include "netgo_remote_direct.h"
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX

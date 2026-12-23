@@ -75,3 +75,26 @@ func TestUnattendedTrustAndVaultBinding(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestUnattendedReplacesOnlyVerifiedSite(t *testing.T) {
+	v := loginVault{}
+	c := &Controller{Root: t.TempDir(), Vault: v, remember: true}
+	save := func(id string) error { return c.saveVerifiedLogin(0, site.Profile{ID: id}, "user", "secret", false) }
+	if save("first") != nil || save("second") != nil || c.UnattendedSite() != "second" || string(v[unattendedKey("first")]) != "{}" {
+		t.Fatal("old site was not revoked")
+	}
+	c.remember = false
+	if save("first") != nil || c.UnattendedSite() != "second" {
+		t.Fatal("unrelated site changed grant")
+	}
+	if save("second") != nil || c.UnattendedSite() != "" || string(v[unattendedKey("second")]) != "{}" {
+		t.Fatal("opt-out ignored")
+	}
+	c.remember = true
+	if err := os.Mkdir(filepath.Join(c.Root, "unattended.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if save("first") == nil || string(v[unattendedKey("first")]) != "{}" {
+		t.Fatal("credential survived failed publication")
+	}
+}

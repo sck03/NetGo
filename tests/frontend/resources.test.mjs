@@ -32,3 +32,11 @@ test('internet and ICMP ignore irrelevant ports without broadening normal resour
   assert.deepEqual(resourcePayload({ ...form, protocol: 'icmp', ports: '' }).ports, [])
   assert.throws(() => resourcePayload({ ...form, cidr: '0.0.0.0/0' }))
 })
+
+test('disabled LAN resources still obey address and overlay constraints', () => {
+  const disabled = cidr => resourcePayload({ ...form, cidr, enabled: false })
+  for (const ip of ['127.0.0.2', '224.1.2.3', '239.0.0.1', '0.0.0.0']) assert.throws(() => disabled(ip))
+  const config = { ...network, overlay_cidr: '100.64.0.0/10' }
+  for (const ip of ['100.64.1.1', '100.0.0.0/8', '100.64.0.0/10']) assert.throws(() => validateResourceNetwork(disabled(ip), config), /虚拟网段/)
+  assert.doesNotThrow(() => validateResourceNetwork(disabled('100.128.0.0/10'), config))
+})

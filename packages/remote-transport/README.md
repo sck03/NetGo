@@ -1,8 +1,12 @@
 # Private remote transport adapter
 
-TLS 1.3 over the authenticated numeric overlay address, with an Ed25519 host-key
-pin from the control plane and exporter binding for device possession. No DNS,
-public relay, extra account system or media authentication fallback is added.
+Both modes use TLS 1.3 over numeric IP addresses. Site mode uses the overlay
+endpoint, Ed25519 host pin from the control plane and exporter binding for
+device possession. Direct mode pins the host key from the NGD1 invitation and
+uses a client certificate to prove possession of the independent viewer key.
+The host passes the authenticated public code to the local consent policy in
+`remote-client`; a completed TLS handshake is not a grant. No DNS discovery,
+public relay or automatic authentication fallback is added.
 
 Each connection belongs to one worker. Frames use a 12-byte NGR2 header (input bodies are validated event arrays; NGR1 is rejected); media
 is limited to 4 MiB and control messages to 64 KiB. receive returns false without

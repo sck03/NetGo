@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from fingerprint import fingerprint
+from fingerprint import INPUT_FILES, fingerprint
 import verification as verify
 
 
@@ -17,7 +17,8 @@ class VerificationTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=ROOT / '.cache')
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for name in ('VERSION', 'go.mod', 'go.sum', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'install-server.sh', 'install-vps.sh', 'install-client.ps1'):
+        for name in INPUT_FILES:
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text('fixed input', encoding='utf-8')
         (self.root / 'internal').mkdir()
         (self.root / 'internal/source.go').write_text('package example\n', encoding='utf-8')
@@ -55,6 +56,18 @@ class VerificationTests(unittest.TestCase):
     def test_source_change_requires_new_verification(self):
         (self.root / 'internal/source.go').write_text('package changed\n', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'source inputs changed'):
+            self.validate()
+
+    def test_direct_guide_and_packaged_bytes_are_verified(self):
+        guide = self.root / 'docs/DIRECT.zh-CN.md'
+        original = guide.read_bytes()
+        guide.write_bytes(b'changed guide')
+        with self.assertRaisesRegex(ValueError, 'source inputs changed'):
+            self.validate()
+        guide.write_bytes(original)
+        archive, = (self.root / 'dist/remote-windows-amd64').glob('NetGoRemote-*.zip')
+        archive.write_bytes(b'changed archive with untouched external checksums')
+        with self.assertRaisesRegex(ValueError, 'artifacts changed'):
             self.validate()
 
     def test_rebuilt_binary_and_rewritten_sums_do_not_reuse_old_checks(self):

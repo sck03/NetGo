@@ -54,6 +54,7 @@ enum {
     MenuResources,
     MenuMinimizeTray,
     MenuNetworkSetup,
+    MenuDirect,
     MenuRemote
 };
 HWND window = nullptr;
@@ -360,6 +361,11 @@ void command(int id) {
     case MenuResources:
         showTab(2);
         break;
+    case MenuDirect:
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", (executableDir() / L"NetGo.exe").c_str(),
+                                                  L"--direct", nullptr, SW_SHOWNORMAL)) <= 32)
+            throw Error("remote_program_missing");
+        break;
     case MenuRemote: {
         if (!currentStatus.value("remote_ready", false) || chosen != currentStatus.value("site_id", ""))
             throw Error("remote_site_disconnected");
@@ -490,7 +496,8 @@ void createUI() {
     AppendMenuW(view, MF_STRING, MenuResources, L"可访问资源");
     AppendMenuW(view, MF_STRING, Log, L"查看日志\tCtrl+L");
     AppendMenuW(view, MF_STRING, 300, L"导出诊断…");
-    AppendMenuW(view, MF_STRING, MenuRemote, L"远程桌面…");
+    AppendMenuW(view, MF_STRING, MenuDirect, L"远程桌面 · 独立直连…");
+    AppendMenuW(view, MF_STRING, MenuRemote, L"远程桌面 · 站点主机…");
     AppendMenuW(options, MF_STRING | (preferences.startup ? MF_CHECKED : 0), MenuAutoStart,
                 L"登录 Windows 后启动");
     AppendMenuW(options, MF_STRING | (preferences.autoConnect ? MF_CHECKED : 0),

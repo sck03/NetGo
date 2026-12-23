@@ -65,12 +65,14 @@ func TestInventoryExcludesHistoryAndHistoryIsBounded(t *testing.T) {
 func TestHistoryUsesCreationTimeAndRetainsItAcrossRenewal(t *testing.T) {
 	f := setup(t)
 	a := f.acquire(t)
+	f.now = f.now.Add(time.Second)
+	activation := f.now
 	if _, err := f.m.Consume(context.Background(), f.h, a.Session.ID, a.Session.Sequence, f.boot, proof(t, a, f.controller)); err != nil {
 		t.Fatal(err)
 	}
 	f.now = f.now.Add(time.Second)
 	renewed, err := f.m.Renew(context.Background(), f.c, a.Session.ID, 1)
-	if err != nil || !renewed.Session.CreatedAt.Equal(a.Session.CreatedAt) || !renewed.Session.IssuedAt.After(a.Session.IssuedAt) {
+	if err != nil || !renewed.Session.ActivatedAt.Equal(activation) || !renewed.Session.CreatedAt.Equal(a.Session.CreatedAt) || !renewed.Session.IssuedAt.After(a.Session.IssuedAt) {
 		t.Fatal("renew changed start time", err)
 	}
 	if err = f.m.Revoke(context.Background(), f.c, a.Session.ID); err != nil {
@@ -92,6 +94,9 @@ func TestHistoryUsesCreationTimeAndRetainsItAcrossRenewal(t *testing.T) {
 	first, err := f.m.Store.RemoteHistory(context.Background(), "", 2)
 	if err != nil || len(first.Sessions) != 2 || first.Sessions[0].ID != a.Session.ID || first.Sessions[1].ID != "a-newest" {
 		t.Fatal("history not chronological", first, err)
+	}
+	if !first.Sessions[0].ActivatedAt.Equal(activation) || !first.Sessions[1].ActivatedAt.IsZero() {
+		t.Fatal("history lost activation or counted an unconsumed ticket", first.Sessions)
 	}
 	if err = f.m.Store.Update(func(st *model.State) error { delete(st.RemoteSessions, "a-newest"); return nil }); err != nil {
 		t.Fatal(err)

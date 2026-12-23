@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "netgo_remote_direct.h"
 #include "media_runtime.hpp"
 #include <functional>
 #include <optional>
@@ -17,6 +18,8 @@ struct Callbacks {
     std::function<std::vector<Json>()> inputs;
     std::function<void(uint32_t)> permissions;
     bool unattended = false;
+    const ng_direct_identity *direct = nullptr; // owned by window until both workers join
+    std::string bindAddress;
     std::function<std::vector<Json>()> commands;
     std::function<void(Json)> event;
     std::function<bool()> displayActive;

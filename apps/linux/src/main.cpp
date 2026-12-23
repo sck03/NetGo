@@ -42,6 +42,8 @@ struct State {
     GtkWidget *window = nullptr, *profiles = nullptr, *alias = nullptr, *password = nullptr,
               *notice = nullptr, *hosts = nullptr, *picture = nullptr, *connect = nullptr,
               *remoteButton = nullptr, *hostMore = nullptr;
+    std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)> direct{nullptr, ng_direct_identity_destroy};
+    GtkWidget *invitation = nullptr, *bindAddress = nullptr;
     GtkIMContext *ime = nullptr;
     netgo::desktop_linux::ServiceSupervisor service;
     GtkWidget *internet = nullptr;
@@ -131,6 +133,8 @@ void hostStatus(std::string text) {
     mainThread([text = std::move(text)] {
         if (state->alive && state->hostNotice)
             updateLabel(state->hostNotice, text);
+        if (state->alive && state->direct && !state->hostSession.running())
+            gtk_widget_set_sensitive(state->bindAddress, TRUE);
     });
 }
 Json call(const std::string &method, const std::string &path, const Json &body = nullptr) {
@@ -268,7 +272,7 @@ bool point(double x, double y, bool clamp) {
 void stopViewer() {
     ++state->viewerVersion;
     if (state->alive) {
-        gtk_window_set_title(GTK_WINDOW(state->window), "NetGo");
+        gtk_window_set_title(GTK_WINDOW(state->window), state->direct ? "NetGo · 独立直连" : "NetGo");
         state->remoteActions.enable(0);
         gtk_widget_set_sensitive(state->remoteButton, TRUE);
         gtk_picture_set_paintable(GTK_PICTURE(state->picture), nullptr);
@@ -282,7 +286,7 @@ void stopViewer() {
     state->inputs.clear();
 }
 void view(std::string host) {
-    if (!state->controlReady) { status("网络尚未就绪，请稍后重试"); return; }
+    if (!state->direct && !state->controlReady) { status("网络尚未就绪，请稍后重试"); return; }
     if (state->viewerStopping || state->viewerActive.exchange(true))
         return;
     if (state->viewer.joinable())
@@ -413,7 +417,10 @@ void view(std::string host) {
             status(text);
         };
         ng_remote_client *client = nullptr;
-        if (ng_remote_client_create(&o, &client) == 0) {
+        const auto result = state->direct
+            ? ng_direct_client_create(&o, state->direct.get(), host.c_str(), &client)
+            : ng_remote_client_create(&o, &client);
+        if (result == 0) {
             {
                 std::lock_guard lock(state->mutex);
                 state->client = client;
@@ -427,7 +434,7 @@ void view(std::string host) {
             }
             ng_remote_client_destroy(client);
         } else
-            status("remote_client_failed");
+            status(netgo::remote::accessMessage(state->direct ? "remote_invalid_invitation" : "remote_client_failed"));
         state->decoder.reset();
         state->viewerActive = false;
         state->viewerStopping = false;
@@ -439,7 +446,7 @@ void view(std::string host) {
         }
         mainThread([version] {
             if (state->alive && state->viewerVersion == version) {
-                gtk_window_set_title(GTK_WINDOW(state->window), "NetGo");
+                gtk_window_set_title(GTK_WINDOW(state->window), state->direct ? "NetGo · 独立直连" : "NetGo");
                 gtk_picture_set_paintable(GTK_PICTURE(state->picture), nullptr);
                 gtk_widget_set_sensitive(state->remoteButton, TRUE);
                 state->remoteActions.enable(0);
@@ -457,15 +464,29 @@ void submit(const Json &value) {
 }
 using netgo::desktop_linux::configureStartup;
 void shareDesktop() {
-    if (!state->controlReady) { status("网络尚未就绪，请稍后重试"); return; }
+    if (!state->direct && !state->controlReady) { status("网络尚未就绪，请稍后重试"); return; }
     const auto epoch = state->epoch.current();
-    const bool unattended = gtk_check_button_get_active(GTK_CHECK_BUTTON(state->unattended));
+    const bool unattended = !state->direct && gtk_check_button_get_active(GTK_CHECK_BUTTON(state->unattended));
+    const char *address = state->direct ? gtk_editable_get_text(GTK_EDITABLE(state->bindAddress)) : "";
+    if (state->direct) {
+        char text[NG_DIRECT_INVITATION_SIZE]{};
+        if (ng_direct_invitation(state->direct.get(), address, NG_DIRECT_PORT, text, sizeof(text))) {
+            hostStatus("请输入本机可达的 IPv4 或 IPv6 地址");
+            return;
+        }
+    }
     try {
         if (state->hostSession.start(state->site, state->socket, state->root, unattended,
                 {[] { return GTK_WINDOW(state->window); }, mainThread, hostStatus,
                  [epoch] { mainThread([epoch] {
                      if (state->alive && state->epoch.matches(epoch)) state->suspended = true;
-                 }); }})) state->suspended = false;
+                 }); }, state->direct.get(), address, [] { mainThread([] {
+                     if (state->alive && state->direct && !state->hostSession.running())
+                         gtk_widget_set_sensitive(state->bindAddress, TRUE);
+                 }); }})) {
+            state->suspended = false;
+            if (state->direct) gtk_widget_set_sensitive(state->bindAddress, FALSE);
+        }
     } catch (const std::exception& e) { status(e.what()); }
 }
 void stopRemote() {
@@ -569,24 +590,7 @@ void chooseProfile(GObject *dialog, GAsyncResult *result, void *) {
         });
     });
 }
-void activate(GtkApplication *app, void *) {
-    // GtkApplication emits activate again when a second launcher forwards its
-    // request. Keep the existing widgets, workers and single polling source.
-    if (!state->alive) return;
-    if (state->window) {
-        gtk_window_present(GTK_WINDOW(state->window));
-        return;
-    }
-    state->app = app;
-    state->window = gtk_application_window_new(app);
-    gtk_window_set_title(GTK_WINDOW(state->window), "NetGo");
-    gtk_window_set_default_size(GTK_WINDOW(state->window), 960, 700);
-    auto box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-    gtk_widget_set_margin_start(box, 16);
-    gtk_widget_set_margin_end(box, 16);
-    gtk_widget_set_margin_top(box, 16);
-    gtk_widget_set_margin_bottom(box, 16);
-    gtk_window_set_child(GTK_WINDOW(state->window), box);
+GtkWidget *siteControls(GtkWidget *box) {
     auto row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_append(GTK_BOX(box), row);
     state->profiles = gtk_drop_down_new(nullptr, nullptr);
@@ -683,27 +687,34 @@ void activate(GtkApplication *app, void *) {
     gtk_widget_set_sensitive(state->hostMore, FALSE);
     gtk_box_append(GTK_BOX(row), state->hostMore);
     g_signal_connect(state->hostMore, "clicked", callback(+[](GtkButton *, void *) { refreshRemoteHosts(true); }), nullptr);
-    state->viewOnly = gtk_check_button_new_with_label("本次仅查看");
-    gtk_box_append(GTK_BOX(row), state->viewOnly);
-    state->audio = gtk_check_button_new_with_label("播放对方声音（主机支持时）");
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(state->audio), TRUE);
-    gtk_box_append(GTK_BOX(row), state->audio);
-    state->remoteButton = gtk_button_new_with_label("打开远程桌面");
-    gtk_box_append(GTK_BOX(row), state->remoteButton);
-    g_signal_connect(state->remoteButton, "clicked", callback(+[](GtkButton *, void *) {
-                         auto id = state->picker.target(gtk_drop_down_get_selected(GTK_DROP_DOWN(state->hosts)));
-                         if (!id.empty()) view(id);
-                         else status("请选择一台可连接的主机");
+    g_signal_connect(state->profiles, "notify::selected", callback(+[](GObject *, GParamSpec *, void *) {
+                         if (state->loadingProfiles || state->site.empty())
+                             return;
+                         auto id = selected(state->profiles, state->profileList, "ID");
+                         if (id != state->site) {
+                             stopRemote();
+                             disconnectNetwork();
+                             state->site.clear();
+                             gtk_label_set_text(GTK_LABEL(state->resources), "");
+                         }
                      }),
                      nullptr);
-    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_box_append(GTK_BOX(box), row);
+    return row;
+}
+void startupControls(GtkWidget *row) {
     state->unattended =
         gtk_check_button_new_with_label("无人值守：保存登录凭据并在系统登录后恢复（连接前勾选）");
     gtk_box_append(GTK_BOX(row), state->unattended);
     g_signal_connect(state->unattended, "toggled", callback(+[](GtkCheckButton *button, void *) {
                          if (state->resettingStartup) return;
                          bool enabled = gtk_check_button_get_active(button);
+                         if (enabled && !state->autoResume && (state->controlReady || !state->jobs.idle())) {
+                             state->resettingStartup = true;
+                             gtk_check_button_set_active(button, FALSE);
+                             state->resettingStartup = false;
+                             status("请先断开网络，再勾选无人值守并重新连接，以保存恢复凭据");
+                             return;
+                         }
                          try {
                              configureStartup(enabled);
                          } catch (const std::exception &e) {
@@ -727,6 +738,82 @@ void activate(GtkApplication *app, void *) {
                          }
                      }),
                      nullptr);
+}
+GtkWidget *directControls(GtkWidget *box) {
+    const auto code = std::string("本机设备码：") + ng_direct_public_code(state->direct.get());
+    auto label = gtk_label_new(code.c_str());
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    gtk_box_append(GTK_BOX(box), label);
+    state->notice = gtk_label_new("无需登录。请通过可信渠道交换邀请并核对设备码。关闭窗口即停止共享。");
+    gtk_box_append(GTK_BOX(box), state->notice);
+    auto row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_append(GTK_BOX(box), row);
+    state->invitation = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(state->invitation), "粘贴对方的 NGD1 邀请");
+    gtk_entry_set_max_length(GTK_ENTRY(state->invitation), NG_DIRECT_INVITATION_SIZE - 1);
+    gtk_widget_set_hexpand(state->invitation, TRUE);
+    gtk_box_append(GTK_BOX(row), state->invitation);
+    return row;
+}
+void directSharingControls(GtkWidget *row) {
+    state->bindAddress = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(state->bindAddress), "本机 IP 地址");
+    gtk_widget_set_hexpand(state->bindAddress, TRUE);
+    gtk_box_append(GTK_BOX(row), state->bindAddress);
+    auto copy = gtk_button_new_with_label("复制邀请");
+    gtk_box_append(GTK_BOX(row), copy);
+    g_signal_connect(copy, "clicked", callback(+[](GtkButton *, void *) {
+        const auto *address = gtk_editable_get_text(GTK_EDITABLE(state->bindAddress));
+        char invitation[NG_DIRECT_INVITATION_SIZE]{};
+        if (ng_direct_invitation(state->direct.get(), address, NG_DIRECT_PORT, invitation, sizeof(invitation))) {
+            status("请填写本机 IPv4 或 IPv6 地址");
+            return;
+        }
+        gdk_clipboard_set_text(gtk_widget_get_clipboard(state->window), invitation);
+        status("已复制邀请。共享开启后，仍需在本机确认每次连接。");
+    }), nullptr);
+}
+void activate(GtkApplication *app, void *) {
+    // GtkApplication emits activate again when a second launcher forwards its
+    // request. Keep the existing widgets, workers and single polling source.
+    if (!state->alive) return;
+    if (state->window) {
+        gtk_window_present(GTK_WINDOW(state->window));
+        return;
+    }
+    state->app = app;
+    state->window = gtk_application_window_new(app);
+    gtk_window_set_title(GTK_WINDOW(state->window), state->direct ? "NetGo · 独立直连" : "NetGo");
+    gtk_window_set_default_size(GTK_WINDOW(state->window), 960, 700);
+    auto box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_start(box, 16);
+    gtk_widget_set_margin_end(box, 16);
+    gtk_widget_set_margin_top(box, 16);
+    gtk_widget_set_margin_bottom(box, 16);
+    gtk_window_set_child(GTK_WINDOW(state->window), box);
+    auto row = state->direct ? directControls(box) : siteControls(box);
+    state->viewOnly = gtk_check_button_new_with_label("本次仅查看");
+    if (state->direct) gtk_check_button_set_active(GTK_CHECK_BUTTON(state->viewOnly), TRUE);
+    gtk_box_append(GTK_BOX(row), state->viewOnly);
+    state->audio = gtk_check_button_new_with_label("播放对方声音（主机支持时）");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(state->audio), !state->direct);
+    gtk_box_append(GTK_BOX(row), state->audio);
+    state->remoteButton = gtk_button_new_with_label("打开远程桌面");
+    gtk_box_append(GTK_BOX(row), state->remoteButton);
+    g_signal_connect(state->remoteButton, "clicked", callback(+[](GtkButton *, void *) {
+                         if (state->direct) {
+                             view(gtk_editable_get_text(GTK_EDITABLE(state->invitation)));
+                             return;
+                         }
+                         auto id = state->picker.target(gtk_drop_down_get_selected(GTK_DROP_DOWN(state->hosts)));
+                         if (!id.empty()) view(id);
+                         else status("请选择一台可连接的主机");
+                     }),
+                     nullptr);
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_append(GTK_BOX(box), row);
+    if (state->direct) directSharingControls(row);
+    else startupControls(row);
     auto hostScope = gtk_label_new("共享已登录的用户桌面；系统权限变化时可能需要本机确认");
     gtk_label_set_wrap(GTK_LABEL(hostScope), TRUE);
     gtk_box_append(GTK_BOX(box), hostScope);
@@ -929,18 +1016,6 @@ void activate(GtkApplication *app, void *) {
                          return FALSE;
                      }),
                      nullptr);
-    g_signal_connect(state->profiles, "notify::selected", callback(+[](GObject *, GParamSpec *, void *) {
-                         if (state->loadingProfiles || state->site.empty())
-                             return;
-                         auto id = selected(state->profiles, state->profileList, "ID");
-                         if (id != state->site) {
-                             stopRemote();
-                             disconnectNetwork();
-                             state->site.clear();
-                             gtk_label_set_text(GTK_LABEL(state->resources), "");
-                         }
-                     }),
-                     nullptr);
     gtk_window_present(GTK_WINDOW(state->window));
     if (state->smoke) {
         g_timeout_add(
@@ -952,6 +1027,7 @@ void activate(GtkApplication *app, void *) {
             nullptr);
         return;
     }
+    if (state->direct) return;
     state->timer = g_timeout_add(
         1000,
         [](void *) -> gboolean {
@@ -1000,6 +1076,7 @@ void activate(GtkApplication *app, void *) {
                                 if (state->profileList[i].value("ID", "") == saved)
                                     gtk_drop_down_set_selected(GTK_DROP_DOWN(state->profiles), unsigned(i));
                             state->loadingProfiles = false;
+                            state->autoResume = true;
                             gtk_check_button_set_active(GTK_CHECK_BUTTON(state->unattended), TRUE);
                         }
                     }
@@ -1036,13 +1113,16 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--smoke")
             state->smoke = true;
-        else if (std::string(argv[i]) == "--socket" && i + 1 < argc)
+        else if (std::string(argv[i]) == "--direct") {
+            state->direct.reset(ng_direct_identity_create(nullptr, 0));
+            if (!state->direct) return 1;
+        } else if (std::string(argv[i]) == "--socket" && i + 1 < argc)
             state->socket = argv[++i];
         else
             return 2;
     }
     curl_global_init(CURL_GLOBAL_DEFAULT);
-    auto app = gtk_application_new("org.netgo.desktop", G_APPLICATION_DEFAULT_FLAGS);
+    auto app = gtk_application_new(state->direct ? "org.netgo.direct" : "org.netgo.desktop", G_APPLICATION_DEFAULT_FLAGS);
     g_signal_connect(app, "activate", callback(activate), nullptr);
     int result = g_application_run(G_APPLICATION(app), 1, argv);
     state->alive = false;

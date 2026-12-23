@@ -19,7 +19,7 @@ import java.io.File
 // downloads belong to the application store, independently of the viewer.
 internal class RemoteSessionState(
     val context: Context, val site: String, val host: String,
-    private val viewOnly: Boolean, private val audio: Boolean
+    private val viewOnly: Boolean, private val audio: Boolean, val direct: Boolean = false
 ) : AutoCloseable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val downloads = RemoteDownloads.shared(context)
@@ -51,10 +51,10 @@ internal class RemoteSessionState(
         presentationOwner = owner
         val output = texture ?: available.also { texture = it }
         if (!started && !closed) {
-            val client = NetGoRuntime.client ?: return output
+            val client = if (direct) null else (NetGoRuntime.client ?: return output)
             started = true
             val session = NativeRemote(site, host, Surface(output), client,
-                NativeRemote.viewerCapabilitiesNative(viewOnly, audio))
+                NativeRemote.viewerCapabilitiesNative(viewOnly, audio), direct)
             remote = session
             session.videoSizeChanged = { videoRatio = it }
             session.capabilitiesChanged = { capabilities = it; if (it and 2 == 0) textInput.interrupt() }

@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import re
 import zipfile
 
+from build_config import version
 from fingerprint import ROOT, fingerprint
 from linux_arch import target_arch
 
@@ -40,6 +41,9 @@ def artifact_paths(platform):
         raise ValueError('unsupported verification platform')
     arch = 'amd64' if platform == 'windows' else target_arch()
     files = [f'dist/linux-{arch}/' + name for name in (*PRODUCTS, 'release.json', 'SHA256SUMS')]
+    if platform == 'windows':
+        remote = ('NetGoRemote.exe', f'NetGoRemote-{version()}-windows-{arch}.zip', 'SHA256SUMS')
+        files.extend(f'dist/remote-windows-{arch}/{name}' for name in remote)
     folder, binaries = ('windows-amd64', WINDOWS) if platform == 'windows' else (f'upstream-linux-{arch}', UPSTREAM)
     return sorted(files + ['dist/' + folder + '/' + name for name in (*binaries, 'SHA256SUMS')])
 

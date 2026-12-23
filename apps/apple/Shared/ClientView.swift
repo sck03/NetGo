@@ -11,6 +11,27 @@ struct ClientView: View {
     @State private var importing = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var uploading = false
+    @State private var invitation = ""
+    @State private var directAddress = ""
+    private var directPanel: some View {
+        DisclosureGroup("独立直连 · 无需账号或 VPN") {
+            TextField("粘贴对方的直连邀请", text: $invitation).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            Text("本次启动的设备码：" + model.directDevice.code).font(.caption).textSelection(.enabled)
+            Toggle("仅观看", isOn: $model.directViewOnly)
+            Toggle("播放对方声音", isOn: $model.directAudio)
+            if !model.directViewOnly { Text("将请求键鼠、文本剪贴板和交换目录文件权限。").font(.caption) }
+            Button("直连桌面") { model.viewDirect(invitation) }.disabled(invitation.isEmpty || model.remoteCapabilities != 0)
+#if os(macOS)
+            TextField("共享使用的本机 IP", text: $directAddress).textFieldStyle(.roundedBorder)
+            Button("直连共享此 Mac · 每次确认") { model.shareDirect(directAddress) }.disabled(directAddress.isEmpty || model.directSharing)
+            if !model.directInvitation.isEmpty {
+                Text(model.directInvitation).textSelection(.enabled).font(.caption)
+            }
+            if model.directSharing { Button("停止直连共享") { model.stopSharing() } }
+            Text(model.sharingMessage).font(.caption)
+#endif
+        }
+    }
     var body: some View {
         ScrollView {
             content.padding()
@@ -40,7 +61,8 @@ struct ClientView: View {
             if model.connected && !model.traffic.isEmpty { Text(model.traffic).font(.caption).monospacedDigit() }
             ForEach(model.resources,id: \.self) { Text($0).font(.caption) }
             Divider()
-            HStack { Text("远程桌面"); Spacer(); Button("刷新主机") { model.loadHosts() }.disabled(!model.remoteReady || model.hostsLoading) }
+            directPanel
+            HStack { Text("站点远程桌面"); Spacer(); Button("刷新主机") { model.loadHosts() }.disabled(!model.remoteReady || model.hostsLoading) }
             VStack(alignment: .leading) {
                 Toggle("仅观看", isOn: $model.remoteViewOnly)
                 Toggle("播放对方声音（主机支持时）", isOn: $model.remoteAudio)
@@ -50,7 +72,7 @@ struct ClientView: View {
             if model.hostsHaveMore { Button("加载更多主机") { model.loadHosts(more: true) }.disabled(model.hostsLoading || !model.remoteReady) }
 #if os(macOS)
             Divider()
-            Text("此 Mac 的桌面共享")
+            Text("此 Mac 的站点桌面共享")
             Toggle("无人值守：保存凭据并在登录后恢复（连接前开启）", isOn: Binding(get: { model.sharing.requested }, set: model.setUnattended))
                 .disabled(model.connected && !model.sharing.requested)
             Text(model.sharing.status).font(.caption)
@@ -62,10 +84,10 @@ struct ClientView: View {
                 Text("流畅 60 FPS").tag(4)
             }
             HStack {
-                Button("共享此 Mac") { model.shareDesktop() }.disabled(!model.remoteReady)
-                Button("停止本机共享") { model.stopSharing() }
+                Button("共享此 Mac") { model.shareDesktop() }.disabled(!model.remoteReady || model.directSharing)
+                Button("停止站点共享") { model.stopSharing() }.disabled(model.directSharing)
             }
-            Text(model.sharingMessage).font(.caption)
+            if !model.directSharing { Text(model.sharingMessage).font(.caption) }
             Divider()
 #endif
             ScrollView(.horizontal) {

@@ -1,13 +1,14 @@
 # NetGo signed remote tickets
 
-This optional C++17 adapter verifies the fixed Ed25519 protocol in
+This site-mode C++17 adapter verifies the fixed Ed25519 protocol in
 [`REMOTE_TICKET.zh-CN.md`](../../docs/REMOTE_TICKET.zh-CN.md). Its pure C ABI can
 be passed directly to `ng_remote_options.verify`. The Go issuer lives in
 `internal/remote/ticket`; both implementations use the same public test vectors.
 
 Only OpenSSL **Crypto** is linked here, using the existing native toolchain.
 `remote-core` stays independent of cryptographic libraries, networking and OS
-media. This target is not linked into the VPN desktop or agent binaries. Each
+media. The native site host and viewer use this adapter; independent direct
+sessions do not issue or consume site tickets. Each
 platform may supply another verifier through the same gate callback, provided it
 passes these vectors and enforces the same canonical format. Do not replace
 signature verification with a custom cryptographic implementation.

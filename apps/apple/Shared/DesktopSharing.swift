@@ -32,6 +32,6 @@ struct DesktopSharing {
 
 enum HostEvent {
     case message(String)
-    case permissionRequired
+    case permissionRequired, listening, stopped
 }
 #endif

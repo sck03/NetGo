@@ -49,7 +49,11 @@ class MainActivity : ComponentActivity(), DocumentPicker {
         NativeRemote.releaseCurrentInput()
         try { launch() } catch (e: Exception) { documentPickerActive = false; throw e }
     }
-    override fun onStart() { super.onStart(); NetGoRuntime.setVisible(true); startService(Intent(this, NetGoVpnService::class.java)) }
+    override fun onStart() {
+        super.onStart()
+        NetGoRuntime.setVisible(true)
+        if (model.siteRequested) startService(Intent(this, NetGoVpnService::class.java))
+    }
     override fun onStop() {
         NetGoRuntime.setVisible(false)
         NativeRemote.releaseCurrentInput()
@@ -59,9 +63,34 @@ class MainActivity : ComponentActivity(), DocumentPicker {
 }
 
 @Composable private fun Screen(model: ClientViewModel, picker: DocumentPicker, connect: (String, String, String, Boolean, Boolean) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val message by NetGoRuntime.message.collectAsState()
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("NetGo", style = MaterialTheme.typography.headlineMedium)
+            DirectPanel(model)
+            if (message.isNotEmpty()) Text(message)
+            model.remote?.let { session ->
+                key(session) { RemoteScreen(session, picker) { model.closeRemote() } }
+            }
+            HorizontalDivider()
+            if (model.siteRequested) {
+                SitePanel(model, connect)
+            } else {
+                OutlinedButton(onClick = {
+                    model.siteRequested = true
+                    context.startService(Intent(context, NetGoVpnService::class.java))
+                }) { Text("打开站点网络和远程桌面") }
+            }
+            RemoteDownloadsView(remember { RemoteDownloads.shared(context) }, picker)
+        }
+    }
+}
+
+@Composable private fun SitePanel(model: ClientViewModel, connect: (String, String, String, Boolean, Boolean) -> Unit) {
     val profiles by NetGoRuntime.profiles.collectAsState()
     val inventory by NetGoRuntime.inventory.collectAsState()
-    val status by NetGoRuntime.status.collectAsState(); val message by NetGoRuntime.message.collectAsState()
+    val status by NetGoRuntime.status.collectAsState()
     var site by rememberSaveable { mutableStateOf(NetGoRuntime.selectedSite) }; var alias by rememberSaveable { mutableStateOf("") }; var password by remember { mutableStateOf("") }
     var select by remember { mutableStateOf(false) }; val target = model.remote?.host ?: ""
     var internet by rememberSaveable { mutableStateOf(false) }; var replace by rememberSaveable { mutableStateOf(false) }
@@ -84,11 +113,11 @@ class MainActivity : ComponentActivity(), DocumentPicker {
         }
     }
     if (pendingImport != null) AlertDialog(onDismissRequest = { pendingImport = null }, title = { Text("确认新的站点身份") }, text = { Text("文件更改了站点地址或证书。请确认它来自你的服务器管理员后继续。") }, confirmButton = { TextButton(onClick = { pendingImport?.let { NetGoRuntime.importProfile(it, true) }; pendingImport = null }) { Text("确认导入") } }, dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("取消") } })
-    Surface(Modifier.fillMaxSize()) { Column(Modifier.safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("NetGo", style = MaterialTheme.typography.headlineMedium)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("站点网络", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box { OutlinedButton(onClick = { select = true }) { Text(profiles.firstOrNull { it.first == site }?.second ?: "选择站点") }
-                DropdownMenu(select, onDismissRequest = { select = false }) { profiles.forEach { item -> DropdownMenuItem(text = { Text(item.second) }, onClick = { model.closeRemote(); site = item.first; NetGoRuntime.selectedSite = site; select = false }) } }
+                DropdownMenu(select, onDismissRequest = { select = false }) { profiles.forEach { item -> DropdownMenuItem(text = { Text(item.second) }, onClick = { model.closeSiteRemote(); site = item.first; NetGoRuntime.selectedSite = site; select = false }) } }
             }; OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "text/plain")) }) { Text("导入站点") }
         }
         OutlinedTextField(alias, onValueChange = { alias = it }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -97,7 +126,7 @@ class MainActivity : ComponentActivity(), DocumentPicker {
         Row { Checkbox(checked = internet, onCheckedChange = { internet = it }); Text("通过旁路由访问互联网（需要账号授权）") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { connect(site, alias, password, internet, replace); password = "" }, enabled = site.isNotEmpty() && alias.isNotEmpty() && password.isNotEmpty()) { Text("连接网络") }
-            OutlinedButton(onClick = { model.closeRemote(); NetGoRuntime.disconnect() }) { Text("断开") }
+            OutlinedButton(onClick = { model.closeSiteRemote(); NetGoRuntime.disconnect() }) { Text("断开") }
         }
         Text(status.optString("state", "disconnected") + "  " + status.optString("error"))
         if (status.optString("state") == "connected") status.optJSONObject("data")?.let { data ->
@@ -112,21 +141,18 @@ class MainActivity : ComponentActivity(), DocumentPicker {
             }
             Text("$path · 接收 / 发送（KiB）\n网关 ${data.optLong("rx") / 1024} / ${data.optLong("tx") / 1024} · 全部节点 ${data.optLong("total_rx") / 1024} / ${data.optLong("total_tx") / 1024}")
         }
-        Text(message); HorizontalDivider()
+        HorizontalDivider()
+        Text("站点远程桌面", style = MaterialTheme.typography.titleMedium)
         OutlinedButton(onClick = { NetGoRuntime.selectedSite = site; NetGoRuntime.refreshHosts() }, enabled = status.optBoolean("remote_ready") && !inventory.loading) { Text("更新远程主机") }
         Row { Checkbox(checked = viewOnly, onCheckedChange = { viewOnly = it }, enabled = target.isEmpty()); Text("仅观看") }
         Row { Checkbox(checked = audio, onCheckedChange = { audio = it }, enabled = target.isEmpty()); Text("播放对方声音（主机支持时）") }
-        inventory.hosts.forEach { host -> OutlinedButton(enabled = host.ready && status.optBoolean("remote_ready"), onClick = { model.openRemote(context, site, host.id, viewOnly, audio) }) { Text(host.label) } }
+        inventory.hosts.forEach { host -> OutlinedButton(enabled = target.isEmpty() && host.ready && status.optBoolean("remote_ready"), onClick = { model.openRemote(context, site, host.id, viewOnly, audio) }) { Text(host.label) } }
         if (inventory.loading) Text("正在加载主机…")
         if (inventory.hasMore) OutlinedButton(onClick = { NetGoRuntime.loadMoreHosts() }, enabled = !inventory.loading && status.optBoolean("remote_ready")) { Text("加载更多主机") }
-        LaunchedEffect(site, status.optBoolean("remote_active")) { if (!status.optBoolean("remote_active")) model.closeRemote() }
+        LaunchedEffect(site, status.optBoolean("remote_active")) { if (!status.optBoolean("remote_active")) model.closeSiteRemote() }
         status.optJSONObject("lease")?.optJSONArray("resources")?.let { values ->
             if (values.length() > 0) Text("已授权资源")
             for (index in 0 until values.length()) { val resource = values.getJSONObject(index); Text(resource.optString("name") + " · " + resource.optString("cidr")) }
         }
-        model.remote?.let { session ->
-            key(session) { RemoteScreen(session, picker) { model.closeRemote() } }
-        }
-        RemoteDownloadsView(remember { RemoteDownloads.shared(context) }, picker)
-    } }
+    }
 }

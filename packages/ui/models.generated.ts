@@ -38,6 +38,7 @@ export type AdminSummary = {
   runtime: RuntimeReport
 }
 export type Access = {
+  overlay_cidr: string
   lan_interface: string
   local_cidrs: string[]
   internet_enabled: boolean
@@ -161,6 +162,7 @@ export type HistorySession = {
   user_id: string
   host_id: string
   created_at: string
+  activated_at: string
   closed_at: string
 }
 export type HostSummary = {

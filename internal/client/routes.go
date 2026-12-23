@@ -17,20 +17,19 @@ type routeSetter interface {
 	Routes(context.Context, []model.Resource) error
 }
 
-func applySelectedRoutes(parent context.Context, engine routeSetter, resources []model.Resource, internet bool) error {
+func applySelectedRoutes(parent context.Context, engine routeSetter, selected []model.Resource) error {
 	ctx, cancel := context.WithTimeout(parent, routeTimeout)
 	defer cancel()
-	selected, err := SelectedResources(resources, internet)
-	if err != nil {
-		return err
-	}
-	if err = CheckConflicts(selected); err != nil {
+	if err := CheckConflicts(selected); err != nil {
 		return err
 	}
 	return engine.Routes(ctx, selected)
 }
 
 func CheckConflicts(resources []model.Resource) error {
+	if len(resources) == 0 {
+		return nil
+	}
 	addrs, e := net.InterfaceAddrs()
 	if e != nil {
 		return e

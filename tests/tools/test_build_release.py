@@ -1,11 +1,13 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from contextlib import contextmanager
 from unittest import mock
 
@@ -58,6 +60,42 @@ class FakeAPI:
         raise AssertionError((path,method))
 
 class ReleaseTests(unittest.TestCase):
+    def test_locked_inputs_match_builds(self):
+        root = SCRIPTS.parent
+        def load(path):
+            return json.loads((root / path).read_text(encoding='utf-8'))
+
+        lock = load('upstream/versions.lock.json')
+        releases = load('upstream/releases.json')['releases']
+        package = load('package.json')
+        npm = load('package-lock.json')['packages']
+        for field in ('dependencies', 'devDependencies', 'engines'):
+            self.assertEqual(npm[''][field], package[field], field)
+        self.assertEqual(lock['frontend'], {**package['dependencies'], **package['devDependencies']})
+        for name, pinned in lock['frontend'].items():
+            self.assertEqual(releases[name]['version'], pinned, name)
+            self.assertEqual(npm['node_modules/' + name]['version'], pinned, name)
+        self.assertIn(releases['typescript']['exception'], lock['exceptions'])
+
+        tools = lock['toolchain']
+        self.assertEqual(package['engines']['node'], '>=' + tools['node'])
+        self.assertEqual(releases['node']['version'], 'v' + tools['node'])
+        self.assertEqual(releases['go']['version'], 'go' + tools['go'])
+        netbird = 'v' + lock['netbird']['version']
+        self.assertEqual(releases['netbird']['version'], netbird)
+        mod = (root / 'go.mod').read_text(encoding='utf-8').splitlines()
+        self.assertIn('toolchain go' + tools['go'], mod)
+        self.assertIn('github.com/netbirdio/netbird ' + netbird, [line.strip() for line in mod])
+        for arch, inputs in lock['linux_toolchain_archives'].items():
+            node_arch = 'x64' if arch == 'amd64' else arch
+            name = f"node-v{tools['node']}-linux-{node_arch}.tar.xz"
+            self.assertEqual(inputs['node']['filename'], name)
+            self.assertEqual(inputs['node']['url'], f"https://nodejs.org/dist/v{tools['node']}/{name}")
+        for workflow in (root / '.github/workflows').glob('*.yml'):
+            text = workflow.read_text(encoding='utf-8')
+            for tool, value in re.findall(r'''\b(node|go)-version:\s*['"]?([\d.]+)''', text):
+                self.assertEqual(value, tools[tool], workflow.name)
+
     def test_model_contract_uses_source_versions_and_rejects_missing_constants(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);source=root/'internal/model/model.go';source.parent.mkdir(parents=True)
@@ -82,6 +120,40 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(config('vps','0.3.1','arm64')['arch'],'arm64')
         with self.assertRaises(ValueError):config('linux-server','0.3.1','arm')
         self.assertEqual(config('macos','0.3.1','x86_64')['arch'],'x86_64')
+    def test_windows_stages_independent_remote_without_vpn_or_stale_files(self):
+        pack = module('package_windows_client', 'package-windows-client.py')
+        data = resolve('windows', {'NETGO_REQUESTED_VERSION': '0.3.1'})
+        with tempfile.TemporaryDirectory() as temporary, environment():
+            root = Path(temporary)
+            windows = root / 'dist/windows-client'
+            remote = root / 'dist/remote-windows-amd64'
+            for folder in (windows, remote, root/'.cache', root/'docs', root/'.tools/openssl-source'):
+                folder.mkdir(parents=True)
+            (windows/'BUILDINFO.json').write_text(json.dumps({'version':'0.3.1'}))
+            (windows/'NetGo-0.3.1-windows-amd64-Setup.exe').write_bytes(b'setup')
+            with zipfile.ZipFile(windows/'NetGo-0.3.1-windows-amd64-portable.zip', 'w') as z:
+                z.writestr('NetGo.exe', b'site')
+            for path in ('THIRD_PARTY_NOTICES.md', 'docs/DIRECT.zh-CN.md', '.tools/openssl-source/LICENSE.txt'):
+                (root/path).write_bytes(b'notice')
+            exe = remote / 'NetGoRemote.exe'
+            exe.write_bytes(b'direct')
+            (remote/'wintun.dll').write_bytes(b'stale')
+            meta = dict(product='remote', platform='windows', version='0.3.1', arch='amd64')
+            with mock.patch.object(pack, 'ROOT', root), mock.patch.object(pack.subprocess, 'check_output', return_value=json.dumps(meta)):
+                pack.package_remote('0.3.1', 'amd64')
+                with self.assertRaises(ValueError): pack.package_remote('0.3.2', 'amd64')
+            name = 'NetGoRemote-0.3.1-windows-amd64.zip'
+            manifest = stage.stage(data, root/'release', root, commit=SHA)
+            assets = {entry['name'] for entry in manifest['assets']}
+            self.assertTrue({name, name+'.sha256'} <= assets)
+            self.assertNotIn('NetGoRemote.exe', assets)
+            with zipfile.ZipFile(remote/name) as z:
+                self.assertEqual(set(z.namelist()), {'NetGoRemote.exe', 'README.md', 'OpenSSL-LICENSE.txt', 'THIRD_PARTY_NOTICES.md', 'SHA256SUMS'})
+            exe.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'differs'): stage.assets(data, root)
+            with zipfile.ZipFile(remote/name, 'a') as z: z.writestr('wintun.dll', b'vpn')
+            with self.assertRaisesRegex(ValueError, '清单'): stage.assets(data, root)
+
     def test_first_release_uses_missing_git_ref_instead_of_unknown_commit(self):
         with tempfile.TemporaryDirectory() as temporary,environment():
             output=self.payload(Path(temporary));api=FakeAPI();api.tag=None

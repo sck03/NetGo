@@ -1,6 +1,5 @@
 """Stage an explicit platform asset list, separate from logs and raw App folders."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,9 +8,7 @@ import stat
 import tarfile
 import zipfile
 from build_config import ROOT, config, source_commit
-
-def checksum(path):
-    with Path(path).open('rb') as stream: return hashlib.file_digest(stream, 'sha256').hexdigest()
+from verification import sha256 as checksum, verify_archive
 
 def archive_check(path):
     def safe(name):
@@ -27,7 +24,11 @@ def archive_check(path):
                 safe(item.filename)
                 if item.filename in names or stat.S_ISLNK(item.external_attr >> 16): raise ValueError('重复归档条目或链接')
                 names.add(item.filename)
-            if archive.testzip() is not None: raise ValueError('归档 CRC 检查失败')
+            if path.name.startswith('NetGoRemote-'):
+                allowed = {'NetGoRemote.exe', 'README.md', 'THIRD_PARTY_NOTICES.md', 'OpenSSL-LICENSE.txt', 'SHA256SUMS'}
+                if names != allowed: raise ValueError('独立直连包文件清单不符')
+                verify_archive(path, {'NetGoRemote.exe': checksum(path.with_name('NetGoRemote.exe'))})
+            elif archive.testzip() is not None: raise ValueError('归档 CRC 检查失败')
     elif path.name.endswith('.tar.gz'):
         with tarfile.open(path, 'r:gz') as archive:
             names=set()
@@ -40,7 +41,12 @@ def assets(data, root=ROOT):
     target, version, arch = data['target'], data['version'], data['arch']
     prefix=f'NetGo-{version}'
     table={
-        'windows': [('dist/windows-client/'+prefix+'-windows-'+arch+'-Setup.exe',None),('dist/windows-client/'+prefix+'-windows-'+arch+'-portable.zip',None),('dist/windows-client/BUILDINFO.json','BUILDINFO')],
+        'windows': [
+            (f'dist/windows-client/{prefix}-windows-{arch}-Setup.exe', None),
+            (f'dist/windows-client/{prefix}-windows-{arch}-portable.zip', None),
+            (f'dist/remote-windows-{arch}/NetGoRemote-{version}-windows-{arch}.zip', None),
+            ('dist/windows-client/BUILDINFO.json', 'BUILDINFO'),
+        ],
         'linux-client': [('dist/'+prefix+'-linux-client-'+arch+'.tar.gz',None),('dist/linux-desktop-amd64/BUILDINFO.json','BUILDINFO')],
         'linux-server': [('dist/linux-server/'+prefix+'-linux-'+arch+'.zip',None),('dist/linux-server/netgo-server-installer-linux-'+arch,None),('dist/linux-server/BUILDINFO-server.json','BUILDINFO'),('dist/linux-server/SBOM-server.cdx.json','SBOM.cdx')],
         'vps': [('dist/vps-package/'+prefix+'-vps-linux-'+arch+'.zip',None),('dist/vps-package/netgo-vps-installer-linux-'+arch,None),('dist/vps-package/BUILDINFO-vps.json','BUILDINFO')],

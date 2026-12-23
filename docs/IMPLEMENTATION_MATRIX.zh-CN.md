@@ -1,9 +1,12 @@
 # 执行方案与源码追踪
 
-2026-12-14 更新。当前 API v2 / schema 10。从 `639a9a6` 到 `4245249` 的应用改动、后续浏览器回归和各平台构建结果见[当前重构记录](REFACTOR_CURRENT.zh-CN.md)。下表包含历史证据，平台结果以各自提交为准。
+2026-12-23 更新。当前 API v2 / schema 10。独立模式、站点修复、历次回归和各平台构建结果见[当前重构记录](REFACTOR_CURRENT.zh-CN.md)。下表包含历史证据，平台结果以各自提交为准。
 
 | 需求 | 实现入口 | 已有验证证据（对应各自提交） | 仍须验收 |
 | --- | --- | --- | --- |
+| 无站点直连 | [C 接口](../packages/remote-client/include/netgo_remote_direct.h)、remote-transport、各原生客户端 | Windows 独立和完整目标、TLS 回环、权限协商、拒绝与停止 | 桌面双机、移动端到桌面、IPv6、换网与系统权限 |
+| 独立无人值守 | [Windows 授权存储](../apps/windows/remote/src/direct_device.cpp)、登录项、确认弹窗 | 内存替身覆盖授权范围、身份变更、撤销、登录恢复和写入失败 | 真实用户切换、登录项和凭据管理器；Linux/macOS 当前逐次确认 |
+| 站点和 Web 一致性 | internal/client、remote、store、site、packages/ui、apps/ui | 路由选择、站点恢复、授权生效时长、虚拟网段和授权草稿回归 | 真实站点续租、断线恢复与跨设备撤权 |
 | 身份、设备签名和新数据库 | identity、model、store、api；Dex/NetBird补丁 | Go回归、Debian13新站点与28项真实TLS/IdP/API | 全设备登录、禁用、恢复矩阵 |
 | 时钟偏差与会话期限 | controlpath、protocol、client；Windows transport；ui/auth.ts | Go ±24小时、Windows/前端 ±1小时及修改本机日期回归 | 设备休眠、长时间断网与服务端校时 |
 | 账号身份隔离 | site/account.go、client、vault；Windows controller/remote | 独立设备种子/WireGuard profile、真实VPS客户端跨账号连接 | 多系统用户与设备迁移 |

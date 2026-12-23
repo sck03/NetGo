@@ -1,8 +1,8 @@
 # 固定上游及补丁
 
-查询日期：2026-11-21。官方发布数据见 releases.json；最终构建输入见 versions.lock.json、go.sum、package-lock.json。
+查询日期：2026-12-23。官方发布数据见 releases.json；最终构建输入见 versions.lock.json、go.sum、package-lock.json。
 
-- NetBird v0.83.2，commit 6d4814d22726c16961be79409dfbf6a2b2f7537b。
+- NetBird [v0.85.2](https://github.com/netbirdio/netbird/releases/tag/v0.85.2)，commit `4e4ed365f7691babb7a44d5d5be85a70784ea8a9`。
 - Dex 使用该版本 NetBird 自身锁定的 fork，commit 0319b501f1a6822b9f941dcac82d0d4edca5018b；不独立升级其内部协议依赖。
 - NetGo 使用公开 daemon proto。补丁通过已鉴权 Login RPC 的受限 metadata 增加 prepare/native 模式，不改变 proto 编号；没有共享 setup key。
 - Dex 新增内部 secret 认证入口，只调用已有 password connector、创建标准 PKCE authorization code；客户端配置启用 MFA 时拒绝原生入口，避免绕过 MFA。
@@ -11,9 +11,13 @@
 
 补丁文件由固定源码 diff 生成；scripts/prepare-upstream.py 从 versions.lock.json 读取 commit，在专用目录应用补丁和本地 Dex replacement，再用临时 Git index 核对完整源码。已有补丁可反向应用不再视为足够证据：无关修改、额外文件以及 Git 忽略的源码也会被拒绝，原现场保留供审阅。源码归档另核对三个固定仓库的 HEAD。构建服务端必须在 Linux 启用 CGO；SQLite IdP 不支持 CGO=0 生产构建。
 
-Windows 完整检查使用 scripts/verify.ps1；Debian 使用 `python3 -B scripts/verify-linux.py --output 新目录`，可先加 --plan 查看命令。前者为 15 段，后者为 13 段原生检查；两者都记录源码、日志与构建文件摘要。打包必须指定完整验证的 --verification，拒绝过期证据或检查后的二进制变化。构建通过不代表真实网络或生产发行通过。
+Windows 完整检查使用 scripts/verify.ps1；Debian 使用 `python3 -B scripts/verify-linux.py --output 新目录`，可先加 --plan 查看命令。前者为 16 项，后者为 14 项；两者都记录源码、日志与构建文件摘要。要求传入 --verification 的打包流程会拒绝过期证据或检查后的二进制变化。构建通过不代表真实网络或生产发行通过。
 
 上游 AGPL 目录为 management、signal、relay、combined；保留原始许可证与完整补丁/源码。客户端和其余目录按上游 BSD-3-Clause。其他依赖各自许可见 THIRD_PARTY_NOTICES.md。此清单不把上游内部依赖的冻结误称为全部最新版本。
+
+## 0.86 候选评估（2026-12-23）
+
+[v0.86.0-rc.1](https://github.com/netbirdio/netbird/releases/tag/v0.86.0-rc.1) 是预发布版。单独适配登录函数签名和 WebSocket 补丁上下文后，Windows 客户端构建、8 个上游适配包测试及 5 个 NetGo 相关包的竞态检查通过。可靠 QUIC 控制流和中继统计优化值得在站点模式验证，但不影响不经过 NetBird 的独立直连。暂不切换发布输入；稳定版发布后仍需复测服务端和客户端配套、真实中继、断线恢复与 Windows DNS。
 
 ## 当前 NetGo 补丁契约
 

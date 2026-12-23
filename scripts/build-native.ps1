@@ -1,4 +1,4 @@
-param([string]$Toolchain='D:\msys64\ucrt64',[switch]$SkipDependencies,[string]$Python='')
+param([string]$Toolchain='D:\msys64\ucrt64',[switch]$SkipDependencies,[string]$Python='',[switch]$RemoteOnly)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -7,7 +7,7 @@ $Toolchain=[IO.Path]::GetFullPath($Toolchain)
 . (Join-Path $PSScriptRoot 'publish-artifact.ps1')
 if(-not $Python){$Python='python'}
 if(-not(Test-Path -LiteralPath $Python)){$Python=(Get-Command $Python -ErrorAction Stop).Source}
-if(-not $SkipDependencies){& "$PSScriptRoot\prepare-native.ps1" -Toolchain $Toolchain}
+if(-not $SkipDependencies){& "$PSScriptRoot\prepare-native.ps1" -Toolchain $Toolchain -RemoteOnly:$RemoteOnly}
 $env:PATH=(Join-Path $Toolchain 'bin')+';'+$env:PATH
 function Check-Exit{if($LASTEXITCODE -ne 0){throw "Native build/check failed: $LASTEXITCODE"}}
 $ssl=Join-Path $root '.tools\openssl-native'
@@ -15,13 +15,21 @@ $nativeVersion=& $Python -B "$PSScriptRoot/build_config.py" --target windows --f
 Check-Exit
 cmake -S apps/windows -B .cache/native-build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DNETGO_VERSION=$nativeVersion" "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG" "-DJSON_INCLUDE=$root/.tools/native-json" "-DNETGO_OPENSSL_ROOT=$ssl"
 Check-Exit
-cmake --build .cache/native-build -j 4
-Check-Exit
-ctest --test-dir .cache/native-build --output-on-failure
-Check-Exit
-if(Test-Path -LiteralPath $Python){& $Python apps/windows/tests/tls_fixture.py .cache/native-build/native-tests.exe;Check-Exit}else{throw 'A Python interpreter with cryptography is required for TLS verification'}
+if($RemoteOnly){
+ cmake --build .cache/native-build -j 4 --target netgo-direct remote-direct-tests direct-device-tests
+ Check-Exit
+ ctest --test-dir .cache/native-build --output-on-failure --no-tests=error -R '^(remote-direct|direct-device)$'
+ Check-Exit
+}else{
+ cmake --build .cache/native-build -j 4
+ Check-Exit
+ ctest --test-dir .cache/native-build --output-on-failure
+ Check-Exit
+ if(Test-Path -LiteralPath $Python){& $Python apps/windows/tests/tls_fixture.py .cache/native-build/native-tests.exe;Check-Exit}else{throw 'A Python interpreter with cryptography is required for TLS verification'}
+}
 # Keep the baseline VPN client small; new optional modules need their own budget.
-$budgets=@{'NetGo.exe'=10MB}
+$budgets=@{'NetGoRemote.exe'=8MB}
+if(-not $RemoteOnly){$budgets['NetGo.exe']=10MB}
 foreach($name in $budgets.Keys){
  $artifact=Get-Item -LiteralPath (Join-Path "$root\.cache\native-build" $name)
  if($artifact.Length -gt $budgets[$name]){throw "Native size budget exceeded: $name ($($artifact.Length) bytes)"}
@@ -32,6 +40,11 @@ foreach($name in $budgets.Keys){
  foreach($dll in $dlls){if($dll -notin $system -and $dll -notmatch '^api-ms-win-crt-[a-z0-9-]+\.dll$'){throw "Unexpected runtime dependency: $name -> $dll"}}
  Write-Host "$name : $($artifact.Length) bytes; system DLL imports verified"
 }
+$remote=Join-Path $root 'dist/remote-windows-amd64'
+Publish-NetGoArtifact -Source "$root/.cache/native-build/NetGoRemote.exe" -Destination (Join-Path $remote 'NetGoRemote.exe')
+& $Python -B "$PSScriptRoot/package-windows-client.py" --remote-only --version $nativeVersion
+Check-Exit
+if($RemoteOnly){return}
 $dest=Join-Path $root 'dist\windows-amd64'
 New-Item -ItemType Directory -Path $dest -Force|Out-Null
 Publish-NetGoArtifact -Source "$root\.cache\native-build\NetGo.exe" -Destination (Join-Path $dest 'NetGo.exe')

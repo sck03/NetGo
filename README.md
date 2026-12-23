@@ -1,12 +1,15 @@
 # NetGo
 
-NetGo 将账号、权限、管理网页和 VPN 网关部署在局域网 Debian 服务器上，让获授权的客户端访问指定的局域网设备。可选的一台 VPS 提供备用控制入口及 Relay/STUN 中继；账号和权限仍由 LAN 服务端管理。
+NetGo 提供两种连接方式。只需要远程桌面时，**两台网络可达的客户端可以直接连接，不用部署服务器、注册账号或连接 VPN**。需要统一账号、资源授权和审计时，使用站点模式。
 
-客户端推荐 **导入管理员导出的站点文件 → 登录 → 选择资源或设备**。导入会带入所有连接参数；需要特殊配置时仍可手工新建服务器。Windows 日常只打开 **NetGo.exe**，首次网络授权由程序发起。
+| 场景 | 如何开始 | 谁可以连接 |
+| --- | --- | --- |
+| [独立直连](docs/DIRECT.zh-CN.md) | Windows 解压运行 `NetGoRemote.exe`，或在完整客户端选择“远程桌面 · 独立直连”。被控端选择本机 IP 并开启共享，控制端粘贴邀请。 | 本机核对控制端设备码和权限后允许。Windows 可另行保存一个可信设备、选择登录后恢复。 |
+| [站点 VPN 和远控](docs/WINDOWS_CLIENT.zh-CN.md) | 部署 LAN 服务端，可选 VPS 备用入口和中继。导入站点文件或手工配置，登录后选择资源或站点主机。 | 同站点在线、管理员授权并满足主机确认策略。仅远控账号可以不分配局域网资源；互联网出口另行授予。 |
 
-当前为 **0.3.0-dev / API v2 / schema 10 开发版**。VPN 与远程桌面共用站点身份和受控网络，局域网资源、互联网出口、远控权限分别授权。只用远程桌面的账号可以不分配局域网资源。双方仍需连入同一站点，主机开启共享，管理员授予控制账号相应权限。
+两种模式不会自动切换，也不共用设备授权。独立邀请不是访问密码；跨网需要可达的数字 IP 和 TCP 端口，没有自动打洞或公共中继。站点管理网页不展示或撤销独立会话。
 
-Windows、Linux、macOS 可观看或共享已登录用户的桌面，可分别停止观看和本机共享。Android、iOS 只作控制端。无人值守需本机明确开启，并受系统登录和屏幕权限限制。**跨设备实时画面、输入、音频、登录恢复与长时间运行仍待实机验收**。见 [六阶段进度和验证记录](docs/REFACTOR_CURRENT.zh-CN.md)。
+当前为 **0.3.0-dev / API v2 / schema 10 开发版**。Windows、Linux、macOS 有主控与被控入口，Android、iOS 仅主控。共享范围限已登录的用户桌面。**本轮 Windows 已完成原生构建和 TLS 回环验证，其他端构建、双机实测及长稳验收按平台单独记录。** 见[重构与验证记录](docs/REFACTOR_CURRENT.zh-CN.md)。
 
 管理端的设备和有效会话独立分页，每页最多 50 项，请求成功后才切页。网页隐藏时暂停定时轮询，重新可见时立即刷新。账号和资源保存期间锁定提交的草稿，迟到响应不会关闭新编辑器。运行诊断显示生成时间、配置版本、设备计数、磁盘可用比例和网络验收状态。
 
@@ -24,7 +27,8 @@ schema 1–9 数据库在修改前拒绝，需要在新目录初始化，不提�
 | --- | --- | --- |
 | 局域网 Debian 服务端 | [Linux server](https://github.com/sck03/NetGo/actions/workflows/build-linux-server.yml) | `NetGo-0.3.0-dev-linux-amd64.zip` 或 `NetGo-0.3.0-dev-linux-arm64.zip`，通常位于 `dist/linux-server/` |
 | VPS 辅助节点 | [VPS auxiliary node](https://github.com/sck03/NetGo/actions/workflows/build-vps.yml) | `NetGo-0.3.0-dev-vps-linux-amd64.zip` 或 `NetGo-0.3.0-dev-vps-linux-arm64.zip` |
-| Windows 客户端 | [Windows client](https://github.com/sck03/NetGo/actions/workflows/build-windows-client.yml) | `NetGo-0.3.0-dev-windows-amd64-Setup.exe` 或 `NetGo-0.3.0-dev-windows-amd64-portable.zip`，位于 `dist/windows-client/` |
+| Windows 仅远程桌面 | [Windows client](https://github.com/sck03/NetGo/actions/workflows/build-windows-client.yml) | `dist/remote-windows-amd64/NetGoRemote-0.3.0-dev-windows-amd64.zip`，解压后直接打开 `NetGoRemote.exe` |
+| Windows 完整客户端 | [Windows client](https://github.com/sck03/NetGo/actions/workflows/build-windows-client.yml) | `NetGo-0.3.0-dev-windows-amd64-Setup.exe` 或 `NetGo-0.3.0-dev-windows-amd64-portable.zip`，位于 `dist/windows-client/` |
 | Linux 桌面客户端 | [Linux desktop client](https://github.com/sck03/NetGo/actions/workflows/build-linux-client.yml) | `NetGo-0.3.0-dev-linux-client-amd64.tar.gz`，解压后打开 `netgo-desktop` |
 | Android 客户端 | [Android client](https://github.com/sck03/NetGo/actions/workflows/build-android-client.yml) | 调试 APK 用于测试；未签名 APK 需签名后安装 |
 | macOS 客户端 | [macOS client](https://github.com/sck03/NetGo/actions/workflows/build-macos-client.yml) | macOS ZIP 中的 `NetGo.app`，目标设备上的权限和功能仍待验收 |
@@ -145,10 +149,12 @@ flowchart LR
 
 ## 5. 端口与旁路由
 
-以下是独立端口模式的默认值，修改后以服务端导出的配置为准：
+以下为默认值。站点服务端参数以导出配置为准；被控端端口不是服务端端口，不需要部署在 LAN 服务器上：
 
 | 节点 | 用途 | 默认端口 | Windows 中对应什么 |
 | --- | --- | --- | --- |
+| 被控设备 | 独立直连 | TCP `29991` | 明确选择的本机 IP，仅开启共享时监听 |
+| 被控设备 | 站点远控 | TCP `29990` | 仅在站点分配的虚拟 IP 上监听 |
 | LAN | HTTPS 控制/管理网页 | TCP `10443` | 控制网址、LAN 直达入口 |
 | LAN | Relay 中继 | TCP/UDP `18443` | 服务端下发；“本地中继”只填主机 |
 | LAN | STUN | UDP `3478` | 服务端下发 |
@@ -167,7 +173,7 @@ SSH 端口用于管理员登录机器，与 NetGo 客户端入口无关。共享
 
 本轮已增加 Windows/macOS/Linux 被控主机、GPU 硬件编码路径、登录会话无人值守，以及各控制端文本剪贴板和文件传输。使用步骤、系统限制与实测范围见 [远控功能说明](docs/REMOTE_HOST_FEATURES.zh-CN.md)。
 
-远程桌面列表保留有观看权限的主机，并显示“可连接 / 正在使用 / 主机失联 / VPN 未连接 / 共享已关闭”等服务端状态。只有可连接的主机才能启动会话。各平台每次读取一页，按需加载更多，连接前按主机 ID 重新核验状态和权限。Windows 支持仅观看、声音开关、F11 全屏和随显示器缩放的工具栏。刷新尽量保留选中的电脑。刷新或追加失败保留已有列表并提示重试，成功刷新替换旧清单。
+站点远程桌面列表保留有观看权限的主机，并显示“可连接 / 正在使用 / 主机失联 / VPN 未连接 / 共享已关闭”等服务端状态。只有可连接的主机才能启动会话。各平台每次读取一页，按需加载更多，连接前按主机 ID 重新核验状态和权限。Windows 支持仅观看、声音开关、F11 全屏和随显示器缩放的工具栏。刷新尽量保留选中的电脑。刷新或追加失败保留已有列表并提示重试，成功刷新替换旧清单。
 
 编辑授权时，主机当前不支持的已有权限标为“暂不可用”。仅修改到期时间会保留这些权限。新增权限必须由主机当前支持，会话实际权限取主机能力和账号授权的交集。客户端、LAN 服务端和管理网页应同步使用本轮构建。
 
@@ -177,6 +183,7 @@ SSH 端口用于管理员登录机器，与 NetGo 客户端入口无关。共享
 
 ## 6. 文档与验证
 
+- [不部署服务器：独立直连、设备授权和撤销](docs/DIRECT.zh-CN.md)
 - [安装、卸载与离线参数](docs/INSTALLERS.zh-CN.md)
 - [Windows 客户端与字段对照](docs/WINDOWS_CLIENT.zh-CN.md)
 - [五客户端、LAN/VPS 的独立构建](docs/BUILD_CLIENTS.zh-CN.md)

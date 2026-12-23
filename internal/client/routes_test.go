@@ -22,7 +22,7 @@ func TestRouteOperationBoundsLifetimeContext(t *testing.T) {
 		return nil
 	})
 	parent := context.Background()
-	if err := applySelectedRoutes(parent, probe, nil, false); err != nil {
+	if err := applySelectedRoutes(parent, probe, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !errors.Is(operation.Err(), context.Canceled) || parent.Err() != nil {
@@ -30,7 +30,7 @@ func TestRouteOperationBoundsLifetimeContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Millisecond)
 	defer cancel()
-	err := applySelectedRoutes(ctx, routeProbe(func(ctx context.Context, _ []model.Resource) error { <-ctx.Done(); return ctx.Err() }), nil, false)
+	err := applySelectedRoutes(ctx, routeProbe(func(ctx context.Context, _ []model.Resource) error { <-ctx.Done(); return ctx.Err() }), nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("missing route did not honor shorter recovery deadline: %v", err)
 	}

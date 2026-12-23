@@ -24,10 +24,11 @@ export GOMAXPROCS=${GOMAXPROCS:-2} GOFLAGS=${GOFLAGS:--p=1} GOMEMLIMIT=${GOMEMLI
 mkdir -p "$GOCACHE" "$GOMODCACHE" "$GOTMPDIR" "$root/dist/vps/bin"
 CGO_ENABLED=0 go test ./internal/node ./internal/deployment
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X netgo/internal/model.Version=$version" -o "$root/dist/vps/bin/netgo-vpsctl" ./cmd/netgo-vpsctl
+nb_flags=$(python3 -B scripts/build_config.py --target vps --field netbird-ldflags)
 source=$(python3 -B scripts/prepare-upstream.py --path-only)
 cd "$source"
 CGO_ENABLED=0 go test ./relay/cmd ./shared/relay/tls ./shared/relay/client -run 'TestNetGo|Test.*Relay' -count=1
-CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o "$root/dist/vps/bin/netbird-relay" ./relay
+CGO_ENABLED=0 go build -trimpath -ldflags "$nb_flags" -o "$root/dist/vps/bin/netbird-relay" ./relay
 cd "$root"
 frp=$(python3 -c 'import json;print(json.load(open("upstream/versions.lock.json"))["frp"]["version"])')
 GOBIN="$root/dist/vps/bin" CGO_ENABLED=0 go install -trimpath -tags frps,noweb -ldflags '-s -w' "github.com/fatedier/frp/cmd/frps@v$frp"

@@ -104,16 +104,23 @@ void require(bool ok, const char *error) {
 }
 void permission(const Continue &allowed) { require(allowed && allowed(), "remote_closed"); }
 sockaddr_storage address(const std::string &ip, std::uint16_t port, int &length) {
+    require(ip.find('\0') == std::string::npos, "remote_numeric_address_required");
     sockaddr_storage out{};
     auto *v4 = reinterpret_cast<sockaddr_in *>(&out);
     auto *v6 = reinterpret_cast<sockaddr_in6 *>(&out);
     if (inet_pton(AF_INET, ip.c_str(), &v4->sin_addr) == 1) {
+        const auto ip4 = ntohl(v4->sin_addr.s_addr);
+        require(ip4 != 0, "remote_wildcard_bind_forbidden");
+        require(ip4 < 0xe0000000u, "remote_unicast_address_required");
         v4->sin_family = AF_INET;
         v4->sin_port = htons(port);
         length = sizeof(*v4);
         return out;
     }
     if (inet_pton(AF_INET6, ip.c_str(), &v6->sin6_addr) == 1) {
+        require(!IN6_IS_ADDR_UNSPECIFIED(&v6->sin6_addr) && !IN6_IS_ADDR_V4MAPPED(&v6->sin6_addr),
+                "remote_wildcard_bind_forbidden");
+        require(!IN6_IS_ADDR_MULTICAST(&v6->sin6_addr), "remote_unicast_address_required");
         v6->sin6_family = AF_INET6;
         v6->sin6_port = htons(port);
         length = sizeof(*v6);
@@ -164,7 +171,7 @@ std::shared_ptr<SSL_CTX> context() {
     SSL_CTX_set_options(ctx.get(), SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION);
     SSL_CTX_set_session_cache_mode(ctx.get(), SSL_SESS_CACHE_OFF);
     SSL_CTX_set_num_tickets(ctx.get(), 0);
-    // Trust comes from the control-plane device-key pin, checked before any payload.
+    // The viewer checks the site or invitation key pin before sending any payload.
     SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_NONE, nullptr);
     return ctx;
 }
@@ -289,7 +296,8 @@ Connection::Connection(std::unique_ptr<Impl> p) : impl_(std::move(p)) {}
 Connection::~Connection() = default;
 Connection::Connection(Connection &&) noexcept = default;
 Connection &Connection::operator=(Connection &&) noexcept = default;
-Connection Connection::connect(const std::string &ip, std::uint16_t port, const Key &host, Continue allowed) {
+Connection Connection::connect(const std::string &ip, std::uint16_t port, const Key &host, Continue allowed,
+                               const Key *client_identity) {
     permission(allowed);
     require(port != 0, "remote_invalid_port");
     int length = 0;
@@ -309,18 +317,25 @@ Connection Connection::connect(const std::string &ip, std::uint16_t port, const 
                     err == 0,
                 "remote_connect_failed");
     }
-    auto p = std::make_unique<Impl>(std::move(socket), context(), std::move(allowed));
+    auto ctx = context();
+    if (client_identity) identity(ctx.get(), *client_identity);
+    auto p = std::make_unique<Impl>(std::move(socket), std::move(ctx), std::move(allowed));
     p->handshake(false);
-    std::unique_ptr<X509, decltype(&X509_free)> cert(SSL_get1_peer_certificate(p->tls.get()), X509_free);
+    Connection result(std::move(p));
+    auto actual = result.peerKey();
+    require(CRYPTO_memcmp(actual.data(), host.data(), host.size()) == 0, "remote_host_identity_failed");
+    return result;
+}
+Key Connection::peerKey() const {
+    std::unique_ptr<X509, decltype(&X509_free)> cert(SSL_get1_peer_certificate(impl_->tls.get()), X509_free);
     require(bool(cert), "remote_host_identity_failed");
     auto key = X509_get0_pubkey(cert.get());
     Key actual{};
     std::size_t n = actual.size();
     require(key && EVP_PKEY_is_a(key, "ED25519") &&
-                EVP_PKEY_get_raw_public_key(key, actual.data(), &n) == 1 && n == host.size() &&
-                CRYPTO_memcmp(actual.data(), host.data(), host.size()) == 0,
+                EVP_PKEY_get_raw_public_key(key, actual.data(), &n) == 1 && n == actual.size(),
             "remote_host_identity_failed");
-    return Connection(std::move(p));
+    return actual;
 }
 Key Connection::exporter() const {
     Key key{};
@@ -477,21 +492,38 @@ bool Connection::receive(Message &message, std::uint32_t idle_ms) {
         }
     }
 }
+bool validEndpoint(const std::string &ip, uint16_t port) noexcept {
+    if (!port || ip.empty() || ip.size() > 45) return false;
+    try {
+        int length = 0;
+        address(ip, port, length);
+        return true;
+    } catch (...) { return false; }
+}
 struct Listener::Impl {
     SocketOwner socket;
     std::shared_ptr<SSL_CTX> context;
     Continue allowed;
     std::uint16_t port{};
 };
-Listener::Listener(const std::string &ip, std::uint16_t port, const Key &seed, Continue allowed)
+Listener::Listener(const std::string &ip, std::uint16_t port, const Key &seed, Continue allowed,
+                   bool require_client_identity)
     : impl_(std::make_unique<Impl>()) {
     permission(allowed);
-    require(ip != "0.0.0.0" && ip != "::", "remote_wildcard_bind_forbidden");
     int length = 0;
     auto addr = address(ip, port, length);
     impl_->allowed = std::move(allowed);
     impl_->context = context();
     identity(impl_->context.get(), seed);
+    if (require_client_identity) {
+        // TLS CertificateVerify proves possession. A self-signed leaf is an identity,
+        // NOT a grant: the host must authorize its exact key before opening media.
+        SSL_CTX_set_verify(impl_->context.get(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+            [](int ok, X509_STORE_CTX *store) -> int {
+                return X509_STORE_CTX_get_error_depth(store) == 0 &&
+                    (ok || X509_STORE_CTX_get_error(store) == X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT);
+            });
+    }
     impl_->socket.value = ::socket(addr.ss_family, SOCK_STREAM, IPPROTO_TCP);
     require(impl_->socket.value != invalid, "remote_socket_failed");
 #ifdef _WIN32

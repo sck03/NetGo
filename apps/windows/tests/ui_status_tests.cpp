@@ -15,6 +15,11 @@ int main() {
     check(text.details.find(L"2 / 0 KiB") != std::wstring::npos && text.details.find(L"0 / 3 KiB") != std::wstring::npos);
     check(text.details.find(L"等待恢复\r\nretry") != std::wstring::npos);
     check(&connectionResources(status) == &status.at("lease").at("resources"));
+    check(text.summary.find(L"局域网") != std::wstring::npos);
+    status["internet"] = true;
+    check(connectionText(status, true).summary.find(L"互联网出口") != std::wstring::npos);
+    status["lease"]["resources"] = Json::array();
+    check(connectionText(status, true).summary.find(L"未启用转发资源") != std::wstring::npos);
     auto previous = status;
     status["data"] = nullptr;
     status["remote_host"] = nullptr;

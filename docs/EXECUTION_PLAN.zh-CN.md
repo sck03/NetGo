@@ -1,5 +1,7 @@
 # NetGo 原生多平台接入与远程桌面：完整执行方案
 
+**2026-12-23 架构补充：** 本文保留历史计划，原统一账号与单程序要求仅适用于站点模式。Windows 另提供 `NetGoRemote.exe`；两台可达设备可使用[独立直连](DIRECT.zh-CN.md)。实现、测试和未完成的设备验收见[当前记录](REFACTOR_CURRENT.zh-CN.md)。
+
 2026-11-27 当前审查修复与验证状态见 [接续交付记录](https://github.com/sck03/NetGo/blob/cc36472058c310b7812089df60abdcc5d513e625/docs/REFACTOR_REVIEW_2026-11-27.zh-CN.md)：停服与撤权一致性、DTO 契约、上传回收、凭据取消、平台生命周期及续租开销已经按代码和必要测试更新；平台真机验收仍按实际证据记录。
 
 2026-11-27 当前实现、必要验证与平台限制见 [当前重构记录](REFACTOR_CURRENT.zh-CN.md)。下文保留架构设计与完整验收目标，不作为当前已经执行全套验收的证明。
@@ -127,7 +129,7 @@ NetBird 提供内嵌身份、独立 Relay/STUN、路由节点与受权 daemon RP
 
 所有发行物使用精确 tag、commit 或 SHA-256。Go、Node、C++ 工具链、OpenSSL、JSON 和 Vue 纳入 upstream/versions.lock.json；Go/npm 分别由 go.sum/package-lock.json 锁定传递依赖。main/dev 仅为能力参考，不能作为构建输入。
 
-当前实现基线：NetBird v0.83.2、frp v0.72.0、Caddy v2.11.9、Go 1.27.4、Node 26.13.1、GCC 16.1.0、OpenSSL 4.1.0、nlohmann/json 3.12.0、Vue 3.5.46。已核实官方稳定发布；TypeScript 采用与 vue-tsc 兼容的 6.0.3，7.0.2 的不兼容原因保留。Dex 使用 NetBird 原锁定 fork。Wails 已移出产品依赖。HAProxy 由 Linux 包管理器提供，安装前记录实际版本，当前主机未执行其 Linux 运行验收。
+当前实现基线：NetBird v0.85.2、frp v0.72.1、Caddy v2.11.9、Go 1.27.5、Node 26.15.1、GCC 16.1.0、OpenSSL 4.1.1、nlohmann/json 3.12.0、Vue 3.5.48。TypeScript 7.1.2 不导出 vue-tsc 3.4.4 所需的 `./lib/tsc`，保留兼容的 6.0.3。Dex 使用 NetBird 原锁定 fork。[NetBird 0.86 候选评估](../upstream/README.md)不改变构建输入。Wails 已移出产品依赖。HAProxy 由 Linux 包管理器提供，安装前记录实际版本，当前主机未执行其 Linux 运行验收。
 
 ## 4. 部署架构
 
@@ -695,10 +697,10 @@ Android/macOS/iOS/Linux 桌面已进入当前 RD0–RD6 路线。其后才考虑
 | --- | --- | --- |
 | S01 | `https://docs.netbird.io/selfhosted/identity-providers/local` | 本地用户、内嵌 Dex、issuer 和存储 |
 | S02 | `https://docs.netbird.io/selfhosted/maintenance/scaling/set-up-external-relays` | Relay/STUN、外部配置关闭内嵌组件、WS/QUIC、TLS |
-| S03 | `https://raw.githubusercontent.com/netbirdio/netbird/v0.83.2/combined/config.yaml.example` | 实际外部覆盖配置与服务端组成 |
+| S03 | `https://raw.githubusercontent.com/netbirdio/netbird/v0.85.2/combined/config.yaml.example` | 实际外部覆盖配置与服务端组成 |
 | S04 | `https://docs.netbird.io/manage/networks/how-routing-peers-work` | Linux 转发、INPUT/FORWARD 和网络资源 |
 | S05 | `https://docs.netbird.io/client/grpc-socket` | 本地 IPC、proto、调用者权限 |
-| S06 | `https://raw.githubusercontent.com/netbirdio/netbird/v0.83.2/client/proto/daemon.proto` | LoginRequest、WaitSSOLogin 和集成边界 |
+| S06 | `https://raw.githubusercontent.com/netbirdio/netbird/v0.85.2/client/proto/daemon.proto` | LoginRequest、WaitSSOLogin 和集成边界 |
 | S07 | `https://docs.netbird.io/about-netbird/understanding-nat-and-connectivity` | NAT、候选、直连与中继 |
 | S08 | `https://gofrp.org/en/docs/features/tcp-udp/` | TCP 反向转发 |
 | S09 | `https://raw.githubusercontent.com/wailsapp/wails/master/website/docs/introduction.mdx` | Go + Web 桌面框架和平台依赖 |
@@ -708,11 +710,11 @@ Android/macOS/iOS/Linux 桌面已进入当前 RD0–RD6 路线。其后才考虑
 | S13 | `https://docs.netbird.io/about-netbird/ports-and-firewalls` | 数据端口、出站约束和中继 |
 | S14 | `https://docs.haproxy.org/3.0/configuration.html` | TCP 模式与 TLS SNI 检查；具体发行版本另锁定 |
 | S15 | `https://caddyserver.com/docs/caddyfile/directives/reverse_proxy`；`https://caddyserver.com/docs/automatic-https` | gRPC 转发、证书与 DNS challenge |
-| S16 | `https://raw.githubusercontent.com/fatedier/frp/v0.72.0/conf/frpc_full_example.toml` | frp TLS、serverName、验证和 ClientHello 设置 |
+| S16 | `https://raw.githubusercontent.com/fatedier/frp/v0.72.1/conf/frpc_full_example.toml` | frp TLS、serverName、验证和 ClientHello 设置 |
 | S17 | `https://raw.githubusercontent.com/netbirdio/netbird/main/LICENSE` | 仓库按目录许可；发行时核对固定 tag |
 | S18 | `https://raw.githubusercontent.com/fatedier/frp/dev/LICENSE`；`https://raw.githubusercontent.com/wailsapp/wails/master/LICENSE` | frp/Wails 许可；发行时核对固定 tag |
-| S19 | `https://api.github.com/repos/netbirdio/netbird/releases`；`https://raw.githubusercontent.com/netbirdio/netbird/v0.83.2/go.mod` | NetBird 候选与 Go 工具链 |
-| S20 | `https://api.github.com/repos/fatedier/frp/releases`；`https://raw.githubusercontent.com/fatedier/frp/v0.72.0/go.mod` | frp 候选与 Go 要求 |
+| S19 | `https://api.github.com/repos/netbirdio/netbird/releases`；`https://raw.githubusercontent.com/netbirdio/netbird/v0.85.2/go.mod` | NetBird 候选与 Go 工具链 |
+| S20 | `https://api.github.com/repos/fatedier/frp/releases`；`https://raw.githubusercontent.com/fatedier/frp/v0.72.1/go.mod` | frp 候选与 Go 要求 |
 | S21 | `https://api.github.com/repos/wailsapp/wails/releases`；`https://raw.githubusercontent.com/wailsapp/wails/v2.17.1/v2/go.mod` | Wails v2 候选与 Go 要求 |
 | S22 | `https://docs.netbird.io/selfhosted/external-reverse-proxy`；`https://docs.netbird.io/get-started/cli` | HTTP/2/gRPC、外部地址映射和客户端参数 |
 

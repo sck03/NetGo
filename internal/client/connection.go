@@ -91,10 +91,6 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 	if e != nil {
 		return e
 	}
-	if e = c.saveVerifiedLogin(gen, p, alias, *password, internet); e != nil {
-		return e
-	}
-	*password = ""
 	remote.HTTP = selector.Client()
 	remote.Now = selector.Now
 	if engine, ok := c.Engine.(InternetEngine); ok {
@@ -127,13 +123,36 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 		defer done()
 		_ = remote.Call(cleanup, "DELETE", "/netgo/v2/sessions/"+lease.ID, nil, nil, "")
 	}()
-	applyRoutes := func(parent context.Context) error {
-		return applySelectedRoutes(parent, c.Engine, lease.Resources, internet)
+	// Never unmarshal renewals into slices shared with Status. Publish only installed routes.
+	install := func(parent context.Context, next model.Lease) error {
+		selected, err := SelectedResources(next.Resources, internet)
+		if err != nil {
+			return err
+		}
+		if err = applySelectedRoutes(parent, c.Engine, selected); err != nil {
+			return err
+		}
+		next.Resources = selected
+		lease = next
+		return nil
 	}
-	if e = applyRoutes(loginCtx); e != nil {
+	if e = install(loginCtx, lease); e != nil {
 		return e
 	}
-	c.set(gen, func(s *Status) { s.State = "negotiating"; s.Lease = lease })
+	if e = loginCtx.Err(); e != nil {
+		return e
+	}
+	if e = c.saveVerifiedLogin(gen, p, alias, *password, internet); e != nil {
+		return e
+	}
+	*password = ""
+	c.set(gen, func(s *Status) {
+		s.State = "negotiating"
+		s.Lease = lease
+		if len(lease.Resources) == 0 {
+			s.State = "connected"
+		}
+	})
 	remoteConnection := c.attachRemote(ctx, p.ID, scope, auth, pk, remote)
 	defer c.detachRemote(remoteConnection)
 	restoreEngine := func(token string) error {
@@ -145,7 +164,7 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 		if err := c.Engine.Up(recovery, engineProfile()); err != nil {
 			return err
 		}
-		return applyRoutes(recovery)
+		return applySelectedRoutes(recovery, c.Engine, lease.Resources)
 	}
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
@@ -216,7 +235,8 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 				return errors.New("lease_expired")
 			}
 			if time.Since(lastRenew) >= 30*time.Second || lease.ExpiresAt.Sub(selector.Now()) < 40*time.Second {
-				e = remote.Call(ctx, "POST", "/netgo/v2/sessions/"+lease.ID+"/renew", map[string]any{"Generation": gen}, &lease, "")
+				var next model.Lease
+				e = remote.Call(ctx, "POST", "/netgo/v2/sessions/"+lease.ID+"/renew", map[string]any{"Generation": gen}, &next, "")
 				if e != nil {
 					if terminalControlError(e) {
 						return e
@@ -225,7 +245,7 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 					continue
 				}
 				lastRenew = time.Now()
-				if e = applyRoutes(ctx); e != nil {
+				if e = install(ctx, next); e != nil {
 					return e
 				}
 			}

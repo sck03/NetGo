@@ -1,6 +1,13 @@
 # Linux native client
 
-Status polling and UI commands share one service worker. A user command can replace a queued poll or run immediately after an in-flight read. The connect action consumes the password after it reserves the command slot. Disconnect uses its independent cancellation path.
+Run `netgo-desktop --direct` to open the independent GTK window without site
+sign-in, the per-user connection service or VPN polling. Enter the local IP to
+share, or paste an NGD1 invitation to view. The device identity is temporary;
+verify the peer and approve each connection locally. Desktop portal permissions
+still apply. Direct file exchange uses `DirectExchange`, not the site folder.
+See the [direct mode guide](../../docs/DIRECT.zh-CN.md).
+
+In site mode, status polling and UI commands share one service worker. A user command can replace a queued poll or run immediately after an in-flight read. The connect action consumes the password after it reserves the command slot. Disconnect uses its independent cancellation path.
 
 GTK 4.10+ UI, the per-user Go connection service, shared C ABI host/viewer and
 bounded clipboard/file exchange. Device keys and login secrets remain in the
@@ -9,7 +16,7 @@ connection service; user IPC uses an owner-checked mode 0600 Unix socket.
 Host capture uses X11/ximagesrc with XTest, or a combined Wayland RemoteDesktop /
 ScreenCast portal session and PipeWire. System selection happens before host
 registration. Input capability reflects the actual portal grant. Persistent
-restore tokens are used only for explicit unattended opt-in; compositor policy
+restore tokens are used only for explicit site unattended opt-in; compositor policy
 still controls restoration. No arbitrary Wayland input or permission bypass is
 attempted. Linux audio hosting is not advertised. Viewer audio playback is optional and uses the existing GStreamer stack; it is negotiated only when the remote host supports AUDIO. The appsrc queue is capped at 19,200 bytes and playback errors stop the session. Disable the playback checkbox if the desktop has no working audio sink.
 

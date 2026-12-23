@@ -210,11 +210,17 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
   check();auto peer=transport->call("GET","/netgo/v2/peer",nullptr,seed,token);
   lease=transport->call("POST","/netgo/v2/sessions",{{"peer_id",peer.at("ID")},{"generation",gen},{"replace",replace}},seed,token,randomID());
   if(internet&&p.value("InternetDNS",Json::array()).empty())throw Error("internet_not_configured");
-  auto resources=selectedResources(lease.at("resources"),internet);routeConflicts(resources);
-  engine("routes",{{"resources",resources}});
+  auto installRoutes = [&](Json& next) {
+   auto resources = selectedResources(next.at("resources"), internet);
+   routeConflicts(resources);
+   engine("routes", {{"resources",resources}});
+   next["resources"] = std::move(resources);
+  };
+  installRoutes(lease);
+  check();
   if(remember)rememberLogin(p,alias,password);else credentialDelete("password/"+id);
-  wipe(password);state(gen,"negotiating","",{{"lease",lease},{"internet",internet}});
-  {std::lock_guard lock(mutex_);remoteReady_=true;remoteContext_={{"site_id",id},{"credential_scope",scope},{"user_id",userID},{"device_id",deviceID},{"generation",gen},{"lease",lease},{"public_key",publicKey(seed)}};}
+  wipe(password);state(gen,lease.at("resources").empty()?"connected":"negotiating","",{{"lease",lease},{"internet",internet}});
+  {std::lock_guard lock(mutex_);remoteReady_=true;remoteContext_={{"site_id",id},{"credential_scope",scope},{"user_id",userID},{"device_id",deviceID},{"generation",gen},{"lease",{{"ip",lease.at("ip")}}},{"public_key",publicKey(seed)}};}
   auto remoteWork=[&](const std::shared_ptr<RemoteJob>& job){
    if(!job||job->abandoned)return;
    try{
@@ -289,21 +295,23 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
      refreshPending = false;
      refreshFailed = false;
      authLock.unlock();
-     if(tokenChanged){engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",selectedResources(lease.at("resources"),internet)}});}
+     if(tokenChanged){engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",lease.at("resources")}});}
     }
     // Recover an offline peer before renewal; the authority correctly refuses
     // leases for disconnected peers. A new tick must observe it connected.
     auto data=engine("status");
     auto engineState=data.value("state","");
     if(engineState!="Connected"&&engineState!="connected"){
-     engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",selectedResources(lease.at("resources"),internet)}});
+     engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",lease.at("resources")}});
      throw Error("engine_recovering");
     }
     if(transport->now()>=parseTime(lease.at("expires_at")))throw Error("lease_expired");
     if(Clock::now()-renewed>=std::chrono::seconds(30)||parseTime(lease.at("expires_at"))-transport->now()<std::chrono::seconds(40)){
-     lease=transport->call("POST","/netgo/v2/sessions/"+lease.at("id").get<std::string>()+"/renew",{{"Generation",gen}},seed,token);renewed=Clock::now();
-     engine("routes",{{"resources",selectedResources(lease.at("resources"),internet)}});
-     {std::lock_guard lock(mutex_);remoteContext_["lease"]=lease;}
+     auto next=transport->call("POST","/netgo/v2/sessions/"+lease.at("id").get<std::string>()+"/renew",{{"Generation",gen}},seed,token);
+     installRoutes(next);
+     lease=std::move(next);
+     renewed=Clock::now();
+     {std::lock_guard lock(mutex_);remoteContext_["lease"]["ip"]=lease.at("ip");}
     }
     failed=0;
     auto path=data.value("path","negotiating");state(gen,!lease.at("resources").empty()&&path=="negotiating"?"negotiating":"connected","",{{"data",data},{"lease",lease},{"control",transport->kind()},{"control_candidate",transport->candidate()}});

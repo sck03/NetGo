@@ -31,6 +31,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
                 return agentMain(args[2], true);
             return 2;
         }
+        if (args.size() == 1 && (args[0] == L"--direct" || args[0] == L"--direct-resume"))
+            return remoteMain(instance, show, {}, true, args[0] == L"--direct-resume");
         if (args.size() == 3 && args[0] == L"--remote" && args[1] == L"--site") {
             return remoteMain(instance, show, args[2]);
         }

@@ -47,6 +47,7 @@ type RemoteSession struct {
 	Capabilities    uint32    `json:"capabilities"`
 	RequireConsent  bool      `json:"require_consent"`
 	CreatedAt       time.Time `json:"created_at"`
+	ActivatedAt     time.Time `json:"activated_at"`
 	ClosedAt        time.Time `json:"closed_at"`
 	IssuedAt        time.Time `json:"issued_at"`
 	ExpiresAt       time.Time `json:"expires_at"`

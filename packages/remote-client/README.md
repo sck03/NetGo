@@ -1,11 +1,29 @@
-# Shared native remote viewer
+# Shared native remote viewer and host
 
-`netgo_remote_client.h` is a pure C interface for Windows/GTK and the
-Android/Apple bridges. The application supplies authenticated control IO,
-its existing device signature, cancellation, input and platform decoders.
-No private key, token, platform window or C++ container crosses the ABI.
+Choose a factory explicitly. Both modes share the host/viewer C handles, media,
+input, file exchange, cancellation and teardown. Neither mode falls back to the
+other. Cancel, join the caller's worker, then destroy the handle.
 
-The shared worker checks the user/host capability intersection, reconstructs
+## Independent direct mode
+
+[`netgo_remote_direct.h`](include/netgo_remote_direct.h) creates an independent
+identity from system randomness or a dedicated OS-protected 32-byte seed. It
+never exports that seed. `ng_direct_client_create` pins the host using an NGD1
+invitation; `ng_direct_host_create` listens on one numeric address and requires
+local consent for the authenticated peer and negotiated permissions. The
+invitation alone grants nothing. No site tokens, tickets, control callbacks,
+VPN or sign-in are needed. The site unattended flag is not valid in this mode.
+Windows can remember an explicit per-device grant; other desktop hosts prompt
+for each connection. A 15-second monotonic heartbeat deadline bounds liveness.
+See the [operator guide](../../docs/DIRECT.zh-CN.md).
+
+## Site mode
+
+`netgo_remote_client.h` and `netgo_remote_host.h` expose the site factories.
+The application supplies authenticated control IO and the existing device
+signature callback; site private keys and tokens stay outside the ABI.
+
+The site worker checks the user/host capability intersection, reconstructs
 the signed binding, pins the target Ed25519 TLS key, proves possession with
 the TLS exporter, and enforces a suspend-aware monotonic ticket deadline. It
 anchors only to server_unix_ms in the authenticated authorization response and
@@ -17,10 +35,12 @@ monotonic deadline. The LAN server and clients must be updated together for thes
 The monitor observes host consumption once, then renews authorization every
 three seconds using the last server-issued sequence. Renewal rechecks live
 permissions and must return a strictly newer active sequence; failed control IO
-stops the connection. Queues and wire messages are bounded. Cancel, join the caller's
-worker, then destroy; callbacks cannot outlive run. Final DELETE cleanup uses a
+stops the connection. Queues and wire messages are bounded. Callbacks cannot
+outlive run. Final DELETE cleanup uses a
 separate bounded deadline after viewer cancellation, while the existing VPN
 identity remains available.
+
+## Shared media and commands
 
 Video payloads are Annex B H.264. Audio kind 10 carries at most 960 frames of
 48 kHz stereo PCM S16LE (3840 bytes). Audio is requested only when both peers

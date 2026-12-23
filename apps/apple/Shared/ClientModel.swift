@@ -51,14 +51,29 @@ struct SiteItem: Identifiable, Equatable {
         videoStats = ""
         textInput.interrupt()
     }
+    let directDevice = DirectDevice()
+    @Published var directViewOnly = true
+    @Published var directAudio = false
+    private var directViewer = false
+    func viewDirect(_ invitation: String) {
+        let value = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.hasPrefix("NGD1@"), value.utf8.count <= 128, !value.utf8.contains(0) else {
+            message = "请粘贴完整直连邀请"; return
+        }
+        clearRemotePresentation()
+        directViewer = true
+        viewer.control = nil
+        viewer.start(site: "", host: value, audio: directAudio, viewOnly: directViewOnly, direct: directDevice)
+    }
     func stopViewer() {
+        directViewer = false
         viewer.stop()
         clearRemotePresentation()
     }
     private func stopRemote(suspend: Bool = true) {
-        stopViewer()
+        if !directViewer { stopViewer() }
 #if os(macOS)
-        stopSharing(suspend: suspend)
+        if !directSharing { stopSharing(suspend: suspend) }
 #endif
     }
     @Published var alias = ""
@@ -88,13 +103,37 @@ struct SiteItem: Identifiable, Equatable {
     @Published private(set) var sharingMessage = "本机共享尚未开启"
     var unattended: Bool { sharing.enabled }
     func setUnattended(_ value: Bool) {
-        if !value { stopSharing(); disableUnattendedAction?() }
+        if !value {
+            if !directSharing { stopSharing() }
+            disableUnattendedAction?()
+        }
         do {
             try sharing.setEnabled(value)
             if value && !sharing.requested { sharingMessage = "登录启动注册失败，请检查系统登录项" }
         } catch { sharingMessage = "登录启动设置失败：" + error.localizedDescription }
     }
+    private var pendingInvitation = ""
+    @Published private(set) var directSharing = false
+    @Published private(set) var directInvitation = ""
+    func shareDirect(_ ip: String) {
+        let address = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let invitation = directDevice.invitation(for: address) else {
+            sharingMessage = "请输入可用的本机 IPv4 或 IPv6 地址"; return
+        }
+        directSharing = true
+        remoteSuspended = true
+        pendingInvitation = invitation
+        directInvitation = ""
+        sharingMessage = "正在开启独立直连共享…"
+        host.start(site: "", unattended: false, direct: directDevice, address: address)
+    }
+    private func clearDirectShare() {
+        directSharing = false
+        pendingInvitation = ""
+        directInvitation = ""
+    }
     func stopSharing(suspend: Bool = true) {
+        clearDirectShare()
         if suspend { remoteSuspended = true }
         host.stop()
         let text = suspend ? "本机共享已停止" : "等待网络连接"
@@ -102,6 +141,7 @@ struct SiteItem: Identifiable, Equatable {
     }
     func shareDesktop() {
         guard remoteReady,let request=remoteRequest else { return };remoteSuspended=false;let site=selected
+        clearDirectShare()
         host.start(site:site,unattended:unattended) { method,_,body,_,active in
             if method=="LOCAL_CONTEXT" { return try request("GET","/desktop/remote/context?site="+site,"",active) }
             return try request("POST","/desktop/remote/call",body,active)
@@ -154,7 +194,7 @@ struct SiteItem: Identifiable, Equatable {
         var updated = sharing
         updated.refresh()
         guard updated.registration != sharing.registration else { return }
-        if unattended && !updated.enabled { stopSharing() }
+        if unattended && !updated.enabled && !directSharing { stopSharing() }
         sharing = updated
     }
 #endif
@@ -162,6 +202,7 @@ struct SiteItem: Identifiable, Equatable {
     init() {
         sites = (UserDefaults.standard.stringArray(forKey:"sites") ?? []).compactMap { raw in guard let object = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any], let id = object["ID"] as? String else { return nil }; return SiteItem(id:id,name:object["Name"] as? String ?? id,raw:raw,importID:(UserDefaults.standard.dictionary(forKey:"siteImportIDs")?[id] as? String) ?? "",needsImport:UserDefaults.standard.stringArray(forKey:"pendingSites")?.contains(id) ?? false,trusted:UserDefaults.standard.stringArray(forKey:"trustedSites")?.contains(id) ?? false) }
         selected = UserDefaults.standard.string(forKey:"remoteSite") ?? sites.first?.id ?? ""
+        viewer.ended = { [weak self] in self?.directViewer = false }
         viewer.changed = { [weak self] text in self?.message = text }
         textInput.changed = { [weak self] text in self?.message = text }
         viewer.event = { [weak self] value,current in self?.exchangeEvent(value,current:current) }
@@ -173,7 +214,12 @@ struct SiteItem: Identifiable, Equatable {
 #if os(macOS)
         host.changed = { [weak self] event in
             switch event {
+            case .listening:
+                if let self, self.directSharing { self.directInvitation = self.pendingInvitation }
+            case .stopped:
+                self?.clearDirectShare()
             case .permissionRequired:
+                self?.clearDirectShare()
                 self?.remoteSuspended = true
                 self?.sharingMessage = "请在系统设置中允许 NetGo 屏幕录制，再重新开启共享"
             case .message(let text): self?.sharingMessage = text
@@ -325,7 +371,7 @@ struct SiteItem: Identifiable, Equatable {
                     }
                     self.remoteActive = active
 #if os(macOS)
-                    if self.unattended && !self.remoteSuspended && Date()>=self.nextRemoteAttempt {
+                    if self.unattended && !self.directSharing && !self.remoteSuspended && Date()>=self.nextRemoteAttempt {
                         if self.remoteReady,object["site_id"] as? String == self.selected,!self.host.isRunning {
                             self.nextRemoteAttempt=Date().addingTimeInterval(30);self.shareDesktop()
                         } else if !self.connected,["failed","disconnected"].contains(object["state"] as? String ?? "") {
@@ -371,6 +417,7 @@ struct SiteItem: Identifiable, Equatable {
     }
     func view(_ host: HostItem) {
         guard host.ready, remoteReady, let request = remoteRequest else { return }
+        directViewer = false
         viewer.control = { [site=selected] method,_,body,_,active in
             switch method {
             case "LOCAL_CONTEXT": return try request("GET","/desktop/remote/context?site=" + site,"",active)

@@ -38,13 +38,13 @@ function Run-Check([string]$Name,[scriptblock]$Action){
 function Check-Command { if($LASTEXITCODE -ne 0){throw "Command failed ($LASTEXITCODE)"} }
 $success=$false
 try {
- $env:PATH=(Join-Path $root '.tools/go/bin')+';'+(Join-Path $root '.tools/node-v26.13.1-win-x64')+';'+(Join-Path $Toolchain 'bin')+';'+$env:PATH
+ $lock=Get-Content -LiteralPath (Join-Path $root 'upstream/versions.lock.json') -Raw | ConvertFrom-Json
+ $env:PATH=(Join-Path $root '.tools/go/bin')+';'+(Join-Path $root ".tools/node-v$($lock.toolchain.node)-win-x64")+';'+(Join-Path $Toolchain 'bin')+';'+$env:PATH
  Set-NetGoProjectEnvironment
  Remove-Item Env:GOOS -ErrorAction SilentlyContinue
  Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
  $env:CGO_ENABLED='1';$env:CC=Join-Path $Toolchain 'bin/gcc.exe'
  Run-Check 'tool-versions' {
-  $lock=Get-Content -LiteralPath (Join-Path $root 'upstream/versions.lock.json') -Raw | ConvertFrom-Json
   $go=go version;Check-Command;$go
   if($go -notmatch [regex]::Escape('go'+$lock.toolchain.go)){throw 'Go toolchain differs from lock'}
   $node=node --version;Check-Command;$node
@@ -58,14 +58,14 @@ try {
  Run-Check 'remote-core' { & $Python -B "$PSScriptRoot/verify-remote.py" --output "$Output/remote-core-build";Check-Command }
  # Build embedded web assets before Go tests, including in a clean checkout.
  Run-Check 'frontend' { npm ci --no-fund;Check-Command;npm test;Check-Command;npm run build;Check-Command }
- Run-Check 'go-race' { go test -race ./internal/... ./cmd/...;Check-Command }
- Run-Check 'go-vet' { go vet ./internal/... ./cmd/...;Check-Command }
+ Run-Check 'go-race' { go test -race -count=1 -mod=readonly ./...;Check-Command }
+ Run-Check 'go-vet' { go vet -mod=readonly ./...;Check-Command }
  Run-Check 'scripts' { & "$PSScriptRoot/verify-scripts.ps1" -Bash $Bash -Python $Python }
  Run-Check 'certificates' { & $Python -B "$PSScriptRoot/verify-certificates.py" --bash $Bash;Check-Command }
  $ctl=Join-Path $Output 'netgoctl.exe'
  Run-Check 'cli-build' { $env:CGO_ENABLED='0';go build -trimpath -o $ctl ./cmd/netgoctl;Check-Command }
  Run-Check 'deploy-validators' {
-  & $Python -B "$PSScriptRoot/verify-deploy.py" --netgoctl $ctl --caddy "$root/.tools/caddy/caddy.exe" --frpc "$root/.tools/frp/frp_0.72.0_windows_amd64/frpc.exe" --frps "$root/.tools/frp/frp_0.72.0_windows_amd64/frps.exe" --output "$Output/deployment"
+  & $Python -B "$PSScriptRoot/verify-deploy.py" --netgoctl $ctl --caddy "$root/.tools/caddy/caddy.exe" --frpc "$root/.tools/frp/frp_$($lock.frp.version)_windows_amd64/frpc.exe" --frps "$root/.tools/frp/frp_$($lock.frp.version)_windows_amd64/frps.exe" --output "$Output/deployment"
   Check-Command
  }
  if($SkipNative){$checks.Add(@{name='native';status='NOT-RUN'})}else{

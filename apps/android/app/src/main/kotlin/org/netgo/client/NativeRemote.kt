@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Keep
-class NativeRemote(private val site: String, private val host: String, private val surface: Surface, private val controlClient: Client, private val requestedCapabilities: Int) : RemoteActivity {
+class NativeRemote(private val site: String, private val host: String, private val surface: Surface, private val controlClient: Client?, private val requestedCapabilities: Int, private val direct: Boolean) : RemoteActivity {
     @Volatile private var active = true
     private val closed = AtomicBoolean(false)
 	val isActive: Boolean get() = active
@@ -40,11 +40,11 @@ class NativeRemote(private val site: String, private val host: String, private v
             main.post { if (active || completion) event?.invoke(value) }
         }
     }
-    private external fun startNative(site: String, host: String, capabilities: Int): Long
+    private external fun startNative(site: String, host: String, capabilities: Int, direct: Boolean): Long
     private external fun cancelNative(handle: Long)
     private external fun inputNative(handle: Long, json: ByteArray): Boolean
     fun start() {
-        handle = startNative(site, host, requestedCapabilities)
+        handle = startNative(site, host, requestedCapabilities, direct)
         if (handle == 0L) { onStatus("remote_client_failed"); onClosed() }
         else {
             current.set(this)
@@ -66,11 +66,11 @@ class NativeRemote(private val site: String, private val host: String, private v
     // The native core owns retry policy. Preserve terminal authorization errors
     // instead of letting JNI clear them into an indistinguishable transport error.
     @Keep fun control(method: String, path: String, body: String, key: String): ByteArray = try {
-        (if (method == "CONTEXT") controlClient.remoteContext(site) else controlClient.remoteCall(site, method, path, body, key, this)).toByteArray(Charsets.UTF_8)
+        (if (method == "CONTEXT") checkNotNull(controlClient).remoteContext(site) else checkNotNull(controlClient).remoteCall(site, method, path, body, key, this)).toByteArray(Charsets.UTF_8)
     } catch (error: Exception) {
         JSONObject().put("error", error.message ?: "remote_invalid_control_response").toString().toByteArray(Charsets.UTF_8)
     }
-    @Keep fun sign(message: ByteArray): ByteArray = controlClient.signPossession(site, message)
+    @Keep fun sign(message: ByteArray): ByteArray = checkNotNull(controlClient).signPossession(site, message)
     @Keep fun onFormat(width: Int, height: Int, fps: Int, caps: Int): Boolean = try {
         if (!active || width !in 2..4096 || height !in 2..2160) false else {
             releaseMedia()
@@ -110,11 +110,13 @@ class NativeRemote(private val site: String, private val host: String, private v
     }
     companion object {
         init { System.loadLibrary("netgo-remote-jni") }
+        external fun deviceCodeNative(): String
+        external fun invitationAddressNative(invitation: String): String?
         external fun textLimitNative(): Int
         external fun viewerCapabilitiesNative(viewOnly: Boolean, audio: Boolean): Int
         external fun fileNameValidNative(name: ByteArray): Boolean
         private val current = AtomicReference<NativeRemote?>(null)
-        fun stopCurrent() { current.getAndSet(null)?.stop() }
+        fun stopSiteSession() { current.get()?.takeUnless { it.direct }?.stop() }
         fun releaseCurrentInput() { current.get()?.send(JSONObject().put("type", "release")) }
     }
 }

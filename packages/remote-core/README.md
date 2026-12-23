@@ -1,12 +1,12 @@
 # NetGo remote session core
 
-RD1a foundation, not a remote desktop implementation. This library is not linked
-into the current VPN product and does not advertise a new product capability.
+The native site host and viewer use this authorization gate. Independent direct
+sessions use a separate local consent and heartbeat policy in `remote-client`.
 
 The C++17 static library has no third-party runtime dependencies, network socket,
 background thread, codec or platform UI. Its public C ABI exposes opaque lifetime
 handles, fixed-size versioned records and explicit result codes. C and C++ callers
-are compiled and linked in the tests; JNI/ObjC++ adapters have not been built.
+are compiled and linked in the tests. Platform bridges use `remote-client`.
 
 The gate enforces target/controller/boot binding, six separate capabilities,
 default local consent, generation, increasing renewal sequence, bounded 30-second

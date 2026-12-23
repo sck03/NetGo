@@ -94,7 +94,7 @@ func (c *Controller) RemoteContext(site string) (map[string]any, error) {
 	if connection == nil || connection.site != site || connection.ctx.Err() != nil {
 		return nil, errors.New("remote_site_disconnected")
 	}
-	return map[string]any{"site_id": site, "user_id": connection.user, "device_id": connection.device, "public_key": connection.public, "generation": c.status.Generation, "lease": c.status.Lease}, nil
+	return map[string]any{"site_id": site, "user_id": connection.user, "device_id": connection.device, "public_key": connection.public, "generation": c.status.Generation, "lease": map[string]string{"ip": c.status.Lease.IP}}, nil
 }
 func (c *Controller) SignPossession(site, message string) (string, error) {
 	if len(message) != 123 || !strings.HasPrefix(message, "NetGo remote possession v1\x00") {

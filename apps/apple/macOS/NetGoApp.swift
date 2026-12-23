@@ -11,7 +11,7 @@ import NetGoApple
                 .onAppear { runtime.attach(model) }
                 .onDisappear {
                     model.stopViewer()
-                    if !model.unattended { model.stopSharing() }
+                    if model.directSharing || !model.unattended { model.stopSharing() }
                 }
         }.defaultSize(width:640,height:700)
     }

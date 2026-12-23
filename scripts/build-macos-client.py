@@ -10,7 +10,7 @@ import shutil
 import subprocess
 from apple_toolchain import ROOT, environment, native, run, sums, licenses
 from apple_project import create
-from build_config import config, project_ldflags, write_buildinfo
+from build_config import config, netbird_ldflags, project_ldflags, write_buildinfo
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -36,7 +36,7 @@ def main():
     binaries=ROOT/'.cache/macos-binaries';binaries.mkdir(exist_ok=True)
     run(['go','build','-trimpath','-ldflags='+project_ldflags(build_config['version']),'-o',binaries/'netgo-client-service','./cmd/netgo-client-service'],env=env)
     upstream=Path(subprocess.check_output(['python3','-B',str(ROOT/'scripts/prepare-upstream.py'),'--path-only'],env=env,text=True).strip())
-    run(['go','build','-trimpath','-ldflags=-s -w','-o',binaries/'netbird','./client'],cwd=upstream,env=env)
+    run(['go','build','-trimpath','-ldflags='+netbird_ldflags(),'-o',binaries/'netbird','./client'],cwd=upstream,env=env)
     resources=licenses(ROOT/'.cache/macos-legal/licenses',upstream,env)
     project=create('macOS',ROOT/'.cache/project-macos',archive,resources=resources,selected_version=build_config['version'],build_number=args.build_number)
     build=ROOT/'.cache/xcode-macos'

@@ -15,6 +15,7 @@ type HistorySession struct {
 	UserID       string    `json:"user_id"`
 	HostID       string    `json:"host_id"`
 	CreatedAt    time.Time `json:"created_at"`
+	ActivatedAt  time.Time `json:"activated_at"`
 	ClosedAt     time.Time `json:"closed_at"`
 }
 

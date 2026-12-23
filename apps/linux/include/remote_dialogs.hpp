@@ -11,5 +11,5 @@ using DialogActive = std::function<bool()>;
 std::string remoteClipboard(WindowProvider window, MainDispatch dispatch, DialogActive active,
                             bool set, const std::string &text);
 bool requestConsent(WindowProvider window, MainDispatch dispatch, DialogActive active,
-                    const std::string &account, uint32_t capabilities);
+                    const std::string &account, uint32_t capabilities, bool direct);
 }

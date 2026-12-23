@@ -29,11 +29,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.13.1'
+          node-version: '26.15.1'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
@@ -44,5 +44,5 @@ jobs:
       - name: Test the embedded console over loopback HTTPS
         run: |
           google-chrome --version
-          python -m pip install --only-binary=:all: playwright==1.63.0
+          python -m pip install --only-binary=:all: playwright==1.66.0
           go test -v -count=1 -timeout=4m -tags browser ./tests/browser

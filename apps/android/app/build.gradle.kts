@@ -49,7 +49,7 @@ kotlin {
 
 dependencies {
   testImplementation("junit:junit:4.13.2")
-  testImplementation("org.json:json:20240303")
+  testImplementation("org.json:json:20261213")
   implementation(files("libs/netgo-mobile.aar"))
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)

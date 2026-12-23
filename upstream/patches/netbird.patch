@@ -207,7 +207,7 @@ index 0000000..c8716c3
 +}
 diff --git a/client/cmd/netgo_rpc.go b/client/cmd/netgo_rpc.go
 new file mode 100644
-index 0000000..84ecd5b
+index 0000000..69afec9
 --- /dev/null
 +++ b/client/cmd/netgo_rpc.go
 @@ -0,0 +1,275 @@
@@ -488,7 +488,7 @@ index 0000000..84ecd5b
 +}
 diff --git a/client/cmd/netgo_rpc_stream_test.go b/client/cmd/netgo_rpc_stream_test.go
 new file mode 100644
-index 0000000..f4907f4
+index 0000000..f2fffdc
 --- /dev/null
 +++ b/client/cmd/netgo_rpc_stream_test.go
 @@ -0,0 +1,31 @@
@@ -524,10 +524,10 @@ index 0000000..f4907f4
 +	}
 +}
 diff --git a/client/firewall/nftables/chains_linux.go b/client/firewall/nftables/chains_linux.go
-index f31bbac..575ff6f 100644
+index 422ffd4..ce0c794 100644
 --- a/client/firewall/nftables/chains_linux.go
 +++ b/client/firewall/nftables/chains_linux.go
-@@ -307,6 +307,9 @@ func (r *family) acceptExternalChainsRules(includeForward bool) error {
+@@ -324,6 +324,9 @@ func (r *family) acceptExternalChainsRules(includeForward bool) error {
  }
  
  func (r *family) applyExternalChainAccept(chain *nftables.Chain, intf []byte, includeForward bool) {
@@ -537,7 +537,7 @@ index f31bbac..575ff6f 100644
  	if chain.Hooknum == nil {
  		log.Debugf("skipping external chain %s/%s: hooknum is nil", chain.Table.Name, chain.Name)
  		return
-@@ -536,7 +539,17 @@ func (r *family) findExternalChains() []*nftables.Chain {
+@@ -553,7 +556,17 @@ func (r *family) findExternalChains() []*nftables.Chain {
  	return chains
  }
  
@@ -587,7 +587,7 @@ index 0000000..3874312
 +	}
 +}
 diff --git a/client/firewall/uspfilter/filter.go b/client/firewall/uspfilter/filter.go
-index 5e2ca62..e42c3a4 100644
+index 93de6d1..d1ca9a9 100644
 --- a/client/firewall/uspfilter/filter.go
 +++ b/client/firewall/uspfilter/filter.go
 @@ -936,11 +936,8 @@ func (m *Manager) filterOutbound(packetData []byte, size int) bool {
@@ -1135,10 +1135,10 @@ index 0000000..9a12493
 +	}
 +}
 diff --git a/client/internal/connect.go b/client/internal/connect.go
-index fa6808b..4e0d15b 100644
+index 44c696f..f77beb9 100644
 --- a/client/internal/connect.go
 +++ b/client/internal/connect.go
-@@ -21,6 +21,7 @@ import (
+@@ -22,6 +22,7 @@ import (
  	"google.golang.org/grpc/codes"
  	gstatus "google.golang.org/grpc/status"
  
@@ -1146,14 +1146,14 @@ index fa6808b..4e0d15b 100644
  	"github.com/netbirdio/netbird/client/iface/wgaddr"
  
  	"github.com/netbirdio/netbird/client/iface"
-@@ -461,7 +462,8 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
+@@ -478,7 +479,8 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan
  			engineConfig.StateDir = filepath.Dir(path)
  		}
  
 -		relayManager := relayClient.NewManager(engineCtx, relayURLs, myPrivateKey.PublicKey().String(), engineConfig.MTU,
 +		relayCtx := netgoGRPC.NetGoRelayContext(engineCtx, c.config.ManagementURL.Host)
 +		relayManager := relayClient.NewManager(relayCtx, relayURLs, myPrivateKey.PublicKey().String(), engineConfig.MTU,
- 			relayClient.WithNetEvents(c.netMgr))
+ 			relayClient.WithNetEvents(c.netMgr), relayClient.WithAuthKey(c.authKey()))
  		c.statusRecorder.SetRelayMgr(relayManager)
  		if len(relayURLs) > 0 {
 diff --git a/client/internal/peer/worker_relay.go b/client/internal/peer/worker_relay.go
@@ -1255,7 +1255,7 @@ index 0000000..0e299a0
 +	return err
 +}
 diff --git a/client/server/server.go b/client/server/server.go
-index c16c5f4..7903608 100644
+index 127b0be..f6eea72 100644
 --- a/client/server/server.go
 +++ b/client/server/server.go
 @@ -22,6 +22,7 @@ import (
@@ -1266,7 +1266,7 @@ index c16c5f4..7903608 100644
  	"github.com/netbirdio/netbird/client/internal/auth"
  	"github.com/netbirdio/netbird/client/internal/expose"
  	"github.com/netbirdio/netbird/client/internal/ipcauth"
-@@ -773,6 +774,46 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
+@@ -796,6 +797,46 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
  
  	s.localMetrics.Reconcile(config.LocalMetricsEnabled, config.LocalMetricsAddress)
  
@@ -1351,10 +1351,10 @@ index 0000000..ed2462e
 +	}
 +}
 diff --git a/combined/cmd/root.go b/combined/cmd/root.go
-index 6033156..df366eb 100644
+index c3df23c..1d552d2 100644
 --- a/combined/cmd/root.go
 +++ b/combined/cmd/root.go
-@@ -213,6 +213,11 @@ func createAllServers(ctx context.Context, cfg *CombinedConfig) (*serverInstance
+@@ -215,6 +215,11 @@ func createAllServers(ctx context.Context, cfg *CombinedConfig) (*serverInstance
  	if err != nil {
  		return nil, fmt.Errorf("failed to create metrics server: %w", err)
  	}
@@ -1366,7 +1366,7 @@ index 6033156..df366eb 100644
  	servers := &serverInstances{
  		metricsServer: metricsServer,
  	}
-@@ -533,12 +538,14 @@ func createManagementServer(cfg *CombinedConfig, mgmtConfig *nbconfig.Config, tl
+@@ -581,12 +586,14 @@ func createManagementServer(cfg *CombinedConfig, mgmtConfig *nbconfig.Config, tl
  	mgmt := cfg.Management
  
  	// Extract port from listen address
@@ -1385,7 +1385,7 @@ index 6033156..df366eb 100644
  
  	if err := syncgrpc.ValidateSyncMessageVersion(mgmtConfig.HighestSupportedSyncMessageVersion); err != nil {
  		return nil, err
-@@ -552,15 +559,17 @@ func createManagementServer(cfg *CombinedConfig, mgmtConfig *nbconfig.Config, tl
+@@ -600,15 +607,17 @@ func createManagementServer(cfg *CombinedConfig, mgmtConfig *nbconfig.Config, tl
  
  	mgmtSrv := newServer(
  		&mgmtServer.Config{
@@ -1444,10 +1444,10 @@ index 0000000..61facdf
 +	}
 +}
 diff --git a/management/internals/server/server.go b/management/internals/server/server.go
-index 054077b..3f3386a 100644
+index 2d1d9e2..01206f0 100644
 --- a/management/internals/server/server.go
 +++ b/management/internals/server/server.go
-@@ -77,6 +77,7 @@ type BaseServer struct {
+@@ -81,6 +81,7 @@ type BaseServer struct {
  	mgmtSingleAccModeDomain     string
  	mgmtMetricsPort             int
  	mgmtPort                    int
@@ -1455,7 +1455,7 @@ index 054077b..3f3386a 100644
  	disableLegacyManagementPort bool
  	letsEncryptListenAddress    string
  	autoResolveDomains          bool
-@@ -105,10 +106,12 @@ type BaseServer struct {
+@@ -109,10 +110,12 @@ type BaseServer struct {
  
  // Config holds the configuration parameters for creating a new server
  type Config struct {
@@ -1472,7 +1472,7 @@ index 054077b..3f3386a 100644
  	MgmtMetricsPort             int
  	DisableLegacyManagementPort bool
  	DisableMetrics              bool
-@@ -132,6 +135,7 @@ func NewServer(cfg *Config) *BaseServer {
+@@ -136,6 +139,7 @@ func NewServer(cfg *Config) *BaseServer {
  		disableGeoliteUpdate:        cfg.DisableGeoliteUpdate,
  		userDeleteFromIDPEnabled:    cfg.UserDeleteFromIDPEnabled,
  		mgmtPort:                    cfg.MgmtPort,
@@ -1480,7 +1480,7 @@ index 054077b..3f3386a 100644
  		disableLegacyManagementPort: cfg.DisableLegacyManagementPort,
  		letsEncryptListenAddress:    cfg.LetsEncryptListenAddress,
  		mgmtMetricsPort:             cfg.MgmtMetricsPort,
-@@ -150,6 +154,13 @@ func (s *BaseServer) AfterInit(fn func(s *BaseServer)) {
+@@ -154,6 +158,13 @@ func (s *BaseServer) AfterInit(fn func(s *BaseServer)) {
  	s.afterInit = append(s.afterInit, fn)
  }
  
@@ -1494,7 +1494,7 @@ index 054077b..3f3386a 100644
  // Start begins listening for HTTP requests on the configured address
  func (s *BaseServer) Start(ctx context.Context) error {
  	if err := s.start(ctx); err != nil {
-@@ -240,7 +251,7 @@ func (s *BaseServer) start(ctx context.Context) (err error) {
+@@ -244,7 +255,7 @@ func (s *BaseServer) start(ctx context.Context) (err error) {
  			rootHandler = s.certManager.HTTPHandler(rootHandler)
  			s.listener = s.certManager.Listener()
  		} else {
@@ -1503,7 +1503,7 @@ index 054077b..3f3386a 100644
  			if err != nil {
  				return fmt.Errorf("failed creating TLS listener on port %d: %v", s.mgmtPort, err)
  			}
-@@ -249,12 +260,12 @@ func (s *BaseServer) start(ctx context.Context) (err error) {
+@@ -253,12 +264,12 @@ func (s *BaseServer) start(ctx context.Context) (err error) {
  			}
  		}
  	case s.tlsConfig != nil:
@@ -1519,7 +1519,7 @@ index 054077b..3f3386a 100644
  			return fmt.Errorf("failed creating TCP listener on port %d: %v", s.mgmtPort, err)
  		}
 diff --git a/management/internals/shared/grpc/server.go b/management/internals/shared/grpc/server.go
-index 6298e19..c81509b 100644
+index 3687782..d1c27b5 100644
 --- a/management/internals/shared/grpc/server.go
 +++ b/management/internals/shared/grpc/server.go
 @@ -511,6 +511,14 @@ func (s *Server) validateToken(ctx context.Context, peerKey, jwtToken string) (s
@@ -1538,10 +1538,10 @@ index 6298e19..c81509b 100644
  		return "", err
  	}
 diff --git a/management/server/http/handlers/peers/peers_handler.go b/management/server/http/handlers/peers/peers_handler.go
-index 8a9bf1f..65b43e0 100644
+index 52b31bf..82d62b4 100644
 --- a/management/server/http/handlers/peers/peers_handler.go
 +++ b/management/server/http/handlers/peers/peers_handler.go
-@@ -180,6 +180,7 @@ func (h *Handler) getPeer(ctx context.Context, accountID, peerID, userID string,
+@@ -181,6 +181,7 @@ func (h *Handler) getPeer(ctx context.Context, accountID, peerID, userID string,
  	_, valid := validPeers[peer.ID]
  	reason := invalidPeers[peer.ID]
  
@@ -1574,7 +1574,7 @@ index 0000000..51a1f0c
 +	}
 +}
 diff --git a/relay/cmd/root.go b/relay/cmd/root.go
-index a64812d..9ad369d 100644
+index f2010ab..05f98b2 100644
 --- a/relay/cmd/root.go
 +++ b/relay/cmd/root.go
 @@ -10,6 +10,7 @@ import (
@@ -1585,7 +1585,7 @@ index a64812d..9ad369d 100644
  	"sync"
  	"syscall"
  	"time"
-@@ -32,11 +33,12 @@ type Config struct {
+@@ -33,11 +34,12 @@ type Config struct {
  	ListenAddress string
  	// in HA every peer connect to a common domain, the instance domain has been distributed during the p2p connection
  	// it is a domain:port or ip:port
@@ -1603,7 +1603,7 @@ index a64812d..9ad369d 100644
  	// in case of using Route 53 for DNS challenge the credentials should be provided in the environment variables or
  	// in the AWS credentials file
  	LetsencryptAWSRoute53    bool
-@@ -56,6 +58,13 @@ type Config struct {
+@@ -62,6 +64,13 @@ type Config struct {
  }
  
  func (c Config) Validate() error {
@@ -1617,7 +1617,7 @@ index a64812d..9ad369d 100644
  	if c.ExposedAddress == "" {
  		return fmt.Errorf("exposed address is required")
  	}
-@@ -110,6 +119,7 @@ func init() {
+@@ -120,6 +129,7 @@ func init() {
  	rootCmd.PersistentFlags().StringVarP(&cobraConfig.ListenAddress, "listen-address", "l", ":443", "listen address")
  	rootCmd.PersistentFlags().StringVarP(&cobraConfig.ExposedAddress, "exposed-address", "e", "", "instance domain address (or ip) and port, it will be distributes between peers")
  	rootCmd.PersistentFlags().IntVar(&cobraConfig.MetricsPort, "metrics-port", 9090, "metrics endpoint http port. Metrics are accessible under host:metrics-port/metrics")
@@ -1625,7 +1625,7 @@ index a64812d..9ad369d 100644
  	rootCmd.PersistentFlags().StringVarP(&cobraConfig.LetsencryptDataDir, "letsencrypt-data-dir", "d", "", "a directory to store Let's Encrypt data. Required if Let's Encrypt is enabled.")
  	rootCmd.PersistentFlags().StringSliceVarP(&cobraConfig.LetsencryptDomains, "letsencrypt-domains", "a", nil, "list of domains to issue Let's Encrypt certificate for. Enables TLS using Let's Encrypt. Will fetch and renew certificate, and run the server with TLS")
  	rootCmd.PersistentFlags().StringVar(&cobraConfig.LetsencryptEmail, "letsencrypt-email", "", "email address to use for Let's Encrypt certificate registration")
-@@ -159,6 +169,9 @@ func execute(cmd *cobra.Command, args []string) error {
+@@ -173,6 +183,9 @@ func execute(cmd *cobra.Command, args []string) error {
  		log.Debugf("setup metrics: %v", err)
  		return fmt.Errorf("setup metrics: %v", err)
  	}
@@ -1795,10 +1795,10 @@ index 946d267..7fc32b6 100644
  	wsConn, resp, err := websocket.Dial(ctx, wsURL, opts)
  	if err != nil {
 diff --git a/shared/relay/client/manager.go b/shared/relay/client/manager.go
-index 518a4a5..ad11546 100644
+index dce9e02..97930ed 100644
 --- a/shared/relay/client/manager.go
 +++ b/shared/relay/client/manager.go
-@@ -72,6 +72,7 @@ func WithNetEvents(events NetEvents) ManagerOption {
+@@ -83,6 +83,7 @@ func WithNetEvents(events NetEvents) ManagerOption {
  // relay servers will be closed if there is no active connection. Periodically the manager will check if there is any
  // unused relay connection and close it.
  type Manager struct {
@@ -1806,7 +1806,7 @@ index 518a4a5..ad11546 100644
  	ctx          context.Context
  	peerID       string
  	running      bool
-@@ -108,6 +109,7 @@ func NewManager(ctx context.Context, serverURLs []string, peerID string, mtu uin
+@@ -120,6 +121,7 @@ func NewManager(ctx context.Context, serverURLs []string, peerID string, mtu uin
  	tf := newTransportFallback()
  
  	m := &Manager{

@@ -28,10 +28,17 @@ func unattendedKey(id string) string {
 func (c *Controller) saveVerifiedLogin(gen uint64, p site.Profile, alias, password string, internet bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.status.Generation != gen || !c.remember {
+	if c.status.Generation != gen {
 		return nil
 	}
-	if c.Vault == nil || alias == "" || password == "" {
+	previous := c.UnattendedSite()
+	if !c.remember {
+		if previous == p.ID {
+			return c.clearUnattended(previous)
+		}
+		return nil
+	}
+	if c.Vault == nil || alias == "" || password == "" || !site.ValidID(p.ID) {
 		return errors.New("unattended_credentials_required")
 	}
 	b, e := json.Marshal(unattendedLogin{p.ID, alias, password, site.TrustIdentity(p), internet})
@@ -39,10 +46,20 @@ func (c *Controller) saveVerifiedLogin(gen uint64, p site.Profile, alias, passwo
 		return e
 	}
 	defer clear(b)
-	if e = c.Vault.Write(unattendedKey(p.ID), b); e != nil {
+	// Keep only one resumable account. Never switch while the old grant is still valid.
+	if previous != "" && previous != p.ID {
+		if e = c.clearUnattended(previous); e != nil {
+			return e
+		}
+	}
+	key := unattendedKey(p.ID)
+	if e = c.Vault.Write(key, b); e != nil || previous == p.ID {
 		return e
 	}
-	return securefile.Write(filepath.Join(c.Root, "unattended.json"), []byte(p.ID), 0600)
+	if e = securefile.Write(filepath.Join(c.Root, "unattended.json"), []byte(p.ID), 0600); e != nil {
+		return errors.Join(e, c.Vault.Write(key, []byte("{}")))
+	}
+	return nil
 }
 func (c *Controller) UnattendedSite() string {
 	b, e := os.ReadFile(filepath.Join(c.Root, "unattended.json"))
@@ -57,9 +74,14 @@ func (c *Controller) DisableUnattended() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.remember = false
-	id := c.UnattendedSite()
+	return c.clearUnattended(c.UnattendedSite())
+}
+func (c *Controller) clearUnattended(id string) error {
 	if id == "" {
 		return nil
+	}
+	if c.Vault == nil {
+		return errors.New("unattended_credentials_required")
 	}
 	// A tombstone also works with platform vaults which do not expose deletion.
 	if e := c.Vault.Write(unattendedKey(id), []byte("{}")); e != nil {
@@ -77,6 +99,9 @@ func (c *Controller) RestoreUnattended() error {
 	id := c.UnattendedSite()
 	if id == "" {
 		return errors.New("unattended_disabled")
+	}
+	if c.Vault == nil {
+		return errors.New("unattended_credentials_required")
 	}
 	data, e := c.Vault.Read(unattendedKey(id))
 	if e != nil {

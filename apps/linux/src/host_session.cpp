@@ -1,5 +1,6 @@
 #include "host_session.hpp"
 #include "remote_dialogs.hpp"
+#include "remote_status.hpp"
 #include "host.hpp"
 #include "remote_bridge.hpp"
 #include "client.hpp"
@@ -20,9 +21,9 @@ void HostSession::run(const std::string& site, const std::string& socket,
         HostPlatform media;
     } bridge{*this, site, socket, callbacks, {}};
     try {
-        auto caps = bridge.media.prepare(59, std::filesystem::path(root) / "portal-restore",
+        auto caps = bridge.media.prepare(59, std::filesystem::path(root) / (callbacks.direct ? "direct-portal" : "portal-restore"),
                                          unattended, [this] { return active_.load(); });
-        auto folder = std::filesystem::path(root) / "Exchange";
+        auto folder = std::filesystem::path(root) / (callbacks.direct ? "DirectExchange" : "Exchange");
         std::filesystem::create_directories(folder);
         if (chmod(folder.c_str(), 0700) != 0) throw std::runtime_error("remote_exchange_permissions");
         ng_remote_host_options o{};
@@ -44,7 +45,7 @@ void HostSession::run(const std::string& site, const std::string& socket,
         o.consent = [](void* p, const char* user, uint32_t capabilities) -> int32_t {
             auto& b = *static_cast<Context*>(p);
             return requestConsent(b.callbacks.window, b.callbacks.dispatch,
-                                  [&b] { return b.session.active_.load(); }, user, capabilities);
+                                  [&b] { return b.session.active_.load(); }, user, capabilities, b.callbacks.direct != nullptr);
         };
         o.open = [](void* p, uint32_t capabilities, uint32_t* w, uint32_t* h, uint32_t* fps) -> int32_t {
             auto& b = *static_cast<Context*>(p);
@@ -82,10 +83,13 @@ void HostSession::run(const std::string& site, const std::string& socket,
             if (text == "remote_host_unattended") text = "无人值守共享已开启；仅接受站点授权账号";
             else if (text == "remote_host_waiting") text = "共享已开启，连接需要本机确认";
             else if (text == "remote_host_connected") text = "正在共享桌面";
-            static_cast<Context*>(p)->callbacks.status(std::move(text));
+            static_cast<Context*>(p)->callbacks.status(netgo::remote::accessMessage(text));
         };
         ng_remote_host* raw = nullptr;
-        if (ng_remote_host_create(&o, &raw) != 0) throw std::runtime_error("remote_host_failed");
+        const auto result = callbacks.direct
+            ? ng_direct_host_create(&o, callbacks.direct, callbacks.bindAddress.c_str(), NG_DIRECT_PORT, &raw)
+            : ng_remote_host_create(&o, &raw);
+        if (result != 0) throw std::runtime_error(netgo::remote::accessMessage("remote_host_failed"));
         auto release = [this](ng_remote_host* value) {
             { std::lock_guard lock(mutex_); host_ = nullptr; }
             ng_remote_host_destroy(value);

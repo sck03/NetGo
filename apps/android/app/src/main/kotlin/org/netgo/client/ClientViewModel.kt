@@ -7,19 +7,30 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 
 internal data class ConnectionRequest(val site: String, val alias: String, val password: String, val internet: Boolean, val replace: Boolean)
+internal data class DirectRequest(val invite: String, val viewOnly: Boolean, val audio: Boolean)
 
 // Activity recreation retains only in-memory operations. Credentials are never
 // written into a Bundle/SavedStateHandle; process death requires a fresh login.
 internal class ClientViewModel : ViewModel() {
+    var siteRequested by mutableStateOf(NetGoRuntime.client != null || NetGoRuntime.running.value)
     var pending: ConnectionRequest? = null
+    var pendingDirect by mutableStateOf<DirectRequest?>(null)
+    var directInvitation by mutableStateOf("")
     var documentPickerActive = false
     var remote by mutableStateOf<RemoteSessionState?>(null)
         private set
 
     fun openRemote(context: Context, site: String, host: String, viewOnly: Boolean, audio: Boolean) {
+        pendingDirect = null
         closeRemote()
         remote = RemoteSessionState(context.applicationContext, site, host, viewOnly, audio)
     }
+
+    fun openDirect(context: Context, request: DirectRequest) {
+        if (remote != null || request.invite != directInvitation) return
+        remote = RemoteSessionState(context.applicationContext, "", request.invite, request.viewOnly, request.audio, direct = true)
+    }
+    fun closeSiteRemote() { if (remote?.direct == false) closeRemote() }
 
     fun closeRemote() {
         remote?.close()
@@ -29,6 +40,7 @@ internal class ClientViewModel : ViewModel() {
 
     override fun onCleared() {
         pending = null
+        pendingDirect = null
         closeRemote()
     }
 }

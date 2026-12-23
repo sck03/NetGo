@@ -15,7 +15,7 @@ object NetGoRuntime {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile var client: Client? = null
         private set
-    val message = MutableStateFlow("正在准备客户端…")
+    val message = MutableStateFlow("")
     val profiles = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val inventory = MutableStateFlow(RemoteHostInventory())
     @Synchronized private fun clearHosts() { inventory.value = RemoteHostInventory() }
@@ -61,7 +61,7 @@ object NetGoRuntime {
                         status.value = next
                         val state = next.optString("state")
                         if (starting.get() == 0L && (state == "disconnected" || state == "failed")) running.value = false
-                        if (!next.optBoolean("remote_active")) { clearHosts(); NativeRemote.stopCurrent() }
+                        if (!next.optBoolean("remote_active")) { clearHosts(); NativeRemote.stopSiteSession() }
                         val revision = next.optLong("profiles_revision")
                         if (profilesRevision != revision) {
                             refreshProfiles(value)
@@ -106,7 +106,7 @@ object NetGoRuntime {
         }
     }
     fun disconnect() {
-        val version=epoch.incrementAndGet(); clearHosts(); NativeRemote.stopCurrent()
+        val version=epoch.incrementAndGet(); clearHosts(); NativeRemote.stopSiteSession()
         // Cancellation must never wait for initialization or an ordinary UI job.
         starting.set(0); running.value = false
         val value = client ?: return
@@ -149,7 +149,7 @@ object NetGoRuntime {
     @Synchronized fun detach(value: Client) {
         value.cancel()
         if (client === value) {
-            epoch.incrementAndGet(); starting.set(0); running.value=false; clearHosts(); NativeRemote.stopCurrent(); polling?.cancel(); polling=null; client=null
+            epoch.incrementAndGet(); starting.set(0); running.value=false; clearHosts(); NativeRemote.stopSiteSession(); polling?.cancel(); polling=null; client=null
             status.value=JSONObject().put("state", "disconnected")
         }
         scope.launch { runCatching { value.close() } }

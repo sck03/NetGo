@@ -9,7 +9,7 @@ import { adminAPI } from '../../packages/ui/admin-api.ts'
 
 function remotePanel(request) {
   const source = fs.readFileSync(new URL('../../apps/ui/src/RemotePanel.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test={refresh,stopSession,search,grantChanged,inventory,activeSessions,error,loadError};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const code = ts.transpileModule(source + '\nexports.test={refresh,stopSession,search,grantChanged,inventory,activeSessions,error,loadError,hostID,notice};', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
   let stop
   const context = {exports:{},Error,defineProps:()=>({request}),document:{hidden:false},setInterval,clearInterval,setTimeout,clearTimeout,require(name) {
     if (name === 'vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:callback=>{stop=callback}}
@@ -37,6 +37,17 @@ test('stopping a remote session remains visible when the following read fails', 
     assert.equal(ui.inventory.value.sessions[0].state, 'closed')
     assert.equal(ui.error.value, '')
     assert.equal(ui.loadError.value, 'refresh failed')
+  } finally { stop() }
+})
+
+test('a same-page refresh retires a vanished grant target', async () => {
+  const {ui,stop} = remotePanel(async () => ({hosts:[],users:{},sessions:[],next_after:''}))
+  try {
+    ui.inventory.value.hosts = [{id:'gone'}]
+    ui.hostID.value = 'gone'
+    await ui.refresh()
+    assert.equal(ui.hostID.value, '')
+    assert.match(ui.notice.value, /重新选择/)
   } finally { stop() }
 })
 

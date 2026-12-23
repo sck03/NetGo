@@ -40,20 +40,48 @@ func (m *Manager) verifyPeers(ctx context.Context, c model.Credential, host stri
 	if e := current(st, c, m.now()); e != nil {
 		return nil, e
 	}
-	out := map[string]session.Binding{}
-	for _, id := range []string{c.DeviceID, host} {
-		d, ok := st.Devices[id]
-		if !ok || d.PeerID == "" {
+	// Verify both endpoints concurrently. Join both lookups before returning and
+	// publish results only here, never from a goroutine using the transaction state.
+	ids := [2]string{c.DeviceID, host}
+	for _, id := range ids {
+		if st.Devices[id].PeerID == "" {
 			return nil, ErrUnavailable
 		}
-		p, e := m.Peers.Verify(ctx, d.PeerID)
-		if e != nil {
-			return nil, model.ControlFailure(e)
+	}
+	type result struct {
+		id      string
+		binding session.Binding
+		err     error
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan result, len(ids))
+	for _, id := range ids {
+		go func() {
+			p, err := m.Peers.Verify(ctx, st.Devices[id].PeerID)
+			results <- result{id, p, err}
+		}()
+	}
+	out := make(map[string]session.Binding, len(ids))
+	var failure error
+	for range ids {
+		r := <-results
+		if failure != nil {
+			continue
 		}
-		if !p.Connected || p.Expired || p.UserID != d.UserID || p.PublicKey != d.WireGuardKey || p.IP != d.IP || net.ParseIP(p.IP) == nil {
-			return nil, ErrUnavailable
+		p := r.binding
+		out[r.id] = p
+		if r.err != nil {
+			failure = model.ControlFailure(r.err)
+		} else if !p.Connected || p.Expired || !checkPeer(st, r.id, out) || net.ParseIP(p.IP) == nil {
+			failure = ErrUnavailable
 		}
-		out[id] = p
+		if failure != nil {
+			cancel()
+		}
+	}
+	if failure != nil {
+		return nil, failure
 	}
 	return out, nil
 }

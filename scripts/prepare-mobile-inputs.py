@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+from build_config import gomobile_version
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,7 +26,7 @@ def prepare(output, go):
         shutil.copy2(ROOT / name, output / name)
     subprocess.run([go, 'mod', 'edit', '-replace=github.com/netbirdio/netbird=' + str(inputs),
                     '-replace=github.com/netbirdio/dex=' + str(inputs.parent / 'dex'),
-                    '-require=golang.org/x/mobile@v0.0.0-20260816165457-f98cc9b3c733'], cwd=output, check=True)
+                    '-require=golang.org/x/mobile@' + gomobile_version()], cwd=output, check=True)
     graph = json.loads(subprocess.check_output([go, 'mod', 'edit', '-json'], cwd=inputs, text=True))
     for item in graph.get('Replace') or []:
         old, new = item['Old'], item['New']

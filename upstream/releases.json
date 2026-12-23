@@ -1,16 +1,20 @@
 {
-  "checked_at": "2026-11-22",
+  "checked_at": "2026-12-23",
   "timezone": "Asia/Shanghai",
   "releases": {
-    "netbird": {"version":"v0.83.2","source":"https://github.com/netbirdio/netbird/releases/tag/v0.83.2"},
-    "frp": {"version":"v0.72.0","source":"https://github.com/fatedier/frp/releases/tag/v0.72.0"},
+    "netbird": {"version":"v0.85.2","source":"https://github.com/netbirdio/netbird/releases/tag/v0.85.2"},
+    "frp": {"version":"v0.72.1","source":"https://github.com/fatedier/frp/releases/tag/v0.72.1"},
     "caddy": {"version":"v2.11.9","source":"https://github.com/caddyserver/caddy/releases/tag/v2.11.9"},
-    "openssl": {"version":"openssl-4.1.0","source":"https://github.com/openssl/openssl/releases/tag/openssl-4.1.0"},
+    "openssl": {"version":"openssl-4.1.1","source":"https://github.com/openssl/openssl/releases/tag/openssl-4.1.1"},
     "json": {"version":"v3.12.0","source":"https://github.com/nlohmann/json/releases/tag/v3.12.0"},
-    "go": {"version":"go1.27.4","source":"https://go.dev/dl/"},
-    "vue": {"version":"3.5.46","source":"https://registry.npmjs.org/vue"},
-    "vite": {"version":"8.3.8","source":"https://registry.npmjs.org/vite"},
-    "typescript": {"version":"6.0.3","source":"https://registry.npmjs.org/typescript","exception":"7.0.2 is newer but incompatible with selected vue-tsc"}
+    "go": {"version":"go1.27.5","source":"https://go.dev/dl/"},
+    "vue": {"version":"3.5.48","source":"https://registry.npmjs.org/vue"},
+    "vite": {"version":"8.4.5","source":"https://registry.npmjs.org/vite"},
+    "typescript": {"version":"6.0.3","source":"https://registry.npmjs.org/typescript","exception":"TypeScript 7.1.2 does not export ./lib/tsc for vue-tsc 3.4.4; keep compatible 6.0.3."},
+    "dex": {"version":"v0.244.1-0.20261021152327-0319b501f1a6","source":"https://github.com/netbirdio/dex/commit/0319b501f1a6822b9f941dcac82d0d4edca5018b"},
+    "node": {"version":"v26.15.1","source":"https://nodejs.org/en/blog/release/v26.15.1"},
+    "@vitejs/plugin-vue": {"version":"6.1.2","source":"https://registry.npmjs.org/@vitejs/plugin-vue"},
+    "vue-tsc": {"version":"3.4.4","source":"https://registry.npmjs.org/vue-tsc"}
   },
-  "notes": ["Only active component records are kept here; exact commits, checksums and exceptions are in versions.lock.json.","Removed unused Wails/Keycloak release queries and unrelated download asset lists."]
+  "notes": ["Selected versions for this project, not floating upstream tags. Exact commits, archives and compatibility exceptions are in versions.lock.json."]
 }

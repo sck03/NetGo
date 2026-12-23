@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from apple_toolchain import ROOT, environment, native, run, sums, licenses
 from apple_project import create
-from build_config import config, project_ldflags, write_buildinfo
+from build_config import config, gomobile_version, netbird_ldflags, project_ldflags, write_buildinfo
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -36,7 +36,7 @@ def main():
     run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/iOS/TunnelNetworkUpdates.swift',ROOT/'apps/apple/tests/TunnelNetworkUpdatesTests.swift','-o',tests/'tunnel-network'],env=env)
     run([tests/'tunnel-network'],env=env)
     archive=native(args.sdk,'arm64','17.0',env)
-    version='v0.0.0-20260816165457-f98cc9b3c733'
+    version=gomobile_version()
     run(['go','install','golang.org/x/mobile/cmd/gomobile@'+version],env=env)
     run(['go','install','golang.org/x/mobile/cmd/gobind@'+version],env=env)
     output=ROOT/'dist/ios-client';output.mkdir(parents=True,exist_ok=True)
@@ -46,7 +46,7 @@ def main():
         source=Path(temporary)/'source'
         run(['python3','-B',ROOT/'scripts/prepare-mobile-inputs.py','--output',source,'--go',shutil.which('go')],env=env)
         target='ios/arm64' if args.sdk=='iphoneos' else 'iossimulator/arm64'
-        run([Path(env['GOBIN'])/'gomobile','bind','-target='+target,'-iosversion=17','-ldflags='+project_ldflags(build_config['version'],'-checklinkname=0'),'-o',framework,'./mobile'],cwd=source,env=env)
+        run([Path(env['GOBIN'])/'gomobile','bind','-target='+target,'-iosversion=17','-ldflags='+project_ldflags(build_config['version'],netbird_ldflags()+' -checklinkname=0'),'-o',framework,'./mobile'],cwd=source,env=env)
         upstream=Path(subprocess.check_output(['python3','-B',str(ROOT/'scripts/prepare-upstream.py'),'--path-only'],env=env,text=True).strip())
         resources=licenses(ROOT/('.cache/ios-legal-'+args.sdk)/'licenses',upstream,env)
     info=plistlib.loads((framework/'Info.plist').read_bytes())

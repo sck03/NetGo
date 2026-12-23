@@ -4,6 +4,7 @@
 #include "remote_status.hpp"
 #include "remote_capture_pacing.hpp"
 #include "ui_preferences.hpp"
+#include "direct_device.hpp"
 #include "connection.hpp"
 #include "remote_transport.hpp"
 #include "remote_input.hpp"
@@ -44,7 +45,8 @@ Json context(const std::string &site, const std::function<bool()> &active = {}) 
 }
 
 struct Capture {
-    explicit Capture(video::MediaRuntime &runtime) : media(runtime) {}
+    Capture(video::MediaRuntime &runtime, bool direct) : media(runtime),
+        quality(remote::selectedProfile(direct ? DirectDevice::quality() : remote::qualityIndex(UiPreferences::load().remoteQuality))) {}
     video::MediaRuntime &media;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     video::Frame frame;
@@ -53,7 +55,7 @@ struct Capture {
     std::unique_ptr<video::Codec> software;
     bool selected = false;
     std::atomic_bool keyframeRequested{false};
-    const remote::VideoProfile quality = remote::selectedProfile(remote::qualityIndex(UiPreferences::load().remoteQuality));
+    const remote::VideoProfile quality;
     remote::CapturePacing pacing{quality.fps};
     unsigned sourceWidth = 0, sourceHeight = 0;
     void resetEncoder() {
@@ -220,7 +222,7 @@ void host(video::MediaRuntime &media, const std::string &site, Callbacks cb) {
         bool audioUnavailable = false;
     };
     Host h{media, site, std::move(cb)};
-    auto exchange = dataRoot() / L"Exchange";
+    auto exchange = dataRoot() / (h.cb.direct ? L"DirectExchange" : L"Exchange");
     secureDirectory(exchange);
     auto folder = remote::path_text(exchange);
     wchar_t machine[128]{};
@@ -278,7 +280,7 @@ void host(video::MediaRuntime &media, const std::string &site, Callbacks cb) {
     o.open = [](void *p, uint32_t caps, uint32_t *w, uint32_t *height, uint32_t *rate) -> int32_t {
         try {
             auto &h = *static_cast<Host *>(p);
-            h.capture = std::make_unique<Capture>(h.media);
+            h.capture = std::make_unique<Capture>(h.media, h.cb.direct != nullptr);
             h.capture->allowed = h.cb.running;
             h.capture->status = h.cb.status;
             h.source = std::make_unique<capture::DesktopCapture>();
@@ -422,20 +424,24 @@ void host(video::MediaRuntime &media, const std::string &site, Callbacks cb) {
         auto &h = *static_cast<Host *>(p);
         std::string text = code;
         if (text == "remote_host_waiting")
-            text = "共享已开启；每次连接需要本机确认";
+            text = h.cb.direct ? "直连共享已开启；仅已授权设备可免确认，停止共享可立即断开"
+                               : "共享已开启；每次连接需要本机确认";
         else if (text == "remote_host_unattended")
             text = "后台共享已开启；仅接受站点授权账号，停止后台共享或退出 NetGo 可撤销";
         else if (text == "remote_host_connected")
             text = std::string(h.audioUnavailable ? "音频设备不可用，继续共享画面；文件交换目录："
                                                  : "正在共享桌面；文件交换目录：") +
-                   remote::path_text(dataRoot() / L"Exchange");
+                   remote::path_text(dataRoot() / (h.cb.direct ? L"DirectExchange" : L"Exchange"));
         else if (text == "remote_host_stopped")
             text = "桌面共享已停止";
-        h.cb.status(text);
+        h.cb.status(netgo::remote::accessMessage(text));
     };
     ng_remote_host *raw = nullptr;
-    if (ng_remote_host_create(&o, &raw) != 0)
-        throw Error("remote_host_failed");
+    const auto result = h.cb.direct
+        ? ng_direct_host_create(&o, h.cb.direct, h.cb.bindAddress.c_str(), NG_DIRECT_PORT, &raw)
+        : ng_remote_host_create(&o, &raw);
+    if (result != 0)
+        throw Error(netgo::remote::accessMessage("remote_host_failed"));
     std::unique_ptr<ng_remote_host, decltype(&ng_remote_host_destroy)> host(raw, ng_remote_host_destroy);
     ng_remote_host_run(host.get());
 }
@@ -608,8 +614,11 @@ void view(video::MediaRuntime &media, const std::string &site, const std::string
         }
     };
     ng_remote_client *raw = nullptr;
-    if (ng_remote_client_create(&options, &raw) != NG_REMOTE_CLIENT_OK)
-        throw Error("remote_client_failed");
+    const auto result = bridge.cb.direct
+        ? ng_direct_client_create(&options, bridge.cb.direct, hostID.c_str(), &raw)
+        : ng_remote_client_create(&options, &raw);
+    if (result != NG_REMOTE_CLIENT_OK)
+        throw Error(netgo::remote::accessMessage(bridge.cb.direct ? "remote_invalid_invitation" : "remote_client_failed"));
     std::unique_ptr<ng_remote_client, decltype(&ng_remote_client_destroy)> client(raw,
                                                                                   ng_remote_client_destroy);
     bridge.client = raw;

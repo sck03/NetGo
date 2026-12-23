@@ -1,7 +1,25 @@
 import Foundation
 import NetGoApple
 
+// Process-local identity, never derived from a site credential.
+final class DirectDevice {
+    let identity = ng_direct_identity_create(nil, 0)
+    var code: String { guard let ptr = ng_direct_public_code(identity) else { return "" }; return String(cString: ptr) }
+    func invitation(for address: String) -> String? {
+        guard !address.isEmpty, !address.utf8.contains(0) else { return nil }
+        var text = [CChar](repeating: 0, count: Int(NG_DIRECT_INVITATION_SIZE))
+        let result = address.withCString { ip in
+            text.withUnsafeMutableBufferPointer { buffer in
+                ng_direct_invitation(identity, ip, UInt16(NG_DIRECT_PORT), buffer.baseAddress, buffer.count)
+            }
+        }
+        return result == 0 ? String(cString: text) : nil
+    }
+    deinit { ng_direct_identity_destroy(identity) }
+}
+
 final class RemoteViewer {
+    var ended: (() -> Void)?
     static let textLimit = Int(ng_remote_input_text_limit())
     let media = MediaPlayer()
     init() { media.audioUnavailable = { [weak self] in DispatchQueue.main.async { self?.changed?("音频设备不可用，继续显示画面") } } }
@@ -27,7 +45,7 @@ final class RemoteViewer {
     private(set) var site = ""
     private(set) var capabilities: UInt32 = 0
 
-    func start(site: String, host: String, audio: Bool = true, viewOnly: Bool = false) {
+    func start(site: String, host: String, audio: Bool = true, viewOnly: Bool = false, direct: DirectDevice? = nil) {
         stop(); let selectedControl = control
         lock.lock(); let requested = generation; lock.unlock()
         queue.async { [self] in
@@ -77,14 +95,20 @@ final class RemoteViewer {
                 DispatchQueue.main.async { if v.current(epoch){v.changed?(remoteAccessMessage(code))} }
             }
             var created: OpaquePointer?
-            if ng_remote_client_create(&options,&created) == 0, let created = created {
+            let result: Int32
+            if let direct {
+                result = host.withCString { ng_direct_client_create(&options, direct.identity, $0, &created) }
+            } else { result = ng_remote_client_create(&options, &created) }
+            if result == 0, let created = created {
                 lock.lock(); client = created; if !running { ng_remote_client_cancel(created) }; lock.unlock()
                 _ = ng_remote_client_run(created)
                 lock.lock(); client = nil; lock.unlock(); ng_remote_client_destroy(created)
+            } else {
+                DispatchQueue.main.async { if self.current(requested) { self.changed?("无法连接，请检查邀请或主机信息") } }
             }
             lock.lock(); client = nil; running = false; capabilities = 0; lock.unlock()
             let ended=sessionGeneration
-            DispatchQueue.main.async { if self.current(ended) { self.permissionsChanged?(0) } }
+            DispatchQueue.main.async { if self.current(ended) { self.permissionsChanged?(0); self.ended?() } }
             free(sitePointer); free(hostPointer); sitePointer = nil; hostPointer = nil; media.stop()
         }
     }

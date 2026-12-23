@@ -11,7 +11,7 @@ spec.loader.exec_module(preflight)
 class DebianPreflightTests(unittest.TestCase):
     def test_debian13_and_pinned_toolchains(self):
         release = preflight.parse_os_release('ID=debian\nVERSION_ID="13"\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n')
-        run = lambda args: {'go': 'go version go1.27.4 linux/amd64', 'node': 'v26.13.1', 'pkg-config': '3.5.9'}[args[0]]
+        run = lambda args: {'go': 'go version go1.27.5 linux/amd64', 'node': 'v26.15.1', 'pkg-config': '3.5.9'}[args[0]]
         result = preflight.inspect_environment('build', release, 'Linux', 'x86_64', lambda _: '/fixture/bin', run)
         self.assertEqual(result['status'], 'PASS')
         self.assertFalse(result['system_changed'])

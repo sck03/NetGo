@@ -1,4 +1,4 @@
-#include "netgo_remote_host.h"
+#include "direct.hpp"
 #include "remote_poll_wait.hpp"
 #include "remote_control.hpp"
 #include "remote_scheduling.hpp"
@@ -127,6 +127,7 @@ struct Gate {
 } // namespace
 struct ng_remote_host {
     ng_remote_host_options o{};
+    DirectEndpoint direct;
     std::string site, name, platform, directory;
     std::atomic_bool cancelled = false, started = false;
     std::mutex control;
@@ -259,6 +260,239 @@ Json clipboard(ng_remote_host &h, const Json &req, Continue active) {
     }
     throw std::runtime_error("remote_invalid_command");
 }
+// Only the worker-safe authority is retained by detached file work. Platform
+// callbacks and site renewal stay on their original session threads.
+struct Access {
+    std::shared_ptr<Gate> ticket;
+    std::shared_ptr<HostAuthority> site;
+    std::shared_ptr<DirectLease> direct;
+    bool check(uint32_t cap = NG_REMOTE_VIEW) const {
+        return direct ? direct->check(cap) : site->authorized() && ticket->check(cap);
+    }
+    void revoke() const {
+        if (direct) direct->revoke();
+        else ng_remote_gate_revoke(ticket->value);
+    }
+};
+struct Renewal {
+    Monitor &monitor;
+    Gate &gate;
+    const std::string &id;
+    uint64_t appliedSequence, pendingRenewal = 0;
+    void offer(const Json &update) {
+        auto sequence = gate.offer(update.at("ticket"));
+        if (sequence > appliedSequence) pendingRenewal = sequence;
+    }
+    bool apply() {
+        Json fresh;
+        uint64_t observed = 0;
+        if (!pendingRenewal || !monitor.renewal(id, appliedSequence + 1, fresh, observed)) return false;
+        // Snapshots may lead or lag offers. Advance on any newer authoritative
+        // sequence, keeping a later offer pending instead of starving renewal.
+        auto bytes = decode(fresh.at("ticket"), NG_REMOTE_TICKET_SIZE);
+        gate.clock.observe(fresh.at("server_unix_ms"), observed);
+        require(ng_remote_gate_renew(gate.value, bytes.data(), bytes.size()) == NG_REMOTE_OK,
+                "remote_renewal_invalid");
+        appliedSequence = fresh.at("session").at("sequence").get<uint64_t>();
+        if (pendingRenewal <= appliedSequence) pendingRenewal = 0;
+        return true;
+    }
+};
+void serve(ng_remote_host &h, Connection &channel, uint32_t caps, const Access &access,
+           Renewal *renewal = nullptr) {
+    auto live = [&] { return h.active() && access.check(); };
+    channel.authorize(live);
+    require(live(), "remote_closed");
+    struct Media {
+        ng_remote_host &host;
+        ~Media() { host.o.close(host.o.context); }
+    } media{h};
+    uint32_t w = 0, height = 0, fps = 0;
+    require(h.o.open(h.o.context, caps, &w, &height, &fps) == 0 && w >= 16 &&
+                w <= 4096 && height >= 16 && height <= 2160 && fps >= 1 && fps <= 60,
+            "remote_capture_unavailable");
+    const bool fileAccess = caps & (NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD);
+    CommandWorker clipboardWorker([&](const Json& request, const Continue& running) {
+        auto allowed = [&] { return running() && h.active() && access.check(NG_REMOTE_CLIPBOARD); };
+        require(allowed(), "remote_command_forbidden");
+        auto result = clipboard(h, request, allowed);
+        require(allowed(), "remote_command_forbidden");
+        return result;
+    }, [] {}, CommandWorker::Lifetime::Session);
+    auto files = std::make_shared<FileCommands>(fileAccess ? h.directory : std::string());
+    CommandWorker commandWorker([files, access](const Json& request, const Continue& running) {
+        const auto cap = commandCapability(request.at("action"));
+        auto authorized = [&] { return running() && access.check(cap); };
+        require(authorized(), "remote_command_forbidden");
+        auto result = files->execute(request, authorized);
+        require(authorized(), "remote_closed");
+        return result;
+    }, [files] { files->cancel(); });
+    files.reset(); // Only the worker owns filesystem resources now.
+    struct Revoke {
+        const Access &access;
+        ~Revoke() { access.revoke(); }
+    } revoke{access};
+    channel.send(message(Kind::accepted, {{"width", w}, {"height", height},
+                                          {"fps", fps}, {"capabilities", caps}}));
+    h.status("remote_host_connected");
+    Bytes buffer(max_message);
+    uint64_t commandWindow = monotonic_time_ms(), lastCommand = commandWindow;
+    uint64_t lastKeyframeRequest = 0;
+    unsigned commands = 0;
+    uint32_t idleWait = 0;
+    uint64_t nextEcho = 0;
+    InputDispatch input;
+    auto applyInput = [&](const Json& event, std::function<bool()>& active) {
+        require(h.o.input, "remote_input_unavailable");
+        auto text = event.dump();
+        return h.o.input(h.o.context, text.data(), text.size(),
+            [](void* p) -> int32_t { return (*static_cast<std::function<bool()>*>(p))() ? 1 : 0; }, &active);
+    };
+    while (live()) {
+        if (renewal && renewal->pendingRenewal) {
+            const bool hadInput = access.check(NG_REMOTE_INPUT), hadUpload = access.check(NG_REMOTE_UPLOAD),
+                       hadDownload = access.check(NG_REMOTE_DOWNLOAD);
+            if (renewal->apply()) {
+                if (hadInput && !access.check(NG_REMOTE_INPUT) && h.o.input) {
+                    std::function<bool()> release = [] { return true; };
+                    require(applyInput(Json{{"type", "release"}}, release) == 0, "remote_input_unavailable");
+                }
+                if (fileAccess && ((hadUpload && !access.check(NG_REMOTE_UPLOAD)) ||
+                              (hadDownload && !access.check(NG_REMOTE_DOWNLOAD)))) commandWorker.cancel();
+            }
+        }
+        if (fileAccess && monotonic_time_ms() - lastCommand > 30000) {
+            commandWorker.cancel();
+            lastCommand = monotonic_time_ms();
+        }
+        channel.flush();
+        for (auto* commands : {&commandWorker, &clipboardWorker}) {
+            if (channel.outputPending()) break;
+            auto response = commands->take();
+            if (!response.is_null()) {
+                require(live(), "remote_closed");
+                if (!access.check(commandCapability(response.at("_action")))) {
+                    response.erase("result");
+                    response["error"] = "remote_command_forbidden";
+                }
+                response.erase("_action");
+                channel.enqueue(message(Kind::response, response));
+            }
+        }
+        Message m;
+        if (channel.receive(m, idleWait)) {
+            if (m.kind == Kind::close)
+                break;
+            if (m.kind == Kind::renew) {
+                require(renewal, "remote_unexpected_message");
+                renewal->offer(json(m));
+            } else if (m.kind == Kind::ping) {
+                require(m.body.size() == 1, "remote_unexpected_message");
+                if (access.direct) access.direct->heartbeat();
+                const auto now = monotonic_time_ms();
+                if (now >= nextEcho) {
+                    channel.enqueue(std::move(m));
+                    nextEcho = now + 500;
+                }
+            } else if (m.kind == Kind::keyframe_request) {
+                require(m.body.empty(), "remote_invalid_message");
+                const auto now = monotonic_time_ms();
+                if (h.o.request_keyframe &&
+                    (!lastKeyframeRequest || now - lastKeyframeRequest >= 250)) {
+                    lastKeyframeRequest = now;
+                    try {
+                        (void)h.o.request_keyframe(h.o.context);
+                    } catch (...) {
+                        // Recovery is best effort; keep the authorized session alive.
+                    }
+                }
+            } else if (m.kind == Kind::input_release) {
+                require(m.body.empty() && (caps & NG_REMOTE_INPUT), "remote_invalid_input");
+                input.interrupt();
+                std::function<bool()> release = [] { return true; };
+                require(applyInput(Json{{"type", "release"}}, release) == 0, "remote_input_unavailable");
+            } else if (m.kind == Kind::input) {
+                require(access.check(NG_REMOTE_INPUT), "remote_command_forbidden");
+                input.submit(json(m));
+            } else if (m.kind == Kind::command) {
+                lastCommand = monotonic_time_ms();
+                if (lastCommand - commandWindow >= 1000) {
+                    commands = 0;
+                    commandWindow = lastCommand;
+                }
+                require(++commands <= command_rate_limit, "remote_command_rate_exceeded");
+                auto req = json(m);
+                require(req.contains("id") && req.at("id").is_number_unsigned(), "remote_invalid_command");
+                auto action = req.find("action");
+                if (action != req.end() && action->is_string() && action->get_ref<const std::string&>().rfind("clipboard.", 0) == 0) {
+                    require(clipboardWorker.submit(std::move(req)), "remote_command_busy");
+                } else require(commandWorker.submit(std::move(req)), "remote_command_busy");
+            } else
+                throw std::runtime_error("remote_unexpected_message");
+        }
+        if (!channel.outputPending()) {
+            auto result = input.step(applyInput, [&] { return h.active() && access.check(NG_REMOTE_INPUT); });
+            if (!result.is_null()) {
+                channel.enqueue(message(Kind::input_result, result));
+                // A small acknowledgement must not skip capture on every
+                // keystroke when the socket is already writable.
+                channel.flush();
+            }
+        }
+        idleWait = 0;
+        if (channel.outputPending()) {
+            channel.waitOutput(8);
+            continue;
+        }
+        size_t size = 0;
+        uint32_t kind = 5;
+        require(h.o.poll(h.o.context, &kind, buffer.data(), buffer.size(), &size) == 0 &&
+                    size <= buffer.size(),
+                "remote_capture_failed");
+        if (size) {
+            require(kind == 5 || kind == 10, "remote_invalid_media");
+            if (kind == 10 && !access.check(NG_REMOTE_AUDIO)) continue;
+            require(live(), "remote_closed");
+            channel.enqueue(static_cast<Kind>(kind), buffer.data(), size);
+        } else
+            idleWait = 8;
+    }
+}
+void runDirect(ng_remote_host &h) {
+    const auto &endpoint = h.direct;
+    auto live = [&] { return h.active(); };
+    Listener listener(endpoint.ip, endpoint.port, endpoint.local->seed, live, true);
+    while (live()) {
+        h.status("remote_host_waiting");
+        try {
+            std::unique_ptr<Connection> connection;
+            while (live() && !connection) connection = listener.accept(100);
+            if (!connection || !live()) break;
+            auto peer = connection->peerKey();
+            auto code = encode64(peer.data(), peer.size());
+            auto hello = json(receive(*connection, Kind::hello, live));
+            require(hello.size() == 2 && hello.value("protocol", "") == "NGD1" &&
+                    code != endpoint.local->code, "remote_unexpected_message");
+            const auto &requested = hello.at("capabilities");
+            require(requested.is_number_unsigned() && requested <= NG_REMOTE_ALL_CAPABILITIES,
+                    "remote_capabilities_mismatch");
+            const auto caps = requested.get<uint32_t>() & h.o.capabilities;
+            require((caps & NG_REMOTE_VIEW) && live(), "remote_capabilities_mismatch");
+            if (h.o.consent(h.o.context, code.c_str(), caps) != 1) {
+                if (live()) connection->send({Kind::close, {}});
+                throw std::runtime_error("remote_consent_denied");
+            }
+            require(live(), "remote_closed");
+            serve(h, *connection, caps, {{}, {}, std::make_shared<DirectLease>(caps)});
+        } catch (const std::exception &e) {
+            if (!live()) break;
+            h.status(e.what());
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+    }
+    h.status("remote_host_stopped");
+}
 void run(ng_remote_host &h) {
     auto ctx = h.call("CONTEXT", "");
     require(ctx.at("site_id") == h.site, "remote_site_mismatch");
@@ -309,7 +543,6 @@ void run(ng_remote_host &h) {
             if (!connection)
                 continue;
             std::string id;
-            bool media = false;
             try {
                 auto hello = json(receive(*connection, Kind::hello, [&] { return monitor.live(); }));
                 id = hello.at("id");
@@ -356,175 +589,12 @@ void run(ng_remote_host &h) {
                           {"channel", encode64(channel.data(), channel.size())},
                           {"signature", encode64(proof.body.data(), proof.body.size())}}}});
                 monitor.session.bind(id);
-                connection->authorize([&] { return monitor.authorized() && gate.check(); });
-                uint32_t w = 0, height = 0, fps = 0;
-                media = true;
-                require(h.o.open(h.o.context, s.at("capabilities"), &w, &height, &fps) == 0 && w >= 16 &&
-                            w <= 4096 && height >= 16 && height <= 2160 && fps >= 1 && fps <= 60,
-                        "remote_capture_unavailable");
-                const bool fileAccess = h.o.capabilities & (NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD);
-                CommandWorker clipboardWorker([&](const Json& request, const Continue& running) {
-                    auto allowed = [&] { return running() && monitor.authorized() && gate.check(NG_REMOTE_CLIPBOARD); };
-                    require(allowed(), "remote_command_forbidden");
-                    auto result = clipboard(h, request, allowed);
-                    require(allowed(), "remote_command_forbidden");
-                    return result;
-                }, [] {}, CommandWorker::Lifetime::Session);
-                auto files = std::make_shared<FileCommands>(fileAccess ? h.directory : std::string());
-                CommandWorker commandWorker([files, gateState, authority = monitor.authority](const Json& request, const Continue& running) {
-                    const auto cap = commandCapability(request.at("action"));
-                    auto authorized = [&] { return running() && authority->authorized() && gateState->check(cap); };
-                    require(authorized(), "remote_command_forbidden");
-                    auto result = files->execute(request, authorized);
-                    require(authorized(), "remote_closed");
-                    return result;
-                }, [files] { files->cancel(); });
-                files.reset(); // Only the worker owns filesystem resources now.
-                connection->send(message(Kind::accepted, {{"width", w},
-                                                          {"height", height},
-                                                          {"fps", fps},
-                                                          {"capabilities", s.at("capabilities")}}));
-                h.status("remote_host_connected");
-                Bytes buffer(max_message);
-                uint64_t commandWindow = monotonic_time_ms(), lastCommand = commandWindow;
-                uint64_t lastKeyframeRequest = 0;
-                unsigned commands = 0;
-                uint32_t idleWait = 0;
-                uint64_t appliedSequence = gate.offer(a.at("ticket"));
-                uint64_t pendingRenewal = 0;
-                uint64_t nextEcho = 0;
-                InputDispatch input;
-                auto applyInput = [&](const Json& event, std::function<bool()>& active) {
-                    require(h.o.input, "remote_input_unavailable");
-                    auto text = event.dump();
-                    return h.o.input(h.o.context, text.data(), text.size(),
-                        [](void* p) -> int32_t { return (*static_cast<std::function<bool()>*>(p))() ? 1 : 0; }, &active);
-                };
-                while (monitor.authorized() && gate.check()) {
-                    // Control IO belongs to Monitor. Capture/input continue using
-                    // the old, bounded ticket while a fresh authorization arrives.
-                    Json fresh;
-                    uint64_t observed = 0;
-                    if (pendingRenewal && monitor.renewal(id, appliedSequence + 1, fresh, observed)) {
-                        bool hadInput = gate.check(NG_REMOTE_INPUT), hadUpload = gate.check(NG_REMOTE_UPLOAD),
-                             hadDownload = gate.check(NG_REMOTE_DOWNLOAD);
-                        // Snapshots may lead or lag offers. Advance on any newer authoritative
-                        // sequence, keeping a later offer pending instead of starving renewal.
-                        auto bytes = decode(fresh.at("ticket"), NG_REMOTE_TICKET_SIZE);
-                        gate.clock.observe(fresh.at("server_unix_ms"), observed);
-                        require(ng_remote_gate_renew(gate.value, bytes.data(), bytes.size()) == NG_REMOTE_OK,
-                                "remote_renewal_invalid");
-                        appliedSequence = fresh.at("session").at("sequence").get<uint64_t>();
-                        if (pendingRenewal <= appliedSequence) pendingRenewal = 0;
-                        if (hadInput && !gate.check(NG_REMOTE_INPUT) && h.o.input) {
-                            std::function<bool()> release = [] { return true; };
-                            require(applyInput(Json{{"type", "release"}}, release) == 0, "remote_input_unavailable");
-                        }
-                        if (fileAccess && ((hadUpload && !gate.check(NG_REMOTE_UPLOAD)) ||
-                                      (hadDownload && !gate.check(NG_REMOTE_DOWNLOAD)))) commandWorker.cancel();
-                    }
-                    if (fileAccess && monotonic_time_ms() - lastCommand > 30000) {
-                        commandWorker.cancel();
-                        lastCommand = monotonic_time_ms();
-                    }
-                    connection->flush();
-                    for (auto* commands : {&commandWorker, &clipboardWorker}) {
-                        if (connection->outputPending()) break;
-                        auto response = commands->take();
-                        if (!response.is_null()) {
-                            require(monitor.authorized() && gate.check(), "remote_closed");
-                            if (!gate.check(commandCapability(response.at("_action")))) {
-                                response.erase("result");
-                                response["error"] = "remote_command_forbidden";
-                            }
-                            response.erase("_action");
-                            connection->enqueue(message(Kind::response, response));
-                        }
-                    }
-                    Message m;
-                    if (connection->receive(m, idleWait)) {
-                        if (m.kind == Kind::close)
-                            break;
-                        if (m.kind == Kind::renew) {
-                            auto update = json(m);
-                            auto sequence = gate.offer(update.at("ticket"));
-                            if (sequence > appliedSequence) pendingRenewal = sequence;
-                        } else if (m.kind == Kind::ping) {
-                            require(m.body.size() == 1, "remote_unexpected_message");
-                            const auto now = monotonic_time_ms();
-                            if (now >= nextEcho) {
-                                connection->enqueue(std::move(m));
-                                nextEcho = now + 500;
-                            }
-                        } else if (m.kind == Kind::keyframe_request) {
-                            require(m.body.empty(), "remote_invalid_message");
-                            const auto now = monotonic_time_ms();
-                            if (h.o.request_keyframe &&
-                                (!lastKeyframeRequest || now - lastKeyframeRequest >= 250)) {
-                                lastKeyframeRequest = now;
-                                try {
-                                    (void)h.o.request_keyframe(h.o.context);
-                                } catch (...) {
-                                    // Recovery is best effort; keep the authorized session alive.
-                                }
-                            }
-                        } else if (m.kind == Kind::input_release) {
-                            require(m.body.empty(), "remote_invalid_input");
-                            input.interrupt();
-                            std::function<bool()> release = [] { return true; };
-                            require(applyInput(Json{{"type", "release"}}, release) == 0, "remote_input_unavailable");
-                        } else if (m.kind == Kind::input) {
-                            input.submit(json(m));
-                        } else if (m.kind == Kind::command) {
-                            lastCommand = monotonic_time_ms();
-                            if (lastCommand - commandWindow >= 1000) {
-                                commands = 0;
-                                commandWindow = lastCommand;
-                            }
-                            require(++commands <= command_rate_limit, "remote_command_rate_exceeded");
-                            auto req = json(m);
-                            require(req.contains("id") && req.at("id").is_number_unsigned(), "remote_invalid_command");
-                            auto action = req.find("action");
-                            if (action != req.end() && action->is_string() && action->get_ref<const std::string&>().rfind("clipboard.", 0) == 0) {
-                                require(clipboardWorker.submit(std::move(req)), "remote_command_busy");
-                            } else require(commandWorker.submit(std::move(req)), "remote_command_busy");
-                        } else
-                            throw std::runtime_error("remote_unexpected_message");
-                    }
-                    if (!connection->outputPending()) {
-                        auto result = input.step(applyInput, [&] { return monitor.authorized() && gate.check(NG_REMOTE_INPUT); });
-                        if (!result.is_null()) {
-                            connection->enqueue(message(Kind::input_result, result));
-                            // A small acknowledgement must not skip capture on every
-                            // keystroke when the socket is already writable.
-                            connection->flush();
-                        }
-                    }
-                    idleWait = 0;
-                    if (connection->outputPending()) {
-                        connection->waitOutput(8);
-                        continue;
-                    }
-                    size_t size = 0;
-                    uint32_t kind = 5;
-                    require(h.o.poll(h.o.context, &kind, buffer.data(), buffer.size(), &size) == 0 &&
-                                size <= buffer.size(),
-                            "remote_capture_failed");
-                    if (size) {
-                        require(kind == 5 || kind == 10, "remote_invalid_media");
-                        if (kind == 10 && !gate.check(NG_REMOTE_AUDIO)) continue;
-                        require(monitor.authorized() && gate.check(), "remote_closed");
-                        connection->enqueue(static_cast<Kind>(kind), buffer.data(), size);
-                    } else
-                        idleWait = 8;
-                }
-                ng_remote_gate_revoke(gate.value);
+                Renewal renewal{monitor, gate, id, gate.offer(a.at("ticket"))};
+                serve(h, *connection, s.at("capabilities"), {gateState, monitor.authority, {}}, &renewal);
             } catch (const std::exception &e) {
                 h.status(e.what());
             }
             connection.reset();
-            if (media)
-                h.o.close(h.o.context);
             monitor.session.bind({});
             if (!id.empty())
                 try {
@@ -542,12 +612,13 @@ void run(ng_remote_host &h) {
     h.status("remote_host_stopped");
 }
 } // namespace
-extern "C" int32_t ng_remote_host_create(const ng_remote_host_options *o, ng_remote_host **out) {
+static int32_t createHost(const ng_remote_host_options *o, DirectEndpoint direct, ng_remote_host **out) {
     if (!out)
         return -1;
     *out = nullptr;
-    if (!o || o->struct_size != sizeof(*o) || o->abi_version != NG_REMOTE_HOST_ABI || !o->site_id ||
-        !o->name || !o->platform || !o->active || !o->control || !o->open || !o->poll || !o->close ||
+    if (!o || o->struct_size != sizeof(*o) || o->abi_version != NG_REMOTE_HOST_ABI ||
+        (!direct.local && (!o->site_id || !o->control)) ||
+        !o->name || !o->platform || !o->active || !o->open || !o->poll || !o->close ||
         !o->consent || o->unattended > 1 || !(o->capabilities & NG_REMOTE_VIEW) ||
         (o->capabilities & ~uint32_t(NG_REMOTE_ALL_CAPABILITIES)) ||
         ((o->capabilities & NG_REMOTE_INPUT) && !o->input) ||
@@ -558,12 +629,13 @@ extern "C" int32_t ng_remote_host_create(const ng_remote_host_options *o, ng_rem
     try {
         auto h = std::make_unique<ng_remote_host>();
         h->o = *o;
-        h->site = o->site_id;
+        h->direct = std::move(direct);
+        if (!h->direct.local) h->site = o->site_id;
         h->name = o->name;
         h->platform = o->platform;
         if (o->exchange_directory)
             h->directory = o->exchange_directory;
-        if (h->site.empty() || h->site.size() > 63 || h->name.empty() || h->name.size() > 128 ||
+        if ((!h->direct.local && (h->site.empty() || h->site.size() > 63)) || h->name.empty() || h->name.size() > 128 ||
             (h->platform != "windows" && h->platform != "macos" && h->platform != "linux"))
             return -1;
         *out = h.release();
@@ -572,13 +644,26 @@ extern "C" int32_t ng_remote_host_create(const ng_remote_host_options *o, ng_rem
         return -2;
     }
 }
+extern "C" int32_t ng_remote_host_create(const ng_remote_host_options *o, ng_remote_host **out) {
+    return createHost(o, {}, out);
+}
+extern "C" int32_t ng_direct_host_create(const ng_remote_host_options *o, const ng_direct_identity *identity,
+                                         const char *address, uint16_t port, ng_remote_host **out) {
+    if (out) *out = nullptr;
+    if (!identity || !address || !*address || !port || !o || o->unattended) return -1;
+    try {
+        if (!netgo::remote::validEndpoint(address, port)) return -1;
+        return createHost(o, {identity->key, address, port, {}}, out);
+    } catch (...) { return -2; }
+}
 extern "C" int32_t ng_remote_host_run(ng_remote_host *h) {
     if (!h)
         return -1;
     if (h->started.exchange(true))
         return -3;
     try {
-        run(*h);
+        if (h->direct.local) runDirect(*h);
+        else run(*h);
         return 0;
     } catch (const std::exception &e) {
         h->status(e.what());

@@ -4,9 +4,9 @@ Windows product UI and controller are C++20 / Win32. Wails is no longer a produc
 
 | Component | Use | License/material |
 | --- | --- | --- |
-| NetBird 0.83.2 | Separate Windows network engine and Linux server components | BSD-3-Clause for client; AGPL-3.0 for management/signal/relay/combined; preserve directory licenses and patches |
+| NetBird 0.85.2 | Separate Windows network engine and Linux server components | BSD-3-Clause for client; AGPL-3.0 for management/signal/relay/combined; preserve directory licenses and patches |
 | NetBird Dex fork | Linux embedded identity | Apache-2.0; pinned source and patch |
-| OpenSSL 4.1.0 | Native TLS, hashing, Ed25519 | Apache-2.0; statically linked, source revision/build flags provided |
+| OpenSSL 4.1.1 | Native TLS, hashing, Ed25519 | Apache-2.0; statically linked, source revision/build flags provided |
 | nlohmann/json 3.12.0 | Native JSON | MIT; fixed header SHA-256 |
 | Wintun 0.14.1 | Windows tunnel interface used by NetBird | Official signed binary; accompanying upstream LICENSE.txt and README |
 | GCC runtime | Static C++ runtime | GPL with GCC Runtime Library Exception; Windows UCRT is supplied by Windows 11 |

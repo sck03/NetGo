@@ -53,14 +53,15 @@ std::string remoteClipboard(WindowProvider window, MainDispatch dispatch, Dialog
 }
 
 bool requestConsent(WindowProvider window, MainDispatch dispatch, DialogActive active,
-                    const std::string &account, uint32_t caps) {
+                    const std::string &account, uint32_t caps, bool direct) {
     auto result = std::make_shared<ConsentReply>();
-    dispatch([result, window, active, account, caps] {
+    dispatch([result, window, active, account, caps, direct] {
         if (result->expired || !active()) { result->done = true; return; }
-        auto text = "站点账号 " + account + " 请求查看屏幕" +
+        auto text = (direct ? "请核对直连设备码：\n" : "站点账号 ") + account + "\n请求查看屏幕" +
                     std::string((caps & 2) ? "、控制键鼠" : "") +
+                    ((caps & 4) ? "、播放本机声音" : "") +
                     ((caps & 8) ? "、读写剪贴板" : "") +
-                    ((caps & 48) ? "、收发交换目录文件" : "");
+                    ((caps & 16) ? "、上传文件" : "") + ((caps & 32) ? "、下载文件" : "");
         auto dialog = gtk_alert_dialog_new("%s", text.c_str());
         const char *buttons[] = {"拒绝", "允许", nullptr};
         gtk_alert_dialog_set_buttons(dialog, buttons);

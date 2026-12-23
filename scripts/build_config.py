@@ -15,6 +15,19 @@ ARCHITECTURES = {
 }
 VERSION_PATTERN = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?\Z')
 
+def upstream_lock():
+    return json.loads((ROOT / 'upstream/versions.lock.json').read_text(encoding='utf-8'))
+
+
+def gomobile_version():
+    return upstream_lock()['toolchain']['gomobile']
+
+
+def netbird_ldflags():
+    # A source checkout otherwise reports 'development' to peers and operators.
+    return '-s -w -X github.com/netbirdio/netbird/version.version=' + version(upstream_lock()['netbird']['version'])
+
+
 def version(value=None):
     value = value or os.environ.get('NETGO_VERSION') or (ROOT / 'VERSION').read_text().strip()
     match = VERSION_PATTERN.fullmatch(value)
@@ -62,13 +75,15 @@ def main():
     parser.add_argument('--target', choices=tuple(ARCHITECTURES), required=True)
     parser.add_argument('--version')
     parser.add_argument('--arch')
-    parser.add_argument('--field', choices=('version', 'arch', 'target', 'ldflags'))
+    parser.add_argument('--field', choices=('version', 'arch', 'target', 'ldflags', 'netbird-ldflags'))
     parser.add_argument('--buildinfo', type=Path)
     args = parser.parse_args()
     try:
         data = config(args.target, args.version, args.arch)
         if args.buildinfo: write_buildinfo(args.buildinfo,args.target,data['version'],data['arch'])
-        print(project_ldflags(data['version']) if args.field == 'ldflags' else data[args.field] if args.field else json.dumps(data))
+        if args.field == 'netbird-ldflags': print(netbird_ldflags())
+        elif args.field == 'ldflags': print(project_ldflags(data['version']))
+        else: print(data[args.field] if args.field else json.dumps(data))
     except ValueError as error: parser.error(str(error))
 
 if __name__ == '__main__': main()

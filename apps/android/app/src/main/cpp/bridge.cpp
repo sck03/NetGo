@@ -1,5 +1,5 @@
 #include <jni.h>
-#include "netgo_remote_client.h"
+#include "netgo_remote_direct.h"
 #include "netgo_remote.h"
 #include <nlohmann/json.hpp>
 #include <atomic>
@@ -46,7 +46,13 @@ struct Env {
             vm->DetachCurrentThread();
     }
 };
+ng_direct_identity *directIdentity() {
+    static std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)> identity(
+        ng_direct_identity_create(nullptr, 0), ng_direct_identity_destroy);
+    return identity.get();
+}
 struct Session {
+    bool direct = false;
     JavaVM *vm = nullptr;
     jobject object = nullptr;
     jmethodID videoMethod = nullptr, videoReadyMethod = nullptr, audioMethod = nullptr;
@@ -237,7 +243,12 @@ void run(jlong handle, std::shared_ptr<Session> s) {
     };
     o.status = [](void *p, const char *code) { status(*static_cast<Session *>(p), code); };
     ng_remote_client *client = nullptr;
-    if (s->active && ng_remote_client_create(&o, &client) == 0) {
+    if (s->active) {
+        const int result = s->direct ? ng_direct_client_create(&o, directIdentity(), s->host.c_str(), &client)
+                                     : ng_remote_client_create(&o, &client);
+        if (result) status(*s, s->direct ? "remote_invalid_invitation" : "remote_client_failed");
+    }
+    if (client) {
         {
             std::lock_guard lock(s->mutex);
             s->client = client;
@@ -263,15 +274,30 @@ void run(jlong handle, std::shared_ptr<Session> s) {
     sessions.erase(handle);
 }
 } // namespace
+extern "C" JNIEXPORT jstring JNICALL Java_org_netgo_client_NativeRemote_00024Companion_deviceCodeNative(
+    JNIEnv *env, jobject) {
+    const auto *code = ng_direct_public_code(directIdentity());
+    return env->NewStringUTF(code ? code : "");
+}
+extern "C" JNIEXPORT jstring JNICALL Java_org_netgo_client_NativeRemote_00024Companion_invitationAddressNative(
+    JNIEnv *env, jobject, jstring invitation) {
+    try {
+        char address[46]{};
+        if (ng_direct_invitation_address(directIdentity(), text(env, invitation).c_str(), address, sizeof(address)))
+            return nullptr;
+        return env->NewStringUTF(address);
+    } catch (...) { return nullptr; }
+}
 extern "C" JNIEXPORT jlong JNICALL Java_org_netgo_client_NativeRemote_startNative(JNIEnv *env, jobject object,
                                                                                   jstring site,
-                                                                                  jstring host, jint capabilities) {
+                                                                                  jstring host, jint capabilities, jboolean direct) {
     try {
         if ((capabilities & ~NG_REMOTE_ALL_CAPABILITIES) != 0 || !(capabilities & NG_REMOTE_VIEW)) return 0;
         auto s = std::make_shared<Session>();
         s->capabilities = uint32_t(capabilities);
         env->GetJavaVM(&s->vm);
         s->object = env->NewGlobalRef(object);
+        s->direct = direct;
         s->site = text(env, site);
         s->host = text(env, host);
         if (s->object) {
@@ -279,7 +305,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_netgo_client_NativeRemote_startNativ
             s->videoReadyMethod = method(env, *s, "onVideoReady", "()I");
             s->audioMethod = method(env, *s, "onAudio", "([B)Z");
         }
-        if (!healthy(env) || !s->object || !s->videoMethod || !s->videoReadyMethod || !s->audioMethod || s->site.empty() || s->site.size() > 63 || s->host.empty() || s->host.size() > 128) {
+        if (!healthy(env) || !s->object || !s->videoMethod || !s->videoReadyMethod || !s->audioMethod || s->site.empty() != s->direct || s->site.size() > 63 || s->host.empty() || s->host.size() > 128) {
             if (s->object)
                 env->DeleteGlobalRef(s->object);
             return 0;

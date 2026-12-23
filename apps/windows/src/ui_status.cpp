@@ -130,6 +130,8 @@ ConnectionText connectionText(const Json &status, bool selected) {
         if (!message.empty()) details += L"\r\n" + wide(message);
     }
     auto summary = !error.empty() ? errorText(error)
+                   : s == "connected" && connectionResources(status).empty() ? L"已连接 · 未启用转发资源"
+                   : s == "connected" && status.value("internet", false) ? route + L" · 已启用互联网出口"
                    : s == "connected" ? route + L" · 仅转发获准的局域网流量"
                    : selected ? L"选择服务器，填写账号和密码后连接。"
                               : L"从“导入”或“配置”菜单添加服务器。";

@@ -9,6 +9,7 @@ const page = ref<RemoteHistoryPage>({ sessions: [], next_before: '', users: {}, 
 const loaded = ref(false), busy = ref(false), error = ref(''), before = ref('')
 let alive = true
 function duration(start: string, end: string) {
+  if (!start || start.startsWith('0001-')) return '未建立连接'
   const seconds = Math.floor((Date.parse(end) - Date.parse(start)) / 1000)
   if (!Number.isFinite(seconds) || seconds < 0) return '未知'
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
@@ -29,8 +30,8 @@ onUnmounted(() => { alive=false; query.invalidate() })
     <p v-if="error" class="alert error" role="alert">{{ error }}</p>
     <div v-for="session in page.sessions" :key="session.id" class="access-row">
       <div><strong>{{ page.users[session.user_id] || session.user_id }}</strong><small>{{ page.hosts[session.host_id] || session.host_id }}</small></div>
-      <div><small>开始：{{ new Date(session.created_at).toLocaleString() }}</small><small>结束：{{ new Date(session.closed_at).toLocaleString() }}</small></div>
-      <div><small>会话时长：{{ duration(session.created_at, session.closed_at) }}</small><small>{{ remotePermissions.filter(p => session.capabilities & p.bit).map(p => p.name).join('、') }}</small></div>
+      <div><small>申请：{{ new Date(session.created_at).toLocaleString() }}</small><small>结束：{{ new Date(session.closed_at).toLocaleString() }}</small></div>
+      <div><small>授权生效时长：{{ duration(session.activated_at, session.closed_at) }}</small><small>{{ remotePermissions.filter(p => session.capabilities & p.bit).map(p => p.name).join('、') }}</small></div>
     </div>
     <p v-if="loaded && !page.sessions.length" class="empty">没有保留的已结束会话。</p>
     <button v-if="page.next_before" class="secondary" :disabled="busy" @click="load(page.next_before)">下一页</button>

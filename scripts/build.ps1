@@ -4,7 +4,9 @@ $root=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
 . (Join-Path $PSScriptRoot 'project-environment.ps1')
 if(Test-Path -LiteralPath "$root\.tools\go\bin\go.exe"){$env:PATH="$root\.tools\go\bin;"+$env:PATH}
-if(Test-Path -LiteralPath "$root\.tools\node-v26.13.1-win-x64\node.exe"){$env:PATH="$root\.tools\node-v26.13.1-win-x64;"+$env:PATH}
+$lock=Get-Content -LiteralPath (Join-Path $root 'upstream/versions.lock.json') -Raw | ConvertFrom-Json
+$nodeDir=Join-Path $root ".tools/node-v$($lock.toolchain.node)-win-x64"
+if(Test-Path -LiteralPath (Join-Path $nodeDir 'node.exe')){$env:PATH="$nodeDir;"+$env:PATH}
 function Check-Exit{if($LASTEXITCODE -ne 0){throw "Build command failed ($LASTEXITCODE)"}}
 if(-not $SkipFrontend){npm ci --no-fund;Check-Exit;npm run build;Check-Exit;npm test;Check-Exit}
 $env:CGO_ENABLED='0'

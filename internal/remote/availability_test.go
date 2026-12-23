@@ -6,12 +6,53 @@ import (
 	"netgo/internal/model"
 	"netgo/internal/session"
 	"testing"
+	"time"
 )
 
 type failingPeers struct{ err error }
 
 func (p failingPeers) Verify(context.Context, string) (session.Binding, error) {
 	return session.Binding{}, p.err
+}
+
+// The host lookup may fail only after the controller lookup has started.
+// A serial implementation would hit the parent timeout instead of canceling its sibling.
+type concurrentPeers struct{ started, stopped chan struct{} }
+
+func (p concurrentPeers) Verify(ctx context.Context, id string) (session.Binding, error) {
+	if id == "pc" {
+		close(p.started)
+		<-ctx.Done()
+		close(p.stopped)
+		return session.Binding{}, ctx.Err()
+	}
+	select {
+	case <-p.started:
+		return session.Binding{}, model.ErrNotFound
+	case <-ctx.Done():
+		return session.Binding{}, ctx.Err()
+	}
+}
+
+func TestVerifyPeersCancelsAndJoinsOtherLookup(t *testing.T) {
+	f := setup(t)
+	peers := concurrentPeers{make(chan struct{}), make(chan struct{})}
+	f.m.Peers = peers
+	st, err := f.m.Store.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	bindings, err := f.m.verifyPeers(ctx, f.c, "host", &st)
+	if !errors.Is(err, model.ErrNotFound) || bindings != nil || ctx.Err() != nil {
+		t.Fatal("unexpected lookup result", bindings, err, ctx.Err())
+	}
+	select {
+	case <-peers.stopped:
+	default:
+		t.Fatal("returned before the pending lookup exited")
+	}
 }
 
 func TestRemoteRenewLookupOutagePreservesUnextendedSession(t *testing.T) {
