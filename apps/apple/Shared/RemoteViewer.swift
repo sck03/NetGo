@@ -19,7 +19,7 @@ final class DirectDevice {
 }
 
 final class RemoteViewer {
-    var ended: (() -> Void)?
+    var ended: (@MainActor () -> Void)?
     static let textLimit = Int(ng_remote_input_text_limit())
     let media = MediaPlayer()
     init() { media.audioUnavailable = { [weak self] in DispatchQueue.main.async { self?.changed?("音频设备不可用，继续显示画面") } } }
@@ -84,7 +84,7 @@ final class RemoteViewer {
                 if let data=String(cString:json!).data(using:.utf8),let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] {
                     let epoch=v.sessionGeneration
                     DispatchQueue.main.async {
-                        let current=v.current(epoch)
+                        let current = v.current(epoch) && v.isRunning
                         if current || (["upload","download"].contains(object["action"] as? String ?? "") && object["done"] as? Bool==true) { v.event?(object,current) }
                     }
                 }
@@ -147,7 +147,15 @@ final class RemoteViewer {
         if !accepted { DispatchQueue.main.async { self.changed?("操作尚未提交，连接不可用或任务队列已满") } }
         return accepted
     }
-    func stop() { lock.lock(); generation &+= 1; let ended=generation; running = false; capabilities=0; if let client = client { ng_remote_client_cancel(client) }; lock.unlock(); DispatchQueue.main.async { if self.current(ended) { self.permissionsChanged?(0) } }; media.stop() }
+    func stop() {
+        lock.lock()
+        generation &+= 1
+        running = false
+        capabilities = 0
+        if let client { ng_remote_client_cancel(client) }
+        lock.unlock()
+        media.stop()
+    }
 }
 
 extension Data {

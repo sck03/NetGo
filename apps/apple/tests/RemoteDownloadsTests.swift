@@ -2,6 +2,23 @@ import Foundation
 
 @main struct RemoteDownloadsTests {
     @MainActor static func main() async throws {
+        var access = RemoteTransferAccess()
+        precondition(!access.allowsUpload(access.epoch) && !access.allowsDownload(access.epoch))
+        access.update(49)
+        let first = access.epoch
+        access.update(53) // An audio change must not cancel file selection.
+        precondition(access.allowsUpload(first) && access.allowsDownload(first))
+        access.cancel()
+        precondition(!access.allowsUpload(first) && !access.allowsDownload(first))
+        let picker = access.epoch
+        access.update(33)
+        access.update(49)
+        precondition(!access.allowsUpload(picker))
+        let menu = access.epoch
+        access.update(0)
+        access.update(49)
+        precondition(!access.allowsDownload(menu) && access.allowsDownload(access.epoch))
+
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

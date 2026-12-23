@@ -1,5 +1,6 @@
 #include "host_picker.hpp"
 #include "remote_viewport.hpp"
+#include "remote_viewer_session.hpp"
 #include <cstdlib>
 #include <limits>
 
@@ -8,6 +9,35 @@ using Json = nlohmann::json;
 static void check(bool ok) { if (!ok) std::abort(); }
 
 int main() {
+    netgo::remote::ViewerSession session;
+    check(!session.accepts(session.current()));
+    auto first = session.begin();
+    check(first && session.accepts(*first) && !session.begin() && !session.finish(*first));
+    const auto files = NG_REMOTE_VIEW | NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD;
+    session.permissions(files | NG_REMOTE_AUDIO);
+    const auto revoked = session.transfer();
+    session.permissions(files);
+    check(session.acceptsTransfer(revoked));
+    session.permissions(NG_REMOTE_VIEW);
+    session.permissions(files);
+    check(!session.acceptsTransfer(revoked));
+    auto cancelled = session.transfer();
+    check(session.acceptsTransfer(cancelled));
+    session.cancelTransfers();
+    check(!session.acceptsTransfer(cancelled) && session.accepts(*first));
+    auto dialog = session.transfer();
+    check(session.acceptsTransfer(dialog));
+    session.stop();
+    session.stop(); // Explicit stop can overlap natural completion.
+    check(!session.accepts(*first) && !session.begin() && session.finish(*first));
+    check(!session.acceptsTransfer(dialog) && !session.capabilities());
+    auto next = session.begin();
+    // A late file picker, clipboard read or completion belongs to the old viewer.
+    check(next && !session.accepts(*first) && !session.finish(*first) && session.accepts(*next));
+    check(!session.acceptsTransfer(dialog) && session.acceptsTransfer(session.transfer()) && !session.capabilities());
+    session.stop();
+    check(!session.finish(*first) && session.finish(*next) && !session.finish(*next));
+
     HostPicker picker;
     const auto none = std::numeric_limits<unsigned>::max();
     Json a{{"id", "a"}, {"name", "A"}, {"status", "ready"}, {"available_capabilities", 1}};

@@ -57,6 +57,57 @@ fun main(args: Array<String>) = runBlocking {
  job.cancel()
  while(!job.isCompleted) dispatcher.tick()
  until { root.listFiles().orEmpty().isEmpty() }
+ testHandoff(context, scope, dispatcher)
  scope.cancel()
- println("PASS download persistence, orphan recovery, export retry, quota, rejection and cancellation ownership")
+ println("PASS transfer persistence, orphan recovery, export retry, quota, rejection, cancellation and native ownership")
+}
+
+private suspend fun testHandoff(context: Context, scope: CoroutineScope, dispatcher: QueuedDispatcher) {
+ val source = File(context.base, "source.txt").apply { writeText("staged") }
+ val uri = Uri(source.absolutePath)
+ val staged = File(context.cacheDir, "remote-upload")
+ val root = File(context.noBackupFilesDir, "remote-downloads")
+ val submissions = mutableListOf<File>()
+ var accept = false
+ val transfers = RemoteTransfers(context, scope) { _, file, _ -> submissions.add(file); accept }
+ suspend fun resume() = withTimeout(3000) {
+  until { dispatcher.tasks.isNotEmpty() }
+  dispatcher.tick()
+ }
+ fun upload() { transfers.selectUpload {}; transfers.uploadSelected(uri) }
+ transfers.selectUpload { error("view-only upload") }
+ transfers.permissions(48)
+ transfers.selectUpload {}
+ transfers.cancelPreparation()
+ transfers.uploadSelected(uri)
+ check(!transfers.uploadPending.value)
+ upload()
+ // Hold the main dispatcher until staging has returned from IO.
+ until { dispatcher.tasks.isNotEmpty() }
+ transfers.cancelPreparation()
+ resume()
+ check(!transfers.uploadPending.value && staged.listFiles().orEmpty().isEmpty())
+ transfers.download("cancel.txt")
+ until { dispatcher.tasks.isNotEmpty() }
+ transfers.permissions(16)
+ transfers.permissions(48)
+ resume()
+ until { root.listFiles().orEmpty().isEmpty() }
+ check(!transfers.downloadPending.value && submissions.isEmpty())
+ upload(); resume()
+ check(!submissions.single().exists() && !transfers.uploadPending.value)
+ accept = true
+ upload(); resume()
+ val live = submissions.last()
+ check(live.readText() == "staged")
+ transfers.cancelPreparation()
+ transfers.complete("upload", submissions.first().absolutePath, false)
+ check(live.isFile && transfers.uploadPending.value)
+ transfers.complete("upload", live.absolutePath, true)
+ check(!live.exists() && !transfers.uploadPending.value)
+ transfers.download("drain.txt"); resume()
+ upload(); resume()
+ transfers.drained()
+ until { root.listFiles().orEmpty().isEmpty() }
+ check(!transfers.downloadPending.value && !transfers.uploadPending.value && !submissions.last().exists())
 }

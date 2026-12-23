@@ -26,7 +26,7 @@ pkg_check_modules(HOST REQUIRED IMPORTED_TARGET gstreamer-app-1.0 gstreamer-vide
 find_path(JSON_INCLUDE nlohmann/json.hpp REQUIRED)
 if(BUILD_TESTING)
  add_executable(desktop-view-tests tests/desktop_view_tests.cpp)
- target_include_directories(desktop-view-tests PRIVATE include ../../packages/remote-client/include ${JSON_INCLUDE})
+ target_include_directories(desktop-view-tests PRIVATE include ../../packages/remote-client/include ../../packages/remote-core/include ${JSON_INCLUDE})
  add_test(NAME desktop-view COMMAND desktop-view-tests)
  add_executable(connection-snapshot-tests tests/connection_snapshot_tests.cpp src/connection_snapshot.cpp)
  target_include_directories(connection-snapshot-tests PRIVATE include ${JSON_INCLUDE})

@@ -12,6 +12,7 @@
 #include "remote_input.hpp"
 #include "remote_inventory.hpp"
 #include "remote_video_profile.hpp"
+#include "remote_viewer_session.hpp"
 #include <mutex>
 #include <future>
 #include "netgo_remote.h"
@@ -20,7 +21,8 @@
 #include <uxtheme.h>
 #include <commdlg.h>
 #include "remote_files.hpp"
-#include <deque>
+#include <utility>
+#include <vector>
 
 using namespace netgo;
 namespace {
@@ -41,8 +43,8 @@ std::string field(HWND control) {
 }
 const wchar_t *windowTitle() { return directDevice ? L"NetGo · 独立直连" : L"NetGo · 远程桌面"; }
 bool background = false;
-std::deque<Json> commands;
-Json remoteFiles = Json::array();
+std::vector<Json> commands;
+std::vector<std::string> remoteFiles;
 bool fullscreen = false;
 WINDOWPLACEMENT placement{};
 LONG_PTR windowStyle = 0;
@@ -65,7 +67,8 @@ void updateFont() {
         DeleteObject(font);
     font = next;
 }
-std::atomic_bool running = true, busy = false, closing = false, receiving = false;
+std::atomic_bool busy = false, closing = false, receiving = false;
+remote::ViewerSession viewing;
 std::thread worker;
 std::mutex mutex;
 std::shared_ptr<const desktop::Frame> frame;
@@ -77,8 +80,7 @@ std::string status, site;
 bool statusChanged = false; // protected by mutex, independent of frame notifications
 Json hosts = Json::array();
 netgo::remote::InputQueue inputs;
-bool viewing = false, listing = false, composing = false, releasingCapture = false;
-std::atomic_uint32_t activeCaps = 0;
+bool listing = false, composing = false, releasingCapture = false;
 struct Consent {
     std::string user;
     uint32_t caps = 0;
@@ -92,7 +94,7 @@ HRESULT CALLBACK consentTimer(HWND dialog, UINT event, WPARAM elapsed, LPARAM, L
     return S_OK;
 }
 void postStatus(std::string value) {
-    if (viewing && ng_remote_capabilities_view_only(activeCaps))
+    if (viewing.active && ng_remote_capabilities_view_only(viewing.capabilities()))
         value += "（仅观看）";
     {
         std::lock_guard lock(mutex);
@@ -152,7 +154,7 @@ desktop::layout::Rect imageRect() {
     std::lock_guard lock(mutex);
     return imageRectLocked();
 }
-bool inputEnabled() { return viewing && receiving && running && (activeCaps & NG_REMOTE_INPUT); }
+bool inputEnabled() { return receiving && (viewing.capabilities() & NG_REMOTE_INPUT); }
 Json selectedHost() {
     auto index = SendMessageW(list, CB_GETCURSEL, 0, 0);
     std::lock_guard lock(mutex);
@@ -175,7 +177,7 @@ void selectionChanged(bool explain) {
         postStatus(remote::hostLabel(host) + (remote::connectableHost(host) ? "；可选择仅观看后连接。" : ""));
 }
 void toggleFullscreen() {
-    if (!fullscreen && (!viewing || !receiving))
+    if (!fullscreen && (!viewing.active || !receiving))
         return;
     if (inputEnabled())
         inputs.push({{"type", "release"}});
@@ -214,13 +216,13 @@ void enableUnattended() {
     });
 }
 void stop() {
-    running = false;
-    receiving = false;
-    activeCaps = 0;
+    viewing.stop();
     {
         std::lock_guard lock(mutex);
+        receiving = false;
         frame = {};
         inputs.clear();
+        commands.clear();
     }
     EnableWindow(stopButton, FALSE);
     postStatus("正在停止观看…");
@@ -310,38 +312,37 @@ void changeSharing(video::MediaRuntime &media, bool disable) {
         }, [] { PostMessageW(window, sharingDone, 0, 0); });
     } catch (const std::exception &e) { syncSharing(true); SetWindowTextW(sharingNotice, wide(e.what()).c_str()); }
 }
-desktop::Callbacks viewerCallbacks() {
+desktop::Callbacks viewerCallbacks(uint64_t version) {
     const auto target = window;
-    return {[] { return running.load(); }, postStatus,
+    return {[] { return viewing.active.load(); }, postStatus,
             [](std::shared_ptr<const desktop::Frame> value) {
-                if (!running || closing) return;
                 {
                     std::lock_guard lock(mutex);
-                    if (!running || closing) return;
+                    if (!viewing.active || closing) return;
                     frame = std::move(value);
+                    receiving = true;
                 }
-                receiving = true;
                 postUpdate();
             }, {},
             [] { return inputs.take().get<std::vector<Json>>(); },
-            [](uint32_t caps) { activeCaps = caps; },
+            [](uint32_t caps) { viewing.permissions(caps); },
             false, directDevice ? directDevice->key() : nullptr, {},
             [] {
                 std::lock_guard lock(mutex);
-                std::vector<Json> out(commands.begin(), commands.end());
-                commands.clear();
-                return out;
+                return std::exchange(commands, {});
             },
-            [](Json value) {
+            [version](Json value) {
                 auto p = new Json(std::move(value));
-                if (!PostMessageW(window, eventMessage, 0, reinterpret_cast<LPARAM>(p)))
+                if (!PostMessageW(window, eventMessage, version, reinterpret_cast<LPARAM>(p)))
                     delete p;
             },
             [target] { return IsWindowVisible(target) && !IsIconic(target); }, {}};
 }
 void startViewer(video::MediaRuntime &media, const std::string &id) {
-    if (busy.exchange(true))
-        return;
+    if (busy || closing) return;
+    const auto started = viewing.begin();
+    if (!started) return;
+    busy = true;
     if (worker.joinable())
         worker.join();
     const auto caps = ng_remote_viewer_capabilities(
@@ -350,24 +351,22 @@ void startViewer(video::MediaRuntime &media, const std::string &id) {
     {
         std::lock_guard lock(mutex);
         commands.clear();
-        remoteFiles = Json::array();
+        remoteFiles.clear();
     }
-    running = true;
     receiving = false;
-    activeCaps = 0;
     composing = false;
-    viewing = true;
     for (auto control : {connectButton, list, refreshButton, moreButton, viewOnly, audioOption})
         EnableWindow(control, FALSE);
     EnableWindow(stopButton, TRUE);
     postStatus("正在连接远程主机…");
-    worker = std::thread([&media, id, caps] {
+    worker = std::thread([&media, id, caps, version = *started] {
         try {
-            desktop::view(media, site, id, caps, viewerCallbacks());
+            desktop::view(media, site, id, caps, viewerCallbacks(version));
         } catch (const std::exception &e) {
             postStatus(std::string("远程桌面已停止：") + e.what());
         }
-        PostMessageW(window, done, 0, 0);
+        viewing.stop();
+        PostMessageW(window, done, version, 0);
     });
 }
 void refresh(bool more = false) {
@@ -379,14 +378,13 @@ void refresh(bool more = false) {
     auto previous = selectedHost();
     selectedID = previous.is_null() ? "" : previous.value("id", "");
     listing = true;
-    running = true;
     for (auto control : {connectButton, list, refreshButton, moreButton, viewOnly, audioOption})
         EnableWindow(control, FALSE);
     postStatus("正在刷新主机状态…");
     worker = std::thread([after = more ? nextAfter : std::string(), more] {
         try {
-            auto inventory = desktop::inventory(site, after, [] { return running.load(); });
-            if (!running) throw Error("cancelled");
+            auto inventory = desktop::inventory(site, after, [] { return !closing; });
+            if (closing) throw Error("cancelled");
             {
                 std::lock_guard lock(mutex);
                 netgo::remote::mergeInventoryHosts(hosts, inventory, more);
@@ -403,11 +401,15 @@ void refresh(bool more = false) {
         PostMessageW(window, done, 0, 0);
     });
 }
-void submit(Json command) {
+void submit(uint64_t token, Json command) {
+    if (!viewing.acceptsTransfer(token) || closing) return;
     bool accepted = false;
     {
         std::lock_guard lock(mutex);
-        if (command.value("action", "") == "cancel") commands.clear();
+        if (command.value("action", "") == "cancel") {
+            viewing.cancelTransfers();
+            commands.clear();
+        }
         if (commands.size() < 4) {
             commands.push_back(std::move(command));
             accepted = true;
@@ -437,49 +439,52 @@ std::string chooseFile(bool save, const std::string &name = {}) {
     return utf8(path);
 }
 void exchangeMenu() {
-    if (!viewing || !receiving) {
+    if (!viewing.active || !receiving) {
         auto folder = dataRoot() / (directDevice ? L"DirectExchange" : L"Exchange");
         secureDirectory(folder);
         ShellExecuteW(window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
+    // Both native dialogs pump messages. A completed connection or a fresh
+    // file list must not change the destination or file behind this menu.
+    const auto token = viewing.transfer();
     auto menu = CreatePopupMenu();
-    auto caps = activeCaps.load();
+    const auto caps = viewing.capabilities();
+    const auto names = (caps & NG_REMOTE_DOWNLOAD) ? remoteFiles : std::vector<std::string>{};
     AppendMenuW(menu, MF_STRING | ((caps & NG_REMOTE_CLIPBOARD) ? 0 : MF_GRAYED), 101, L"发送本机剪贴板");
     AppendMenuW(menu, MF_STRING | ((caps & NG_REMOTE_CLIPBOARD) ? 0 : MF_GRAYED), 102, L"获取远端剪贴板");
     AppendMenuW(menu, MF_STRING | ((caps & NG_REMOTE_UPLOAD) ? 0 : MF_GRAYED), 103, L"上传文件…");
     AppendMenuW(menu, MF_STRING | ((caps & NG_REMOTE_DOWNLOAD) ? 0 : MF_GRAYED), 104, L"刷新远端文件列表");
     AppendMenuW(menu, MF_STRING, 105, L"取消文件传输");
-    if (caps & NG_REMOTE_DOWNLOAD)
-        for (size_t i = 0; i < remoteFiles.size(); ++i) {
-            auto label = L"下载：" + wide(remoteFiles[i].at("name"));
-            AppendMenuW(menu, MF_STRING, 200 + i, label.c_str());
-        }
+    for (size_t i = 0; i < names.size(); ++i) {
+        auto label = L"下载：" + wide(names[i]);
+        AppendMenuW(menu, MF_STRING, 200 + i, label.c_str());
+    }
     POINT point{};
     GetCursorPos(&point);
     auto selected =
         TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
     DestroyMenu(menu);
+    if (!viewing.acceptsTransfer(token)) return;
     try {
         if (selected == 101)
-            submit({{"action", "clipboard.set"}, {"text", desktop::clipboardText()}});
+            submit(token, {{"action", "clipboard.set"}, {"text", desktop::clipboardText()}});
         else if (selected == 102)
-            submit({{"action", "clipboard.get"}});
+            submit(token, {{"action", "clipboard.get"}});
         else if (selected == 103) {
             auto p = chooseFile(false);
             if (!p.empty())
-                submit({{"action", "upload"},
-                        {"path", p},
-                        {"name", remote::path_text(remote::utf8_path(p).filename())}});
+                submit(token, {{"action", "upload"}, {"path", p},
+                               {"name", remote::path_text(remote::utf8_path(p).filename())}});
         } else if (selected == 104)
-            submit({{"action", "file.list"}});
+            submit(token, {{"action", "file.list"}});
         else if (selected == 105)
-            submit({{"action", "cancel"}});
-        else if (selected >= 200 && size_t(selected - 200) < remoteFiles.size()) {
-            auto name = remoteFiles[size_t(selected - 200)].at("name").get<std::string>();
+            submit(token, {{"action", "cancel"}});
+        else if (selected >= 200 && size_t(selected - 200) < names.size()) {
+            const auto &name = names[size_t(selected - 200)];
             auto p = chooseFile(true, name);
             if (!p.empty())
-                submit({{"action", "download"}, {"name", name}, {"path", p}});
+                submit(token, {{"action", "download"}, {"name", name}, {"path", p}});
         }
     } catch (const std::exception &e) {
         postStatus(e.what());
@@ -644,7 +649,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 changeSharing(*media, false);
         } else if (LOWORD(w) == 4 && !busy)
             refresh();
-        else if (LOWORD(w) == 5 && viewing) stop();
+        else if (LOWORD(w) == 5 && viewing.active) stop();
         else if (LOWORD(w) == 8)
             toggleFullscreen();
         else if (LOWORD(w) == 9 && background && SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) != BST_CHECKED)
@@ -669,6 +674,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case eventMessage: {
         std::unique_ptr<Json> e(reinterpret_cast<Json *>(l));
+        if (!viewing.accepts(w) || closing) return 0;
         try {
             if (e->contains("error")) {
                 if (e->value("action", "") == "input") {
@@ -686,10 +692,13 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             if (action == "input") return 0;
             if (action == "clipboard.get") {
+                if (!(viewing.capabilities() & NG_REMOTE_CLIPBOARD)) return 0;
                 desktop::clipboardText(e->at("text").get<std::string>());
                 postStatus("已复制远端剪贴板");
             } else if (action == "file.list") {
-                remoteFiles = e->at("files");
+                if (!(viewing.capabilities() & NG_REMOTE_DOWNLOAD)) return 0;
+                remoteFiles.clear();
+                for (const auto &item : e->at("files")) remoteFiles.push_back(item.at("name").get<std::string>());
                 postStatus("远端文件列表已刷新，可再次打开文件菜单选择下载");
             } else if (e->contains("bytes")) {
                 postStatus((e->value("done", false) ? "文件传输完成：" : "文件传输中：") +
@@ -712,7 +721,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (changed) text = status;
         }
         if (changed) SetWindowTextW(notice, wide(text).c_str());
-        const bool canExpand = fullscreen || (viewing && receiving);
+        const bool canExpand = fullscreen || (viewing.active && receiving);
         if (bool(IsWindowEnabled(fullButton)) != canExpand) EnableWindow(fullButton, canExpand);
         auto rect = displayRect();
         InvalidateRect(h, &rect, FALSE);
@@ -767,14 +776,13 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case done: {
+        if (!listing && !viewing.finish(w)) return 0;
         if (worker.joinable())
             worker.join();
-        busy = false;
-        running = false;
         receiving = false;
-        activeCaps = 0;
         EnableWindow(stopButton, FALSE);
         if (closing) {
+            busy = false;
             if (!sharing.pending()) DestroyWindow(h);
             return 0;
         }
@@ -799,10 +807,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             frame = {};
             inputs.clear();
             commands.clear();
-            remoteFiles = Json::array();
+            remoteFiles.clear();
         }
         SetWindowTextW(h, windowTitle());
-        viewing = false;
+        busy = false;
         EnableWindow(fullButton, FALSE);
         for (auto control : {list, refreshButton})
             EnableWindow(control, TRUE);
@@ -856,7 +864,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             auto oldFont = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
             DrawTextW(dc,
                       listing ? L"正在读取主机状态…"
-                      : viewing ? L"连接后，远程画面将在这里显示"
+                      : viewing.active ? L"连接后，远程画面将在这里显示"
                               : directDevice ? L"粘贴邀请开始直连，或选择本机 IP 后开启共享"
                               : L"选择主机开始远程协助 · 画面自动适应窗口",
                       -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -924,14 +932,14 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_IME_STARTCOMPOSITION:
         composing = true;
-        if (viewing && receiving)
+        if (viewing.active && receiving)
             queue({{"type", "release"}});
         break;
     case WM_IME_ENDCOMPOSITION:
         composing = false;
         break;
     case WM_IME_COMPOSITION:
-        if (viewing && receiving && (l & GCS_RESULTSTR)) {
+        if (viewing.active && receiving && (l & GCS_RESULTSTR)) {
             auto ime = ImmGetContext(h);
             if (ime) {
                 auto bytes = ImmGetCompositionStringW(ime, GCS_RESULTSTR, nullptr, 0);
@@ -966,19 +974,18 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         break;
     case WM_CAPTURECHANGED:
-        if (!releasingCapture && viewing && receiving)
+        if (!releasingCapture && viewing.active && receiving)
             queue({{"type", "release"}});
         break;
     case WM_KILLFOCUS:
-        if (viewing && busy)
+        if (viewing.active)
             queue({{"type", "release"}});
         break;
     case WM_CLOSE:
-        running = false;
         closing = true;
         sharing.cancel();
         if (busy || sharing.pending()) {
-            if (viewing) stop();
+            if (viewing.active) stop();
             EnableWindow(connectButton, FALSE);
             EnableWindow(hostButton, FALSE);
         } else
@@ -999,7 +1006,7 @@ struct WindowSession {
     video::MediaRuntime media;
     ~WindowSession() {
         closing = true;
-        running = false;
+        viewing.stop();
         sharing.cancel();
         sharing.join();
         if (worker.joinable()) worker.join();

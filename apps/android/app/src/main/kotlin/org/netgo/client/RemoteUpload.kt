@@ -14,7 +14,7 @@ internal class InvalidRemoteFileName : IllegalArgumentException()
 
 // The caller receives ownership only after the cancellable IO boundary. The
 // outer finally also handles a result discarded by withContext cancellation.
-internal suspend fun stageRemoteUpload(context: Context, uri: Uri, accept: (File, String) -> Unit) {
+internal suspend fun stageRemoteUpload(context: Context, uri: Uri, accept: (File, String) -> Boolean) {
     val file = File(File(context.cacheDir, "remote-upload"), UUID.randomUUID().toString() + ".bin")
     var handedOff = false
     try {
@@ -41,8 +41,8 @@ internal suspend fun stageRemoteUpload(context: Context, uri: Uri, accept: (File
             }
             name
         }
-        accept(file, name)
-        handedOff = true
+        currentCoroutineContext().ensureActive()
+        handedOff = accept(file, name)
     } finally {
         if (!handedOff) file.delete()
     }

@@ -10,7 +10,7 @@ struct ClientView: View {
     @ObservedObject var model: ClientModel
     @State private var importing = false
     @Environment(\.scenePhase) private var scenePhase
-    @State private var uploading = false
+    @State private var uploadEpoch: UInt64?
     @State private var invitation = ""
     @State private var directAddress = ""
     private var directPanel: some View {
@@ -42,7 +42,7 @@ struct ClientView: View {
         .onAppear { model.setVisible(scenePhase == .active) }
         .onDisappear { model.setVisible(false) }
         .onChange(of: scenePhase) { _, value in model.setVisible(value == .active) }
-        .modifier(ClientImport(model: model, importing: $importing, uploading: uploading))
+        .modifier(ClientImport(model: model, importing: $importing, uploadEpoch: uploadEpoch))
     }
     private func mouseButton(_ button: Int) {
         if !model.viewer.input([["type":"button","button":button,"down":true],["type":"button","button":button,"down":false]]) {
@@ -51,7 +51,7 @@ struct ClientView: View {
     }
     private var content: some View {
         VStack(spacing: 12) {
-            HStack { Text("NetGo").font(.title2.bold()); Spacer(); Button("导入站点") { uploading=false;importing = true } }
+            HStack { Text("NetGo").font(.title2.bold()); Spacer(); Button("导入站点") { uploadEpoch = nil; importing = true } }
             Picker("站点",selection:$model.selected) { ForEach(model.sites) { Text($0.name).tag($0.id) } }
             TextField("账号",text:$model.alias).textFieldStyle(.roundedBorder)
             SecureField("密码",text:$model.password).textFieldStyle(.roundedBorder)
@@ -94,10 +94,13 @@ struct ClientView: View {
                 HStack {
                     Button("发送剪贴板") { model.sendClipboard() }.disabled(model.remoteCapabilities & 8 == 0)
                     Button("获取剪贴板") { model.viewer.command(["action":"clipboard.get"]) }.disabled(model.remoteCapabilities & 8 == 0)
-                    Button("上传文件") { uploading=true;importing=true }.disabled(model.remoteCapabilities & 16 == 0)
+                    Button("上传文件") { uploadEpoch = model.transfers.epoch; importing = true }.disabled(model.remoteCapabilities & 16 == 0)
                     Menu("下载文件") {
-                        Button("刷新列表") { model.viewer.command(["action":"file.list"]) }
-                        ForEach(model.transferFiles,id: \.self) { name in Button(name) { model.download(name) } }
+                        let version = model.transfers.epoch
+                        Button("刷新列表") {
+                            if model.transfers.allowsDownload(version) { model.viewer.command(["action":"file.list"]) }
+                        }
+                        ForEach(model.transferFiles,id: \.self) { name in Button(name) { model.download(name, for: version) } }
                     }.disabled(model.remoteCapabilities & 32 == 0)
                     Button("取消传输") { model.cancelTransfer() }.disabled(model.remoteCapabilities == 0)
                 }
@@ -129,13 +132,13 @@ struct ClientView: View {
 private struct ClientImport: ViewModifier {
     @ObservedObject var model: ClientModel
     @Binding var importing: Bool
-    let uploading: Bool
+    let uploadEpoch: UInt64?
     func body(content: Content) -> some View {
         content
-        .fileImporter(isPresented:$importing,allowedContentTypes:uploading ? [.item]:[.json],allowsMultipleSelection:false) { result in
+        .fileImporter(isPresented:$importing,allowedContentTypes:uploadEpoch == nil ? [.json]:[.item],allowsMultipleSelection:false) { result in
             do {
                 guard let url=try result.get().first else {return}
-                if uploading {model.upload(url);return}
+                if let uploadEpoch { model.upload(url, for: uploadEpoch); return }
                 model.importSite(from: url)
             } catch { model.message = error.localizedDescription }
         }

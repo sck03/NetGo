@@ -43,13 +43,13 @@ struct SiteItem: Identifiable, Equatable {
     }
     private var remoteSuspended=false
     private var nextRemoteAttempt=Date.distantPast
-    private var transferEpoch: UInt64 = 0
-    private func clearRemotePresentation() {
-        transferEpoch &+= 1
-        transferFiles = []
-        remoteCapabilities = 0
-        videoStats = ""
-        textInput.interrupt()
+    @Published private(set) var transfers = RemoteTransferAccess()
+    var remoteCapabilities: UInt32 { transfers.capabilities }
+    private func updatePermissions(_ bits: UInt32) {
+        transfers.update(bits)
+        if bits & 32 == 0 { transferFiles = [] }
+        if bits == 0 { videoStats = "" }
+        if bits & 2 == 0 { textInput.interrupt() }
     }
     let directDevice = DirectDevice()
     @Published var directViewOnly = true
@@ -60,7 +60,7 @@ struct SiteItem: Identifiable, Equatable {
         guard value.hasPrefix("NGD1@"), value.utf8.count <= 128, !value.utf8.contains(0) else {
             message = "请粘贴完整直连邀请"; return
         }
-        clearRemotePresentation()
+        updatePermissions(0)
         directViewer = true
         viewer.control = nil
         viewer.start(site: "", host: value, audio: directAudio, viewOnly: directViewOnly, direct: directDevice)
@@ -68,7 +68,7 @@ struct SiteItem: Identifiable, Equatable {
     func stopViewer() {
         directViewer = false
         viewer.stop()
-        clearRemotePresentation()
+        updatePermissions(0)
     }
     private func stopRemote(suspend: Bool = true) {
         if !directViewer { stopViewer() }
@@ -87,7 +87,6 @@ struct SiteItem: Identifiable, Equatable {
     let viewer = RemoteViewer()
     let textInput = RemoteTextInput()
     @Published var transferFiles:[String] = []
-    @Published var remoteCapabilities: UInt32 = 0
     @Published private(set) var videoStats = ""
     @Published var remoteViewOnly = false
     @Published var remoteAudio = true
@@ -206,11 +205,7 @@ struct SiteItem: Identifiable, Equatable {
         viewer.changed = { [weak self] text in self?.message = text }
         textInput.changed = { [weak self] text in self?.message = text }
         viewer.event = { [weak self] value,current in self?.exchangeEvent(value,current:current) }
-        viewer.permissionsChanged = { [weak self] bits in
-            self?.remoteCapabilities=bits
-            if bits == 0 { self?.transferFiles = []; self?.videoStats = "" }
-            if bits & 2 == 0 { self?.textInput.interrupt() }
-        }
+        viewer.permissionsChanged = { [weak self] bits in self?.updatePermissions(bits) }
 #if os(macOS)
         host.changed = { [weak self] event in
             switch event {
@@ -425,7 +420,7 @@ struct SiteItem: Identifiable, Equatable {
             default: return try request("POST","/desktop/remote/call",body,active)
             }
         }
-        clearRemotePresentation()
+        updatePermissions(0)
         viewer.start(site:selected,host:host.id,audio:remoteAudio,viewOnly:remoteViewOnly)
     }
     private func exchangeEvent(_ value:[String:Any],current:Bool) {
@@ -442,14 +437,14 @@ struct SiteItem: Identifiable, Equatable {
         if value["action"] as? String == "video.stats" { videoStats = value["summary"] as? String ?? ""; return }
         if value["action"] as? String == "input" { textInput.receive(value); return }
         if let error=value["error"] as? String { message="操作失败："+error }
-        else if value["action"] as? String == "clipboard.get",let text=value["text"] as? String {
+        else if remoteCapabilities & 8 != 0, value["action"] as? String == "clipboard.get",let text=value["text"] as? String {
 #if os(macOS)
             NSPasteboard.general.clearContents();NSPasteboard.general.setString(text,forType:.string)
 #else
             UIPasteboard.general.string=text
 #endif
             message="已复制远端剪贴板"
-        } else if let files=value["files"] as? [[String:Any]] { transferFiles=files.compactMap{$0["name"] as? String} }
+        } else if remoteCapabilities & 32 != 0, let files=value["files"] as? [[String:Any]] { transferFiles=files.compactMap{$0["name"] as? String} }
         else if let bytes=value["bytes"] as? NSNumber,let size=value["size"] as? NSNumber { message="文件传输：\(bytes) / \(size) 字节" }
     }
     func sendClipboard() {
@@ -460,7 +455,8 @@ struct SiteItem: Identifiable, Equatable {
 #endif
         viewer.command(["action":"clipboard.set","text":text])
     }
-    func upload(_ url: URL) {
+    func upload(_ url: URL, for version: UInt64) {
+        guard transfers.allowsUpload(version) else { return }
         guard selectedUpload == nil else { message = "请等待当前上传完成或取消"; return }
         uploadScoped = url.startAccessingSecurityScopedResource()
         selectedUpload = url
@@ -474,20 +470,20 @@ struct SiteItem: Identifiable, Equatable {
         uploadScoped = false
         selectedUpload = nil
     }
-    func download(_ name:String) {
-        let version = transferEpoch
+    func download(_ name: String, for version: UInt64) {
+        guard transfers.allowsDownload(version) else { return }
         Task {
             do {
                 let url = try await downloads.destination(name)
-                guard transferEpoch == version, remoteCapabilities & 32 != 0 else { downloads.finish(path: url.path, succeeded: false); return }
+                guard transfers.allowsDownload(version) else { downloads.finish(path: url.path, succeeded: false); return }
                 if !viewer.command(["action":"download","name":name,"path":url.path]) {
                     downloads.finish(path: url.path, succeeded: false)
                     message = "远程连接不可用或任务队列已满"
                 }
-            } catch { if transferEpoch == version { message=error.localizedDescription } }
+            } catch { if transfers.allowsDownload(version) { message=error.localizedDescription } }
         }
     }
-    func cancelTransfer() { transferEpoch &+= 1; _ = viewer.command(["action":"cancel"]) }
+    func cancelTransfer() { transfers.cancel(); viewer.command(["action":"cancel"]) }
     private func operation(_ method: String,_ path: String,_ body: String) {
         let version=epoch
         guard let request = request else { return }

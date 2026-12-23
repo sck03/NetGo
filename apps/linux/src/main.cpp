@@ -5,6 +5,7 @@
 #include "client.hpp"
 #include "frame_presenter.hpp"
 #include "operation_epoch.hpp"
+#include "remote_viewer_session.hpp"
 #include "control_jobs.hpp"
 #include "startup.hpp"
 #include "service.hpp"
@@ -52,9 +53,8 @@ struct State {
     std::string root, socket, site;
     Json profileList = Json::array();
     netgo::desktop_linux::HostPicker picker;
-    std::atomic_bool alive = true, viewerActive = false, renderPending = false,
-                     viewerStopping = false;
-    std::atomic_uint64_t viewerVersion = 0;
+    std::atomic_bool alive = true, renderPending = false;
+    netgo::remote::ViewerSession viewing;
     std::atomic_bool forgetUnattended = false;
     netgo::desktop_linux::ControlJobs jobs;
     std::thread viewer, cancelJob;
@@ -63,7 +63,6 @@ struct State {
     std::mutex mutex;
     std::shared_ptr<const Frame> frame;
     netgo::remote::InputQueue inputs;
-    uint32_t caps = 0;
     netgo::desktop_linux::RemoteActions remoteActions;
     std::unique_ptr<netgo::desktop_linux::Decoder> decoder;
     ng_remote_client *client = nullptr;
@@ -78,7 +77,7 @@ struct State {
     unsigned timer = 0;
     ~State() {
         alive = false;
-        viewerActive = false;
+        viewing.stop();
         hostSession.stop();
         hostSession.join();
         jobs.stop();
@@ -229,23 +228,22 @@ void disconnectNetwork() {
     });
 }
 void queue(Json input) {
-    if (!state->viewerActive)
-        return;
-    std::lock_guard lock(state->mutex);
-    if (!(state->caps & NG_REMOTE_INPUT))
+    std::lock_guard lock(state->mutex); // Serialize admission with the worker's final clear.
+    if (!(state->viewing.capabilities() & NG_REMOTE_INPUT))
         return;
     if (!state->inputs.push(std::move(input))) status("输入队列繁忙或内容超限，请重试");
 }
 void present(Frame frame) {
     {
         std::lock_guard lock(state->mutex);
+        if (!state->viewing.active) return;
         state->frame = std::make_shared<const Frame>(std::move(frame));
     }
     if (state->renderPending.exchange(true))
         return;
     mainThread([] {
         state->renderPending = false;
-        if (!state->alive)
+        if (!state->alive || !state->viewing.active)
             return;
         std::shared_ptr<const Frame> frame;
         {
@@ -269,31 +267,34 @@ bool point(double x, double y, bool clamp) {
     queue({{"type", "move"}, {"x", position->x}, {"y", position->y}});
     return true;
 }
+void clearFiles() {
+    state->remoteFiles.clear();
+    gtk_drop_down_set_model(GTK_DROP_DOWN(state->files), nullptr);
+}
+void clearViewer() {
+    gtk_window_set_title(GTK_WINDOW(state->window), state->direct ? "NetGo · 独立直连" : "NetGo");
+    state->remoteActions.enable(0);
+    clearFiles();
+    gtk_picture_set_paintable(GTK_PICTURE(state->picture), nullptr);
+}
 void stopViewer() {
-    ++state->viewerVersion;
-    if (state->alive) {
-        gtk_window_set_title(GTK_WINDOW(state->window), state->direct ? "NetGo · 独立直连" : "NetGo");
-        state->remoteActions.enable(0);
-        gtk_widget_set_sensitive(state->remoteButton, TRUE);
-        gtk_picture_set_paintable(GTK_PICTURE(state->picture), nullptr);
-    }
-    if (state->viewerActive)
-        state->viewerStopping = true;
-    state->viewerActive = false;
+    state->viewing.stop();
+    if (state->alive) clearViewer();
     std::lock_guard lock(state->mutex);
     if (state->client)
         ng_remote_client_cancel(state->client);
     state->inputs.clear();
+    state->frame.reset();
 }
 void view(std::string host) {
     if (!state->direct && !state->controlReady) { status("网络尚未就绪，请稍后重试"); return; }
-    if (state->viewerStopping || state->viewerActive.exchange(true))
-        return;
+    const auto started = state->viewing.begin();
+    if (!started) return;
     if (state->viewer.joinable())
         state->viewer.join();
     gtk_widget_set_sensitive(state->remoteButton, FALSE);
     auto site = state->site;
-    auto version = ++state->viewerVersion;
+    const auto version = *started;
     const bool viewOnly = gtk_check_button_get_active(GTK_CHECK_BUTTON(state->viewOnly));
     const bool audio = gtk_check_button_get_active(GTK_CHECK_BUTTON(state->audio));
     state->viewer = std::thread([host = std::move(host), site, version, viewOnly, audio] {
@@ -310,17 +311,17 @@ void view(std::string host) {
         o.site_id = site.c_str();
         o.host_id = host.c_str();
         o.capabilities = ng_remote_viewer_capabilities(viewOnly, audio);
-        o.active = [](void *) -> int32_t { return state->alive && state->viewerActive ? 1 : 0; };
+        o.active = [](void *) -> int32_t { return state->alive && state->viewing.active ? 1 : 0; };
         o.control = [](void* p, const char* method, const char* path, const char* body, const char* key,
                        char* output, size_t capacity, size_t* length) -> int32_t {
             return netgo::desktop_linux::remoteControl(state->socket, static_cast<ViewerContext *>(p)->site,
-                                                      state->viewerActive, method, path, body, key, output, capacity, length);
+                                                      state->viewing.active, method, path, body, key, output, capacity, length);
         };
         o.sign = [](void *p, const uint8_t *message, size_t size, uint8_t output[64]) -> int32_t {
             try {
                 auto result = netgo::desktop_linux::ipc(state->socket,
                     "POST", "/desktop/remote/sign",
-                    {{"Site", static_cast<ViewerContext *>(p)->site}, {"Message", netgo::remote::encode64(message, size)}}, state->viewerActive, 4000L);
+                    {{"Site", static_cast<ViewerContext *>(p)->site}, {"Message", netgo::remote::encode64(message, size)}}, state->viewing.active, 4000L);
                 auto bytes = netgo::remote::decode64(result.at("signature"), 64);
                 if (bytes.size() != 64) throw std::runtime_error("invalid_signature");
                 std::copy(bytes.begin(), bytes.end(), output);
@@ -331,7 +332,6 @@ void view(std::string host) {
         };
         o.input = [](void *, char *output, size_t capacity, size_t *length) -> int32_t {
             try {
-                std::lock_guard lock(state->mutex);
                 auto text = state->inputs.take().dump();
                 if (text.size() > capacity)
                     return -1;
@@ -350,12 +350,12 @@ void view(std::string host) {
                 auto& playback = static_cast<ViewerContext *>(p)->audio;
                 playback.reset();
                 if (caps & NG_REMOTE_AUDIO) playback = std::make_unique<netgo::desktop_linux::AudioPlayer>();
-                std::lock_guard lock(state->mutex);
-                state->caps = caps;
+                state->viewing.permissions(caps);
                 auto version = static_cast<ViewerContext *>(p)->version;
                 mainThread([version, caps] {
-                    if (state->alive && state->viewerVersion == version && state->viewerActive)
-                        state->remoteActions.enable(caps);
+                    if (!state->alive || !state->viewing.accepts(version)) return;
+                    if (!(caps & NG_REMOTE_DOWNLOAD)) clearFiles();
+                    state->remoteActions.enable(caps);
                 });
                 return 0;
             } catch (...) {
@@ -382,8 +382,8 @@ void view(std::string host) {
             try {
                 auto e = Json::parse(text);
                 auto version = static_cast<ViewerContext *>(p)->version;
-                mainThread([e, version] {
-                    if (!state->alive || state->viewerVersion != version)
+                mainThread([e = std::move(e), version] {
+                    if (!state->alive || !state->viewing.accepts(version))
                         return;
                     if (e.contains("error")) {
                         if (e.value("action", "") == "input") {
@@ -397,11 +397,13 @@ void view(std::string host) {
                         auto title = "NetGo · " + e.at("summary").get<std::string>();
                         gtk_window_set_title(GTK_WINDOW(state->window), title.c_str());
                     } else if (e.value("action", "") == "clipboard.get") {
+                        if (!(state->viewing.capabilities() & NG_REMOTE_CLIPBOARD)) return;
                         auto text = e.at("text").get<std::string>();
                         gdk_clipboard_set_text(
                             gdk_display_get_clipboard(gtk_widget_get_display(state->window)), text.c_str());
                         status("已复制远端剪贴板");
                     } else if (e.contains("files")) {
+                        if (!(state->viewing.capabilities() & NG_REMOTE_DOWNLOAD)) return;
                         state->remoteFiles = e.at("files");
                         names(state->files, state->remoteFiles, "name");
                     } else if (e.contains("bytes"))
@@ -424,7 +426,7 @@ void view(std::string host) {
             {
                 std::lock_guard lock(state->mutex);
                 state->client = client;
-                if (!state->viewerActive)
+                if (!state->viewing.active)
                     ng_remote_client_cancel(client);
             }
             ng_remote_client_run(client);
@@ -436,26 +438,23 @@ void view(std::string host) {
         } else
             status(netgo::remote::accessMessage(state->direct ? "remote_invalid_invitation" : "remote_client_failed"));
         state->decoder.reset();
-        state->viewerActive = false;
-        state->viewerStopping = false;
+        state->viewing.stop();
         {
             std::lock_guard lock(state->mutex);
-            state->caps = 0;
             state->inputs.clear();
             state->frame = {};
         }
         mainThread([version] {
-            if (state->alive && state->viewerVersion == version) {
-                gtk_window_set_title(GTK_WINDOW(state->window), state->direct ? "NetGo · 独立直连" : "NetGo");
-                gtk_picture_set_paintable(GTK_PICTURE(state->picture), nullptr);
+            if (state->viewing.finish(version) && state->alive) {
+                clearViewer();
                 gtk_widget_set_sensitive(state->remoteButton, TRUE);
-                state->remoteActions.enable(0);
             }
         });
     });
 }
-void submit(const Json &value) {
+void submit(uint64_t version, const Json &value) {
     std::lock_guard lock(state->mutex);
+    if (!state->alive || !state->viewing.accepts(version)) return;
     if (state->client) {
         auto text = value.dump();
         if (ng_remote_client_command(state->client, text.data(), text.size()) != 0)
@@ -493,21 +492,23 @@ void stopRemote() {
     stopViewer();
     state->hostSession.stop();
 }
+struct TransferChoice { uint64_t token; std::string name; };
 void transferChosen(GObject *obj, GAsyncResult *result, void *data) {
-    std::unique_ptr<std::string> name(static_cast<std::string *>(data));
+    std::unique_ptr<TransferChoice> choice(static_cast<TransferChoice *>(data));
+    const auto &[token, name] = *choice;
     GError *error = nullptr;
-    auto file = name->empty() ? gtk_file_dialog_open_finish(GTK_FILE_DIALOG(obj), result, &error)
+    auto file = name.empty() ? gtk_file_dialog_open_finish(GTK_FILE_DIALOG(obj), result, &error)
                               : gtk_file_dialog_save_finish(GTK_FILE_DIALOG(obj), result, &error);
     if (file) {
-        auto p = g_file_get_path(file);
+        auto p = state->alive && state->viewing.acceptsTransfer(token) ? g_file_get_path(file) : nullptr;
         if (p) {
             auto local = std::filesystem::path(p);
             std::error_code pathError;
-            const bool exists = !name->empty() && std::filesystem::exists(local, pathError);
+            const bool exists = !name.empty() && std::filesystem::exists(local, pathError);
             if (exists || pathError) status("请为下载选择新的文件名；下载不会覆盖原文件");
-            else submit({{"action", name->empty() ? "upload" : "download"},
-                         {"name", name->empty() ? local.filename().string() : *name},
-                         {"path", p}});
+            else submit(state->viewing.current(), {{"action", name.empty() ? "upload" : "download"},
+                                                   {"name", name.empty() ? local.filename().string() : name},
+                                                   {"path", p}});
             g_free(p);
         }
         g_object_unref(file);
@@ -629,7 +630,7 @@ GtkWidget *siteControls(GtkWidget *box) {
                 status("请先导入并选择站点");
                 return;
             }
-            if (state->viewerActive || state->hostSession.running()) {
+            if (state->viewing.active || state->hostSession.running()) {
                 status("请先结束观看和本机共享");
                 return;
             }
@@ -843,11 +844,12 @@ void activate(GtkApplication *app, void *) {
     gtk_box_append(GTK_BOX(row), clipSend);
     state->remoteActions.add(clipSend, NG_REMOTE_CLIPBOARD);
     g_signal_connect(clipSend, "clicked", callback(+[](GtkButton *, void *) {
-                         task([] {
+                         task([version = state->viewing.current()] {
                              auto text = netgo::desktop_linux::remoteClipboard(
                                  [] { return GTK_WINDOW(state->window); }, mainThread,
-                                 [] { return state->alive && state->viewerActive; }, false, "");
-                             submit({{"action", "clipboard.set"}, {"text", text}});
+                                 [version] { return state->alive && state->viewing.accepts(version) &&
+                                                     (state->viewing.capabilities() & NG_REMOTE_CLIPBOARD); }, false, "");
+                             submit(version, {{"action", "clipboard.set"}, {"text", text}});
                          });
                      }),
                      nullptr);
@@ -855,7 +857,7 @@ void activate(GtkApplication *app, void *) {
     gtk_box_append(GTK_BOX(row), clipGet);
     state->remoteActions.add(clipGet, NG_REMOTE_CLIPBOARD);
     g_signal_connect(clipGet, "clicked",
-                     callback(+[](GtkButton *, void *) { submit({{"action", "clipboard.get"}}); }), nullptr);
+                     callback(+[](GtkButton *, void *) { submit(state->viewing.current(), {{"action", "clipboard.get"}}); }), nullptr);
     row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_append(GTK_BOX(box), row);
     auto upload = gtk_button_new_with_label("上传文件");
@@ -864,7 +866,7 @@ void activate(GtkApplication *app, void *) {
     g_signal_connect(upload, "clicked", callback(+[](GtkButton *, void *) {
                          auto d = gtk_file_dialog_new();
                          gtk_file_dialog_open(d, GTK_WINDOW(state->window), nullptr, transferChosen,
-                                              new std::string());
+                                              new TransferChoice{state->viewing.transfer(), {}});
                          g_object_unref(d);
                      }),
                      nullptr);
@@ -874,7 +876,7 @@ void activate(GtkApplication *app, void *) {
     gtk_box_append(GTK_BOX(row), files);
     state->remoteActions.add(files, NG_REMOTE_DOWNLOAD);
     g_signal_connect(files, "clicked",
-                     callback(+[](GtkButton *, void *) { submit({{"action", "file.list"}}); }), nullptr);
+                     callback(+[](GtkButton *, void *) { submit(state->viewing.current(), {{"action", "file.list"}}); }), nullptr);
     auto download = gtk_button_new_with_label("下载选中文件");
     gtk_box_append(GTK_BOX(row), download);
     state->remoteActions.add(download, NG_REMOTE_DOWNLOAD);
@@ -886,15 +888,17 @@ void activate(GtkApplication *app, void *) {
                          gtk_file_dialog_set_initial_name(d, name.c_str());
                          gtk_file_dialog_set_title(d, "保存下载（请使用新的文件名）");
                          gtk_file_dialog_save(d, GTK_WINDOW(state->window), nullptr, transferChosen,
-                                              new std::string(name));
+                                              new TransferChoice{state->viewing.transfer(), std::move(name)});
                          g_object_unref(d);
                      }),
                      nullptr);
     auto cancel = gtk_button_new_with_label("取消传输");
     gtk_box_append(GTK_BOX(row), cancel);
     state->remoteActions.add(cancel, NG_REMOTE_VIEW);
-    g_signal_connect(cancel, "clicked",
-                     callback(+[](GtkButton *, void *) { submit({{"action", "cancel"}}); }), nullptr);
+    g_signal_connect(cancel, "clicked", callback(+[](GtkButton *, void *) {
+                         state->viewing.cancelTransfers();
+                         submit(state->viewing.current(), {{"action", "cancel"}});
+                     }), nullptr);
     auto stop = gtk_button_new_with_label("结束观看");
     gtk_box_append(GTK_BOX(row), stop);
     g_signal_connect(stop, "clicked", callback(+[](GtkButton *, void *) {
@@ -1039,7 +1043,7 @@ void activate(GtkApplication *app, void *) {
                 return G_SOURCE_CONTINUE;
             bool initial = !state->restoreChecked;
             bool resume = state->autoResume && !state->suspended;
-            if (!initial && !resume && !state->viewerActive && !state->hostSession.running() &&
+            if (!initial && !resume && !state->viewing.active && !state->hostSession.running() &&
                 !gtk_window_is_active(GTK_WINDOW(state->window))) {
                 const auto now = g_get_monotonic_time();
                 if (now < state->nextIdlePoll) return G_SOURCE_CONTINUE;
@@ -1081,7 +1085,7 @@ void activate(GtkApplication *app, void *) {
                         }
                     }
                     updateLabel(state->resources, snapshot.resources);
-                    if (!state->viewerActive && !state->hostSession.running())
+                    if (!state->viewing.active && !state->hostSession.running())
                         updateLabel(state->notice, value.value("state", "") + "  " + (snapshot.restoreError.empty() ? value.value("error", "") : snapshot.restoreError));
                     state->controlReady = value.value("remote_ready", false) && value.value("site_id", "") == state->site;
                     if (!value.value("remote_active", false)) {
