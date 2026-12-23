@@ -5,13 +5,19 @@ import NetGoApple
 final class DirectDevice {
     let identity = ng_direct_identity_create(nil, 0)
     var code: String { guard let ptr = ng_direct_public_code(identity) else { return "" }; return String(cString: ptr) }
-    func invitation(for address: String) -> String? {
-        guard !address.isEmpty, !address.utf8.contains(0) else { return nil }
+    func invitation(for address: String, mapping: String) -> String? {
+        guard !address.isEmpty, !address.utf8.contains(0), !mapping.utf8.contains(0) else { return nil }
         var text = [CChar](repeating: 0, count: Int(NG_DIRECT_INVITATION_SIZE))
-        let result = address.withCString { ip in
-            text.withUnsafeMutableBufferPointer { buffer in
-                ng_direct_invitation(identity, ip, UInt16(NG_DIRECT_PORT), buffer.baseAddress, buffer.count)
-            }
+        let result = text.withUnsafeMutableBufferPointer { buffer in
+            ng_direct_make_invitation(identity, address, UInt16(NG_DIRECT_PORT), mapping, buffer.baseAddress, buffer.count)
+        }
+        return result == 0 ? String(cString: text) : nil
+    }
+    func destination(_ invitation: String) -> String? {
+        guard !invitation.utf8.contains(0), invitation.utf8.count < Int(NG_DIRECT_INVITATION_SIZE) else { return nil }
+        var text = [CChar](repeating: 0, count: 46)
+        let result = text.withUnsafeMutableBufferPointer { buffer in
+            ng_direct_invitation_address(identity, invitation, buffer.baseAddress, buffer.count)
         }
         return result == 0 ? String(cString: text) : nil
     }
@@ -45,7 +51,7 @@ final class RemoteViewer {
     private(set) var site = ""
     private(set) var capabilities: UInt32 = 0
 
-    func start(site: String, host: String, audio: Bool = true, viewOnly: Bool = false, direct: DirectDevice? = nil) {
+    func start(site: String, host: String, requestedCapabilities: UInt32, direct: DirectDevice? = nil) {
         stop(); let selectedControl = control
         lock.lock(); let requested = generation; lock.unlock()
         queue.async { [self] in
@@ -55,7 +61,7 @@ final class RemoteViewer {
             var options = ng_remote_client_options()
             options.struct_size = UInt32(MemoryLayout<ng_remote_client_options>.size); options.abi_version = UInt32(NG_REMOTE_CLIENT_ABI)
             options.site_id = UnsafePointer(sitePointer); options.host_id = UnsafePointer(hostPointer)
-            options.capabilities = ng_remote_viewer_capabilities(viewOnly ? 1 : 0, audio ? 1 : 0); options.context = Unmanaged.passUnretained(self).toOpaque()
+            options.capabilities = requestedCapabilities; options.context = Unmanaged.passUnretained(self).toOpaque()
             options.active = { ctx in let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue(); v.lock.lock(); defer { v.lock.unlock() }; return v.running ? 1 : 0 }
             options.control = { ctx, method, path, body, key, out, capacity, length in
                 let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()

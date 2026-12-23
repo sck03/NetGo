@@ -6,14 +6,18 @@ import math
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import signal
 import subprocess
 import threading
 import time
 import uuid
+import desktop_cases
 
 HERE = Path(__file__).resolve().parent
 CASES = {case["id"]: case for case in json.loads((HERE / "cases.json").read_text(encoding="utf-8"))}
+SUITES = {"network": CASES, "desktop": desktop_cases.CASES}
+ALL_CASES = CASES | desktop_cases.CASES
 
 
 def now():
@@ -24,12 +28,26 @@ def encode(value):
     return (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
 
 
-def write(path, data):
+def create(path):
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as stream:
+    return os.fdopen(fd, "wb")
+
+
+def write(path, data):
+    with create(path) as stream:
         stream.write(data)
+
+
+def log_chunks(root):
+    # Use the exact captured bytes for both collection and verification.
+    for index, name in enumerate(("stdout.bin", "stderr.bin")):
+        if index:
+            yield b"\n--- STDERR ---\n"
+        with (root / name).open("rb") as stream:
+            while chunk := stream.read(65536):
+                yield chunk
 
 
 def load(path):
@@ -51,7 +69,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def environment(value, allow_unprepared=False):
+def environment(value, allow_unprepared=False, case=None, suite="network"):
     if not isinstance(value, dict) or value.get("schema") != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", value.get("id", "")):
         raise ValueError("environment schema 1 and a stable lab ID required")
     kind = value.get("kind")
@@ -72,13 +90,16 @@ def environment(value, allow_unprepared=False):
                 check(child)
     check(value)
     if kind == "real":
+        if not isinstance(value.get("network"), dict) or not value["network"].get("recovery_procedure"):
+            raise ValueError("prepare a fault recovery procedure before collecting real evidence")
+        if case in desktop_cases.CASES or suite == "desktop":
+            desktop_cases.validate_lab(value, case)
+            return value
         hosts = value.get("hosts", {})
         if not all(isinstance(hosts.get(key), dict) for key in ("L", "C1", "D")):
             raise ValueError("real evidence requires local Linux, remote client and LAN target metadata")
         if not re.fullmatch(r"[0-9a-fA-F]{64}", hosts["L"].get("config_sha256", "")):
             raise ValueError("real evidence requires the local configuration SHA-256")
-        if not value.get("network", {}).get("recovery_procedure"):
-            raise ValueError("prepare a fault recovery procedure before collecting real evidence")
     return value
 
 
@@ -111,8 +132,7 @@ def execute(command, output, timeout, limit):
     def pump(source, path):
         count = 0
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as target:
+            with create(path) as target:
                 while chunk := source.read1(65536):
                     remaining = max(0, limit - count)
                     target.write(chunk[:remaining])
@@ -169,11 +189,11 @@ def execute(command, output, timeout, limit):
 
 
 def collect(case, env_path, output, command, timeout=300, max_log_bytes=16 * 1024 * 1024, attachments=()):
-    if case not in CASES or not command:
+    if case not in ALL_CASES or not command:
         raise ValueError("known case and an actual command required")
     if not math.isfinite(timeout) or not 0 < timeout <= 7 * 86400 or not 1024 <= max_log_bytes <= 256 * 1024 * 1024:
         raise ValueError("invalid timeout or log bound")
-    env = environment(load(env_path))
+    env = environment(load(env_path), case=case)
     output = Path(output).resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     write(output / "environment.json", encode(env))
@@ -182,14 +202,16 @@ def collect(case, env_path, output, command, timeout=300, max_log_bytes=16 * 102
         if source.is_symlink() or not source.is_file() or source.stat().st_size > 64 * 1024 * 1024:
             raise ValueError("attachment must be a regular file of at most 64 MB")
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", source.name)
-        write(output / "attachments" / (f"{index:02d}-" + name), source.read_bytes())
+        with source.open("rb") as src, create(output / "attachments" / f"{index:02d}-{name}") as dst:
+            shutil.copyfileobj(src, dst, length=65536)
     started, tick = now(), time.monotonic()
     status, code = execute(command, output, timeout, max_log_bytes)
-    # Hash exactly the bytes saved, including the separator and any invalid UTF-8.
-    write(output / "verification.log", (output / "stdout.bin").read_bytes() + b"\n--- STDERR ---\n" + (output / "stderr.bin").read_bytes())
+    finished, elapsed = now(), time.monotonic() - tick
+    with create(output / "verification.log") as stream:
+        stream.writelines(log_chunks(output))
     files = {file.relative_to(output).as_posix(): digest(file) for file in sorted(output.rglob("*")) if file.is_file()}
-    record = {"schema": 1, "run_id": uuid.uuid4().hex, "case": case, "start": started, "finished": now(),
-              "duration_seconds": round(time.monotonic() - tick, 6), "timeout_seconds": timeout,
+    record = {"schema": 1, "run_id": uuid.uuid4().hex, "case": case, "start": started, "finished": finished,
+              "duration_seconds": round(elapsed, 6), "timeout_seconds": timeout,
               "environment_kind": env["kind"], "command": list(command), "exit_code": code, "status": status,
               "files": files, "verification_sha256": files["verification.log"],
               "note": "Manual review of identity, path, access control, recovery and redaction is required. SHA-256 detects changes; it is not a signature."}
@@ -212,7 +234,7 @@ def safe_file(root, name):
 def verify(root):
     root = Path(root)
     record = load(root / "result.json")
-    if record.get("schema") != 1 or record.get("case") not in CASES or not isinstance(record.get("files"), dict):
+    if not isinstance(record, dict) or record.get("schema") != 1 or record.get("case") not in ALL_CASES or not isinstance(record.get("files"), dict):
         raise ValueError("unsupported evidence record")
     required = {"stdout.bin", "stderr.bin", "verification.log", "environment.json"}
     if not required.issubset(record["files"]):
@@ -223,18 +245,14 @@ def verify(root):
     if record.get("verification_sha256") != record["files"]["verification.log"]:
         raise ValueError("verification log digest mismatch")
     combined = hashlib.sha256()
-    for index, name in enumerate(("stdout.bin", "stderr.bin")):
-        if index:
-            combined.update(b"\n--- STDERR ---\n")
-        with (root / name).open("rb") as stream:
-            while chunk := stream.read(65536):
-                combined.update(chunk)
+    for chunk in log_chunks(root):
+        combined.update(chunk)
     if combined.hexdigest() != record["verification_sha256"]:
         raise ValueError("verification log is inconsistent with captured streams")
     actual = {file.relative_to(root).as_posix() for file in root.rglob("*") if file.is_file() or file.is_symlink()}
     if actual - set(record["files"]) - {"result.json", "review.json"}:
         raise ValueError("unrecorded files in evidence directory")
-    env = environment(load(root / "environment.json"))
+    env = environment(load(root / "environment.json"), case=record["case"])
     if record.get("environment_kind") != env["kind"]:
         raise ValueError("environment kind mismatch")
     if record.get("status") not in {"REVIEW-REQUIRED", "COMMAND-FAILED", "TIMEOUT", "EXEC-ERROR", "INTERRUPTED", "OUTPUT-LIMIT"}:
@@ -270,6 +288,7 @@ def review(root, verdict, reviewer, notes, checks):
             raise ValueError("only successful commands in a real environment can be reviewed PASS")
         if checks != CHECKS:
             raise ValueError("PASS requires all case, identity, path, permissions, recovery and redaction confirmations")
+        desktop_cases.check_duration(record)
     value = {"schema": 1, "case": record["case"], "verdict": verdict, "reviewer": reviewer,
              "reviewed_at": now(), "notes": notes, "confirmations": sorted(checks),
              "result_sha256": digest(root / "result.json")}
@@ -292,29 +311,36 @@ def verdict(root, record):
     if value["verdict"] == "PASS" and (record["environment_kind"] != "real" or record["status"] != "REVIEW-REQUIRED"
             or record["exit_code"] != 0 or set(value.get("confirmations", [])) != CHECKS):
         raise ValueError("review cannot promote this evidence to PASS")
+    if value["verdict"] == "PASS":
+        desktop_cases.check_duration(record)
     return value["verdict"] if record["environment_kind"] == "real" else "AUTOMATION-ONLY"
 
 
-def initialize(output, env_path=None):
-    value = load(env_path or HERE / "environment.example.json")
-    environment(value, allow_unprepared=True)
+def initialize(output, env_path=None, suite="network"):
+    cases = SUITES[suite]
+    template = "desktop.example.json" if suite == "desktop" else "environment.example.json"
+    value = load(env_path or HERE / template)
+    environment(value, allow_unprepared=True, suite=suite)
     root = Path(output).resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     write(root / "environment.json", encode(value))
-    for case, entry in CASES.items():
+    for case, entry in cases.items():
         write(root / case / "case.json", encode({**entry, "status": "NOT-RUN",
               "instructions": "NETWORK_ACCEPTANCE.zh-CN.md " + case,
               "note": "Collect each actual attempt in a new runs/<name> directory; never overwrite earlier evidence."}))
-    write(root / "suite.json", encode({"schema": 1, "created": now(), "cases": list(CASES),
-          "environment": "environment.json", "real_network_acceptance": "NOT-RUN"}))
-    return {"cases": len(CASES), "status": "NOT-RUN"}
+    write(root / "suite.json", encode({"schema": 1, "created": now(), "suite": suite, "cases": list(cases),
+          "environment": "environment.json", f"real_{suite}_acceptance": "NOT-RUN"}))
+    return {"cases": len(cases), "status": "NOT-RUN"}
 
 
 def report(source, output):
     source = Path(source).resolve()
     if not source.is_dir():
         raise ValueError("suite directory does not exist")
-    entries = {case: {**entry, "status": "NOT-RUN", "runs": []} for case, entry in CASES.items()}
+    manifest = source / "suite.json"
+    suite = load(manifest)["suite"] if manifest.exists() else "network"
+    cases = SUITES[suite]
+    entries = {case: {**entry, "status": "NOT-RUN", "runs": []} for case, entry in cases.items()}
     errors = []
     for path in sorted(source.rglob("result.json")):
         root = path.parent
@@ -324,33 +350,45 @@ def report(source, output):
             # A symlink is never an input to a report, even if it points inside.
             safe_file(source, path.relative_to(source).as_posix())
             raw = load(path)
-            case = raw.get("case")
+            case = raw.get("case") if isinstance(raw, dict) else None
+            if not isinstance(case, str):
+                case = None
+            if case not in cases:
+                raise ValueError("case does not belong to this acceptance suite")
             record = verify(root)
             status = verdict(root, record)
             entry = {"path": name, "status": status, "collection_status": record["status"], "finished": record["finished"]}
+            if suite == "desktop" and record["environment_kind"] == "real":
+                entry["commit"] = load(root / "environment.json")["commit"]
             entries[record["case"]]["runs"].append(entry)
         except (ValueError, KeyError, TypeError, OSError) as error:
             errors.append({"path": name, "error": str(error)})
-            if case not in CASES:
-                case = next((part for part in root.parts if part in CASES), None)
-            if case in CASES:
+            if case not in cases:
+                case = next((part for part in root.parts if part in cases), None)
+            if case in cases:
                 entries[case]["status"] = "INTEGRITY-ERROR"
+    commits = set()
     for entry in entries.values():
         if entry["status"] == "INTEGRITY-ERROR" or not entry["runs"]:
             continue
         # A new failed or unreviewed attempt supersedes an old passing review.
         latest = max(entry["runs"], key=lambda r: (dt.datetime.fromisoformat(r["finished"]), r["path"]))
         entry["status"], entry["latest_run"] = latest["status"], latest["path"]
+        if "commit" in latest:
+            commits.add(latest["commit"])
+    if len(commits) > 1:
+        errors.append({"path": ".", "error": "desktop results belong to different source commits"})
     counts = {}
     for entry in entries.values():
         counts[entry["status"]] = counts.get(entry["status"], 0) + 1
     requirements = {}
-    for requirement in (f"R{i:02d}" for i in range(1, 13)):
-        cases = [case for case, entry in entries.items() if requirement in entry["requirements"]]
-        requirements[requirement] = {"cases": cases, "status": "PASS" if all(entries[c]["status"] == "PASS" for c in cases) else "NOT-PASSED"}
-    result = {"schema": 1, "generated": now(), "counts": counts, "cases": entries, "requirements": requirements,
-              "integrity_errors": errors, "release_gate": "PASS" if counts.get("PASS") == 33 and not errors else "CLOSED"}
-    lines = ["# 网络验收证据汇总", "", "生成时间（UTC）：" + result["generated"], "",
+    for requirement in sorted({r for entry in entries.values() for r in entry["requirements"]}):
+        linked = [case for case, entry in entries.items() if requirement in entry["requirements"]]
+        requirements[requirement] = {"cases": linked, "status": "PASS" if all(entries[c]["status"] == "PASS" for c in linked) else "NOT-PASSED"}
+    result = {"schema": 1, "suite": suite, "generated": now(), "counts": counts, "cases": entries, "requirements": requirements,
+              "integrity_errors": errors, "release_gate": "PASS" if counts.get("PASS") == len(entries) and not errors else "CLOSED"}
+    label = "远程桌面" if suite == "desktop" else "网络"
+    lines = [f"# {label}验收证据汇总", "", "生成时间（UTC）：" + result["generated"], "",
              "发行门槛：**" + result["release_gate"] + "**。完整性校验不能替代人工检查网络行为。", "",
              "| 用例 | 场景 | 状态 | 最近证据 |", "| --- | --- | --- | --- |"]
     for case, entry in entries.items():

@@ -47,8 +47,14 @@ int main() {
     const auto prefix = "NGD1@127.0.0.1@" + std::to_string(port) + "@";
     const auto invite = prefix + ng_direct_public_code(local);
     char text[NG_DIRECT_INVITATION_SIZE]{};
-    check(!ng_direct_invitation(local, "127.0.0.1", port, text, sizeof(text)) && invite == text, "roundtrip");
-    check(!ng_direct_invitation(local, "2001:db8::1", 41000, text, sizeof(text)), "IPv6 mapping");
+    auto make = [&](const char *mapping) {
+        return ng_direct_make_invitation(local, "127.0.0.1", port, mapping, text, sizeof(text));
+    };
+    check(!make(nullptr) && invite == text && !make("") && invite == text, "roundtrip");
+    for (auto bad : {"@1", "127.0.0.1", "127.0.0.1@", "127.0.0.1@0", "127.0.0.1@000001", "127.0.0.1@65536",
+                     "127.0.0.1@1@2", "host@12", "127.0.0.1@12x", "[::1]@12", "::@12"})
+        check(make(bad) && !*text, "malformed mapping");
+    check(!make("2001:db8::1@41000") && std::string(text) == std::string("NGD1@2001:db8::1@41000@") + ng_direct_public_code(local), "IPv6 mapping");
     char address[46]{};
     auto inspect = [&](const char *value) { return ng_direct_invitation_address(peer, value, address, sizeof(address)); };
     check(!inspect(text) && std::string(address) == "2001:db8::1", "IPv6 preflight");
@@ -56,7 +62,7 @@ int main() {
     check(ng_direct_invitation_address(peer, text, address, 4) && !*address, "preflight short buffer");
     check(inspect(nullptr) && inspect((prefix + expected).c_str()) && inspect((invite + "@").c_str()) && !*address,
           "preflight accepted invalid or local invitation");
-    check(ng_direct_invitation(local, "127.0.0.1", port, text, 4) && !*text, "short buffer");
+    check(ng_direct_make_invitation(local, "127.0.0.1", port, nullptr, text, 4) && !*text, "short buffer");
     ng_remote_host_options h{};
     h.struct_size = sizeof(h); h.abi_version = NG_REMOTE_HOST_ABI;
     h.name = "loopback"; h.platform = "windows"; h.capabilities = NG_REMOTE_VIEW;
@@ -81,7 +87,8 @@ int main() {
     check(create() && !host, "inherited site permissions");
     h.unattended = 0;
     for (const auto *ip : {"0.0.0.0", "::", "::ffff:127.0.0.1", "224.0.0.1", "255.255.255.255", "ff02::1", "abc", "127.0.0.1@1"}) {
-        check(ng_direct_invitation(local, ip, port, text, sizeof(text)), "invalid advertised IP");
+        check(ng_direct_make_invitation(local, ip, port, nullptr, text, sizeof(text)), "invalid advertised IP");
+        check(ng_direct_make_invitation(local, ip, port, "192.0.2.1@1", text, sizeof(text)), "mapping hid invalid bind IP");
         check(ng_direct_host_create(&h, local, ip, port, &host) && !host, "invalid bind IP");
     }
     check(!create(), "host");

@@ -3,7 +3,6 @@
 #include "ui_preferences.hpp"
 #include <algorithm>
 #include <openssl/rand.h>
-#include <regex>
 #include <shared_mutex>
 
 namespace netgo {
@@ -22,6 +21,7 @@ Json Controller::remoteCall(const Json& request,const std::function<bool()>& act
  if(active&&!active())throw Error("cancelled");
  auto job=std::make_shared<RemoteJob>();job->request=request;auto future=job->result.get_future();
  {std::lock_guard lock(mutex_);if(!remoteReady_||cancel_||request.value("site","")!=remoteContext_.value("site_id",""))throw Error("remote_site_disconnected");
+  if(request.contains("host_owner") && request.at("host_owner") != remoteContext_.at("host_owner"))throw Error("remote_site_disconnected");
   if(request.at("action")=="remote-context")return remoteContext_;
   if(remoteJobs_.size()>=8)throw Error("remote_busy");
   remoteJobs_.push_back(job);}
@@ -50,6 +50,7 @@ Json Controller::status(){
  auto result=status_;auto name=result.value("state","");
  const bool active=remoteReady_&&!cancel_&&remoteActiveState(name);
  result["remote_active"]=active;result["remote_ready"]=active&&name!="recovering";
+ if(active && remoteContext_.value("remembered",false))result["host_owner"]=remoteContext_.at("host_owner");
  return result;
 }
 void Controller::state(uint64_t gen,const std::string& name,const std::string& error,const Json& fields) {
@@ -101,10 +102,17 @@ void Controller::recoverEngine(){
 }
 void Controller::connect(const Json& r) {
  std::lock_guard op(operation_);std::string id=r.at("site");
- if(!std::regex_match(id,std::regex(R"(^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$)")))throw Error("invalid_site");
+ if(!validSiteID(id))throw Error("invalid_site");
  auto p=Json::parse(readFile(root_/wide(id+".json")));validateProfile(p);
+ if(p.at("ID")!=id)throw Error("invalid_site");
  std::string alias=r.value("alias",""),password=r.value("password","");
  bool remember=r.value("remember",false);
+ if(r.value("startup",false)){
+  auto settings=UiPreferences::load(root_);
+  const auto state=status().value("state","");
+  if(!settings.autoConnect || settings.autoConnectSite!=id || (state!="disconnected" && state!="failed"))return;
+  if(alias.empty() || !password.empty() || !remember || r.value("replace",false) || r.value("internet",false))throw Error("invalid_request");
+ }
  if(password.empty()){
   auto saved=rememberedLogin(p);
   if(saved.contains("password")){
@@ -121,12 +129,12 @@ void Controller::connect(const Json& r) {
    try { run(gen,p,alias,std::move(password),replace,remember,internet); break; }
    catch (const std::exception& e) {
     wipe(password);
-    std::string error=e.what();if(!std::regex_match(error,std::regex(R"(^[a-zA-Z0-9_]{1,80}$)")))error="connection_failed";
+    std::string error=e.what();if(!validErrorCode(error))error="connection_failed";
     if (cancel_) break;
     if (cleanupFailed_) error = "engine_cleanup_failed";
     const auto allowed = [&] {
      auto settings = UiPreferences::load(root_);
-     return settings.autoConnect && settings.autoConnectSite == p.at("ID").get<std::string>();
+     return remember && settings.autoConnect && settings.autoConnectSite == p.at("ID").get<std::string>();
     };
     if (!recoverableConnectionError(error) || !allowed()) { state(gen,"failed",error); break; }
     state(gen,"recovering",error);
@@ -139,12 +147,13 @@ void Controller::connect(const Json& r) {
      validateProfileUpdate(p, latest);
      p = std::move(latest);
      auto saved = rememberedLogin(p);
-     if (!saved.contains("password")) { state(gen,"failed","credentials_required"); break; }
-     alias = saved.at("alias").get<std::string>();
+     if (!saved.contains("password") || !sameRecoveryAccount(alias, saved.value("alias", ""))) {
+      if (saved.contains("password")) wipe(saved["password"].get_ref<std::string&>());
+      state(gen,"failed","credentials_required"); break;
+     }
      password = std::move(saved["password"].get_ref<std::string&>());
      // Recovery is a new authorization, never permission to replace another device.
      replace = false;
-     remember = true;
      std::lock_guard lock(mutex_);
      if (cancel_ || gen != generation_) break;
      gen = ++generation_;
@@ -218,9 +227,11 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
   };
   installRoutes(lease);
   check();
+  const auto owner=sha256(Json::array({profileTrustIdentity(p),userID,deviceID}).dump());
+  UiPreferences::update([&](auto& settings){settings.verifiedLogin(id,owner,remember);},root_);
   if(remember)rememberLogin(p,alias,password);else credentialDelete("password/"+id);
   wipe(password);state(gen,lease.at("resources").empty()?"connected":"negotiating","",{{"lease",lease},{"internet",internet}});
-  {std::lock_guard lock(mutex_);remoteReady_=true;remoteContext_={{"site_id",id},{"credential_scope",scope},{"user_id",userID},{"device_id",deviceID},{"generation",gen},{"lease",{{"ip",lease.at("ip")}}},{"public_key",publicKey(seed)}};}
+  {std::lock_guard lock(mutex_);remoteContext_={{"site_id",id},{"credential_scope",scope},{"host_owner",owner},{"remembered",remember},{"user_id",userID},{"device_id",deviceID},{"generation",gen},{"lease",{{"ip",lease.at("ip")}}},{"public_key",publicKey(seed)}};remoteReady_=true;}
   auto remoteWork=[&](const std::shared_ptr<RemoteJob>& job){
    if(!job||job->abandoned)return;
    try{
@@ -341,9 +352,11 @@ Json Controller::dispatch(const Json& r,const std::function<bool()>& active) {
   if(action=="diagnostic"){std::lock_guard lock(mutex_);return safeDiagnostic(status_,logs_);}
   if(action=="clear-logs"){std::lock_guard lock(mutex_);logs_=Json::array();return {{"cleared",true}};}
   if(action=="credential-info"||action=="forget"||action=="delete"){
-   std::string id=r.at("site");if(!std::regex_match(id,std::regex(R"(^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$)")))throw Error("invalid_site");
+   std::string id=r.at("site");if(!validSiteID(id))throw Error("invalid_site");
    if(action=="credential-info"){
-    std::lock_guard op(operation_);auto p=Json::parse(readFile(root_/wide(id+".json")));auto saved=rememberedLogin(p);
+    std::lock_guard op(operation_);auto p=Json::parse(readFile(root_/wide(id+".json")));
+    if(p.at("ID")!=id)throw Error("invalid_site");
+    auto saved=rememberedLogin(p);
     auto result=Json({{"alias",saved.value("alias","")},{"remembered",saved.contains("password")}});
     if(saved.contains("password"))wipe(saved["password"].get_ref<std::string&>());
     return result;

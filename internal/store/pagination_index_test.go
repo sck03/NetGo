@@ -39,10 +39,8 @@ func TestHistoryPaginationSeeksTimeIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT data FROM remote_sessions
-      WHERE state='closed' AND julianday(json_extract(data,'$.created_at')) <= julianday(?1)
-      AND (julianday(json_extract(data,'$.created_at')),id) < (julianday(?1),?2)
-      ORDER BY julianday(json_extract(data,'$.created_at')) DESC,id DESC LIMIT ?3`, "2026-11-28T00:00:00Z", "cursor", 51)
+	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+historySQL+historySeek+historyOrder,
+		"2026-11-27T00:00:00Z", "2026-11-28T00:00:00Z", "cursor", 51)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +52,10 @@ func TestHistoryPaginationSeeksTimeIndex(t *testing.T) {
 		if err := rows.Scan(&id, &parent, &unused, &plan); err != nil {
 			t.Fatal(err)
 		}
-		found = found || strings.Contains(plan, "SEARCH remote_sessions USING INDEX remote_history_time")
+		if strings.Contains(plan, "TEMP B-TREE") {
+			t.Fatalf("history sorted off index: %s", plan)
+		}
+		found = found || strings.Contains(plan, "SEARCH r USING INDEX remote_history_time")
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)

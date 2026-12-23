@@ -11,11 +11,6 @@
 #include <cstring>
 #include <array>
 
-extern "C" JNIEXPORT jint JNICALL Java_org_netgo_client_NativeRemote_00024Companion_viewerCapabilitiesNative(
-    JNIEnv *, jobject, jboolean viewOnly, jboolean audio) {
-    return jint(ng_remote_viewer_capabilities(viewOnly, audio));
-}
-
 extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_00024Companion_fileNameValidNative(
     JNIEnv *env, jobject, jbyteArray name) {
     if (!name) return JNI_FALSE;
@@ -195,18 +190,7 @@ void run(jlong handle, std::shared_ptr<Session> s) {
     o.control = control;
     o.sign = sign;
     o.input = [](void *p, char *output, size_t capacity, size_t *length) -> int32_t {
-        try {
-            auto &s = *static_cast<Session *>(p);
-            std::lock_guard lock(s.mutex);
-            auto value = s.inputs.take().dump();
-            if (value.size() > capacity)
-                return -1;
-            std::memcpy(output, value.data(), value.size());
-            *length = value.size();
-            return 0;
-        } catch (...) {
-            return -1;
-        }
+        return static_cast<Session *>(p)->inputs.read(output, capacity, length);
     };
     o.event = [](void *p, const char *text) {
         auto &s = *static_cast<Session *>(p);

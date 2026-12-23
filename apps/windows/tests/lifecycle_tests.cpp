@@ -19,10 +19,14 @@ int main() {
             std::thread trigger;
             if (cancelled) trigger = std::thread([&] { Sleep(60); cancel = true; });
             std::string failure;
-            try { channel.transfer(true, payload.data(), DWORD(payload.size()), start + std::chrono::milliseconds(150), cancel); }
+            // A scheduler stall must not turn the cancellation case into a race
+            // against the short deadline tested separately above it.
+            const auto timeout = cancelled ? std::chrono::milliseconds(5000) : std::chrono::milliseconds(150);
+            try { channel.transfer(true, payload.data(), DWORD(payload.size()), start + timeout, cancel); }
             catch (const Error& e) { failure = e.what(); }
             if (trigger.joinable()) trigger.join();
-            check(failure == (cancelled ? "cancelled" : "engine_timeout"), "blocked write was not bounded");
+            if (failure != (cancelled ? "cancelled" : "engine_timeout"))
+                throw Error("unexpected blocked write result: " + failure);
             check(Clock::now() - start < std::chrono::seconds(2), "pipe cancellation took too long");
             cancel = false;
         }

@@ -22,7 +22,12 @@ const state = ref<AdminState>(emptyState())
 const pageReady = ref(false)
 const serverVersion = ref('')
 const independentPage = computed(() => ['sessions', 'remote'].includes(page.value))
-const initialPassword = ref('')
+const initialPassword = ref(''), createdAlias = ref(''), revealed = ref(false)
+let sessionEpoch = 0
+const showPassword = computed(() => logged.value && page.value === 'users' && revealed.value && !!initialPassword.value)
+function dismissPassword() {
+  initialPassword.value = ''; createdAlias.value = ''; revealed.value = false
+}
 const audit = ref<AuditPage>({events:[],next_before:0}), auditBefore = ref(0)
 const admin = new AdminSession((active, reason) => {
   logged.value = active
@@ -53,7 +58,7 @@ async function action(fn: () => Promise<void>) {
   stateQuery.invalidate()
   ++refreshRevision
   readLoading.value = false
-  busy.value = true; error.value = ''; notice.value = ''; initialPassword.value = ''
+  busy.value = true; error.value = ''; notice.value = ''
   try { await fn(); return true } catch (e) { error.value = e instanceof Error ? e.message : String(e); if (logged.value && !admin.active) logout(); return false } finally { busy.value = false }
 }
 async function refresh(fresh = false, cursor?: string) {
@@ -88,8 +93,9 @@ function resetPage() {
   state.value = emptyState(); listAfter.value = ''; audit.value = { events: [], next_before: 0 }; auditBefore.value = 0
 }
 function clearSession() {
+  ++sessionEpoch
   resetPage(); lastStateRefresh = 0; serverVersion.value = ''
-  notice.value = ''; initialPassword.value = ''; password.value = ''; error.value = ''; page.value = 'overview'
+  dismissPassword(); notice.value = ''; password.value = ''; error.value = ''; page.value = 'overview'
 }
 function logout() { admin.logout() }
 async function checkedEdit<T>(write: Promise<T>): Promise<T> {
@@ -107,12 +113,17 @@ async function saveUser(u: User) {
   })
 }
 async function createUser(account: { Alias: string; Email: string; Name: string }) {
+  if (initialPassword.value) { error.value = '请先保存并关闭上一个账号的初始密码。'; return false }
+  const epoch = sessionEpoch
   return action(async () => {
     const result = await api.createUser(account)
+    if (!logged.value || epoch !== sessionEpoch) return
     stateQuery.invalidate()
     if (page.value === 'users') state.value.users[result.user.id] = result.user
-    initialPassword.value = result.initial_password || ''
-    notice.value = result.initial_password ? '账号已创建，请保存下方初始密码。' : '账号已创建，请通过身份服务激活并设置密码。'
+    if (result.initial_password) {
+      createdAlias.value = result.user?.alias || account.Alias
+      initialPassword.value = result.initial_password
+    } else notice.value = '账号已创建，请通过身份服务激活并设置密码。'
     await refresh(true)
   })
 }
@@ -156,7 +167,7 @@ function download(value: unknown, name: string) {
   const a = document.createElement('a'), url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }))
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
-watch(page, () => { initialPassword.value = ''; resetPage(); if (logged.value) void refresh() })
+watch(page, () => { revealed.value = false; resetPage(); if (logged.value) void refresh() })
 onMounted(() => {
   stopPoll = visiblePoll(pollState, 5000, refreshVisible)
   window.addEventListener('focus', refreshVisible)
@@ -192,7 +203,14 @@ onUnmounted(() => {
         <p class="muted">列表会自动更新，未保存的编辑会保留。</p>
         <button class="secondary" :disabled="busy || readLoading" @click="refresh(true)">{{ readLoading ? '刷新中…' : '刷新列表' }}</button>
       </div>
-      <div v-if="logged && initialPassword" class="alert" role="status">初始密码（仅本次显示）：<code>{{ initialPassword }}</code> <button class="secondary" @click="initialPassword = ''">已保存，隐藏密码</button></div>
+      <div v-if="logged && initialPassword" class="alert">
+        <template v-if="page === 'users'">
+          <span role="status">账号 {{ createdAlias }} 已创建。初始密码仅在本次登录期间可查看。</span>
+          <template v-if="showPassword"><code>{{ initialPassword }}</code> <button class="secondary" @click="dismissPassword">已保存，清除密码</button></template>
+          <button v-else class="secondary" @click="revealed = true">查看初始密码</button>
+        </template>
+        <button v-else class="secondary" @click="page = 'users'">账号已创建，返回账号页保存初始密码</button>
+      </div>
       <section v-if="!logged" class="card login-card">
         <div class="eyebrow">ADMIN ACCESS</div><h2>登录站点管理</h2><p>使用这台 Linux 上的管理员账号。</p>
         <form @submit.prevent="login"><label>账号<input v-model="alias" required autocomplete="username"></label><label>密码<input v-model="password" type="password" required autocomplete="current-password"></label><button class="primary" :disabled="busy">登录管理控制台 →</button></form>

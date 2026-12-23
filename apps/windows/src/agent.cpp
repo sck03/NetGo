@@ -1,6 +1,7 @@
 #include "connection.hpp"
 #include "host_supervisor.hpp"
 #include "remote_runtime.hpp"
+#include "desktop_session.hpp"
 #include "ui_preferences.hpp"
 #include <shellapi.h>
 
@@ -28,16 +29,23 @@ int agentMain(const std::filesystem::path& root,bool test) {
     try{controller.connect({{"site",prefs.unattendedSite},{"remember",true}});}catch(...){}
    host=std::make_unique<netgo::HostSupervisor>([&]{
     const auto prefs=netgo::UiPreferences::load(root);
+    if(prefs.unattendedSite.empty())return std::string();
     const auto state=controller.status();
-    return state.value("remote_active",false)&&state.value("site_id","")==prefs.unattendedSite
+    return state.value("remote_ready",false)&&state.value("site_id","")==prefs.unattendedSite &&
+      state.value("host_owner","")==prefs.unattendedOwner && netgo::desktop::desktopAvailable()
       ? prefs.unattendedSite : std::string();
    },[&](const std::string& site,auto active,auto report){
-    netgo::desktop::Callbacks callbacks{};
+    const auto prefs=netgo::UiPreferences::load(root);
+    if(prefs.unattendedSite!=site || !netgo::desktop::desktopAvailable())return;
+    netgo::desktop::HostCallbacks callbacks{};
     callbacks.running=std::move(active);callbacks.status=std::move(report);
     callbacks.consent=[](const std::string&,uint32_t){return false;};
     callbacks.unattended=true;
     // Cleanup must not depend on free workers in our own bounded IPC pool.
-    callbacks.control=[&](const netgo::Json& request,const auto& active){return controller.dispatch(request,active);};
+    callbacks.control=[&controller,owner=prefs.unattendedOwner](netgo::Json request,const auto& active){
+     request["host_owner"]=owner;
+     return controller.dispatch(request,active);
+    };
     netgo::desktop::host(media,site,std::move(callbacks));
    });
   }

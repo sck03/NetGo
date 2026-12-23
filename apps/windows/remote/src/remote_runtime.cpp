@@ -208,11 +208,11 @@ std::string clipboardText(const std::optional<std::string> &value) {
         throw;
     }
 }
-void host(video::MediaRuntime &media, const std::string &site, Callbacks cb) {
+void host(video::MediaRuntime &media, const std::string &site, HostCallbacks cb) {
     struct Host {
         video::MediaRuntime &media;
         std::string site;
-        Callbacks cb;
+        HostCallbacks cb;
         std::unique_ptr<capture::DesktopCapture> source{};
         std::wstring display{};
         std::unique_ptr<Capture> capture{};
@@ -446,11 +446,11 @@ void host(video::MediaRuntime &media, const std::string &site, Callbacks cb) {
     ng_remote_host_run(host.get());
 }
 
-void view(video::MediaRuntime &media, const std::string &site, const std::string &hostID, uint32_t capabilities, Callbacks cb) {
+void view(video::MediaRuntime &media, const std::string &site, const std::string &hostID, uint32_t capabilities, ViewerCallbacks cb) {
     struct Bridge {
         video::MediaRuntime &media;
         std::string site;
-        Callbacks cb;
+        ViewerCallbacks cb;
         ng_remote_client *client = nullptr;
         std::unique_ptr<video::Codec> decoder;
         std::unique_ptr<audio::Stream> sound;
@@ -538,17 +538,7 @@ void view(video::MediaRuntime &media, const std::string &site, const std::string
         }
     };
     options.input = [](void *p, char *output, size_t capacity, size_t *length) -> int32_t {
-        try {
-            auto &b = *static_cast<Bridge *>(p);
-            auto text = Json(b.cb.inputs()).dump();
-            if (text.size() > capacity)
-                return -1;
-            std::copy(text.begin(), text.end(), output);
-            *length = text.size();
-            return 0;
-        } catch (...) {
-            return -1;
-        }
+        return static_cast<Bridge *>(p)->cb.inputs(output, capacity, length);
     };
     options.format = [](void *p, uint32_t w, uint32_t h, uint32_t rate, uint32_t caps) -> int32_t {
         try {

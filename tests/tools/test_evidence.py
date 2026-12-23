@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/network"))
@@ -52,6 +53,17 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(result["exit_code"], 124)
         self.assertIn(b"before timeout", (directory / "stdout.bin").read_bytes())
         evidence.verify(directory)
+
+    def test_streams_large_logs_and_attachments_without_whole_file_reads(self):
+        attachment = self.root / "test bytes.bin"
+        attachment.write_bytes(bytes(range(256)) * 1025)
+        code = "import sys; sys.stdout.buffer.write(b'a'*131073); sys.stderr.buffer.write(b'b'*65537)"
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")):
+            directory, result = self.collect(code, attachments=[attachment])
+            self.assertEqual(evidence.verify(directory), result)
+        self.assertEqual(result["files"]["attachments/00-test_bytes.bin"], evidence.digest(attachment))
+        expected = b'a' * 131073 + b'\n--- STDERR ---\n' + b'b' * 65537
+        self.assertEqual((directory / "verification.log").read_bytes(), expected)
 
     def test_failed_spawn_and_nonzero_exit_are_preserved(self):
         failed = self.root / "spawn-failed"
@@ -144,6 +156,64 @@ class EvidenceTests(unittest.TestCase):
         summary = evidence.report(self.root, self.root / "summary")
         self.assertEqual(summary["cases"]["A01"]["status"], "INTEGRITY-ERROR")
         self.assertEqual(len(summary["integrity_errors"]), 1)
+
+    def test_desktop_directions_are_distinct_from_network_and_each_other(self):
+        suite = self.root / "desktop"
+        self.assertEqual(evidence.initialize(suite, suite="desktop")["cases"], 49)
+        evidence.collect("D01-direct", self.env_file, suite / "D01-direct/runs/local", [sys.executable, "-c", "pass"])
+        report = evidence.report(suite, self.root / "desktop-report")
+        self.assertEqual(report["counts"], {"AUTOMATION-ONLY": 1, "NOT-RUN": 48})
+        self.assertEqual(report["requirements"]["D01"]["cases"], ["D01-direct", "D01-site"])
+        self.assertEqual(report["cases"]["D15-site"]["viewer"], "ios")
+        self.assertEqual(report["cases"]["D15-direct"]["host"], "macos")
+        self.assertEqual(report["release_gate"], "CLOSED")
+        self.collect(name="desktop/A01/runs/wrong-suite")
+        self.assertTrue(evidence.report(suite, self.root / "mixed")["integrity_errors"])
+
+    def test_desktop_metadata_and_soak_limits_are_enforced(self):
+        self.real_fixture()
+        host = {"id": "one", "os": "fixture", "hardware": "fixture", "platform": "windows"}
+        self.env.update(hosts={"viewer": host, "host": host.copy()}, commit="a" * 40, mode="direct")
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            evidence.environment(self.env, case="D01-direct")
+        self.env["hosts"]["host"]["id"] = "two"
+        for bad in ("D01-site", "D02-direct", "D10-direct", "S02"):
+            with self.assertRaises(ValueError):
+                evidence.environment(self.env, case=bad)
+        suite = self.root / "desktop"
+        evidence.initialize(suite, suite="desktop")
+        for case, revision in (("S01", "a"), ("D01-direct", "b")):
+            self.env["commit"] = revision * 40
+            self.save_env()
+            path = suite / case / "runs/selftest"
+            evidence.collect(case, self.env_file, path, [sys.executable, "-c", "pass"])
+            if case == "S01":
+                with self.assertRaisesRegex(ValueError, "8 hours"):
+                    evidence.review(path, "PASS", "test", "Short automation is not a soak.", evidence.CHECKS)
+        report = evidence.report(suite, self.root / "revisions")
+        self.assertIn("different source commits", report["integrity_errors"][0]["error"])
+        self.assertEqual(report["release_gate"], "CLOSED")
+
+    def test_soak_needs_both_clocks(self):
+        record = {"case": "S03", "start": "2026-01-01T00:00:00Z", "finished": "2026-01-04T00:00:00Z",
+                  "duration_seconds": 72 * 3600}
+        evidence.desktop_cases.check_duration(record)
+        for change in ({"duration_seconds": 72 * 3600 - 1}, {"finished": "2026-01-03T23:59:59Z"}):
+            with self.assertRaisesRegex(ValueError, "72 hours"):
+                evidence.desktop_cases.check_duration(record | change)
+
+    def test_server_only_lab_is_valid_for_initialization_and_server_soak_only(self):
+        self.real_fixture()
+        self.env.update(hosts={"server": {"os": "fixture"}}, commit="a" * 40, mode="site")
+        self.save_env()
+        evidence.initialize(self.root / "server-only", self.env_file, suite="desktop")
+        evidence.environment(self.env, case="S02")
+        for other in ("S01", "D01-site", "I09"):
+            with self.assertRaises(ValueError):
+                evidence.environment(self.env, case=other)
+        self.env["hosts"]["server"]["os"] = "  "
+        with self.assertRaises(ValueError):
+            evidence.environment(self.env, case="S02")
 
     def test_metrics_keep_paths_and_failures_separate(self):
         rows = [{"path": "direct", "fault": "wan", "success": True, "business_seconds": i} for i in range(1, 21)]

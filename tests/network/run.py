@@ -13,7 +13,7 @@ def main():
     command = argv.pop(0) if argv and argv[0] in {"collect", "init", "verify", "review", "report", "metrics"} else "collect"
     parser = argparse.ArgumentParser(prog="run.py " + command, description=__doc__)
     if command == "collect":
-        parser.add_argument("--case", required=True, choices=list(evidence.CASES))
+        parser.add_argument("--case", required=True, choices=list(evidence.ALL_CASES))
         parser.add_argument("--environment", required=True)
         parser.add_argument("--output", required=True)
         parser.add_argument("--timeout", type=float, default=300)
@@ -21,6 +21,7 @@ def main():
         parser.add_argument("--attach", action="append", default=[])
         parser.add_argument("command", nargs=argparse.REMAINDER)
     elif command == "init":
+        parser.add_argument("--suite", choices=list(evidence.SUITES), default="network")
         parser.add_argument("--output", required=True)
         parser.add_argument("--environment")
     elif command in ("verify", "review", "report", "metrics"):
@@ -40,7 +41,7 @@ def main():
             print(json.dumps({"case": result["case"], "exit_code": result["exit_code"], "status": result["status"]}))
             return result["exit_code"] if result["exit_code"] >= 0 else 1
         if command == "init":
-            result = evidence.initialize(args.output, args.environment)
+            result = evidence.initialize(args.output, args.environment, args.suite)
         elif command == "verify":
             record = evidence.verify(args.input)
             result = {"integrity": "PASS", "case_status": evidence.verdict(args.input, record)}

@@ -28,7 +28,7 @@ func TestAdminReadsRespectCancellation(t *testing.T) {
 		"sessions": func() error { _, e := s.AdminSessions(ctx, "", time.Now()); return e },
 		"audit":    func() error { _, e := s.Audit(ctx, 0, 50); return e },
 		"users":    func() error { _, e := s.UserChoices(ctx, "", ""); return e },
-		"history":  func() error { _, e := s.RemoteHistory(ctx, "", 50); return e },
+		"history":  func() error { _, e := s.RemoteHistory(ctx, "", 50, time.Now()); return e },
 	} {
 		t.Run(name, func(t *testing.T) {
 			if e := call(); !errors.Is(e, context.Canceled) {

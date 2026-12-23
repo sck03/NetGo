@@ -3,6 +3,7 @@ package client
 import (
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"netgo/internal/site"
 	"os"
 	"path/filepath"
@@ -47,31 +48,40 @@ func TestUnattendedRequiresCurrentOptIn(t *testing.T) {
 	if c.UnattendedSite() != "" || c.remember || string(v[unattendedKey("site")]) != "{}" {
 		t.Fatal("disabled credentials survived")
 	}
-	if e := c.RestoreUnattended(); e == nil || e.Error() != "unattended_disabled" {
+	if e := c.RestoreUnattended("site"); e == nil || e.Error() != "unattended_disabled" {
 		t.Fatal("restored disabled credentials", e)
 	}
 }
 func TestUnattendedTrustAndVaultBinding(t *testing.T) {
 	v := loginVault{}
-	c := &Controller{Root: t.TempDir(), Vault: v, remember: true, status: Status{Generation: 1}}
+	c := &Controller{Root: t.TempDir(), Vault: v, remember: true, status: Status{Generation: 1, State: "disconnected"}}
 	p := site.Profile{ID: "site", Origin: "https://site.example", CA: "old", Protocol: 2}
 	if e := c.saveVerifiedLogin(1, p, "user", "secret", false); e != nil {
 		t.Fatal(e)
+	}
+	if e := c.RestoreUnattended(""); e == nil || e.Error() != "unattended_site_required" {
+		t.Fatal("restored without an explicit site", e)
+	}
+	if e := c.RestoreUnattended("other"); e == nil || e.Error() != "unattended_site_mismatch" {
+		t.Fatal("restored a different site", e)
+	}
+	if c.UnattendedSite() != "site" {
+		t.Fatal("mismatched restore changed the saved site")
 	}
 	p.CA = "changed"
 	b, _ := json.Marshal(p)
 	if e := os.WriteFile(filepath.Join(c.Root, "site.json"), b, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if e := c.RestoreUnattended(); e == nil || e.Error() != "unattended_trust_changed" {
+	if e := c.RestoreUnattended("site"); e == nil || e.Error() != "unattended_trust_changed" {
 		t.Fatal("changed trust resumed", e)
 	}
 	v[unattendedKey("site")] = []byte("{}")
-	if e := c.RestoreUnattended(); e == nil || e.Error() != "unattended_credentials_required" {
+	if e := c.RestoreUnattended("site"); e == nil || e.Error() != "unattended_credentials_required" {
 		t.Fatal("invalid vault record resumed", e)
 	}
 	delete(v, unattendedKey("site"))
-	if e := c.RestoreUnattended(); !errors.Is(e, os.ErrNotExist) {
+	if e := c.RestoreUnattended("site"); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal(e)
 	}
 }
@@ -96,5 +106,35 @@ func TestUnattendedReplacesOnlyVerifiedSite(t *testing.T) {
 	}
 	if save("first") == nil || string(v[unattendedKey("first")]) != "{}" {
 		t.Fatal("credential survived failed publication")
+	}
+}
+
+func TestRestoreRequiresSingleSiteAndVerifiedAccount(t *testing.T) {
+	c := &Controller{Root: t.TempDir(), Vault: loginVault{}, remember: true}
+	p := site.Profile{ID: "site"}
+	if err := c.saveVerifiedLogin(0, p, "first", "test", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ConnectMode("missing", "second", "test", false, false); err == nil {
+		t.Fatal("missing profile accepted")
+	}
+	h := c.Handler()
+	for query, want := range map[string]string{
+		"": "unattended_site_required", "?site=site&site=b": "unattended_site_required",
+		"?site=other": "unattended_site_mismatch", "?site=site": "unattended_manual_login_required",
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/desktop/unattended/restore"+query, nil))
+		var body map[string]string
+		if w.Code != 400 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] != want {
+			t.Fatalf("%q: %d %s", query, w.Code, w.Body)
+		}
+	}
+	if err := c.saveVerifiedLogin(0, p, "stale", "test", false); err != nil || c.loginFloor == 0 {
+		t.Fatal("stale login unblocked recovery", err)
+	}
+	c.status.Generation++
+	if err := c.saveVerifiedLogin(1, p, "second", "test", false); err != nil || c.loginFloor != 0 {
+		t.Fatal("verified login did not unblock recovery", err)
 	}
 }

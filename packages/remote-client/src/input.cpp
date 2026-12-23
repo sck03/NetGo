@@ -1,6 +1,5 @@
 #include "netgo_remote_client.h"
 #include "remote_input.hpp"
-#include <cstring>
 
 struct ng_remote_input { netgo::remote::InputQueue queue; };
 extern "C" size_t ng_remote_input_text_limit(void) { return netgo::remote::input_text_limit; }
@@ -21,8 +20,5 @@ extern "C" int32_t ng_remote_input_push(ng_remote_input* input, const char* json
 extern "C" int32_t ng_remote_input_read(ng_remote_input* input, char* output, size_t capacity, size_t* length) {
  if (length) *length = 0;
  if (!input || !output || !length || capacity < netgo::remote::input_batch_limit) return NG_REMOTE_CLIENT_INVALID;
- try {
-  auto text = input->queue.take().dump();
-  std::memcpy(output, text.data(), text.size()); *length = text.size(); return NG_REMOTE_CLIENT_OK;
- } catch (...) { return NG_REMOTE_CLIENT_FAILED; }
+ return input->queue.read(output, capacity, length) ? NG_REMOTE_CLIENT_FAILED : NG_REMOTE_CLIENT_OK;
 }

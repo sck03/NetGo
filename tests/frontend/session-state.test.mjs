@@ -12,7 +12,7 @@ import { ref, computed, watch, nextTick } from 'vue'
 
 function app() {
   const source = fs.readFileSync(new URL('../../apps/ui/src/App.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion,pollState,refreshVisible,listPage,listAfter,auditPage,auditBefore};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,showPassword,createdAlias,revealed,dismissPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion,pollState,refreshVisible,listPage,listAfter,auditPage,auditBefore};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const clock = {now: Date.now()}, document = {hidden:false}
   const context = { exports: {}, console, Error, Date: class extends Date { static now() { return clock.now } }, setInterval, clearInterval, setTimeout, document, window: {confirm:()=>true}, require(name) {
     if (name==='vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:()=>{}}
@@ -80,6 +80,36 @@ test('logout clears the one-time password and every page observes session invali
   assert.equal(ui.initialPassword.value,'')
   assert.equal(ui.notice.value,'')
   assert.equal(Object.keys(ui.state.value.users).length,0)
+})
+
+test('late account creation stays masked outside its page and cannot overwrite a pending result', async () => {
+  const ui=app(), account={Alias:'alice',Email:'a@example.test',Name:'Alice'}
+  ui.admin.onActiveChange(true)
+  let finish
+  ui.admin.request=async (_,method)=>method==='POST' ? new Promise(resolve=>{finish=resolve}) : {}
+  ui.page.value='users'; await nextTick()
+  const pending=ui.createUser(account)
+  ui.page.value='remote'; await nextTick()
+  finish({user:{alias:'alice',id:'1'},initial_password:'only-once'})
+  await pending
+  assert.equal(ui.showPassword.value,false)
+  assert.equal(ui.createdAlias.value,'alice')
+  await ui.action(async()=>{})
+  assert.equal(await ui.createUser(account),false)
+  ui.page.value='users'; await nextTick()
+  assert.equal(ui.showPassword.value,false)
+  ui.revealed.value=true
+  assert.equal(ui.showPassword.value,true)
+  ui.page.value='resources'; await nextTick()
+  assert.equal(ui.showPassword.value,false)
+  ui.dismissPassword()
+  assert.equal(ui.initialPassword.value,'')
+  const stale=ui.createUser(account)
+  ui.logout(); ui.admin.onActiveChange(true)
+  finish({user:{id:'1'},initial_password:'old-session'})
+  await stale
+  assert.equal(ui.initialPassword.value,'')
+  ui.logout()
 })
 
 test('navigation loads the selected page while an unrelated action is pending', async () => {

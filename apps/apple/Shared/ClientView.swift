@@ -6,24 +6,51 @@ import AppKit
 import UIKit
 #endif
 
+private struct ViewerPermissions: View {
+    @Binding var mask: UInt32
+    private func option(_ label: String, _ bit: UInt32) -> some View {
+        Toggle(label, isOn: Binding(get: { mask & bit != 0 }, set: { mask = $0 ? mask | bit : mask & ~bit }))
+    }
+    var body: some View {
+        DisclosureGroup(mask == 1 ? "本次权限 · 仅观看" : "本次权限 · 观看及 \(mask.nonzeroBitCount - 1) 项") {
+            option("键鼠与触控", 2)
+            option("播放对方声音", 4)
+            option("文本剪贴板", 8)
+            option("上传文件", 16)
+            option("下载文件", 32)
+            Button("恢复仅观看") { mask = 1 }.disabled(mask == 1)
+        }
+    }
+}
+
 struct ClientView: View {
     @ObservedObject var model: ClientModel
     @State private var importing = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var uploadEpoch: UInt64?
     @State private var invitation = ""
+    @State private var destination: String?
     @State private var directAddress = ""
+    @State private var directMapping = ""
     private var directPanel: some View {
         DisclosureGroup("独立直连 · 无需账号或 VPN") {
             TextField("粘贴对方的直连邀请", text: $invitation).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                .onChange(of: invitation) { _, value in
+                    model.directRequest = 1
+                    destination = model.directDevice.destination(value.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+            if let destination {
+                Text("目标地址：" + destination).font(.caption).textSelection(.enabled)
+            } else if !invitation.isEmpty {
+                Text("邀请无效，请粘贴另一台设备的完整邀请。").font(.caption).foregroundStyle(.red)
+            }
             Text("本次启动的设备码：" + model.directDevice.code).font(.caption).textSelection(.enabled)
-            Toggle("仅观看", isOn: $model.directViewOnly)
-            Toggle("播放对方声音", isOn: $model.directAudio)
-            if !model.directViewOnly { Text("将请求键鼠、文本剪贴板和交换目录文件权限。").font(.caption) }
-            Button("直连桌面") { model.viewDirect(invitation) }.disabled(invitation.isEmpty || model.remoteCapabilities != 0)
+            ViewerPermissions(mask: $model.directRequest).disabled(model.remoteCapabilities != 0)
+            Button("直连桌面") { model.viewDirect(invitation) }.disabled(destination == nil || model.remoteCapabilities != 0)
 #if os(macOS)
-            TextField("共享使用的本机 IP", text: $directAddress).textFieldStyle(.roundedBorder)
-            Button("直连共享此 Mac · 每次确认") { model.shareDirect(directAddress) }.disabled(directAddress.isEmpty || model.directSharing)
+            TextField("共享使用的本机 IP", text: $directAddress).textFieldStyle(.roundedBorder).disabled(model.directSharing)
+            TextField("已配置的对外 IP@端口（可选）", text: $directMapping).textFieldStyle(.roundedBorder).disabled(model.directSharing)
+            Button("直连共享此 Mac · 每次确认") { model.shareDirect(directAddress, mapping: directMapping) }.disabled(directAddress.isEmpty || model.directSharing)
             if !model.directInvitation.isEmpty {
                 Text(model.directInvitation).textSelection(.enabled).font(.caption)
             }
@@ -63,10 +90,8 @@ struct ClientView: View {
             Divider()
             directPanel
             HStack { Text("站点远程桌面"); Spacer(); Button("刷新主机") { model.loadHosts() }.disabled(!model.remoteReady || model.hostsLoading) }
-            VStack(alignment: .leading) {
-                Toggle("仅观看", isOn: $model.remoteViewOnly)
-                Toggle("播放对方声音（主机支持时）", isOn: $model.remoteAudio)
-            }.disabled(model.remoteCapabilities != 0)
+            ViewerPermissions(mask: $model.siteRequest).disabled(model.remoteCapabilities != 0)
+                .onChange(of: model.selected) { _, _ in model.siteRequest = 1 }
             ScrollView(.horizontal) { HStack { ForEach(model.hosts) { host in Button(host.label) { model.view(host) }.disabled(!host.ready || !model.remoteReady) } } }
             if model.hostsLoading { ProgressView("正在加载主机…") }
             if model.hostsHaveMore { Button("加载更多主机") { model.loadHosts(more: true) }.disabled(model.hostsLoading || !model.remoteReady) }

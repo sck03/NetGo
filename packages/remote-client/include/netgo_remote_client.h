@@ -5,10 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_CLIENT_ABI 3u
-/* Shared viewer intent, intersected with the host grant during acquisition.
- * View-only permits VIEW and optional AUDIO, never input or data exchange. */
-uint32_t ng_remote_viewer_capabilities(int32_t view_only, int32_t audio);
+#define NG_REMOTE_CLIENT_ABI 4u
+/* A request must include VIEW. Every additional capability is independent. */
+int32_t ng_remote_capabilities_valid(uint32_t capabilities);
 /* True only for a negotiated viewing session without any interaction right. */
 int32_t ng_remote_capabilities_view_only(uint32_t capabilities);
 /* UTF-8 byte length and portable basename rules, before staging file IO. */
@@ -31,14 +30,14 @@ size_t ng_remote_input_text_limit(void);
 /* One event or an atomic bounded array (e.g. key down/up). Rejected input
  * remains the caller's responsibility; success means queued, not delivered. */
 int32_t ng_remote_input_push(ng_remote_input *input, const char *json, size_t size);
-/* capacity >= 61440; writes a JSON array without a trailing NUL. */
+/* capacity >= 61440; zero length when idle, otherwise a JSON array without a trailing NUL. */
 int32_t ng_remote_input_read(ng_remote_input *input, char *output, size_t capacity, size_t *length);
 /* Control and active may run on the monitoring thread. Control calls are
  * serialized. Other callbacks run on the thread calling run; borrowed data
  * expires when the callback returns. Callbacks must not throw across this ABI.
  * control("CONTEXT", "", ...) returns the authenticated site/device snapshot.
  * sign signs the exact possession message using the existing device identity.
- * input writes a JSON array of events, or [] when none are pending.
+ * input writes a JSON array of events, or sets length to zero when idle.
  * All IO callbacks must honor cancellation and a bounded deadline. DELETE is
  * final session cleanup: allow it after viewer cancellation with a separate
  * bounded deadline while its authenticated VPN connection remains available. */

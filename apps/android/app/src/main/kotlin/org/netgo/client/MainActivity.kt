@@ -27,7 +27,7 @@ class MainActivity : ComponentActivity(), DocumentPicker {
     private val model by lazy { ViewModelProvider(this)[ClientViewModel::class.java] }
     private val permission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val request = model.pending; model.pending = null
-        if (it.resultCode == Activity.RESULT_OK && request != null) startConnection(request)
+        if (it.resultCode == Activity.RESULT_OK && request != null && request.site == NetGoRuntime.selectedSite) startConnection(request)
         else NetGoRuntime.message.value = "VPN 授权已取消"
     }
     private fun startConnection(value: ConnectionRequest) {
@@ -91,10 +91,13 @@ class MainActivity : ComponentActivity(), DocumentPicker {
     val profiles by NetGoRuntime.profiles.collectAsState()
     val inventory by NetGoRuntime.inventory.collectAsState()
     val status by NetGoRuntime.status.collectAsState()
-    var site by rememberSaveable { mutableStateOf(NetGoRuntime.selectedSite) }; var alias by rememberSaveable { mutableStateOf("") }; var password by remember { mutableStateOf("") }
+    var site by rememberSaveable { mutableStateOf(NetGoRuntime.selectedSite) }
+    var alias by rememberSaveable(site) { mutableStateOf("") }; var password by remember(site) { mutableStateOf("") }
     var select by remember { mutableStateOf(false) }; val target = model.remote?.host ?: ""
-    var internet by rememberSaveable { mutableStateOf(false) }; var replace by rememberSaveable { mutableStateOf(false) }
-    var viewOnly by rememberSaveable { mutableStateOf(false) }; var audio by rememberSaveable { mutableStateOf(true) }
+    var internet by rememberSaveable(site) { mutableStateOf(false) }; var replace by rememberSaveable(site) { mutableStateOf(false) }
+    val remoteReady = status.remoteReadyFor(site)
+    val remoteActive = status.remoteActiveFor(site)
+    var requested by remember(site) { mutableStateOf(VIEW) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(profiles) { if (site.isEmpty() && profiles.isNotEmpty()) { site = profiles.first().first; NetGoRuntime.selectedSite = site } }
@@ -117,7 +120,10 @@ class MainActivity : ComponentActivity(), DocumentPicker {
         Text("站点网络", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box { OutlinedButton(onClick = { select = true }) { Text(profiles.firstOrNull { it.first == site }?.second ?: "选择站点") }
-                DropdownMenu(select, onDismissRequest = { select = false }) { profiles.forEach { item -> DropdownMenuItem(text = { Text(item.second) }, onClick = { model.closeSiteRemote(); site = item.first; NetGoRuntime.selectedSite = site; select = false }) } }
+                DropdownMenu(select, onDismissRequest = { select = false }) { profiles.forEach { item -> DropdownMenuItem(text = { Text(item.second) }, onClick = {
+                    model.pending = null; model.closeSiteRemote()
+                    site = item.first; NetGoRuntime.selectedSite = site; select = false
+                }) } }
             }; OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "text/plain")) }) { Text("导入站点") }
         }
         OutlinedTextField(alias, onValueChange = { alias = it }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -126,7 +132,7 @@ class MainActivity : ComponentActivity(), DocumentPicker {
         Row { Checkbox(checked = internet, onCheckedChange = { internet = it }); Text("通过旁路由访问互联网（需要账号授权）") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { connect(site, alias, password, internet, replace); password = "" }, enabled = site.isNotEmpty() && alias.isNotEmpty() && password.isNotEmpty()) { Text("连接网络") }
-            OutlinedButton(onClick = { model.closeSiteRemote(); NetGoRuntime.disconnect() }) { Text("断开") }
+            OutlinedButton(onClick = { model.pending = null; model.closeSiteRemote(); NetGoRuntime.disconnect() }) { Text("断开") }
         }
         Text(status.optString("state", "disconnected") + "  " + status.optString("error"))
         if (status.optString("state") == "connected") status.optJSONObject("data")?.let { data ->
@@ -143,13 +149,17 @@ class MainActivity : ComponentActivity(), DocumentPicker {
         }
         HorizontalDivider()
         Text("站点远程桌面", style = MaterialTheme.typography.titleMedium)
-        OutlinedButton(onClick = { NetGoRuntime.selectedSite = site; NetGoRuntime.refreshHosts() }, enabled = status.optBoolean("remote_ready") && !inventory.loading) { Text("更新远程主机") }
-        Row { Checkbox(checked = viewOnly, onCheckedChange = { viewOnly = it }, enabled = target.isEmpty()); Text("仅观看") }
-        Row { Checkbox(checked = audio, onCheckedChange = { audio = it }, enabled = target.isEmpty()); Text("播放对方声音（主机支持时）") }
-        inventory.hosts.forEach { host -> OutlinedButton(enabled = target.isEmpty() && host.ready && status.optBoolean("remote_ready"), onClick = { model.openRemote(context, site, host.id, viewOnly, audio) }) { Text(host.label) } }
+        OutlinedButton(onClick = { NetGoRuntime.refreshHosts() }, enabled = remoteReady && !inventory.loading) { Text("更新远程主机") }
+        ViewerPermissions(requested, target.isEmpty()) { requested = it }
+        inventory.hosts.forEach { host ->
+            OutlinedButton(enabled = target.isEmpty() && host.ready && remoteReady, onClick = {
+                model.openRemote(context, site, host.id, requested and host.capabilities)
+                requested = VIEW
+            }) { Text(host.label) }
+        }
         if (inventory.loading) Text("正在加载主机…")
-        if (inventory.hasMore) OutlinedButton(onClick = { NetGoRuntime.loadMoreHosts() }, enabled = !inventory.loading && status.optBoolean("remote_ready")) { Text("加载更多主机") }
-        LaunchedEffect(site, status.optBoolean("remote_active")) { if (!status.optBoolean("remote_active")) model.closeSiteRemote() }
+        if (inventory.hasMore) OutlinedButton(onClick = { NetGoRuntime.loadMoreHosts() }, enabled = !inventory.loading && remoteReady) { Text("加载更多主机") }
+        LaunchedEffect(site, remoteActive) { if (!remoteActive) model.closeSiteRemote() }
         status.optJSONObject("lease")?.optJSONArray("resources")?.let { values ->
             if (values.length() > 0) Text("已授权资源")
             for (index in 0 until values.length()) { val resource = values.getJSONObject(index); Text(resource.optString("name") + " · " + resource.optString("cidr")) }

@@ -22,22 +22,6 @@ func remoteTarget(ctx context.Context, c model.Credential, id, host string) func
 			}
 		}
 		r := st.RemoteSessions[id]
-		if id == "" && host == c.DeviceID && host != "" {
-			// Idle host heartbeat has no controller or grant dependencies.
-			if err = readRowsContext(ctx, tx, "devices", st.Devices, "WHERE id=?", host); err != nil {
-				return st, err
-			}
-			if err = readRowsContext(ctx, tx, "users", st.Users, "WHERE id=?", c.UserID); err != nil {
-				return st, err
-			}
-			if err = readRowsContext(ctx, tx, "credentials", st.Credentials, "WHERE id=?", c.TokenHash); err != nil {
-				return st, err
-			}
-			if err = readRowsContext(ctx, tx, "hosts", st.Hosts, "WHERE id=?", host); err != nil {
-				return st, err
-			}
-			return st, readRowsContext(ctx, tx, "vpn_leases", st.Leases, "WHERE device_id=?", host)
-		}
 		if r.HostID != "" {
 			host = r.HostID
 		}
@@ -81,7 +65,7 @@ func (s *Store) RemoteSweep(ctx context.Context, now time.Time, fn func(*model.S
 			err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state IN ('issued','active')")
 		}
 		if err == nil {
-			err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state='closed' AND julianday(json_extract(data,'$.closed_at'))<julianday(?) ORDER BY julianday(json_extract(data,'$.closed_at')),id LIMIT 256", now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano))
+			err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state='closed' AND julianday(json_extract(data,'$.closed_at'))<julianday(?) ORDER BY julianday(json_extract(data,'$.closed_at')),id LIMIT 256", historyCutoff(now))
 		}
 		if err == nil {
 			err = readRowsContext(ctx, tx, "remote_operations", st.RemoteOperations, "WHERE julianday(json_extract(data,'$.expires_at'))<=julianday(?) ORDER BY julianday(json_extract(data,'$.expires_at')) LIMIT 256", now.UTC().Format(time.RFC3339Nano))

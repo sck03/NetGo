@@ -41,6 +41,21 @@ int main() {
         std::this_thread::sleep_for(2100ms);
         if(starts != 1 || restart.snapshot().running) throw std::runtime_error("stopped host restarted");
         restart.shutdown();
+        std::atomic_bool readable = true;
+        std::promise<void> running, ended;
+        netgo::HostSupervisor policy([&] {
+            if (!readable) throw std::runtime_error("policy unavailable");
+            return "active-site";
+        }, [&](const std::string&, auto active, auto) {
+            running.set_value();
+            while (active()) std::this_thread::sleep_for(1ms);
+            ended.set_value();
+        });
+        if (running.get_future().wait_for(2s) != std::future_status::ready) throw std::runtime_error("policy host did not start");
+        readable = false;
+        if (ended.get_future().wait_for(4s) != std::future_status::ready || policy.snapshot().running)
+            throw std::runtime_error("unreadable policy kept sharing");
+        policy.shutdown();
         netgo::remote::PollWait wait;
         auto sleeper=std::async(std::launch::async,[&]{wait.pause(30000);});
         wait.stop();

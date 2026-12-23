@@ -61,7 +61,7 @@ object NetGoRuntime {
                         status.value = next
                         val state = next.optString("state")
                         if (starting.get() == 0L && (state == "disconnected" || state == "failed")) running.value = false
-                        if (!next.optBoolean("remote_active")) { clearHosts(); NativeRemote.stopSiteSession() }
+                        if (!next.remoteActiveFor(selectedSite)) { clearHosts(); NativeRemote.stopSiteSession() }
                         val revision = next.optLong("profiles_revision")
                         if (profilesRevision != revision) {
                             refreshProfiles(value)
@@ -90,7 +90,8 @@ object NetGoRuntime {
     fun connect(site: String, alias: String, password: String, internet: Boolean, replace: Boolean) {
         selectedSite = site
         val version = epoch.incrementAndGet()
-        starting.set(version); running.value = true; clearHosts()
+        starting.set(version); running.value = true; clearHosts(); NativeRemote.stopSiteSession()
+        status.value = JSONObject().put("state", "probing").put("site_id", site)
         scope.launch {
             try {
                 val value = ready()
@@ -101,12 +102,17 @@ object NetGoRuntime {
                 }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
-                if (version == epoch.get()) { running.value = false; message.value = error.message ?: "连接失败" }
+                if (version == epoch.get()) {
+                    running.value = false
+                    status.value = JSONObject().put("state", "failed")
+                    message.value = error.message ?: "连接失败"
+                }
             } finally { starting.compareAndSet(version, 0) }
         }
     }
     fun disconnect() {
         val version=epoch.incrementAndGet(); clearHosts(); NativeRemote.stopSiteSession()
+        status.value = JSONObject().put("state", "disconnected")
         // Cancellation must never wait for initialization or an ordinary UI job.
         starting.set(0); running.value = false
         val value = client ?: return
@@ -116,7 +122,7 @@ object NetGoRuntime {
     fun refreshHosts() = loadHosts(false)
     fun loadMoreHosts() = loadHosts(true)
     @Synchronized private fun loadHosts(more: Boolean) {
-        if (!status.value.optBoolean("remote_ready")) return
+        if (!status.value.remoteReadyFor(selectedSite)) return
         val client = this.client ?: return
         val loading = inventory.value.begin(more) ?: return
         val query = checkNotNull(loading.pending)
@@ -129,7 +135,8 @@ object NetGoRuntime {
                 val path = "/netgo/v2/remote" + if (query.after.isEmpty()) "" else "?after=${query.after}"
                 val page = RemoteHostPage.parse(client.remoteCall(site, "GET", path, "", "", null), query.after)
                 synchronized(NetGoRuntime) {
-                    if (version != epoch.get() || NetGoRuntime.client !== client || inventory.value.pending !== query) return@synchronized
+                    if (version != epoch.get() || NetGoRuntime.client !== client || inventory.value.pending !== query ||
+                        site != selectedSite || !status.value.remoteActiveFor(site)) return@synchronized
                     val updated = inventory.value.finish(query, page)
                     inventory.value = updated
                     if (updated.hosts.isEmpty()) message.value = if (updated.hasMore) "本页暂无可观看主机，可继续加载" else "暂无已授权主机"

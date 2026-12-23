@@ -52,18 +52,18 @@ struct SiteItem: Identifiable, Equatable {
         if bits & 2 == 0 { textInput.interrupt() }
     }
     let directDevice = DirectDevice()
-    @Published var directViewOnly = true
-    @Published var directAudio = false
+    @Published var directRequest: UInt32 = 1
     private var directViewer = false
     func viewDirect(_ invitation: String) {
         let value = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.hasPrefix("NGD1@"), value.utf8.count <= 128, !value.utf8.contains(0) else {
+        guard directDevice.destination(value) != nil else {
             message = "请粘贴完整直连邀请"; return
         }
         updatePermissions(0)
         directViewer = true
         viewer.control = nil
-        viewer.start(site: "", host: value, audio: directAudio, viewOnly: directViewOnly, direct: directDevice)
+        viewer.start(site: "", host: value, requestedCapabilities: directRequest, direct: directDevice)
+        directRequest = 1
     }
     func stopViewer() {
         directViewer = false
@@ -88,8 +88,7 @@ struct SiteItem: Identifiable, Equatable {
     let textInput = RemoteTextInput()
     @Published var transferFiles:[String] = []
     @Published private(set) var videoStats = ""
-    @Published var remoteViewOnly = false
-    @Published var remoteAudio = true
+    @Published var siteRequest: UInt32 = 1
     private var selectedUpload:URL?
     private var uploadScoped = false
     let downloads = RemoteDownloads()
@@ -114,10 +113,11 @@ struct SiteItem: Identifiable, Equatable {
     private var pendingInvitation = ""
     @Published private(set) var directSharing = false
     @Published private(set) var directInvitation = ""
-    func shareDirect(_ ip: String) {
+    func shareDirect(_ ip: String, mapping: String) {
         let address = ip.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let invitation = directDevice.invitation(for: address) else {
-            sharingMessage = "请输入可用的本机 IPv4 或 IPv6 地址"; return
+        let external = mapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let invitation = directDevice.invitation(for: address, mapping: external) else {
+            sharingMessage = "请检查本机 IP 和可选的对外地址（数字 IP@端口）"; return
         }
         directSharing = true
         remoteSuspended = true
@@ -152,7 +152,7 @@ struct SiteItem: Identifiable, Equatable {
     var importAction: ((String,String,Bool) throws -> Void)?
     var connectAction: ((SiteItem,String,String,Bool,Bool) -> Void)?
     var disconnectAction: (() -> Void)?
-    var restoreAction: (() -> Void)?
+    var restoreAction: ((String) -> Void)?
     var disableUnattendedAction: (() -> Void)?
     private var timer: Timer?
     private var visible = true
@@ -348,7 +348,7 @@ struct SiteItem: Identifiable, Equatable {
                     let recovering = self.lastSystemPhase == .recovering
                     let connected = recovering || !["disconnected", "failed", "disconnecting"].contains(state)
                     if self.connected != connected { self.connected = connected }
-                    let active = object["remote_active"] as? Bool == true
+                    let active = object["remote_active"] as? Bool == true && object["site_id"] as? String == self.selected
                     let ready = active && !recovering && object["remote_ready"] as? Bool == true
                     if self.remoteReady != ready { self.remoteReady = ready }
                     let traffic = state == "connected" && !recovering ? Self.trafficSummary(object) : ""
@@ -369,9 +369,9 @@ struct SiteItem: Identifiable, Equatable {
                     if self.unattended && !self.directSharing && !self.remoteSuspended && Date()>=self.nextRemoteAttempt {
                         if self.remoteReady,object["site_id"] as? String == self.selected,!self.host.isRunning {
                             self.nextRemoteAttempt=Date().addingTimeInterval(30);self.shareDesktop()
-                        } else if !self.connected,["failed","disconnected"].contains(object["state"] as? String ?? "") {
+                        } else if !self.selected.isEmpty, !self.connected, ["failed","disconnected"].contains(state) {
                             self.nextRemoteAttempt=Date().addingTimeInterval(30)
-                            self.restoreAction?()
+                            self.restoreAction?(self.selected)
                         }
                     }
 #endif
@@ -421,7 +421,8 @@ struct SiteItem: Identifiable, Equatable {
             }
         }
         updatePermissions(0)
-        viewer.start(site:selected,host:host.id,audio:remoteAudio,viewOnly:remoteViewOnly)
+        viewer.start(site: selected, host: host.id, requestedCapabilities: siteRequest & UInt32(host.capabilities))
+        siteRequest = 1
     }
     private func exchangeEvent(_ value:[String:Any],current:Bool) {
         // Completion owns resource cleanup even after stop/site/host changes.

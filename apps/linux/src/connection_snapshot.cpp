@@ -26,15 +26,18 @@ std::string resourceSummary(const nlohmann::json &status) {
 }
 
 ConnectionSnapshot readConnectionSnapshot(const ControlRequest &request, bool initial, bool restore,
-    std::optional<uint64_t> knownProfiles, const std::function<bool()> &current) {
+    const std::string &expectedSite, std::optional<uint64_t> knownProfiles,
+    const std::function<bool()> &current) {
     ConnectionSnapshot result;
     if (initial) result.settings = request("GET", "/desktop/unattended");
     result.status = request("GET", "/desktop/status");
     const auto phase = result.status.value("state", "");
-    const bool configured = initial && !result.settings.value("site", "").empty();
-    if ((configured || restore) && (phase == "failed" || phase == "disconnected") && current()) {
+    const auto restoreSite = initial ? result.settings.value("site", "") : expectedSite;
+    if ((initial || restore) && !restoreSite.empty() &&
+        (phase == "failed" || phase == "disconnected") && current()) {
         try {
-            request("POST", "/desktop/unattended/restore");
+            const auto route = "/desktop/unattended/restore?site=" + restoreSite;
+            request("POST", route.c_str());
             result.status = request("GET", "/desktop/status");
         } catch (const std::exception &error) {
             result.restoreError = error.what();

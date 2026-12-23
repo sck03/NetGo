@@ -3,6 +3,11 @@ package org.netgo.client
 import org.json.JSONException
 import org.json.JSONObject
 
+internal fun JSONObject.remoteActiveFor(site: String) =
+    site.isNotEmpty() && opt("site_id") == site && opt("remote_active") == true
+
+internal fun JSONObject.remoteReadyFor(site: String) = remoteActiveFor(site) && opt("remote_ready") == true
+
 fun remoteAccessMessage(code: String): String = when (code) {
     "remote_connected" -> "远程桌面已连接"
     "remote_waiting_consent" -> "等待主机确认…"

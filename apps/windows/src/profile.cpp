@@ -2,25 +2,33 @@
 #include <wincrypt.h>
 #include <algorithm>
 #include <cctype>
-#include <regex>
+#include "protocol_text.hpp"
+#include <charconv>
 #include <sstream>
 
 namespace netgo {
 Address address(const std::string& s) {
- static const std::regex r(R"(^(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9_.-]+):([0-9]{1,5})$)");
- std::smatch m;if(!std::regex_match(s,m,r))throw Error("invalid_candidate");
- int p=std::stoi(m[2]);if(p<1||p>65535)throw Error("invalid_candidate");
- std::string host=m[1];
+ const auto colon = s.rfind(':');
+ if (colon == std::string::npos || !colon || s.size() - colon > 6) throw Error("invalid_candidate");
+ unsigned short port{};
+ const auto end = s.data() + s.size();
+ auto parsed = std::from_chars(s.data() + colon + 1, end, port);
+ if (parsed.ec != std::errc{} || parsed.ptr != end || !port) throw Error("invalid_candidate");
+ auto host = s.substr(0, colon);
  if(host.front()=='['){
+  if(host.back()!=']' || host.find('\0')!=std::string::npos)throw Error("invalid_candidate");
   host=host.substr(1,host.size()-2);in6_addr ip{};
   if(InetPtonA(AF_INET6,host.c_str(),&ip)!=1)throw Error("invalid_candidate");
- }
- return {host,static_cast<unsigned short>(p)};
+ } else if(!tokenChars(host,"_.-"))throw Error("invalid_candidate");
+ return {host,port};
 }
 std::string originHost(const std::string& s) {
- static const std::regex r(R"(^https://(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(:[0-9]{1,5})?$)");
- std::smatch m;if(!std::regex_match(s,m,r))throw Error("invalid_https_origin");
- auto host=address(m[1].str()+(m[2].matched?m[2].str():":443")).host;
+ constexpr std::string_view prefix = "https://";
+ if (!s.starts_with(prefix) || s.find('_') != std::string::npos) throw Error("invalid_https_origin");
+ auto authority = s.substr(prefix.size());
+ if (authority.ends_with(']') || authority.find(':') == std::string::npos) authority += ":443";
+ std::string host;
+ try { host = address(authority).host; } catch (const Error&) { throw Error("invalid_https_origin"); }
  std::transform(host.begin(),host.end(),host.begin(),[](unsigned char c){return char(std::tolower(c));});return host;
 }
 void validateProfile(const Json& p) {
@@ -30,14 +38,14 @@ void validateProfile(const Json& p) {
  std::string id=p.at("ID");
  if(p.contains("ConfigRevision")&&(!p["ConfigRevision"].is_number_unsigned()&&!p["ConfigRevision"].is_number_integer()))throw Error("invalid_profile_revision");
  if(p.contains("ConfigRevision")&&(p["ConfigRevision"]<0||p["ConfigRevision"]>9007199254740991ULL))throw Error("invalid_profile_revision");
- if(!std::regex_match(id,std::regex(R"(^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$)"))||p.at("Protocol")!=2)throw Error("unsupported_profile");
+ if(!validSiteID(id)||p.at("Protocol")!=2)throw Error("unsupported_profile");
  auto name=p.at("Name").get<std::string>();if(name.empty()||name.size()>256)throw Error("invalid_profile_name");
  wide(name);originHost(p.at("Origin"));
  const auto& candidates=p.at("Candidates");if(!candidates.is_array()||candidates.empty()||candidates.size()>8)throw Error("invalid_candidates");
  bool direct=false;std::vector<std::string> ids;
  for(const auto& c:candidates) {
   if(!c.is_object()||c.size()!=3||!c.contains("ID")||!c.contains("Address")||!c.contains("Kind"))throw Error("invalid_candidate");
-  std::string ci=c.at("ID");if(!std::regex_match(ci,std::regex(R"(^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$)"))||std::find(ids.begin(),ids.end(),ci)!=ids.end())throw Error("duplicate_candidate");
+  std::string ci=c.at("ID");if(!validSiteID(ci)||std::find(ids.begin(),ids.end(),ci)!=ids.end())throw Error("duplicate_candidate");
   ids.push_back(ci);address(c.at("Address"));std::string kind=c.at("Kind");
   if(kind!="direct"&&kind!="auxiliary")throw Error("invalid_candidate_kind");
   direct|=kind=="direct";
@@ -93,12 +101,30 @@ void validateProfileUpdate(const Json& old,const Json& next) {
 }
 std::chrono::system_clock::time_point parseTime(const std::string& s) {
  // Require an explicit RFC3339 timezone; servers may use UTC or local offsets.
- static const std::regex form(R"(^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$)");
- std::smatch m;if(!std::regex_match(s,m,form)) throw Error("invalid_server_time");
- std::tm t{};t.tm_year=std::stoi(m[1])-1900;t.tm_mon=std::stoi(m[2])-1;t.tm_mday=std::stoi(m[3]);t.tm_hour=std::stoi(m[4]);t.tm_min=std::stoi(m[5]);t.tm_sec=std::stoi(m[6]);
+ if (s.size() < 20 || s[4]!='-' || s[7]!='-' || s[10]!='T' || s[13]!=':' || s[16]!=':') throw Error("invalid_server_time");
+ auto digits = [&](size_t pos, size_t count = 2) {
+  unsigned n{};
+  const auto end = s.data() + pos + count;
+  const auto parsed = std::from_chars(s.data() + pos, end, n);
+  if (parsed.ec != std::errc{} || parsed.ptr != end) throw Error("invalid_server_time");
+  return int(n);
+ };
+ std::tm t{};
+ t.tm_year=digits(0,4)-1900; t.tm_mon=digits(5)-1; t.tm_mday=digits(8);
+ t.tm_hour=digits(11); t.tm_min=digits(14); t.tm_sec=digits(17);
+ size_t zone = 19;
+ if (s[zone] == '.') {
+  zone = s.find_first_not_of("0123456789",20);
+  if (zone == 20 || zone == std::string::npos) throw Error("invalid_server_time");
+ }
  auto original=t;auto epoch=_mkgmtime64(&t);
  if(epoch<0||t.tm_year!=original.tm_year||t.tm_mon!=original.tm_mon||t.tm_mday!=original.tm_mday||t.tm_hour!=original.tm_hour||t.tm_min!=original.tm_min||t.tm_sec!=original.tm_sec)throw Error("invalid_server_time");
- std::string zone=m[8];if(zone!="Z"){int hours=std::stoi(zone.substr(1,2)),minutes=std::stoi(zone.substr(4,2));if(hours>23||minutes>59)throw Error("invalid_server_time");epoch-=(zone[0]=='+'?1:-1)*(hours*3600+minutes*60);}
+ if (std::string_view(s).substr(zone) != "Z") {
+  if (s.size()-zone!=6 || (s[zone]!='+' && s[zone]!='-') || s[zone+3]!=':') throw Error("invalid_server_time");
+  int hours=digits(zone+1), minutes=digits(zone+4);
+  if (hours>23 || minutes>59) throw Error("invalid_server_time");
+  epoch -= (s[zone]=='+'?1:-1)*(hours*3600+minutes*60);
+ }
  return std::chrono::system_clock::from_time_t(epoch);
 }
 }

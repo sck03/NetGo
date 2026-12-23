@@ -10,6 +10,7 @@
 #include "startup.hpp"
 #include "service.hpp"
 #include "remote_actions.hpp"
+#include "viewer_permissions.hpp"
 #include "netgo_remote_client.h"
 #include "netgo_remote.h"
 #include <gtk/gtk.h>
@@ -44,11 +45,12 @@ struct State {
               *notice = nullptr, *hosts = nullptr, *picture = nullptr, *connect = nullptr,
               *remoteButton = nullptr, *hostMore = nullptr;
     std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)> direct{nullptr, ng_direct_identity_destroy};
-    GtkWidget *invitation = nullptr, *bindAddress = nullptr;
+    GtkWidget *invitation = nullptr, *bindAddress = nullptr, *mapping = nullptr;
     GtkIMContext *ime = nullptr;
     netgo::desktop_linux::ServiceSupervisor service;
     GtkWidget *internet = nullptr;
-    GtkWidget *replace = nullptr, *viewOnly = nullptr, *audio = nullptr;
+    GtkWidget *replace = nullptr;
+    netgo::desktop_linux::ViewerPermissions permissions;
     GtkWidget *resources = nullptr;
     std::string root, socket, site;
     Json profileList = Json::array();
@@ -210,6 +212,7 @@ void refreshRemoteHosts(bool more = false) {
     });
 }
 void disconnectNetwork() {
+    state->restoreChecked = true;
     state->suspended = true;
     state->epoch.advance();
     clearRemoteHosts();
@@ -295,9 +298,8 @@ void view(std::string host) {
     gtk_widget_set_sensitive(state->remoteButton, FALSE);
     auto site = state->site;
     const auto version = *started;
-    const bool viewOnly = gtk_check_button_get_active(GTK_CHECK_BUTTON(state->viewOnly));
-    const bool audio = gtk_check_button_get_active(GTK_CHECK_BUTTON(state->audio));
-    state->viewer = std::thread([host = std::move(host), site, version, viewOnly, audio] {
+    const auto requested = state->permissions.begin();
+    state->viewer = std::thread([host = std::move(host), site, version, requested] {
         struct ViewerContext {
             std::string site;
             uint64_t version;
@@ -310,7 +312,7 @@ void view(std::string host) {
         o.abi_version = NG_REMOTE_CLIENT_ABI;
         o.site_id = site.c_str();
         o.host_id = host.c_str();
-        o.capabilities = ng_remote_viewer_capabilities(viewOnly, audio);
+        o.capabilities = requested;
         o.active = [](void *) -> int32_t { return state->alive && state->viewing.active ? 1 : 0; };
         o.control = [](void* p, const char* method, const char* path, const char* body, const char* key,
                        char* output, size_t capacity, size_t* length) -> int32_t {
@@ -331,16 +333,7 @@ void view(std::string host) {
             }
         };
         o.input = [](void *, char *output, size_t capacity, size_t *length) -> int32_t {
-            try {
-                auto text = state->inputs.take().dump();
-                if (text.size() > capacity)
-                    return -1;
-                std::copy(text.begin(), text.end(), output);
-                *length = text.size();
-                return 0;
-            } catch (...) {
-                return -1;
-            }
+            return state->inputs.read(output, capacity, length);
         };
         o.format = [](void *p, uint32_t w, uint32_t h, uint32_t fps, uint32_t caps) -> int32_t {
             try {
@@ -447,6 +440,7 @@ void view(std::string host) {
         mainThread([version] {
             if (state->viewing.finish(version) && state->alive) {
                 clearViewer();
+                state->permissions.finish();
                 gtk_widget_set_sensitive(state->remoteButton, TRUE);
             }
         });
@@ -469,7 +463,7 @@ void shareDesktop() {
     const char *address = state->direct ? gtk_editable_get_text(GTK_EDITABLE(state->bindAddress)) : "";
     if (state->direct) {
         char text[NG_DIRECT_INVITATION_SIZE]{};
-        if (ng_direct_invitation(state->direct.get(), address, NG_DIRECT_PORT, text, sizeof(text))) {
+        if (ng_direct_make_invitation(state->direct.get(), address, NG_DIRECT_PORT, nullptr, text, sizeof(text))) {
             hostStatus("请输入本机可达的 IPv4 或 IPv6 地址");
             return;
         }
@@ -637,6 +631,7 @@ GtkWidget *siteControls(GtkWidget *box) {
             command([&] {
                 if (state->site != id) clearRemoteHosts();
                 state->site = id;
+                state->restoreChecked = true;
                 Json request = {
                     {"Site", state->site},
                     {"Alias", gtk_editable_get_text(GTK_EDITABLE(state->alias))},
@@ -708,6 +703,7 @@ void startupControls(GtkWidget *row) {
     gtk_box_append(GTK_BOX(row), state->unattended);
     g_signal_connect(state->unattended, "toggled", callback(+[](GtkCheckButton *button, void *) {
                          if (state->resettingStartup) return;
+                         state->restoreChecked = true;
                          bool enabled = gtk_check_button_get_active(button);
                          if (enabled && !state->autoResume && (state->controlReady || !state->jobs.idle())) {
                              state->resettingStartup = true;
@@ -761,13 +757,20 @@ void directSharingControls(GtkWidget *row) {
     gtk_entry_set_placeholder_text(GTK_ENTRY(state->bindAddress), "本机 IP 地址");
     gtk_widget_set_hexpand(state->bindAddress, TRUE);
     gtk_box_append(GTK_BOX(row), state->bindAddress);
+    state->mapping = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(state->mapping), "对外 IP@端口（可选）");
+    gtk_entry_set_max_length(GTK_ENTRY(state->mapping), 52);
+    gtk_widget_set_tooltip_text(state->mapping, "仅用于已配置的 TCP 转发；不会更改监听地址或网络设置");
+    gtk_widget_set_hexpand(state->mapping, TRUE);
+    gtk_box_append(GTK_BOX(row), state->mapping);
     auto copy = gtk_button_new_with_label("复制邀请");
     gtk_box_append(GTK_BOX(row), copy);
     g_signal_connect(copy, "clicked", callback(+[](GtkButton *, void *) {
         const auto *address = gtk_editable_get_text(GTK_EDITABLE(state->bindAddress));
         char invitation[NG_DIRECT_INVITATION_SIZE]{};
-        if (ng_direct_invitation(state->direct.get(), address, NG_DIRECT_PORT, invitation, sizeof(invitation))) {
-            status("请填写本机 IPv4 或 IPv6 地址");
+        const auto *mapping = gtk_editable_get_text(GTK_EDITABLE(state->mapping));
+        if (ng_direct_make_invitation(state->direct.get(), address, NG_DIRECT_PORT, mapping, invitation, sizeof(invitation))) {
+            status("请检查本机 IP 和可选的对外地址（数字 IP@端口）");
             return;
         }
         gdk_clipboard_set_text(gtk_widget_get_clipboard(state->window), invitation);
@@ -793,12 +796,11 @@ void activate(GtkApplication *app, void *) {
     gtk_widget_set_margin_bottom(box, 16);
     gtk_window_set_child(GTK_WINDOW(state->window), box);
     auto row = state->direct ? directControls(box) : siteControls(box);
-    state->viewOnly = gtk_check_button_new_with_label("本次仅查看");
-    if (state->direct) gtk_check_button_set_active(GTK_CHECK_BUTTON(state->viewOnly), TRUE);
-    gtk_box_append(GTK_BOX(row), state->viewOnly);
-    state->audio = gtk_check_button_new_with_label("播放对方声音（主机支持时）");
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(state->audio), !state->direct);
-    gtk_box_append(GTK_BOX(row), state->audio);
+    state->permissions.append(row);
+    if (state->direct)
+        g_signal_connect(state->invitation, "changed", callback(+[](GtkEditable *, void *) { state->permissions.reset(); }), nullptr);
+    else
+        g_signal_connect(state->hosts, "notify::selected", callback(+[](GObject *, GParamSpec *, void *) { state->permissions.reset(); }), nullptr);
     state->remoteButton = gtk_button_new_with_label("打开远程桌面");
     gtk_box_append(GTK_BOX(row), state->remoteButton);
     g_signal_connect(state->remoteButton, "clicked", callback(+[](GtkButton *, void *) {
@@ -1054,16 +1056,18 @@ void activate(GtkApplication *app, void *) {
                 state->nextRestore = g_get_monotonic_time() + 30000000;
             auto version = state->epoch.current();
             auto knownProfiles = state->profilesRevision;
-            state->jobs.poll(guarded([initial, resume, retry, version, knownProfiles] {
+            auto expectedSite = state->site;
+            state->jobs.poll(guarded([initial, resume, retry, version, knownProfiles, expectedSite] {
                 if (!state->service.ensure(state->root, state->socket)) {
                     status("正在恢复连接服务…");
                     return;
                 }
                 auto snapshot = netgo::desktop_linux::readConnectionSnapshot(
                     [](const char *method, const char *path) { return call(method, path); },
-                    initial, resume && retry, knownProfiles, [version] { return state->epoch.matches(version); });
-                mainThread([snapshot = std::move(snapshot), initial, version]() mutable {
-                    if (!state->alive || !state->epoch.matches(version))
+                    initial, resume && retry, expectedSite, knownProfiles,
+                    [version] { return state->epoch.matches(version); });
+                mainThread([snapshot = std::move(snapshot), initial, version, expectedSite]() mutable {
+                    if (!state->alive || !state->epoch.matches(version) || (!initial && state->site != expectedSite))
                         return;
                     const auto &value = snapshot.status;
                     if (snapshot.profiles) {
@@ -1088,7 +1092,7 @@ void activate(GtkApplication *app, void *) {
                     if (!state->viewing.active && !state->hostSession.running())
                         updateLabel(state->notice, value.value("state", "") + "  " + (snapshot.restoreError.empty() ? value.value("error", "") : snapshot.restoreError));
                     state->controlReady = value.value("remote_ready", false) && value.value("site_id", "") == state->site;
-                    if (!value.value("remote_active", false)) {
+                    if (!value.value("remote_active", false) || value.value("site_id", "") != state->site) {
                         clearRemoteHosts();
                     } else if (state->controlReady && state->autoResume && !state->suspended && !state->hostSession.running() &&
                                g_get_monotonic_time() >= state->nextShare) {

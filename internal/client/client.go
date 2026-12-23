@@ -39,6 +39,7 @@ type Controller struct {
 	cleanupFailed    bool
 	remote           *remoteConnection
 	remember         bool
+	loginFloor       uint64 // only a newer verified login may resume unattended access
 	profilesRevision uint64
 }
 
@@ -150,24 +151,40 @@ func (c *Controller) ConnectMode(id, alias, password string, replace, internet b
 func (c *Controller) connectMode(id, alias, password string, replace, internet, remember bool) error {
 	c.op.Lock()
 	defer c.op.Unlock()
-	return c.connectLocked(id, alias, password, replace, internet, remember)
+	return c.connectLocked(unattendedLogin{Site: id, Alias: alias, Password: password, Internet: internet}, replace, remember)
 }
-func (c *Controller) connectLocked(id, alias, password string, replace, internet, remember bool) error {
+
+// A restore always carries the verified trust identity. Validate the very same
+// snapshot that is handed to the worker, before stopping any current engine.
+func (c *Controller) connectLocked(login unattendedLogin, replace, remember bool) error {
+	id, internet := login.Site, login.Internet
 	if !site.ValidID(id) {
 		return errors.New("invalid site")
 	}
-	if e := c.disconnect(); e != nil {
-		return e
+	if login.Profile == "" {
+		c.mu.Lock()
+		c.loginFloor = c.status.Generation + 1
+		c.mu.Unlock()
 	}
 	b, e := os.ReadFile(filepath.Join(c.Root, id+".json"))
 	if e != nil {
 		return e
 	}
 	var p site.Profile
-	if e = site.Decode(bytes.NewReader(b), &p); e != nil {
+	e = site.Decode(bytes.NewReader(b), &p)
+	if e == nil && p.ID != id {
+		e = errors.New("site_identity_mismatch")
+	}
+	if e == nil {
+		e = p.Validate()
+	}
+	if login.Profile != "" && (e != nil || site.TrustIdentity(p) != login.Profile) {
+		return errors.New("unattended_trust_changed")
+	}
+	if e != nil {
 		return e
 	}
-	if e = p.Validate(); e != nil {
+	if e = c.disconnect(); e != nil {
 		return e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -186,8 +203,8 @@ func (c *Controller) connectLocked(id, alias, password string, replace, internet
 	c.mu.Unlock()
 	go func() {
 		defer close(done)
-		e := c.run(ctx, gen, p, alias, &password, replace, internet)
-		password = ""
+		e := c.run(ctx, gen, p, login.Alias, &login.Password, replace, internet)
+		login.Password = ""
 		c.finish(gen, e, ctx.Err() != nil)
 	}()
 	return nil

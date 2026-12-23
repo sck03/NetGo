@@ -9,12 +9,11 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 
@@ -37,8 +36,7 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
     val context = LocalContext.current
     val invite = model.directInvitation
     val idle = model.remote == null && model.pendingDirect == null
-    var viewOnly by rememberSaveable { mutableStateOf(true) }
-    var audio by rememberSaveable { mutableStateOf(false) }
+    var requested by remember(invite) { mutableIntStateOf(VIEW) }
     var denied by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = model.pendingDirect
@@ -60,19 +58,16 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
         return
     }
     val code = remember { NativeRemote.deviceCodeNative() }
-    Text("本次应用运行的设备码：$code", style = MaterialTheme.typography.bodySmall)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = viewOnly, onCheckedChange = { viewOnly = it }, enabled = idle)
-        Text("仅观看")
-        Checkbox(checked = audio, onCheckedChange = { audio = it }, enabled = idle)
-        Text("播放对方声音")
-    }
-    if (!viewOnly) Text("将请求键鼠、文本剪贴板和交换目录文件权限。", style = MaterialTheme.typography.bodySmall)
+    Text("目标地址：$address", style = MaterialTheme.typography.bodySmall)
+    Text("本次应用运行的设备码", style = MaterialTheme.typography.labelMedium)
+    SelectionContainer { Text(code, style = MaterialTheme.typography.bodySmall) }
+    ViewerPermissions(requested, idle) { requested = it }
     if (denied) Text("未连接。访问局域网主机需要附近设备权限，可在系统设置中允许后重试。", color = MaterialTheme.colorScheme.error)
     Button(enabled = idle && code.isNotEmpty(),
         onClick = {
             denied = false
-            val request = DirectRequest(invite, viewOnly, audio)
+            val request = DirectRequest(invite, requested)
+            requested = VIEW
             if (Build.VERSION.SDK_INT >= 37 && mustAskForLocalNetwork(context, address)) {
                 model.pendingDirect = request
                 permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)

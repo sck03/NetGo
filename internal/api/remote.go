@@ -5,6 +5,7 @@ import (
 	"netgo/internal/model"
 	"netgo/internal/remote"
 	"strconv"
+	"time"
 )
 
 func (s *Server) remoteRoutes(secured registerSecured) {
@@ -37,7 +38,7 @@ func (s *Server) remoteRoutes(secured registerSecured) {
 	})
 	register("GET /netgo/v2/admin/remote/history", true, func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		page, err := s.Store.RemoteHistory(r.Context(), r.URL.Query().Get("before"), limit)
+		page, err := s.Store.RemoteHistory(r.Context(), r.URL.Query().Get("before"), limit, time.Now())
 		if err != nil {
 			failure(w, err)
 			return

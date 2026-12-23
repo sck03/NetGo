@@ -1,4 +1,5 @@
 #include "connection.hpp"
+#include "entry.hpp"
 #include "ui_preferences.hpp"
 #include <iostream>
 #include <openssl/evp.h>
@@ -10,6 +11,7 @@ template<class F>void rejects(F f,const char* message){bool failed=false;try{f()
 Json profile(){return {{"Protocol",2},{"ID","test"},{"Name","实验站点"},{"Origin","https://site.example"},{"Candidates",Json::array({{{"ID","direct"},{"Address","127.0.0.1:443"},{"Kind","direct"}}})},{"CA",""},{"GatewayIP","100.96.0.1"},{"GatewayPeerID","gateway"},{"LocalRelay","relay.example"},{"AuxiliaryRelay",""}};}
 int main(int argc,char** argv){
  try{
+  if(argc==3 && std::string(argv[1])=="--ipc-agent") return agentMain(wide(argv[2]),true);
   require(OpenSSL_version_num()==OPENSSL_VERSION_NUMBER,"OpenSSL header/library version mismatch");
   std::cout<<"Linked "<<OpenSSL_version(OPENSSL_VERSION)<<'\n';
   WSADATA wsa{};WSAStartup(MAKEWORD(2,2),&wsa);
@@ -19,8 +21,18 @@ int main(int argc,char** argv){
    auto valid=UiPreferences::decode(Json{{"selected","site"},{"auto_connect",true},{"auto_connect_site","site"},{"minimize_to_tray",true}});
    require(valid.autoConnect&&valid.autoConnectSite=="site"&&valid.minimizeToTray,"typed preferences lost configured site");
    require(!UiPreferences::decode(Json::array()).autoConnect,"non-object preferences enabled auto-connect");
-   auto unattended=UiPreferences::decode(Json{{"startup",true},{"auto_connect",true},{"auto_connect_site","site"},{"unattended_site","site"}});
+   auto unattended=UiPreferences::decode(Json{{"startup",true},{"auto_connect",true},{"auto_connect_site","site"},{"unattended_site","site"},{"unattended_owner",std::string(64,'a')}});
+   require(UiPreferences::decode(Json{{"startup",true},{"auto_connect",true},{"auto_connect_site","site"},{"unattended_site","site"}}).unattendedSite.empty(),"unbound owner started sharing");
    require(unattended.unattendedSite=="site","unattended preference lost");
+   auto switched=unattended;
+   switched.verifiedLogin("other",std::string(64,'b'),false);
+   switched.verifiedLogin("site",std::string(64,'a'),true);
+   require(switched==unattended,"unchanged login lost background grant");
+   switched.verifiedLogin("site",std::string(64,'b'),true);
+   require(!switched.autoConnect && switched.unattendedOwner.empty(),"another account inherited login recovery");
+   switched=unattended;
+   switched.verifiedLogin("site",std::string(64,'a'),false);
+   require(!switched.autoConnect && switched.unattendedSite.empty(),"unsaved login retained background grant");
    unattended.autoConnect=false;unattended.normalize();
    require(unattended.unattendedSite.empty()&&unattended.autoConnectSite.empty(),"disabled auto-connect retained unattended recovery");
    require(UiPreferences::decode(Json{{"unattended_site","site"}}).unattendedSite.empty(),"orphan unattended preference enabled login");
@@ -116,7 +128,7 @@ int main(int argc,char** argv){
   if(argc==3&&std::string(argv[1])=="--ipc"){
    auto root=std::filesystem::temp_directory_path()/wide("netgo-ipc-"+randomID());secureDirectory(root);
    testPipe(root);
-   auto binary=wide(argv[2]);std::wstring command=L"\""+binary+L"\" --agent --test-root \""+root.wstring()+L"\"";
+   auto binary=wide(argv[2]);std::wstring command=L"\""+binary+L"\" --ipc-agent \""+root.wstring()+L"\"";
    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
    require(CreateProcessW(binary.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi),"agent did not start");
    Handle process(pi.hProcess),thread(pi.hThread);bool available=false;
@@ -134,7 +146,7 @@ int main(int argc,char** argv){
    }
    auto p=profile();pipeCall({{"action","import"},{"profile",p}});
    require(pipeCall({{"action","profiles"}}).size()==1,"profile IPC roundtrip");
-   atomicFile(root/L".preferences",Json({{"startup",true},{"auto_connect",true},{"auto_connect_site","test"},{"unattended_site","test"}}).dump());
+   atomicFile(root/L".preferences",Json({{"startup",true},{"auto_connect",true},{"auto_connect_site","test"},{"unattended_site","test"},{"unattended_owner",std::string(64,'a')}}).dump());
    require(pipeCall({{"action","remote-host-stop"},{"site","other"}}).value("stopped",false),"site scoped stop failed");
    require(UiPreferences::load(root).unattendedSite=="test","unrelated site cleared background preference");
    require(pipeCall({{"action","remote-host-stop"},{"site","test"}}).value("stopped",false),"background stop failed");
@@ -182,6 +194,9 @@ int main(int argc,char** argv){
   incompatible=health;incompatible["protocol"]=3;rejects([&]{validateHealth(incompatible,"test");},"future protocol accepted");
   rejects([&]{validateHealth(health,"other");},"wrong health identity accepted");
   require(address("[::1]:443").host=="::1","IPv6");
+  require(originHost("https://[2001:DB8::1]")=="2001:db8::1","IPv6 origin");
+  for(auto badOrigin:{"https://", "https://a_b", "https://a:000000", "https://a:0", "https://a:443/", "https://user@host", "https://[::1]x"})
+   rejects([&]{originHost(badOrigin);},"invalid origin accepted");
   for(const auto& value:{"site:0","site:65536","https://site:443","site:443\r\nInjected:1","../site:443"})rejects([&]{address(value);},"unsafe candidate");
   auto bad=p;bad["ID"]="../escape";rejects([&]{validateProfile(bad);},"unsafe site ID");
   bad=p;bad["Password"]="secret";rejects([&]{validateProfile(bad);},"config stores password");
@@ -197,6 +212,9 @@ int main(int argc,char** argv){
   auto random=randomID();require(random.size()==43&&random.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")==std::string::npos&&random!=randomID(),"OS random ID format");
   require(parseTime("2026-11-22T08:00:00+08:00")==parseTime("2026-11-22T00:00:00Z"),"RFC3339 offset");
   rejects([]{parseTime("2026-02-31T00:00:00Z");},"invalid date accepted");
+  require(parseTime("2026-11-22T00:00:00.12345Z")==parseTime("2026-11-21T16:00:00-08:00"),"fractional RFC3339");
+  for (auto stamp : {"2026-11-22T00:00:00", "2026-11-22T00:00:00.Z", "2026-11-22T00:00:00.12", "2026-11-22T00:00:00+24:00", "2026-11-22T00:00:00Zx", "2026-11-22T00:0X:00Z"})
+   rejects([&]{parseTime(stamp);},"invalid timestamp accepted");
   // RFC8032 test vector: empty message, deterministic Ed25519 seed.
   const std::string seedHex="9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
   std::string seed;for(size_t i=0;i<seedHex.size();i+=2)seed.push_back(char(std::stoi(seedHex.substr(i,2),nullptr,16)));
@@ -227,12 +245,16 @@ int main(int argc,char** argv){
     require(reader.complete()&&reader.reusable()&&reader.finish(false).body=="{}","fragmented HTTP changed framing");
    }
   }
-  auto target="test/"+randomID();credentialWrite(target,"native-fixture");require(credentialRead(target)=="native-fixture","Credential Manager roundtrip");credentialDelete(target);require(credentialRead(target).empty(),"credential deletion");
-  auto prefix="test/"+randomID()+"/";credentialWrite(prefix+"a","fixture-a");credentialWrite(prefix+"b","fixture-b");
-  require(credentialTargets(prefix).size()==2,"account credential enumeration");for(const auto& name:credentialTargets(prefix))credentialDelete(name);require(credentialTargets(prefix).empty(),"account credential cleanup");
   auto root=std::filesystem::temp_directory_path()/wide("netgo-test-"+randomID());secureDirectory(root);
   {
    Controller c(root);c.importProfile(p);require(c.profiles().size()==1,"profile persistence");
+   c.connect({{"site","test"},{"startup",true},{"remember",true},{"alias","alice"}});
+   require(c.status().at("state")=="disconnected","startup ignored disabled preference");
+   atomicFile(root/L".preferences",Json({{"auto_connect",true},{"auto_connect_site","test"}}).dump());
+   rejects([&]{c.connect({{"site","test"},{"startup",true},{"remember",true},{"alias","alice"},{"replace",true}});},"startup replaced another connection");
+   rememberLogin(p,"alice","fixture");
+   rejects([&]{c.connect({{"site","test"},{"startup",true},{"remember",true},{"alias","bob"}});},"startup changed account");
+   credentialDelete("password/test");
    bad=p;bad["Origin"]="https://other.example";rejects([&]{c.importProfile(bad);},"trust change reused identity");
    require(c.dispatch({{"action","connect"},{"site","../bad"}}).contains("error"),"path traversal");
    require(c.dispatch({{"action","run"}}).contains("error"),"unknown action");

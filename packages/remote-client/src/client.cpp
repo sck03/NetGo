@@ -397,7 +397,7 @@ void stream(ng_remote_client &c, netgo::remote::Connection &connection, uint32_t
                 stamp += 10000000 / fps;
             }
         }
-        if (!connection.receive(m, videoInbox.empty() ? 20 : 5))
+        if (!connection.receive(m, videoFlow.receiveWait(videoInbox.empty(), netgo::remote::monotonic_time_ms())))
             continue;
         if (m.kind == Kind::close)
             break;
@@ -547,7 +547,7 @@ static int32_t createViewer(const ng_remote_client_options *o, const ng_direct_i
     if (!o || o->struct_size != sizeof(*o) || o->abi_version != NG_REMOTE_CLIENT_ABI ||
         (!identity && (!o->site_id || !o->host_id || !o->control || !o->sign)) ||
         !o->active || !o->format || !o->video ||
-        !(o->capabilities & NG_REMOTE_VIEW) || (o->capabilities & ~uint32_t(NG_REMOTE_ALL_CAPABILITIES)) ||
+        !ng_remote_capabilities_valid(o->capabilities) ||
         (o->capabilities & NG_REMOTE_AUDIO && !o->audio))
         return NG_REMOTE_CLIENT_INVALID;
     try {

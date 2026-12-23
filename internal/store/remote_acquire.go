@@ -45,7 +45,7 @@ func (s *Store) RemoteAcquireUpdate(ctx context.Context, c model.Credential, hos
 				return tx.QueryRowContext(ctx, remoteGenerationSQL, c.DeviceID).Scan(&limits.Generation)
 			},
 			func() error {
-				return tx.QueryRowContext(ctx, retainedSessionsSQL, now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano)).Scan(&limits.Retained)
+				return tx.QueryRowContext(ctx, retainedSessionsSQL, historyCutoff(now)).Scan(&limits.Retained)
 			},
 		} {
 			if err = load(); err != nil {

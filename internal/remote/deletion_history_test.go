@@ -21,7 +21,7 @@ func TestHistorySurvivesIdentityDeletionAndClosesActiveSession(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			history, err := f.m.Store.RemoteHistory(context.Background(), "", 10)
+			history, err := f.m.Store.RemoteHistory(context.Background(), "", 10, f.now)
 			if err != nil || len(history.Sessions) != 1 {
 				t.Fatal("history removed", history, err)
 			}

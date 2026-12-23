@@ -129,7 +129,9 @@ int main() {
     try { inbox.check(3002); } catch(const std::runtime_error&) { bounded=true; }
     check(bounded, "byte limit and missing keyframe deadline");
     netgo::remote::VideoFlow flow;
+    check(flow.receiveWait(true, 990) == 20 && flow.receiveWait(false, 990) == 0, "no idle wait while draining queued frames");
     check(!flow.accepted(NG_REMOTE_VIDEO_RETRY, 1000), "congestion is recoverable");
+    check(flow.receiveWait(false, 1002) == 3 && !flow.receiveWait(false, 1005), "respect decoder retry budget");
     check(!flow.ready(1004) && flow.ready(1005), "bound retry rate while servicing other messages");
     check(!flow.stalled(1099) && flow.stalled(1100), "transient pressure does not force a keyframe");
     check(!flow.accepted(NG_REMOTE_VIDEO_RETRY, 1749), "reference frame retained within budget");

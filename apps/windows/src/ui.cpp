@@ -8,6 +8,7 @@
 #include "ui.hpp"
 #include "ui_worker.hpp"
 #include "ui_preferences.hpp"
+#include "connection_policy.hpp"
 #include "remote_process.hpp"
 
 using namespace netgo;
@@ -79,8 +80,9 @@ std::map<int, HWND> controls;
 Json sites = Json::array(), currentStatus = Json::object();
 UiPreferences preferences;
 std::string chosen;
-bool saved = false, exiting = false, firstLoad = true, pending = false, logsPending = false;
-bool startupConnectPending = false;
+bool saved = false, exiting = false, pending = false, logsPending = false;
+bool fillingLogin = false, loginEdited = false;
+StartupLogin startupLogin;
 std::atomic_bool polling = false;
 UINT taskbarCreated = 0;
 UiWorker pump;
@@ -179,9 +181,11 @@ void refreshSelection() {
     for (size_t i = 0; i < sites.size(); ++i)
         if (sites[i]["ID"] == chosen)
             SendMessageW(controls[Servers], CB_SETCURSEL, i, 0);
+    fillingLogin = true;
     set(Password, L"");
     saved = false;
     set(Alias, L"");
+    fillingLogin = loginEdited = false;
     SendMessageW(controls[Remember], BM_SETCHECK, BST_UNCHECKED, 0);
     SendMessageW(controls[ShowPassword], BM_SETCHECK, BST_UNCHECKED, 0);
     SendMessageW(controls[Password], EM_SETPASSWORDCHAR, L'●', 0);
@@ -230,6 +234,9 @@ void updateStatus(Json status) {
     }
 }
 void command(int id) {
+    if (id == Connect || id == IDOK || id == MenuDisconnect || id == MenuExit || id == MenuAutoConnect ||
+        id == MenuForget || id == MenuDelete || id == MenuNew || id == MenuImport || id == Import ||
+        id == Edit || id == MenuEdit || id == MenuAdvanced || id == Remove) startupLogin.cancel();
     if ((id == MenuNew || id == Import || id == MenuImport || id == Edit || id == MenuEdit ||
          id == MenuAdvanced || id == Remove || id == MenuDelete || id == MenuForget) &&
         active())
@@ -641,7 +648,13 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             break;
         }
         case WM_COMMAND:
+            if (!fillingLogin && (((LOWORD(w) == Alias || LOWORD(w) == Password) && HIWORD(w) == EN_CHANGE) ||
+                ((LOWORD(w) == Remember || LOWORD(w) == Replace || LOWORD(w) == Internet) && HIWORD(w) == BN_CLICKED))) {
+                startupLogin.cancel();
+                loginEdited = true;
+            }
             if (LOWORD(w) == Servers && HIWORD(w) == CBN_SELCHANGE) {
+                startupLogin.cancel();
                 auto index = SendMessageW(controls[Servers], CB_GETCURSEL, 0, 0);
                 if (index >= 0 && size_t(index) < sites.size()) {
                     chosen = sites[size_t(index)].at("ID");
@@ -738,6 +751,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 return 0;
             }
             if (!r->error.empty()) {
+                if (r->action == "credential-info" || r->action == "status") startupLogin.cancel();
                 if (r->action == "status") {
                     set(StatusText, L"后台不可用");
                     set(Info, errorText(r->error));
@@ -764,14 +778,15 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (r->site != chosen)
                     return 0;
                 saved = r->value.value("remembered", false);
-                if (text(controls[Alias]).empty())
-                    set(Alias, wide(r->value.value("alias", "")));
-                SendMessageW(controls[Remember], BM_SETCHECK, saved ? BST_CHECKED : BST_UNCHECKED, 0);
-                if (firstLoad) {
-                    firstLoad = false;
-                    startupConnectPending = saved && preferences.autoConnect && preferences.autoConnectSite == chosen;
-                    if (startupConnectPending) submit({{"action", "status"}});
+                const auto alias = r->value.value("alias", "");
+                if (!loginEdited) {
+                    auto display = wide(alias);
+                    fillingLogin = true;
+                    set(Alias, display);
+                    fillingLogin = false;
+                    SendMessageW(controls[Remember], BM_SETCHECK, saved ? BST_CHECKED : BST_UNCHECKED, 0);
                 }
+                if (startupLogin.credentials(chosen, saved ? alias : "")) submit({{"action", "status"}});
             } else if (r->action == "forget") {
                 saved = false;
                 refreshSelection();
@@ -785,10 +800,13 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (!wasConnected && currentStatus.value("state", "") == "connected") {
                     submit({{"action", "credential-info"}, {"site", chosen}});
                 }
-                if (startupConnectPending && r->action == "status") {
-                    startupConnectPending = false;
-                    if (saved && preferences.autoConnect && preferences.autoConnectSite == chosen && !active())
-                        command(Connect);
+                if (r->action == "status") {
+                    auto alias = startupLogin.take(chosen, preferences.autoConnectSite);
+                    if (!alias.empty() && saved && !active() && !exiting) {
+                        submit({{"action", "connect"}, {"site", chosen}, {"alias", alias}, {"remember", true}, {"startup", true}});
+                        pending = true;
+                        drawStatus();
+                    }
                 }
             } else if (r->action == "logs")
                 set(LogText, connectionLog(r->value));
@@ -845,6 +863,7 @@ int desktopMain(HINSTANCE instance, PWSTR args, int show) {
         preferences = UiPreferences::load();
         chosen = preferences.selected;
         if (preferences.autoConnect) chosen = preferences.autoConnectSite;
+        startupLogin.arm(preferences.autoConnectSite);
         WNDCLASSW c{};
         c.hInstance = instance;
         c.lpfnWndProc = proc;

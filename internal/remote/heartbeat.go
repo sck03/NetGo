@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"netgo/internal/model"
+	"time"
 )
 
 type HeartbeatResult struct {
@@ -13,20 +14,36 @@ type HeartbeatResult struct {
 // missing authorization means the host must retire that session, not retry it.
 func (m *Manager) Heartbeat(ctx context.Context, c model.Credential, boot, sessionID string) (HeartbeatResult, error) {
 	var result HeartbeatResult
-	err := m.Store.RemoteTargetUpdate(ctx, c, sessionID, c.DeviceID, func(st *model.State) error {
+	validate := func(st *model.State) (time.Time, error) {
 		now := m.now()
 		if e := current(st, c, now); e != nil {
-			return e
+			return now, e
 		}
 		h, ok := st.Hosts[c.DeviceID]
-		if !ok || h.Boot != boot || !h.Enabled {
-			return ErrUnavailable
+		if !ok || h.ID != c.DeviceID || h.Boot != boot || !h.Enabled {
+			return now, ErrUnavailable
 		}
 		if _, ok := activeLease(st, c.DeviceID, now); !ok {
-			return ErrUnavailable
+			return now, ErrUnavailable
 		}
-		if r, ok := st.RemoteSessions[sessionID]; ok && r.HostID == c.DeviceID && r.HostBoot == boot {
+		return now, nil
+	}
+	if sessionID == "" {
+		if idle, err := m.Store.RemoteIdleHeartbeat(ctx, c, validate); err != nil || idle {
+			return result, err
+		}
+	}
+	err := m.Store.RemoteHostUpdate(ctx, c, c.DeviceID, func(st *model.State) error {
+		now, err := validate(st)
+		if err != nil {
+			return err
+		}
+		h := st.Hosts[c.DeviceID]
+		for _, r := range st.RemoteSessions {
 			if m.valid(st, r, now) {
+				if r.ID != sessionID {
+					continue
+				}
 				a, err := m.authorization(st, r)
 				if err != nil {
 					return err

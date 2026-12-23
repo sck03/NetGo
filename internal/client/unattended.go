@@ -28,7 +28,7 @@ func unattendedKey(id string) string {
 func (c *Controller) saveVerifiedLogin(gen uint64, p site.Profile, alias, password string, internet bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.status.Generation != gen {
+	if c.status.Generation != gen || gen < c.loginFloor {
 		return nil
 	}
 	previous := c.UnattendedSite()
@@ -53,12 +53,15 @@ func (c *Controller) saveVerifiedLogin(gen uint64, p site.Profile, alias, passwo
 		}
 	}
 	key := unattendedKey(p.ID)
-	if e = c.Vault.Write(key, b); e != nil || previous == p.ID {
+	if e = c.Vault.Write(key, b); e != nil {
 		return e
 	}
-	if e = securefile.Write(filepath.Join(c.Root, "unattended.json"), []byte(p.ID), 0600); e != nil {
-		return errors.Join(e, c.Vault.Write(key, []byte("{}")))
+	if previous != p.ID {
+		if e = securefile.Write(filepath.Join(c.Root, "unattended.json"), []byte(p.ID), 0600); e != nil {
+			return errors.Join(e, c.Vault.Write(key, []byte("{}")))
+		}
 	}
+	c.loginFloor = 0
 	return nil
 }
 func (c *Controller) UnattendedSite() string {
@@ -74,6 +77,7 @@ func (c *Controller) DisableUnattended() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.remember = false
+	c.loginFloor = c.status.Generation + 1
 	return c.clearUnattended(c.UnattendedSite())
 }
 func (c *Controller) clearUnattended(id string) error {
@@ -93,12 +97,24 @@ func (c *Controller) clearUnattended(id string) error {
 	}
 	return e
 }
-func (c *Controller) RestoreUnattended() error {
+func (c *Controller) RestoreUnattended(expectedSite string) error {
 	c.op.Lock()
 	defer c.op.Unlock()
 	id := c.UnattendedSite()
 	if id == "" {
 		return errors.New("unattended_disabled")
+	}
+	if !site.ValidID(expectedSite) {
+		return errors.New("unattended_site_required")
+	}
+	if expectedSite != id {
+		return errors.New("unattended_site_mismatch")
+	}
+	c.mu.Lock()
+	blocked := c.loginFloor != 0
+	c.mu.Unlock()
+	if blocked {
+		return errors.New("unattended_manual_login_required")
 	}
 	if c.Vault == nil {
 		return errors.New("unattended_credentials_required")
@@ -109,20 +125,12 @@ func (c *Controller) RestoreUnattended() error {
 	}
 	defer clear(data)
 	var login unattendedLogin
-	if json.Unmarshal(data, &login) != nil || login.Site != id || login.Alias == "" || login.Password == "" {
+	if json.Unmarshal(data, &login) != nil || login.Site != id || login.Profile == "" || login.Alias == "" || login.Password == "" {
 		return errors.New("unattended_credentials_required")
-	}
-	b, e := os.ReadFile(filepath.Join(c.Root, id+".json"))
-	if e != nil {
-		return e
-	}
-	var p site.Profile
-	if json.Unmarshal(b, &p) != nil || p.Validate() != nil || site.TrustIdentity(p) != login.Profile {
-		return errors.New("unattended_trust_changed")
 	}
 	status := c.Status()
 	if status.State != "disconnected" && status.State != "failed" {
 		return errors.New("unattended_connection_active")
 	}
-	return c.connectLocked(id, login.Alias, login.Password, false, login.Internet, true)
+	return c.connectLocked(login, false, true)
 }

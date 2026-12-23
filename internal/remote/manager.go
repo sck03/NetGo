@@ -242,7 +242,7 @@ func (m *Manager) sweep(st *model.State, now time.Time) {
 			st.RemoteSessions[id] = r
 			st.Record("system", "remote.session.expire", id)
 		}
-		if r.State == "closed" && now.Sub(r.ClosedAt) > 24*time.Hour {
+		if r.State == "closed" && now.Sub(r.ClosedAt) > model.RemoteHistoryRetention {
 			delete(st.RemoteSessions, id)
 		}
 	}
@@ -254,11 +254,12 @@ func (m *Manager) sweep(st *model.State, now time.Time) {
 }
 
 func (m *Manager) Sweep(ctx context.Context) error {
-	due, err := m.Store.RemoteCleanupDue(ctx, m.now())
+	now := m.now()
+	due, err := m.Store.RemoteCleanupDue(ctx, now)
 	if err != nil || !due {
 		return err
 	}
-	return m.Store.RemoteSweep(ctx, m.now(), func(st *model.State) error { m.sweep(st, m.now()); return nil })
+	return m.Store.RemoteSweep(ctx, now, func(st *model.State) error { m.sweep(st, m.now()); return nil })
 }
 
 func (m *Manager) authorization(st *model.State, r model.RemoteSession) (Authorization, error) {

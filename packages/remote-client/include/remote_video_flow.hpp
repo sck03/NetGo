@@ -48,6 +48,12 @@ class VideoFlow {
 public:
     bool waiting() const { return waiting_; }
     bool ready(std::uint64_t now) const { return !waiting_ || now >= nextAttempt_; }
+    // Always poll the socket once between packets, but don't sleep for an
+    // additional 5 ms per frame when a decoder can drain an existing backlog.
+    unsigned receiveWait(bool empty, std::uint64_t now) const {
+        if (empty) return 20;
+        return ready(now) ? 0 : unsigned(nextAttempt_ - now);
+    }
     bool stalled(std::uint64_t now) const { return waiting_ && now - since_ >= 100; }
     bool accepted(std::int32_t result, std::uint64_t now) {
         if (result == NG_REMOTE_VIDEO_ACCEPTED) {

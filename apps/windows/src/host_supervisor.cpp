@@ -8,7 +8,10 @@ HostSupervisor::HostSupervisor(std::function<std::string()> desired, Run run)
     owner_ = std::thread([this] {
         while (!stopped_) {
             try { reconcile(); }
-            catch (const std::exception& error) { std::lock_guard lock(report_); message_ = error.what(); }
+            catch (const std::exception& error) {
+                stopSession(); // A failed policy read is not permission to keep sharing.
+                std::lock_guard lock(report_); message_ = error.what();
+            }
             std::unique_lock lock(wait_);
             wake_.wait_for(lock, std::chrono::seconds(2), [this] { return stopped_.load(); });
         }

@@ -7,6 +7,46 @@ import (
 	"time"
 )
 
+func TestIdleHeartbeatNeverRevivesAnUnreportedSession(t *testing.T) {
+	for _, id := range []string{"", "other"} {
+		f := setup(t)
+		a := f.acquire(t)
+		f.now = f.now.Add(HeartbeatTimeout)
+		for _, reported := range []string{id, a.Session.ID} {
+			result, err := f.m.Heartbeat(t.Context(), f.h, f.boot, reported)
+			if err != nil || result.Authorization != nil {
+				t.Fatal("unreported session revived", reported, err)
+			}
+		}
+		st, err := f.m.Store.View()
+		if err != nil || st.RemoteSessions[a.Session.ID].State != "closed" {
+			t.Fatal("stale session retained", err)
+		}
+	}
+}
+
+func TestIdleHeartbeatValidatesEvenWhenSkippingDuplicateWrites(t *testing.T) {
+	f := setup(t)
+	start := f.now
+	for _, elapsed := range []time.Duration{time.Millisecond, 3 * time.Second} {
+		f.now = start.Add(elapsed)
+		if _, err := f.m.Heartbeat(t.Context(), f.h, "wrong", ""); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		if _, err := f.m.Heartbeat(t.Context(), f.h, f.boot, ""); err != nil {
+			t.Fatal(err)
+		}
+		st, err := f.m.Store.View()
+		want := f.now
+		if elapsed < time.Second {
+			want = start
+		}
+		if err != nil || !st.Hosts[f.h.DeviceID].LastSeen.Equal(want) {
+			t.Fatal("unexpected idle write", st.Hosts[f.h.DeviceID].LastSeen, err)
+		}
+	}
+}
+
 func TestHeartbeatReturnsOnlyCurrentHostAuthorization(t *testing.T) {
 	f := setup(t)
 	a := f.acquire(t)

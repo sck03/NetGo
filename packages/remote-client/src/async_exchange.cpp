@@ -73,9 +73,10 @@ void AsyncExchange::cancelIO() {
 #endif
 }
 void AsyncExchange::events() {
+    std::unique_lock lock(state_->mutex_);
+    if (state_->events_.empty()) return;
     std::deque<Json> values;
     {
-        std::lock_guard lock(state_->mutex_);
         values.swap(state_->events_);
         for (const auto& value : values) if (value.value("done", false) && value.contains("path")) {
             auto item = std::find_if(state_->cleanup_.begin(), state_->cleanup_.end(), [&](const Json& pending) {
@@ -84,16 +85,18 @@ void AsyncExchange::events() {
             if (item != state_->cleanup_.end()) state_->cleanup_.erase(item);
         }
     }
-    if (!values.empty()) notify();
+    ++state_->wakeVersion_;
+    lock.unlock();
+    state_->wake_.notify_one();
     for (const auto& value : values) event_(value);
 }
 AsyncExchange::Json AsyncExchange::next(uint32_t caps) {
-    if (state_->cancelled_) return {};
+    if (state_->cancelled_ || !state_->submitted_) return {};
     auto previous = state_->caps_.exchange(caps);
     const auto started = state_->ioStarted_.load();
     if ((previous & ~caps) || (started && monotonicMS() - started >= 10000)) cancelIO();
     if (previous != caps) notify();
-    if (!worker_.started() && state_->submitted_) {
+    if (!worker_.started()) {
         state_->stopped_ = false;
         if (!worker_.start([state = state_] { state->run(); })) {
             state_->stopped_ = true;

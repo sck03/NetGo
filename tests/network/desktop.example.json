@@ -1,0 +1,11 @@
+{
+  "schema": 1, "id": "desktop-lab", "kind": "unprepared", "ready": false,
+  "timezone": "Asia/Shanghai", "operator": "", "description": "",
+  "commit": "", "mode": "direct",
+  "hosts": {
+    "viewer": {"id": "", "platform": "windows", "os": "", "hardware": ""},
+    "host": {"id": "", "platform": "windows", "os": "", "hardware": ""},
+    "server": {"os": ""}
+  },
+  "network": {"recovery_procedure": ""}
+}

@@ -1,6 +1,6 @@
 #include "ui_preferences.hpp"
 #include "startup.hpp"
-#include <algorithm>
+#include "protocol_text.hpp"
 
 namespace netgo {
 UiPreferences UiPreferences::decode(const Json& value) {
@@ -14,16 +14,14 @@ UiPreferences UiPreferences::decode(const Json& value) {
         auto item = value.find(key);
         if (item == value.end() || !item->is_string()) return std::string();
         auto id = item->get<std::string>();
-        auto valid = [](unsigned char c) {
-            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                   (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
-        };
-        if (id.size() > 63 || !std::all_of(id.begin(), id.end(), valid)) return std::string();
+        if (!validSiteID(id)) return std::string();
         return id;
     };
     result.selected = site("selected");
     result.autoConnectSite = site("auto_connect_site");
     result.unattendedSite = site("unattended_site");
+    if (value.contains("unattended_owner") && value.at("unattended_owner").is_string())
+        result.unattendedOwner = value.at("unattended_owner").get<std::string>();
     result.remoteQuality = site("remote_quality");
     result.startup = flag("startup", false);
     result.closeToTray = flag("close_to_tray", true);
@@ -35,11 +33,17 @@ UiPreferences UiPreferences::decode(const Json& value) {
 void UiPreferences::normalize() {
     if (autoConnectSite.empty()) autoConnect = false;
     if (!autoConnect) autoConnectSite.clear();
-    if (!startup || !autoConnect || unattendedSite != autoConnectSite) unattendedSite.clear();
+    if (!startup || !autoConnect || unattendedSite != autoConnectSite || unattendedOwner.size() != 64 ||
+        unattendedOwner.find_first_not_of("0123456789abcdef") != std::string::npos) unattendedSite.clear();
+    if (unattendedSite.empty()) unattendedOwner.clear();
 }
 void UiPreferences::forgetSite(const std::string& site) {
     if (autoConnectSite == site) { autoConnect = false; autoConnectSite.clear(); }
-    if (unattendedSite == site) unattendedSite.clear();
+    if (unattendedSite == site) { unattendedSite.clear(); unattendedOwner.clear(); }
+}
+void UiPreferences::verifiedLogin(const std::string& site, const std::string& owner, bool remember) {
+    // Never transfer a previous user's recovery choice to a new login.
+    if (!remember || (unattendedSite == site && unattendedOwner != owner)) forgetSite(site);
 }
 UiPreferences UiPreferences::load(const std::filesystem::path& root) {
     try { return decode(Json::parse(readFile(root / L".preferences", 8192))); }
@@ -68,6 +72,7 @@ UiPreferences UiPreferences::update(const std::function<void(UiPreferences&)>& e
     try {
         const Json value = {{"selected", next.selected}, {"auto_connect_site", next.autoConnectSite},
                             {"unattended_site", next.unattendedSite},
+                            {"unattended_owner", next.unattendedOwner},
                             {"remote_quality", next.remoteQuality},
                             {"startup", next.startup}, {"auto_connect", next.autoConnect},
                             {"close_to_tray", next.closeToTray}, {"minimize_to_tray", next.minimizeToTray}};

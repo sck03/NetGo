@@ -18,5 +18,6 @@ struct ConnectionSnapshot {
 // Runs on the serialized connection worker. The UI owns the revision only after
 // applying the snapshot, so cancellation and failed reads remain retryable.
 ConnectionSnapshot readConnectionSnapshot(const ControlRequest &, bool initial, bool restore,
-    std::optional<uint64_t> knownProfiles, const std::function<bool()> &current);
+    const std::string &expectedSite, std::optional<uint64_t> knownProfiles,
+    const std::function<bool()> &current);
 }

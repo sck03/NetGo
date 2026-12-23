@@ -8,6 +8,18 @@ import org.junit.Test
 import org.json.JSONObject
 
 class RemoteHostPageTest {
+    @Test fun remoteActionsRequireActiveSelectedSite() {
+        val status = JSONObject().put("site_id", "alpha").put("remote_active", true).put("remote_ready", true)
+        assertTrue(status.remoteReadyFor("alpha"))
+        assertFalse(status.remoteActiveFor("beta"))
+        assertFalse(status.remoteReadyFor(""))
+        status.put("remote_ready", false)
+        assertTrue(status.remoteActiveFor("alpha")) // recovering: keep the existing session only
+        assertFalse(status.remoteReadyFor("alpha"))
+        status.put("remote_ready", true).put("remote_active", "true")
+        assertFalse(status.remoteReadyFor("alpha"))
+    }
+
     @Test fun remoteStatusContract() {
         val messages = JSONObject(checkNotNull(javaClass.getResourceAsStream("/remote-status.json"))
             .bufferedReader().use { it.readText() })

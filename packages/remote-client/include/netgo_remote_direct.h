@@ -15,11 +15,12 @@ extern "C" {
 typedef struct ng_direct_identity ng_direct_identity;
 ng_direct_identity *ng_direct_identity_create(const uint8_t *seed, size_t size);
 const char *ng_direct_public_code(const ng_direct_identity *identity);
-/* The advertised address may differ from the bind address for an explicitly
- * configured port mapping. No automatic discovery or firewall change. */
+/* Both endpoints are checked. A null or empty mapping advertises the bind
+ * endpoint. An explicit numeric-IP@port affects only the generated invitation;
+ * it never changes a listener, the firewall or the host identity. */
 #define NG_DIRECT_INVITATION_SIZE 129
-int32_t ng_direct_invitation(const ng_direct_identity *, const char *ip, uint16_t port,
-                             char *out, size_t capacity);
+int32_t ng_direct_make_invitation(const ng_direct_identity *, const char *bind_ip, uint16_t bind_port,
+                                  const char *mapping, char *out, size_t capacity);
 /* Validate before requesting OS network access. Returns the numeric host only;
  * does not open a socket, resolve a name or grant permission to connect. */
 int32_t ng_direct_invitation_address(const ng_direct_identity *, const char *invitation,

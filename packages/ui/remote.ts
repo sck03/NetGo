@@ -5,7 +5,7 @@ export const remotePermissions = [
   { bit: cap.clipboard, name: '剪贴板' }, { bit: cap.upload, name: '上传' }, { bit: cap.download, name: '下载' },
 ]
 export function hostStatusLabel(status: string): string {
-  return ({ ready: '可连接', busy: '正在使用', offline: '主机失联', disabled: '共享已关闭', vpn_offline: 'VPN 未连接' } as Record<string, string>)[status] ?? '状态未知'
+  return ({ ready: '主机就绪', busy: '正在使用', offline: '主机失联', disabled: '共享已关闭', vpn_offline: 'VPN 未连接' } as Record<string, string>)[status] ?? '状态未知'
 }
 export function hostAccessLabel(requireConsent: unknown, scope: string): string {
   const consent = requireConsent === true ? '每次连接需要对方同意'

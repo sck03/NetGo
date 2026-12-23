@@ -29,13 +29,12 @@ namespace netgo::remote {
 bool valid_file_name(const std::string &name) { return valid_name(name); }
 }
 
-extern "C" uint32_t ng_remote_viewer_capabilities(int32_t view_only, int32_t audio) {
-    const uint32_t interaction = NG_REMOTE_INPUT | NG_REMOTE_CLIPBOARD | NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD;
-    return NG_REMOTE_VIEW | (audio ? uint32_t(NG_REMOTE_AUDIO) : 0u) | (view_only ? 0u : interaction);
+extern "C" int32_t ng_remote_capabilities_valid(uint32_t capabilities) {
+    return (capabilities & NG_REMOTE_VIEW) && !(capabilities & ~uint32_t(NG_REMOTE_ALL_CAPABILITIES));
 }
 
 extern "C" int32_t ng_remote_capabilities_view_only(uint32_t capabilities) {
-    const auto passive = ng_remote_viewer_capabilities(1, 1);
+    constexpr uint32_t passive = NG_REMOTE_VIEW | NG_REMOTE_AUDIO;
     return (capabilities & NG_REMOTE_VIEW) && !(capabilities & ~passive);
 }
 

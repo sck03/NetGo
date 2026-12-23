@@ -10,6 +10,19 @@ python3 tests/network/run.py init --output /root/netgo-acceptance
 
 生成环境模板和 A01–A33 的 NOT-RUN 记录。填写 `environment.json` 中的主机、版本、配置 SHA-256、网络拓扑和故障恢复步骤，再将 `kind` 设为 `real`、`ready` 设为 `true`。国内动态公网默认端口示例为控制 TCP 10443、Relay TCP/UDP 18443、STUN UDP 3478；按运营商和上级映射调整。自动化工具自测只能使用 `kind=local-automation`，不能审阅为真实验收 PASS。
 
+### 桌面双机和长稳
+
+```sh
+python3 tests/network/run.py init --suite desktop --output .cache/tests/desktop-lab
+python3 tests/network/run.py report --input .cache/tests/desktop-lab --output .cache/tests/desktop-report-01
+```
+
+该套件独立于 A01–A33。按[用例说明](../../docs/NETWORK_ACCEPTANCE.zh-CN.md)分别采集 `D01-direct`、`D01-site` 至 `D15-direct`、`D15-site`，以及 `I01` 至 `I10`、`U01` 至 `U06`、`S01` 至 `S03`。`report` 读取根目录的 `suite.json`，不混用两套证据。上面两条命令只生成空矩阵及未执行报告。
+
+每次采集前在 `environment.json` 写入 40 位小写 `commit`、`mode`（`direct` 或 `site`）、实验人员、说明、恢复步骤及 `hosts.viewer` 与 `hosts.host` 的不同脱敏设备 ID、平台、系统版本和硬件。平台使用 `windows`、`linux`、`macos`，控制端还支持 `android` 和 `ios`。只有 S02 针对独立的站点服务端，填 `hosts.server.os`。真实环境设置 `kind=real` 和 `ready=true`。同一轮最新证据来自不同提交时不能通过。不要在模板、命令或附件中填入凭据。
+
+下方 `collect`、`verify` 和 `review` 的用法相同，将用例、命令和输出目录替换为实际桌面实验。单独准备 S02 时，`init --suite desktop --environment` 可使用只包含 `server` 的 `hosts`，模式必须是 `site`；其他用例仍要求双机。S01 实测至少 8 小时，I09、S02、S03 至少 72 小时，`--timeout` 要留出启动与收尾时间。只有单调时钟和带时区起止时间同时达到最短时长，才允许人工审阅为 PASS；仍需审阅实际测量内容、异常及中断。
+
 ## 采集与检查
 
 每个实际用例用一份可复现的验证脚本完成操作、业务校验和恢复。下面的 `verify-a01.sh` 指实验者按 A01 编写的真实环境脚本，仓库不会以一个健康探测代替整个用例：

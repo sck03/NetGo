@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"netgo/internal/site"
 	"time"
@@ -61,7 +62,14 @@ func (c *Controller) Handler() http.Handler {
 	m.HandleFunc("GET /desktop/unattended", func(w http.ResponseWriter, r *http.Request) {
 		write(w, map[string]string{"site": c.UnattendedSite()}, nil)
 	})
-	m.HandleFunc("POST /desktop/unattended/restore", func(w http.ResponseWriter, r *http.Request) { write(w, nil, c.RestoreUnattended()) })
+	m.HandleFunc("POST /desktop/unattended/restore", func(w http.ResponseWriter, r *http.Request) {
+		ids := r.URL.Query()["site"]
+		if len(ids) != 1 {
+			write(w, nil, errors.New("unattended_site_required"))
+			return
+		}
+		write(w, nil, c.RestoreUnattended(ids[0]))
+	})
 	m.HandleFunc("DELETE /desktop/unattended", func(w http.ResponseWriter, r *http.Request) { write(w, nil, c.DisableUnattended()) })
 	m.HandleFunc("GET /desktop/remote/context", func(w http.ResponseWriter, r *http.Request) {
 		v, e := c.RemoteContext(r.URL.Query().Get("site"))

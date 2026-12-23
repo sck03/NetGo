@@ -6,7 +6,7 @@
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 #include <algorithm>
-#include <regex>
+#include "protocol_text.hpp"
 #include <condition_variable>
 #include <bit>
 
@@ -207,8 +207,7 @@ Json Transport::requestAt(size_t index,const std::string& method,const std::stri
  link.used=Clock::now();
  if(response.status<200||response.status>=300) {
   auto v=Json::parse(response.body,nullptr,false);std::string e=v.is_object()?v.value("error","remote_rejected"):"remote_rejected";
-  static const std::regex errorCode(R"(^[a-zA-Z0-9_]{1,80}$)");
-  if(!std::regex_match(e,errorCode))e="remote_rejected";
+  if(!validErrorCode(e))e="remote_rejected";
   throw Error(e,response.retryAfter);
  }
  if(response.body.empty())return Json::object();

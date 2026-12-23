@@ -59,6 +59,12 @@ int main(){try{
  check(ng_remote_input_push(input,key.data(),key.size())==0,"C push");
  char output[65536];size_t size=99;check(ng_remote_input_read(input,output,1,&size)==NG_REMOTE_CLIENT_INVALID&&size==0,"small output");
  check(ng_remote_input_read(input,output,sizeof(output),&size)==0&&InputEvent::parse(output,output+size).size()==1,"small read consumed input");
+ size=99; output[0]='x';
+ check(ng_remote_input_read(input,output,sizeof(output),&size)==0 && !size && output[0]=='x',"idle reads must be empty");
+ check(!q.push_batch(InputEvent::object({{"type","release"}})),"non-array admitted as a batch");
+ auto huge=InputEvent::array();
+ for(unsigned i=0;i<8;++i)huge.push_back({{"type","text"},{"text",std::string(input_text_limit,'x')}});
+ check(!q.push_batch(huge) && q.take().empty(),"oversized text batch partially enqueued");
  ng_remote_input_destroy(input);
  std::cout<<"PASS bounded input, text, focus, expiry, validation and C ABI\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

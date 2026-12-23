@@ -3,7 +3,7 @@
 
 namespace netgo {
 struct UiPreferences {
-    std::string selected, autoConnectSite, unattendedSite;
+    std::string selected, autoConnectSite, unattendedSite, unattendedOwner;
     bool startup = false, autoConnect = false, closeToTray = true, minimizeToTray = false;
     std::string remoteQuality;
     bool operator==(const UiPreferences&) const = default;
@@ -14,5 +14,6 @@ struct UiPreferences {
     static UINT changedMessage();
     void normalize();
     void forgetSite(const std::string& site);
+    void verifiedLogin(const std::string& site, const std::string& owner, bool remember);
 };
 }

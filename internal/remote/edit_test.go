@@ -9,11 +9,31 @@ import (
 )
 
 func BenchmarkIdleHostHeartbeat(b *testing.B) {
+	benchmarkHostHeartbeat(b, time.Microsecond)
+}
+
+func BenchmarkPeriodicHostHeartbeat(b *testing.B) {
+	benchmarkHostHeartbeat(b, 3*time.Second)
+}
+
+func benchmarkHostHeartbeat(b *testing.B, interval time.Duration) {
 	f := setup(b)
+	// Advance the fixture clock, not wall time. Neither credential nor VPN
+	// renewal is part of the operation under measurement.
+	f.h.ExpiresAt = f.now.AddDate(10, 0, 0)
+	if err := f.m.Store.Update(func(st *model.State) error {
+		st.Credentials[f.h.TokenHash] = f.h
+		lease := st.Leases["lh"]
+		lease.ExpiresAt = f.h.ExpiresAt
+		st.Leases[lease.ID] = lease
+		return nil
+	}); err != nil {
+		b.Fatal(err)
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		f.now = f.now.Add(time.Microsecond)
+		f.now = f.now.Add(interval)
 		if _, err := f.m.Heartbeat(b.Context(), f.h, f.boot, ""); err != nil {
 			b.Fatal(err)
 		}

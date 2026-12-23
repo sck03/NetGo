@@ -6,20 +6,25 @@
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <stdexcept>
+#include <string_view>
 
 namespace netgo::remote {
+static bool parseEndpoint(std::string_view endpoint, std::string &ip, uint16_t &port) {
+    const auto at = endpoint.find('@');
+    if (!at || at > 45 || endpoint.size() > at + 6) return false;
+    const auto *end = endpoint.data() + endpoint.size();
+    auto value = std::from_chars(endpoint.data() + at + 1, end, port);
+    if (value.ec != std::errc{} || value.ptr != end) return false;
+    ip = endpoint.substr(0, at);
+    return validEndpoint(ip, port);
+}
 DirectKey::~DirectKey() { OPENSSL_cleanse(seed.data(), seed.size()); }
 void DirectEndpoint::parse(const std::string &invitation) {
     constexpr auto invalid = "remote_invalid_invitation";
     if (invitation.size() >= NG_DIRECT_INVITATION_SIZE || invitation.compare(0, 5, "NGD1@")) throw std::invalid_argument(invalid);
-    auto at = invitation.find('@', 5);
-    if (at == std::string::npos || at <= 5 || at > 50) throw std::invalid_argument(invalid);
-    ip = invitation.substr(5, at - 5);
-    auto next = invitation.find('@', at + 1);
-    if (next == std::string::npos || next > at + 6) throw std::invalid_argument(invalid);
-    const char *end = invitation.data() + next;
-    auto value = std::from_chars(invitation.data() + at + 1, end, port);
-    if (value.ec != std::errc{} || value.ptr != end || !validEndpoint(ip, port)) throw std::invalid_argument(invalid);
+    const auto next = invitation.rfind('@');
+    if (next <= 5 || !parseEndpoint(std::string_view(invitation).substr(5, next - 5), ip, port))
+        throw std::invalid_argument(invalid);
     auto code = invitation.substr(next + 1);
     auto bytes = decode64(code, pin.size());
     if (bytes.size() != pin.size() || encode64(bytes.data(), bytes.size()) != code || code == local->code)
@@ -52,13 +57,16 @@ extern "C" ng_direct_identity *ng_direct_identity_create(const uint8_t *seed, si
 extern "C" const char *ng_direct_public_code(const ng_direct_identity *identity) {
     return identity ? identity->key->code.c_str() : nullptr;
 }
-extern "C" int32_t ng_direct_invitation(const ng_direct_identity *identity, const char *ip, uint16_t port,
-                                          char *out, size_t capacity) {
-    if (!identity || !ip || !out || !capacity) return -1;
+extern "C" int32_t ng_direct_make_invitation(const ng_direct_identity *identity, const char *ip, uint16_t port,
+                                             const char *mapping, char *out, size_t capacity) {
+    if (!out || !capacity) return -1;
     out[0] = 0;
+    if (!identity || !ip) return -1;
     try {
-        if (!netgo::remote::validEndpoint(ip, port)) return -1;
-        const auto value = std::string("NGD1@") + ip + "@" + std::to_string(port) + "@" + identity->key->code;
+        std::string advertised(ip);
+        if (!netgo::remote::validEndpoint(advertised, port)) return -1;
+        if (mapping && *mapping && !netgo::remote::parseEndpoint(mapping, advertised, port)) return -1;
+        const auto value = "NGD1@" + advertised + "@" + std::to_string(port) + "@" + identity->key->code;
         if (value.size() >= capacity) return -1;
         std::copy_n(value.c_str(), value.size() + 1, out);
         return 0;

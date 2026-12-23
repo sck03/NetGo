@@ -27,8 +27,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
         if (args[0] == L"--agent") {
             if (args.size() == 1)
                 return agentMain(netgo::dataRoot(), false);
-            if (args.size() == 3 && args[1] == L"--test-root")
-                return agentMain(args[2], true);
             return 2;
         }
         if (args.size() == 1 && (args[0] == L"--direct" || args[0] == L"--direct-resume"))

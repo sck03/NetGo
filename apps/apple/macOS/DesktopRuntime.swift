@@ -38,8 +38,8 @@ final class DesktopRuntime {
             model.disconnectAction = { [weak self] in
                 self?.connections.submit(.disconnect, operation: { _ = try request?("POST","/desktop/disconnect","{}") }, completion: completed)
             }
-            model.restoreAction = { [weak self] in
-                self?.connections.submit(.restore, operation: { _ = try request?("POST","/desktop/unattended/restore","") }, completion: completed)
+            model.restoreAction = { [weak self] site in
+                self?.connections.submit(.restore, operation: { _ = try request?("POST","/desktop/unattended/restore?site="+site,"") }, completion: completed)
             }
             model.disableUnattendedAction = { [weak self] in
                 self?.connections.submit(.disableUnattended, operation: { _ = try request?("DELETE","/desktop/unattended","") }, completion: completed)

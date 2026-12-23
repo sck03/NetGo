@@ -26,7 +26,7 @@ onUnmounted(() => { alive=false; query.invalidate() })
 </script>
 <template>
   <section class="card" :aria-busy="busy">
-    <div class="panel-heading"><div><h3>已结束的远控</h3><p>保留最近 24 小时的会话，按页查看。更早的操作可在审计记录中查询。</p></div><button class="secondary" :disabled="busy" @click="load()">{{ loaded ? '刷新记录' : '查看记录' }}</button></div>
+    <div class="panel-heading"><div><h3>已结束的远控</h3><p>显示最近 24 小时内结束的会话，按申请时间倒序排列。更早的操作可在审计记录中查询。</p></div><button class="secondary" :disabled="busy" @click="load()">{{ loaded ? '刷新记录' : '查看记录' }}</button></div>
     <p v-if="error" class="alert error" role="alert">{{ error }}</p>
     <div v-for="session in page.sessions" :key="session.id" class="access-row">
       <div><strong>{{ page.users[session.user_id] || session.user_id }}</strong><small>{{ page.hosts[session.host_id] || session.host_id }}</small></div>

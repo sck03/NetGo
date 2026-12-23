@@ -16,7 +16,7 @@ import org.json.JSONObject
 // downloads belong to the application store, independently of the viewer.
 internal class RemoteSessionState(
     val context: Context, val site: String, val host: String,
-    private val viewOnly: Boolean, private val audio: Boolean, val direct: Boolean = false
+    private val requested: Int, val direct: Boolean = false
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val textInput = RemoteTextInput(scope)
@@ -47,8 +47,7 @@ internal class RemoteSessionState(
         if (!started && !closed) {
             val client = if (direct) null else (NetGoRuntime.client ?: return output)
             started = true
-            val session = NativeRemote(site, host, Surface(output), client,
-                NativeRemote.viewerCapabilitiesNative(viewOnly, audio), direct)
+            val session = NativeRemote(site, host, Surface(output), client, requested, direct)
             remote = session
             session.videoSizeChanged = { videoRatio = it }
             session.capabilitiesChanged = {

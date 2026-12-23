@@ -1,5 +1,4 @@
 #include "common.hpp"
-#include <wincred.h>
 #include <wincrypt.h>
 #include <bcrypt.h>
 #include <sddl.h>
@@ -61,42 +60,6 @@ void atomicFile(const std::filesystem::path& p,const std::string& value) {
  if(!MoveFileExW(temp.c_str(),p.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {std::filesystem::remove(temp);throw Error("storage_commit_failed");}
 }
 void wipe(std::string& s) {if(!s.empty()) SecureZeroMemory(s.data(),s.size());s.clear();}
-static std::wstring credentialTarget(const std::string& target) {
- // Portable folders have separate trust configuration; never reuse another
- // installation's remembered password merely because a site ID is the same.
- auto scope=sha256(utf8(dataRoot().wstring())).substr(0,32);
- return wide("NetGo2/"+scope+"/"+target);
-}
-std::string credentialRead(const std::string& target) {
- PCREDENTIALW c=nullptr;
- if(!CredReadW(credentialTarget(target).c_str(),CRED_TYPE_GENERIC,0,&c)) {
-  if(GetLastError()==ERROR_NOT_FOUND) return {};
-  throw Error("credential_read_failed");
- }
- std::string result(reinterpret_cast<char*>(c->CredentialBlob),c->CredentialBlobSize); CredFree(c); return result;
-}
-void credentialWrite(const std::string& target,const std::string& value) {
- if(value.size()>CRED_MAX_CREDENTIAL_BLOB_SIZE) throw Error("credential_too_large");
- std::wstring name=credentialTarget(target); CREDENTIALW c{};
- c.Type=CRED_TYPE_GENERIC;c.TargetName=name.data();c.CredentialBlobSize=DWORD(value.size());
- c.CredentialBlob=reinterpret_cast<LPBYTE>(const_cast<char*>(value.data()));c.Persist=CRED_PERSIST_LOCAL_MACHINE;
- if(!CredWriteW(&c,0)) throw Error("credential_write_failed");
-}
-void credentialDelete(const std::string& target) {
- if(!CredDeleteW(credentialTarget(target).c_str(),CRED_TYPE_GENERIC,0)&&GetLastError()!=ERROR_NOT_FOUND) throw Error("credential_delete_failed");
-}
-std::vector<std::string> credentialTargets(const std::string& prefix) {
- auto base=credentialTarget("");auto filter=credentialTarget(prefix)+L"*";
- DWORD count=0;PCREDENTIALW* entries=nullptr;
- if(!CredEnumerateW(filter.c_str(),0,&count,&entries)){
-  if(GetLastError()==ERROR_NOT_FOUND)return {};
-  throw Error("credential_read_failed");
- }
- std::unique_ptr<void,decltype(&CredFree)> owner(entries,CredFree);
- std::vector<std::string> result;
- for(DWORD i=0;i<count;++i){std::wstring target=entries[i]->TargetName;if(entries[i]->Type==CRED_TYPE_GENERIC&&target.starts_with(base))result.push_back(utf8(target.substr(base.size())));}
- return result;
-}
 std::string accountPrefix(const std::string& site) {return "acct-"+sha256(site).substr(0,16)+"-";}
 std::string accountScope(const std::string& site,const std::string& alias) {
  auto normalized=alias;auto first=normalized.find_first_not_of(" \t\r\n\v\f"),last=normalized.find_last_not_of(" \t\r\n\v\f");

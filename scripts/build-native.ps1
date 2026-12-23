@@ -36,7 +36,7 @@ foreach($name in $budgets.Keys){
  $imports=& (Join-Path $Toolchain 'bin\objdump.exe') -p $artifact.FullName;Check-Exit
  $dlls=@($imports|ForEach-Object {if($_ -match 'DLL Name:\s*(\S+)'){$Matches[1].ToLowerInvariant()}})
  if(-not $dlls.Count){throw "Missing PE import table: $name"}
- $system=@('advapi32.dll','bcrypt.dll','comctl32.dll','comdlg32.dll','crypt32.dll','gdi32.dll','imm32.dll','iphlpapi.dll','kernel32.dll','shell32.dll','user32.dll','uxtheme.dll','ws2_32.dll','d3d11.dll','dxgi.dll','mfplat.dll','ole32.dll','oleaut32.dll')
+ $system=@('advapi32.dll','bcrypt.dll','comctl32.dll','comdlg32.dll','crypt32.dll','gdi32.dll','imm32.dll','iphlpapi.dll','kernel32.dll','shell32.dll','user32.dll','uxtheme.dll','ws2_32.dll','wtsapi32.dll','d3d11.dll','dxgi.dll','mfplat.dll','ole32.dll','oleaut32.dll')
  foreach($dll in $dlls){if($dll -notin $system -and $dll -notmatch '^api-ms-win-crt-[a-z0-9-]+\.dll$'){throw "Unexpected runtime dependency: $name -> $dll"}}
  Write-Host "$name : $($artifact.Length) bytes; system DLL imports verified"
 }

@@ -8,7 +8,7 @@ test('remote availability uses authoritative states independently of the client 
   try {
     for (const offset of [-86400000, 86400000]) {
       Date.now = () => original() + offset
-      assert.equal(hostStatusLabel('ready'), '可连接')
+      assert.equal(hostStatusLabel('ready'), '主机就绪')
       assert.equal(hostStatusLabel('busy'), '正在使用')
       assert.equal(hostStatusLabel('vpn_offline'), 'VPN 未连接')
     }

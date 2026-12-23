@@ -2,6 +2,8 @@
 #include "netgo_remote_clock.hpp"
 #include <nlohmann/json.hpp>
 #include <deque>
+#include <array>
+#include <cstring>
 #include <mutex>
 #include <utility>
 
@@ -56,8 +58,7 @@ class InputQueue {
  InputEvent cancelled_ = InputEvent::array();
  std::size_t bytes_ = 2;
  void reset() { entries_.clear(); bytes_ = 2; }
- void append(InputEvent event, std::uint64_t now) {
-  auto bytes = event.dump().size() + 1;
+ void append(InputEvent event, std::uint64_t now, std::size_t bytes) {
   bytes_ += bytes; entries_.push_back({std::move(event), bytes, now});
  }
  void discard() {
@@ -65,20 +66,29 @@ class InputQueue {
    cancelled_.push_back(interrupted_text(entry.event));
   reset();
  }
- void release(std::uint64_t now) { discard(); append({{"type", "release"}}, now); }
+ void release(std::uint64_t now) { discard(); append({{"type", "release"}}, now, sizeof(R"({"type":"release"})")); }
  bool expired(std::uint64_t now) const {
   return !entries_.empty() && (now < entries_.front().time || now - entries_.front().time >= input_max_age_ms);
  }
 public:
  bool push_batch(InputEvent events, std::uint64_t now = monotonic_time_ms()) {
-  if (!valid_input_batch(events)) return false;
+  if (!events.is_array() || events.empty() || events.size() > input_event_limit) return false;
   if (events.size() == 1) return push(std::move(events[0]), now);
-  for (const auto &event : events) if (event["type"] == "release") return false;
-  auto bytes = events.dump().size() - 1;
+  // Validate and size the entire batch before locking. The queue never admits
+  // a partial key pair and never serializes an event while holding the mutex.
+  std::array<std::size_t, input_event_limit> sizes;
+  std::size_t bytes = 0, index = 0;
+  for (const auto &event : events) {
+   if (!valid_input(event) || event["type"] == "release") return false;
+   sizes[index] = event.dump().size() + 1;
+   bytes += sizes[index++];
+   if (bytes > input_batch_limit) return false;
+  }
   std::lock_guard lock(mutex_);
   if (expired(now)) release(now);
   if (cancelled_.size() + entries_.size() + events.size() > input_event_limit || bytes_ + bytes > input_batch_limit) return false;
-  for (auto &event : events) append(std::move(event), now);
+  index = 0;
+  for (auto &event : events) append(std::move(event), now, sizes[index++]);
   return true;
  }
  bool push(InputEvent event, std::uint64_t now = monotonic_time_ms()) {
@@ -95,7 +105,7 @@ public:
    if (event["type"] != "text") release(now);
    return false;
   }
-  append(std::move(event), now); return true;
+  append(std::move(event), now, bytes); return true;
  }
 private:
  InputEvent drain() {
@@ -110,7 +120,23 @@ public:
   std::lock_guard lock(mutex_);
   if (expired(now)) release(now);
   if (!cancelled_.empty()) return std::exchange(cancelled_, InputEvent::array());
-  return drain();
+  return entries_.empty() ? InputEvent() : drain();
+ }
+ // The C ABI uses zero bytes for no events. Do not allocate, serialize or parse
+ // an empty JSON array on every idle media poll.
+ int read(char *output, std::size_t capacity, std::size_t *length) noexcept {
+  if (!length) return -1;
+  *length = 0;
+  if (!output || capacity < input_batch_limit) return -1;
+  try {
+   auto batch = take();
+   if (batch.empty()) return 0;
+   auto text = batch.dump();
+   if (text.size() > capacity) return -1;
+   std::memcpy(output, text.data(), text.size());
+   *length = text.size();
+   return 0;
+  } catch (...) { return -1; }
  }
  void interrupt() { std::lock_guard lock(mutex_); discard(); }
  InputEvent receipts(std::uint64_t now = monotonic_time_ms()) {

@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const RemoteHistoryRetention = 24 * time.Hour
+
 // Hosts are explicitly enabled by their authenticated device. Boot changes fence
 // all tickets from the preceding process; the address is obtained from NetBird.
 type Host struct {
