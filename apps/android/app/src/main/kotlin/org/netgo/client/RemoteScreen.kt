@@ -31,6 +31,7 @@ import org.json.JSONObject
             OutlinedButton(onClick = onClose, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("结束观看") }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val toolHeight = minOf(260.dp, maxHeight * 0.5f)
             if (maxWidth >= 840.dp) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     RemoteStage(state, Modifier.weight(1f).fillMaxHeight())
@@ -39,7 +40,7 @@ import org.json.JSONObject
             } else {
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     RemoteStage(state, Modifier.weight(1f).fillMaxWidth())
-                    RemoteTools(state, picker, Modifier.fillMaxWidth().heightIn(max = minOf(260.dp, maxHeight * 0.5f))
+                    RemoteTools(state, picker, Modifier.fillMaxWidth().heightIn(max = toolHeight)
                         .verticalScroll(rememberScrollState()))
                 }
             }
