@@ -30,7 +30,7 @@ add_subdirectory(../../packages/remote-ticket remote-ticket)
 add_subdirectory(../../packages/remote-transport remote-transport)
 add_subdirectory(../../packages/remote-client remote-client)
 add_library(netgo-remote-window STATIC src/remote_process.cpp remote/src/remote_runtime.cpp
-    remote/src/host_input.cpp remote/src/remote_window.cpp remote/src/remote_dialogs.cpp
+    remote/src/host_input.cpp remote/src/remote_window.cpp remote/src/remote_window_ui.cpp remote/src/remote_dialogs.cpp
     remote/src/remote_consent.cpp remote/src/direct_device.cpp)
 target_include_directories(netgo-remote-window PUBLIC remote/include)
 target_link_libraries(netgo-remote-window PUBLIC netgo-keys netgo-capture netgo-video netgo-audio

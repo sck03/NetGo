@@ -17,6 +17,7 @@
 #include "remote_runtime.hpp"
 #else
 #include "host.hpp"
+#include "direct_device.hpp"
 #include <X11/Xlib.h>
 #endif
 
@@ -28,8 +29,14 @@ bool inputAcknowledged = false;
 bool capabilities_ok = true;
 bool live() { return Clock::now() < until; }
 void status(const std::string &text) { std::cout << text << std::endl; }
-using Identity = std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)>;
+using Identity = std::shared_ptr<const ng_direct_identity>;
 Identity identity(bool host) {
+#ifndef _WIN32
+    if (!host) if (const char *root=std::getenv("NETGO_PROBE_DEVICE_ROOT")) {
+        auto device=std::make_shared<netgo::desktop_linux::DirectDevice>(root);
+        return Identity(device,device->key());
+    }
+#endif
     // Public test fixtures, never used as product identities. Only run on an isolated desktop.
     std::array<uint8_t, 32> seed;
     seed.fill(host ? 17 : 33);
@@ -215,6 +222,9 @@ void viewer(const ng_direct_identity *key, const std::string &invitation) {
 }
 int main(int argc, char **argv) {
     try {
+        if(argc==2 && std::string(argv[1])=="code") {
+            const auto key=identity(false);std::cout<<ng_direct_public_code(key.get())<<std::endl;return 0;
+        }
         const bool serving = argc == 5 && std::string(argv[1]) == "host";
         if (!serving && !(argc == 4 && std::string(argv[1]) == "viewer"))
             throw std::runtime_error("host <numeric address> <port> <seconds> | viewer <invitation> <seconds>");

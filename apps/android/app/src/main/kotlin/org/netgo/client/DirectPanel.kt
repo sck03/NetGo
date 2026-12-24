@@ -56,12 +56,11 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
             if (granted) model.openDirect(context, request)
         }
     }
-    Text("远程桌面 · 独立直连", style = MaterialTheme.typography.titleMedium)
     val address = remember(invite, identityReady) { if (!identityReady || invite.isEmpty()) null else NativeRemote.invitationAddressNative(invite) }
     OutlinedTextField(value = invite, enabled = idle, singleLine = true, modifier = Modifier.fillMaxWidth(),
         isError = invite.isNotEmpty() && address == null,
         onValueChange = { model.directInvitation = it.trim().take(129); denied = false },
-        label = { Text("粘贴对方邀请，无需登录或 VPN") })
+        label = { Text("对方的直连邀请") })
     Text(identityStatus, style = MaterialTheme.typography.bodySmall)
     if (!identityReady) {
         Button(enabled=!identityLoading,onClick={identityScope.launch {

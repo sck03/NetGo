@@ -13,6 +13,7 @@
 #include "service.hpp"
 #include "remote_actions.hpp"
 #include "viewer_permissions.hpp"
+#include "remote_workspace.hpp"
 #include "netgo_remote_client.h"
 #include "netgo_remote.h"
 #include "netgo_remote_clock.hpp"
@@ -607,7 +608,7 @@ void chooseProfile(GObject *dialog, GAsyncResult *result, void *) {
     });
 }
 GtkWidget *siteControls(GtkWidget *box) {
-    auto row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    auto row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_box_append(GTK_BOX(box), row);
     state->profiles = gtk_drop_down_new(nullptr, nullptr);
     gtk_widget_set_hexpand(state->profiles, TRUE);
@@ -625,7 +626,7 @@ GtkWidget *siteControls(GtkWidget *box) {
     auto refreshButton = gtk_button_new_with_label("刷新");
     gtk_box_append(GTK_BOX(row), refreshButton);
     g_signal_connect(refreshButton, "clicked", callback(+[](GtkButton *, void *) { refresh(); }), nullptr);
-    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_box_append(GTK_BOX(box), row);
     state->alias = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(state->alias), "账号");
@@ -689,7 +690,7 @@ GtkWidget *siteControls(GtkWidget *box) {
     state->notice = gtk_label_new("导入站点后使用已有账号连接");
     gtk_label_set_xalign(GTK_LABEL(state->notice), 0);
     gtk_box_append(GTK_BOX(box), state->notice);
-    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_box_append(GTK_BOX(box), row);
     state->hosts = gtk_drop_down_new(nullptr, nullptr);
     gtk_widget_set_hexpand(state->hosts, TRUE);
@@ -761,10 +762,12 @@ GtkWidget *directControls(GtkWidget *box) {
     const auto code = std::string("本机设备码：") + ng_direct_public_code(state->direct.get());
     auto label = gtk_label_new(code.c_str());
     gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 34);
     gtk_box_append(GTK_BOX(box), label);
     state->notice = gtk_label_new("无需登录。请通过可信渠道交换邀请并核对设备码。关闭窗口即停止共享。");
     gtk_box_append(GTK_BOX(box), state->notice);
-    auto row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    auto row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_box_append(GTK_BOX(box), row);
     state->invitation = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(state->invitation), "粘贴对方的 NGD1 邀请");
@@ -831,17 +834,16 @@ void activate(GtkApplication *app, void *) {
     state->app = app;
     state->window = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(state->window), state->direct ? "NetGo · 独立直连" : "NetGo");
-    gtk_window_set_default_size(GTK_WINDOW(state->window), 960, 700);
-    auto box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-    gtk_widget_set_margin_start(box, 16);
-    gtk_widget_set_margin_end(box, 16);
-    gtk_widget_set_margin_top(box, 16);
-    gtk_widget_set_margin_bottom(box, 16);
-    gtk_window_set_child(GTK_WINDOW(state->window), box);
+    gtk_window_set_default_size(GTK_WINDOW(state->window), 1080, 700);
+    netgo::desktop_linux::RemoteWorkspace workspace(GTK_WINDOW(state->window), bool(state->direct));
+    auto box = workspace.sidebar;
+    netgo::desktop_linux::RemoteWorkspace::section(box, "连接远程设备");
     auto row = state->direct ? directControls(box) : siteControls(box);
     state->permissions.append(row);
     state->remoteButton = gtk_button_new_with_label("打开远程桌面");
     gtk_box_append(GTK_BOX(row), state->remoteButton);
+    gtk_widget_add_css_class(state->remoteButton, "suggested-action");
+    workspace.status(state->notice);
     if (state->direct) {
         gtk_widget_set_sensitive(state->remoteButton, FALSE);
         state->permissions.setEnabled(false);
@@ -859,7 +861,8 @@ void activate(GtkApplication *app, void *) {
                          else status("请选择一台可连接的主机");
                      }),
                      nullptr);
-    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    netgo::desktop_linux::RemoteWorkspace::section(box, "共享此电脑");
+    row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_box_append(GTK_BOX(box), row);
     if (state->direct) directSharingControls(row);
     else startupControls(row);
@@ -872,6 +875,7 @@ void activate(GtkApplication *app, void *) {
     gtk_box_append(GTK_BOX(box), state->hostNotice);
     auto stopShare = gtk_button_new_with_label("停止本机共享");
     gtk_box_append(GTK_BOX(row), stopShare);
+    gtk_widget_add_css_class(stopShare, "destructive-action");
     g_signal_connect(stopShare, "clicked", callback(+[](GtkButton *, void *) {
                          state->suspended = true;
                          state->directResumePending = false;
@@ -897,6 +901,8 @@ void activate(GtkApplication *app, void *) {
         netgo::desktop_linux::nextHostQuality.store(gtk_drop_down_get_selected(GTK_DROP_DOWN(object)));
     }), nullptr);
     auto clipSend = gtk_button_new_with_label("发送剪贴板");
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_append(GTK_BOX(workspace.tools), row);
     gtk_box_append(GTK_BOX(row), clipSend);
     state->remoteActions.add(clipSend, NG_REMOTE_CLIPBOARD);
     g_signal_connect(clipSend, "clicked", callback(+[](GtkButton *, void *) {
@@ -915,7 +921,7 @@ void activate(GtkApplication *app, void *) {
     g_signal_connect(clipGet, "clicked",
                      callback(+[](GtkButton *, void *) { submit(state->viewing.current(), {{"action", "clipboard.get"}}); }), nullptr);
     row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_box_append(GTK_BOX(box), row);
+    gtk_box_append(GTK_BOX(workspace.tools), row);
     auto upload = gtk_button_new_with_label("上传文件");
     gtk_box_append(GTK_BOX(row), upload);
     state->remoteActions.add(upload, NG_REMOTE_UPLOAD);
@@ -956,7 +962,8 @@ void activate(GtkApplication *app, void *) {
                          submit(state->viewing.current(), {{"action", "cancel"}});
                      }), nullptr);
     auto stop = gtk_button_new_with_label("结束观看");
-    gtk_box_append(GTK_BOX(row), stop);
+    gtk_box_append(GTK_BOX(workspace.toolbar), stop);
+    gtk_widget_add_css_class(stop, "destructive-action");
     g_signal_connect(stop, "clicked", callback(+[](GtkButton *, void *) {
                          stopViewer();
                      }),
@@ -965,7 +972,7 @@ void activate(GtkApplication *app, void *) {
     gtk_widget_set_vexpand(state->picture, TRUE);
     gtk_picture_set_content_fit(GTK_PICTURE(state->picture), GTK_CONTENT_FIT_CONTAIN);
     gtk_widget_set_focusable(state->picture, TRUE);
-    gtk_box_append(GTK_BOX(box), state->picture);
+    workspace.picture(state->picture);
     auto motion = gtk_event_controller_motion_new();
     g_signal_connect(motion, "motion", callback(+[](GtkEventControllerMotion *, double x, double y, void *) {
                          point(x, y, false);

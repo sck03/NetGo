@@ -1,6 +1,7 @@
 #include "remote_runtime.hpp"
 #include "direct_device.hpp"
 #include "remote_dialogs.hpp"
+#include "remote_window_ui.hpp"
 #include "remote_consent.hpp"
 #include "desktop_session.hpp"
 #include "sharing_worker.hpp"
@@ -59,23 +60,18 @@ bool fullscreen = false;
 WINDOWPLACEMENT placement{};
 LONG_PTR windowStyle = 0;
 UINT dpi = 96;
-HFONT font = nullptr;
+desktop::remote_ui::Theme theme;
 std::string selectedID, nextAfter;
 int scale(int value) { return MulDiv(value, int(dpi), 96); }
 void updateFont() {
-    auto next =
-        CreateFontW(-scale(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                    CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-    if (!next)
-        return;
+    theme.refresh(dpi);
+    auto next = theme.body();
     for (auto child : {list, connectButton, hostButton, refreshButton, stopButton, permissions,
                        fullButton, notice, sharingNotice, unattendedOption, exchangeButton, qualityOption, moreButton})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
     if (directDevice) for (auto child : {bindAddress, deviceCode, mapping})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
-    if (font)
-        DeleteObject(font);
-    font = next;
+    if (directDevice) SendMessageW(deviceCode, WM_SETFONT, reinterpret_cast<WPARAM>(theme.small()), TRUE);
 }
 std::atomic_bool busy = false, closing = false, receiving = false;
 remote::ViewerSession viewing;
@@ -103,46 +99,40 @@ void postStatus(std::string value) {
     }
     postUpdate();
 }
-RECT displayRect() {
+desktop::remote_ui::Layout windowLayout() {
     RECT r{};
     GetClientRect(window, &r);
-    r.top = scale(directDevice ? 204 : 170);
-    r.left = scale(12);
-    r.right -= scale(12);
-    r.bottom -= scale(12);
-    return r;
+    return {dpi, r};
 }
+RECT displayRect() { return windowLayout().viewport(); }
 void layout() {
-    RECT r{};
-    GetClientRect(window, &r);
-    auto width = MulDiv(r.right, 96, int(dpi));
+    const auto dimensions = windowLayout();
+    const auto width = dimensions.width(), height = dimensions.height();
     auto move = [](HWND control, int x, int y, int w, int h) {
         MoveWindow(control, scale(x), scale(y), scale(w), scale(h), TRUE);
     };
-    auto listWidth = std::max(180, width - 472);
-    move(list, 12, 12, listWidth, directDevice ? 28 : 200);
-    int x = 24 + listWidth;
-    for (auto [control, size] : {std::pair{connectButton, 100}, std::pair{hostButton, 130},
-                                 std::pair{refreshButton, 70}, std::pair{stopButton, 110}}) {
-        move(control, x, 12, size, 28);
-        x += size + 10;
-    }
-    move(permissions, 12, 48, 156, 28);
-    if (directDevice) move(mapping, 178, 48, 228, 28);
-    move(moreButton, directDevice ? 416 : 178, 48, 100, 28);
-    move(fullButton, std::max(314, width - 162), 48, 150, 28);
-    move(unattendedOption, 12, 80, 270, 28);
-    move(exchangeButton, 300, 80, 180, 28);
-    move(qualityOption, 492, 80, std::max(140, std::min(250, width - 504)), 200);
-    int y = 114;
+    move(list, 32, 160, 268, directDevice ? 34 : 220);
+    move(permissions, 32, 204, 268, 34);
+    move(connectButton, 32, 248, 268, 38);
+    move(exchangeButton, width - 368, 104, 128, 34);
+    move(fullButton, width - 232, 104, 96, 34);
+    move(stopButton, width - 128, 104, 96, 34);
+    move(qualityOption, 32, 398, 268, 220);
+    move(hostButton, 32, 438, 268, 38);
     if (directDevice) {
-        move(bindAddress, 12, 80, 270, 240);
-        move(deviceCode, 12, y, width - 192, 24);
-        move(unattendedOption, width - 170, y, 158, 26);
-        y += 32;
+        move(bindAddress, 32, 356, 184, 240);
+        move(refreshButton, 224, 356, 76, 32);
+        move(moreButton, 32, 484, 268, 34);
+        move(mapping, 32, 526, 268, 30);
+        move(unattendedOption, 32, 568, 268, 32);
+        move(deviceCode, 348, 48, width - 380, 22);
+    } else {
+        move(refreshButton, 32, 356, 128, 32);
+        move(moreButton, 168, 356, 132, 32);
+        move(unattendedOption, 32, 488, 268, 32);
     }
-    move(notice, 12, y, std::max(10, width - 24), 24);
-    move(sharingNotice, 12, y + 24, std::max(10, width - 24), 24);
+    move(notice, 348, height - 84, width - 380, 22);
+    move(sharingNotice, 348, height - 56, width - 380, 22);
     InvalidateRect(window, nullptr, TRUE);
 }
 desktop::layout::Rect imageRectLocked() {
@@ -629,6 +619,12 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         for (auto child : {list, connectButton, hostButton, refreshButton, stopButton, permissions,
                            fullButton, notice, moreButton, sharingNotice, qualityOption, unattendedOption, exchangeButton})
             SetWindowTheme(child, L"Explorer", nullptr);
+        for (auto button : {connectButton, hostButton, refreshButton, stopButton, permissions,
+                            fullButton, moreButton, exchangeButton})
+            SetWindowLongPtrW(button, GWL_STYLE, (GetWindowLongPtrW(button, GWL_STYLE) & ~BS_TYPEMASK) | BS_OWNERDRAW);
+        if (directDevice)
+            SetWindowLongPtrW(unattendedOption, GWL_STYLE,
+                (GetWindowLongPtrW(unattendedOption, GWL_STYLE) & ~BS_TYPEMASK) | BS_OWNERDRAW);
         return 0;
     }
     case WM_TIMECHANGE:
@@ -870,7 +866,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_GETMINMAXINFO: {
-        RECT r{0, 0, scale(760), scale(360)};
+        RECT r{0, 0, scale(840), scale(630)};
         AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
         auto limits = reinterpret_cast<MINMAXINFO *>(l);
         limits->ptMinTrackSize = {r.right - r.left, r.bottom - r.top};
@@ -879,6 +875,28 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_SIZE:
         layout();
         return 0;
+    case WM_THEMECHANGED:
+    case WM_SETTINGCHANGE:
+        updateFont();
+        InvalidateRect(h, nullptr, TRUE);
+        return 0;
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX: {
+        auto dc = reinterpret_cast<HDC>(w);
+        SetTextColor(dc, theme.text());
+        SetBkMode(dc, TRANSPARENT);
+        return reinterpret_cast<LRESULT>(reinterpret_cast<HWND>(l) == deviceCode ? theme.canvas() : theme.surface());
+    }
+    case WM_DRAWITEM: {
+        const auto item = reinterpret_cast<DRAWITEMSTRUCT *>(l);
+        if (item->CtlType == ODT_BUTTON) {
+            theme.button(*item, item->hwndItem == connectButton,
+                item->hwndItem == stopButton || (item->hwndItem == hostButton && (sharing.pending() || background)));
+            return TRUE;
+        }
+        break;
+    }
     case WM_DPICHANGED: {
         dpi = HIWORD(w);
         updateFont();
@@ -891,9 +909,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         auto dc = BeginPaint(h, &paint);
+        theme.paint(dc, windowLayout(), bool(directDevice));
         auto area = displayRect();
-        SetDCBrushColor(dc, RGB(20, 32, 44));
-        FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         std::shared_ptr<const desktop::Frame> visible;
         { std::lock_guard lock(mutex); visible = frame; }
         auto r = desktop::layout::fit({area.left,area.top,area.right,area.bottom},visible ? visible->width : 0,visible ? visible->height : 0);
@@ -909,16 +926,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, int(visible->width),
                           int(visible->height), visible->bgra.data(), &info, DIB_RGB_COLORS, SRCCOPY);
         } else {
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(180, 202, 220));
-            auto oldFont = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
-            DrawTextW(dc,
-                      listing ? L"正在读取主机状态…"
-                      : viewing.active ? L"连接后，远程画面将在这里显示"
-                              : directDevice ? L"粘贴邀请开始直连，或选择本机 IP 后开启共享"
-                              : L"选择主机开始远程协助 · 画面自动适应窗口",
-                      -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            SelectObject(dc, oldFont);
+            theme.empty(dc, area, listing, viewing.active);
         }
         EndPaint(h, &paint);
         return 0;
@@ -1053,10 +1061,6 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_DESTROY:
         if (watchesDesktop) WTSUnRegisterSessionNotification(h);
-        if (font) {
-            DeleteObject(font);
-            font = nullptr;
-        }
         PostQuitMessage(0);
         return 0;
     }
@@ -1109,14 +1113,17 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue, bool
         cls.lpszClassName = className.c_str();
         cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         cls.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(101));
-        cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
         RegisterClassW(&cls);
         dpi = GetDpiForSystem();
-        RECT initial{0, 0, scale(960), scale(620)};
+        RECT initial{0, 0, scale(1040), scale(630)};
         AdjustWindowRectExForDpi(&initial, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+        RECT workArea{};
+        const bool positioned = SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
         WindowSession session;
-        window = CreateWindowExW(0, cls.lpszClassName, windowTitle(), WS_OVERLAPPEDWINDOW,
-                                 CW_USEDEFAULT, CW_USEDEFAULT, initial.right - initial.left,
+        window = CreateWindowExW(0, cls.lpszClassName, windowTitle(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                                 positioned ? workArea.left + std::max(0L, (workArea.right - workArea.left - initial.right + initial.left) / 2) : CW_USEDEFAULT,
+                                 positioned ? workArea.top + std::max(0L, (workArea.bottom - workArea.top - initial.bottom + initial.top) / 2) : CW_USEDEFAULT,
+                                 initial.right - initial.left,
                                  initial.bottom - initial.top, nullptr, nullptr, instance, &session.media);
         if (!window)
             throw Error("remote_window_failed");

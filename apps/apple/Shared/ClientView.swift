@@ -26,7 +26,7 @@ private struct ViewerPermissions: View {
 struct ClientView: View {
     @ObservedObject var model: ClientModel
     let remoteOnly: Bool
-    init(model: ClientModel, remoteOnly: Bool = false) {_model=ObservedObject(wrappedValue:model);self.remoteOnly=remoteOnly;_directExpanded=State(initialValue:remoteOnly)}
+    init(model: ClientModel, remoteOnly: Bool = false) {_model=ObservedObject(wrappedValue:model);self.remoteOnly=remoteOnly}
     @State private var importing = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var uploadEpoch: UInt64?
@@ -34,9 +34,8 @@ struct ClientView: View {
     @State private var destination: String?
     @State private var directAddress = ""
     @State private var directMapping = ""
-    @State private var directExpanded = false
     private var directPanel: some View {
-        DisclosureGroup("独立直连 · 无需账号或 VPN",isExpanded:$directExpanded) {
+        VStack(alignment: .leading, spacing: 12) {
             TextField("粘贴对方的直连邀请", text: $invitation).textFieldStyle(.roundedBorder).autocorrectionDisabled()
                 .onChange(of: invitation) { _, value in
                     model.directRequest = 1
@@ -53,8 +52,11 @@ struct ClientView: View {
             }
             Text("本机设备码（重启后保持不变）：" + model.directDevice.code).font(.caption).textSelection(.enabled)
             ViewerPermissions(mask: $model.directRequest).disabled(destination == nil || model.remoteCapabilities != 0)
-            Button("直连桌面") { model.viewDirect(invitation) }.disabled(destination == nil || model.remoteCapabilities != 0)
+            Button("连接远程桌面") { model.viewDirect(invitation) }.buttonStyle(.borderedProminent)
+                .disabled(destination == nil || model.remoteCapabilities != 0)
 #if os(macOS)
+            Divider()
+            Label("共享此 Mac", systemImage: "desktopcomputer").font(.headline)
             TextField("共享使用的本机 IP", text: $directAddress).textFieldStyle(.roundedBorder).disabled(model.directSharing)
             TextField("已配置的对外 IP@端口（可选）", text: $directMapping).textFieldStyle(.roundedBorder).disabled(model.directSharing)
             hostQualityPicker
@@ -91,9 +93,16 @@ struct ClientView: View {
 #endif
     }
     var body: some View {
-        ScrollView {
-            content.padding()
+        GeometryReader { geometry in
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("NetGo 远程桌面").font(.title2.bold())
+                    Text("连接设备与本机共享独立管理").font(.caption).foregroundStyle(.secondary)
+                }
+                workspace(width: geometry.size.width, height: geometry.size.height)
+            }.padding(16).background(RemotePalette.canvas)
         }
+        .tint(RemotePalette.accent).buttonStyle(.bordered).controlSize(.large)
 #if os(iOS)
         .scrollDismissesKeyboard(.interactively)
 #endif
@@ -102,16 +111,40 @@ struct ClientView: View {
         .onChange(of: scenePhase) { _, value in model.setVisible(value == .active) }
         .modifier(ClientImport(model: model, importing: $importing, uploadEpoch: uploadEpoch))
     }
-    private func mouseButton(_ button: Int) {
-        if !model.viewer.input([["type":"button","button":button,"down":true],["type":"button","button":button,"down":false]]) {
-            model.message="鼠标操作尚未发送，请重试"
+    @ViewBuilder private func workspace(width: CGFloat, height: CGFloat) -> some View {
+        if width >= 900 {
+            HStack(alignment: .top, spacing: 16) {
+                ScrollView { connectionContent }.frame(width: 320)
+                ScrollView { session(height: height) }.frame(maxWidth: .infinity)
+            }
+        } else {
+            ScrollView {
+                VStack(spacing: 16) {
+#if os(macOS)
+                    connectionContent
+#else
+                    if model.remoteCapabilities == 0 { connectionContent }
+#endif
+                    session(height: height)
+                }
+            }
         }
     }
-    private var content: some View {
-        VStack(spacing: 12) {
-            if remoteOnly {HStack {Text("NetGo Remote").font(.title2.bold());Spacer();Text(model.message).font(.caption)}}
-            if !remoteOnly {
-            HStack { Text("NetGo").font(.title2.bold()); Spacer(); Button("导入站点") { uploadEpoch = nil; importing = true } }
+    private func session(height: CGFloat) -> some View {
+        RemoteSessionView(model: model, stageHeight: max(200, min(520, height * 0.55))) {
+            uploadEpoch = model.transfers.epoch; importing = true
+        }
+    }
+    private var connectionContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if !remoteOnly { siteNetworkPanel }
+            RemoteCard("连接远程设备", subtitle: "独立直连 · 无需站点账号") { directPanel }
+            if !remoteOnly { siteRemotePanel }
+        }
+    }
+    private var siteNetworkPanel: some View {
+        RemoteCard("站点网络") {
+            HStack { Text("连接账号").font(.subheadline); Spacer(); Button("导入站点") { uploadEpoch = nil; importing = true } }
             Picker("站点",selection:$model.selected) { ForEach(model.sites) { Text($0.name).tag($0.id) } }
             TextField("账号",text:$model.alias).textFieldStyle(.roundedBorder)
             SecureField("密码",text:$model.password).textFieldStyle(.roundedBorder)
@@ -120,14 +153,15 @@ struct ClientView: View {
             HStack { Button("连接") { model.connect() }.disabled(model.connected); Button("断开") { model.disconnect() }; Spacer(); Text(model.message).font(.caption) }
             if model.connected && !model.traffic.isEmpty { Text(model.traffic).font(.caption).monospacedDigit() }
             ForEach(model.resources,id: \.self) { Text($0).font(.caption) }
-            Divider()
-            }
-            directPanel
-            if !remoteOnly {
-            HStack { Text("站点远程桌面"); Spacer(); Button("刷新主机") { model.loadHosts() }.disabled(!model.remoteReady || model.hostsLoading) }
+        }
+    }
+    private var siteRemotePanel: some View {
+        RemoteCard("站点远程桌面") {
+            Button("刷新主机") { model.loadHosts() }.disabled(!model.remoteReady || model.hostsLoading)
             ViewerPermissions(mask: $model.siteRequest).disabled(model.remoteCapabilities != 0)
                 .onChange(of: model.selected) { _, _ in model.siteRequest = 1 }
-            ScrollView(.horizontal) { HStack { ForEach(model.hosts) { host in Button(host.label) { model.view(host) }.disabled(!host.ready || !model.remoteReady) } } }
+            VStack(alignment: .leading, spacing: 8) { ForEach(model.hosts) { host in Button(host.label) { model.view(host) }
+                .disabled(!host.ready || !model.remoteReady || model.remoteCapabilities != 0) } }
             if model.hostsLoading { ProgressView("正在加载主机…") }
             if model.hostsHaveMore { Button("加载更多主机") { model.loadHosts(more: true) }.disabled(model.hostsLoading || !model.remoteReady) }
 #if os(macOS)
@@ -144,42 +178,6 @@ struct ClientView: View {
             if !model.directSharing { Text(model.sharingMessage).font(.caption) }
             Divider()
 #endif
-            }
-            ScrollView(.horizontal) {
-                HStack {
-                    Button("发送剪贴板") { model.sendClipboard() }.disabled(model.remoteCapabilities & 8 == 0)
-                    Button("获取剪贴板") { model.viewer.command(["action":"clipboard.get"]) }.disabled(model.remoteCapabilities & 8 == 0)
-                    Button("上传文件") { uploadEpoch = model.transfers.epoch; importing = true }.disabled(model.remoteCapabilities & 16 == 0)
-                    Menu("下载文件") {
-                        let version = model.transfers.epoch
-                        Button("刷新列表") {
-                            if model.transfers.allowsDownload(version) { model.viewer.command(["action":"file.list"]) }
-                        }
-                        ForEach(model.transferFiles,id: \.self) { name in Button(name) { model.download(name, for: version) } }
-                    }.disabled(model.remoteCapabilities & 32 == 0)
-                    Button("取消传输") { model.cancelTransfer() }.disabled(model.remoteCapabilities == 0)
-                }
-            }
-            RemoteDownloadsView(store: model.downloads)
-            ScreenView(viewer:model.viewer).frame(minHeight:180).background(.black)
-            if !model.videoStats.isEmpty { Text(model.videoStats).font(.caption).monospacedDigit() }
-            HStack {
-                RemoteTextField(input: model.textInput, viewer: model.viewer, enabled: model.remoteCapabilities & 2 != 0)
-                Button("停止观看") { model.stopViewer() }
-            }
-            Text("每次最多 \(RemoteViewer.textLimit) UTF-8 字节，超限请分段发送").font(.caption)
-            HStack {
-                Button("退格") { if !model.viewer.key(8) { model.message="按键尚未发送，请重试" } }
-                Button("回车") { if !model.viewer.key(13) { model.message="按键尚未发送，请重试" } }
-#if os(iOS)
-                Menu("鼠标") {
-                    Button("右键") { mouseButton(2) }
-                    Button("中键") { mouseButton(3) }
-                    Button("向上滚动") { model.viewer.input(["type":"wheel","delta":120]) }
-                    Button("向下滚动") { model.viewer.input(["type":"wheel","delta":-120]) }
-                }
-#endif
-            }.disabled(model.remoteCapabilities & 2 == 0)
         }
     }
 #if os(macOS)

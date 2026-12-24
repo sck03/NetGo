@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -65,24 +66,36 @@ class MainActivity : ComponentActivity(), DocumentPicker {
 @Composable private fun Screen(model: ClientViewModel, picker: DocumentPicker, connect: (String, String, String, Boolean, Boolean) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val message by NetGoRuntime.message.collectAsState()
-    Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("NetGo", style = MaterialTheme.typography.headlineMedium)
-            DirectPanel(model)
-            if (message.isNotEmpty()) Text(message)
-            model.remote?.let { session ->
-                key(session) { RemoteScreen(session, picker) { model.closeRemote() } }
+    val status by NetGoRuntime.status.collectAsState()
+    val session = model.remote
+    // The connection panel leaves composition while viewing; lease cleanup must stay mounted.
+    LaunchedEffect(session, status) {
+        if (session != null && !session.direct && !status.remoteActiveFor(session.site)) model.closeSiteRemote()
+    }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        if (session != null) {
+            key(session) { RemoteScreen(session, picker) { model.closeRemote() } }
+        } else Column(Modifier.safeDrawingPadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                Text("NetGo 远程桌面", style = MaterialTheme.typography.headlineMedium)
+                Text("连接你的电脑，随时开始远程协助", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            HorizontalDivider()
+            RemoteCard("连接远程设备", "独立直连 · 无需站点账号", Modifier.widthIn(max = 760.dp)) { DirectPanel(model) }
+            if (message.isNotEmpty()) Text(message, Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (model.siteRequested) {
-                SitePanel(model, connect)
+                RemoteCard("站点连接", "使用管理员提供的站点和账号", Modifier.widthIn(max = 760.dp)) { SitePanel(model, connect) }
             } else {
                 OutlinedButton(onClick = {
                     model.siteRequested = true
                     context.startService(Intent(context, NetGoVpnService::class.java))
                 }) { Text("打开站点网络和远程桌面") }
             }
-            RemoteDownloadsView(remember { RemoteDownloads.shared(context) }, picker)
+            RemoteCard("已下载文件", modifier = Modifier.widthIn(max = 760.dp)) {
+                RemoteDownloadsView(remember { RemoteDownloads.shared(context) }, picker)
+            }
         }
     }
 }
@@ -96,7 +109,6 @@ class MainActivity : ComponentActivity(), DocumentPicker {
     var select by remember { mutableStateOf(false) }; val target = model.remote?.host ?: ""
     var internet by rememberSaveable(site) { mutableStateOf(false) }; var replace by rememberSaveable(site) { mutableStateOf(false) }
     val remoteReady = status.remoteReadyFor(site)
-    val remoteActive = status.remoteActiveFor(site)
     var requested by remember(site) { mutableStateOf(VIEW) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -159,7 +171,6 @@ class MainActivity : ComponentActivity(), DocumentPicker {
         }
         if (inventory.loading) Text("正在加载主机…")
         if (inventory.hasMore) OutlinedButton(onClick = { NetGoRuntime.loadMoreHosts() }, enabled = !inventory.loading && remoteReady) { Text("加载更多主机") }
-        LaunchedEffect(site, remoteActive) { if (!remoteActive) model.closeSiteRemote() }
         status.optJSONObject("lease")?.optJSONArray("resources")?.let { values ->
             if (values.length() > 0) Text("已授权资源")
             for (index in 0 until values.length()) { val resource = values.getJSONObject(index); Text(resource.optString("name") + " · " + resource.optString("cidr")) }
