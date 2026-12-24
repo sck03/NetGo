@@ -1,5 +1,34 @@
 # NetGo 重构与验证 · 更新至 2026-12-24
 
+## 2026-12-24 原生远控界面与清理收尾
+
+`8aa708b` 重构 Windows、Linux、macOS、Android 和 iOS 的远控界面，参考 [RustDesk 和 Remmina 的交互组织](REMOTE_UI.zh-CN.md)。连接、共享、远程画面和会话工具分别展示；移动端活动会话优先显示画面，并按窗口宽度排列工具。权限默认仅观看，其他操作仍按本次实际授权启用。
+
+展示组件分别放在 Windows `remote_window_ui`、Linux `RemoteWorkspace`、Apple `RemoteWorkspace.swift` 和 Android `RemoteCard` / `RemoteStage` / `RemoteTools`，继续复用原有连接、身份、媒体和传输模块。Android 站点断线清理移至页面根部，避免活动会话隐藏连接面板后停止清理；文件工具补齐已下载文件入口。`bc10594` 修复 Android 紧凑布局尺寸的作用域；`1890779` 将 Linux 长授权说明换行、授权操作纵向排列，避免挤压画面。
+
+### 平台构建
+
+| 平台 | 对应源码 | 工作流结果 |
+| --- | --- | --- |
+| Windows | `8aa708b` | [51524813365](https://github.com/sck03/NetGo/actions/runs/51524813365) 成功 |
+| Linux | `1890779` | [51567583289](https://github.com/sck03/NetGo/actions/runs/51567583289) 成功 |
+| macOS ARM64 | `8aa708b` | [51524813187](https://github.com/sck03/NetGo/actions/runs/51524813187) 重试成功 |
+| macOS Intel | `8aa708b` | [51525087365](https://github.com/sck03/NetGo/actions/runs/51525087365) 成功 |
+| Android ARM64 | `bc10594` | [51531450691](https://github.com/sck03/NetGo/actions/runs/51531450691) 下载限流后重试成功，APK/JNI/JVM 检查通过 |
+| iOS | `8aa708b` | [51524813585](https://github.com/sck03/NetGo/actions/runs/51524813585) 成功 |
+
+Linux `1890779` 补充修改在 Debian 项目隔离目录通过两个入口构建、GTK 启动检查、原生 30/30 和独立归档校验；[GitHub 工作流 51567583289](https://github.com/sck03/NetGo/actions/runs/51567583289)成功。Windows 六项相关原生回归通过，隔离桌面核对无效/有效邀请、默认观看权限、840×630 客户区的最小窗口和 100%/150% 缩放。Linux 以 Xvfb 截图核对布局，中文字体仅下载解包到测试项目中，未修改系统安装。
+
+Windows 独立 ZIP、完整版绿色 ZIP 中的 EXE 与 Linux 独立 TAR 已重新核对，修正本地 Windows 旧摘要，并验证 `dist/` 中全部六份 `SHA256SUMS`。本轮 `NetGo.exe` 为 7,617,536 字节，`NetGoRemote.exe` 为 7,097,344 字节，Linux 独立 TAR 为 617,929 字节。程序包保留在本地 `dist/`，本轮未发布正式 Release。
+
+### 本轮直接清理
+
+按用户明确要求直接删除已审查的无用产物。清理前核对目标均在 `E:\NetGo` 内，没有 Git 跟踪源码、路径链接或正在使用的程序；清理后确认 79 个目标均已移除。共清理 5,279 个文件、606,304,848 逻辑字节（578.22 MiB），与此前各轮数字分开记录。
+
+主要目标包括 `.cache/native-build`、旧 `review-20261223` / `analysis-20261223-231142` / `refactor-20261223` 测试构建、重复原生程序、过期日志、界面预览程序和对象文件、可重建上游验证副本与 Python 缓存。上游副本中的测试数据库一并移除；未发现需清理的业务数据库。没有使用手工清理隔离目录，未删除当前工具链与发行包。清理后 `.cache` 文件逻辑大小约 7.30 MiB，主要为仍在运行的旧实例及其采样证据，后续采样会继续增长。
+
+界面预览实例已正常关闭，PID 66040 的原 Windows 实例和 72 小时资源采样继续保留；本地及 GitHub 仅有 `main`。采样期间同一隔离桌面进行过界面缩放检查，不能将资源记录当作受控纯空闲基准。8 小时连续远控此前已提前结束，仍未通过；服务端 72 小时、移动实机、物理桌面、弱网、安装与完整跨设备矩阵仍待验收，发行门槛保持关闭。
+
 ## 2026-12-24 代码收尾与第十阶段安排（基线 de801a6）
 
 本轮按原分析的阶段顺序整理，先收尾前九阶段的源码、文档和必要回归，再进行第十阶段实机验收。下方 2026-12-23 的十项表采用另一种分组，不应将其序号与原分析逐项等同。版本仍为 `0.3.0-dev`、API v2、schema 10；查看端 ABI 4，主机 ABI 升为 5，同版构建，不增加旧接口兼容。
@@ -25,7 +54,7 @@ Linux 的登录恢复单独注册 XDG 启动项；首次在共享中启用时重
 
 Debian 测试环境缺少部分桌面采集和 H.264 运行库。依赖仅下载并解包至远端项目的 `.tools/`，未更改系统安装。修正测试程序执行权限后，store、api、client、accounts、remote、diagnostics、model 七个包通过；这不能替代 Linux 原生 CGO 服务和安装验收。双机媒体测试按本轮顺序暂停。
 
-提交 `64459e9` 的 [Android APK/JNI/JVM](https://github.com/sck03/NetGo/actions/runs/51475153704)、[Linux 桌面及独立包](https://github.com/sck03/NetGo/actions/runs/51475153793)、[Linux 服务端](https://github.com/sck03/NetGo/actions/runs/51475153828)、[VPS 节点](https://github.com/sck03/NetGo/actions/runs/51475153888)、[Windows](https://github.com/sck03/NetGo/actions/runs/51475153842)、[iOS](https://github.com/sck03/NetGo/actions/runs/51475153728)及 macOS 两种架构工作流全部通过。前九阶段本轮源码收尾和对应构建完成。本机 Windows 隔离 39 项、TLS、PE 导入与预算校验，以及两份 Windows ZIP/EXE 一致性已通过。当前 `NetGo.exe` 7,609,856 字节，`NetGoRemote.exe` 7,089,664 字节，Linux 独立 TAR 614,232 字节。构建和组件回归不计为第十阶段实机 PASS。
+提交 `64459e9` 的 [Android APK/JNI/JVM](https://github.com/sck03/NetGo/actions/runs/51475153704)、[Linux 桌面及独立包](https://github.com/sck03/NetGo/actions/runs/51475153793)、[Linux 服务端](https://github.com/sck03/NetGo/actions/runs/51475153828)、[VPS 节点](https://github.com/sck03/NetGo/actions/runs/51475153888)、[Windows](https://github.com/sck03/NetGo/actions/runs/51475153842)、[iOS](https://github.com/sck03/NetGo/actions/runs/51475153728)及 macOS 两种架构工作流全部通过。前九阶段本轮源码收尾和对应构建完成。本机 Windows 隔离 39 项、TLS、PE 导入与预算校验，以及两份 Windows ZIP/EXE 一致性已通过。该基线 `NetGo.exe` 7,609,856 字节，`NetGoRemote.exe` 7,089,664 字节，Linux 独立 TAR 614,232 字节。构建和组件回归不计为第十阶段实机 PASS。
 
 ### 第十阶段 · 当前 Windows/Debian 实测
 
