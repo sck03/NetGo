@@ -110,7 +110,7 @@ class NativeRemote(private val site: String, private val host: String, private v
     }
     companion object {
         init { System.loadLibrary("netgo-remote-jni") }
-        internal external fun initializeIdentityNative(seed: ByteArray): Boolean
+        external fun initializeIdentityNative(seed: ByteArray): Boolean
         external fun deviceCodeNative(): String
         external fun invitationAddressNative(invitation: String): String?
         external fun textLimitNative(): Int
