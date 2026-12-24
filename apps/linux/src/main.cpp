@@ -635,7 +635,7 @@ GtkWidget *siteControls(GtkWidget *box) {
     gtk_box_append(GTK_BOX(row), state->password);
     state->replace = gtk_check_button_new_with_label("替换此账号的其他连接");
     gtk_box_append(GTK_BOX(box), state->replace);
-    state->internet = gtk_check_button_new_with_label("通过旁路由访问互联网（需要账号授权）");
+    state->internet = netgo::desktop_linux::RemoteWorkspace::wrappedCheckButton("通过旁路由访问互联网（需要账号授权）");
     gtk_box_append(GTK_BOX(box), state->internet);
     state->connect = gtk_button_new_with_label("连接网络");
     gtk_box_append(GTK_BOX(row), state->connect);
@@ -721,7 +721,7 @@ GtkWidget *siteControls(GtkWidget *box) {
 }
 void startupControls(GtkWidget *row) {
     state->unattended =
-        gtk_check_button_new_with_label("无人值守：保存登录凭据并在系统登录后恢复（连接前勾选）");
+        netgo::desktop_linux::RemoteWorkspace::wrappedCheckButton("无人值守：保存登录凭据并在系统登录后恢复（连接前勾选）");
     gtk_box_append(GTK_BOX(row), state->unattended);
     g_signal_connect(state->unattended, "toggled", callback(+[](GtkCheckButton *button, void *) {
                          if (state->resettingStartup) return;

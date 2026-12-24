@@ -67,6 +67,14 @@ RemoteWorkspace::RemoteWorkspace(GtkWindow *window, bool direct) {
 void RemoteWorkspace::section(GtkWidget *box, const char *title) {
     gtk_box_append(GTK_BOX(box), label(title, "netgo-heading"));
 }
+GtkWidget *RemoteWorkspace::wrappedCheckButton(const char *text) {
+    auto button = gtk_check_button_new();
+    auto caption = gtk_label_new(text);
+    gtk_label_set_wrap(GTK_LABEL(caption), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(caption), 0);
+    gtk_check_button_set_child(GTK_CHECK_BUTTON(button), caption);
+    return button;
+}
 void RemoteWorkspace::status(GtkWidget *value) const {
     g_object_ref(value);
     gtk_box_remove(GTK_BOX(gtk_widget_get_parent(value)), value);

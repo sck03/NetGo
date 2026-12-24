@@ -1,4 +1,5 @@
 #include "direct_trust_controls.hpp"
+#include "remote_workspace.hpp"
 #include <vector>
 namespace netgo::desktop_linux {
 DirectTrustControls::DirectTrustControls(DirectDevice &device, GtkWindow *window, GtkWidget *box,
@@ -6,7 +7,7 @@ DirectTrustControls::DirectTrustControls(DirectDevice &device, GtkWindow *window
     std::function<void(bool)> saved, std::function<void(std::string)> status)
     : device_(device), window_(window), endpoint_(std::move(endpoint)), stop_(std::move(stop)),
       saved_(std::move(saved)), status_(std::move(status)) {
-    auto *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);gtk_box_append(GTK_BOX(box),row);
+    auto *row=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);gtk_box_append(GTK_BOX(box),row);
     peers_=gtk_drop_down_new(nullptr,nullptr);gtk_widget_set_hexpand(peers_,TRUE);gtk_box_append(GTK_BOX(row),peers_);
     g_signal_connect(peers_,"notify::selected",G_CALLBACK(+[](GObject *,GParamSpec *,void *p){static_cast<DirectTrustControls *>(p)->details();}),this);
     auto *copy=gtk_button_new_with_label("复制设备码");gtk_box_append(GTK_BOX(row),copy);
@@ -18,7 +19,7 @@ DirectTrustControls::DirectTrustControls(DirectDevice &device, GtkWindow *window
     g_signal_connect(remove,"clicked",G_CALLBACK(+[](GtkButton *,void *p){static_cast<DirectTrustControls *>(p)->revoke();}),this);
     details_=gtk_label_new("尚无已授权设备");gtk_label_set_wrap(GTK_LABEL(details_),TRUE);gtk_label_set_selectable(GTK_LABEL(details_),TRUE);
     gtk_box_append(GTK_BOX(box),details_);
-    resume_=gtk_check_button_new_with_label("允许已授权设备在用户登录后恢复共享（原 IP；首次启用会重启共享以保存系统许可）");
+    resume_=RemoteWorkspace::wrappedCheckButton("允许已授权设备在用户登录后恢复共享（原 IP；首次启用会重启共享以保存系统许可）");
     gtk_box_append(GTK_BOX(box),resume_);
     g_signal_connect(resume_,"toggled",G_CALLBACK(+[](GtkCheckButton *,void *p){static_cast<DirectTrustControls *>(p)->toggle();}),this);
     refresh();

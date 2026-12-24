@@ -7,6 +7,7 @@ struct RemoteWorkspace {
     GtkWidget *sidebar{}, *session{}, *toolbar{}, *tools{};
     explicit RemoteWorkspace(GtkWindow *window, bool direct);
     static void section(GtkWidget *box, const char *title);
+    static GtkWidget *wrappedCheckButton(const char *text);
     void status(GtkWidget *label) const;
     void picture(GtkWidget *picture) const;
 };
