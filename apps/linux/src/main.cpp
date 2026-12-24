@@ -15,6 +15,7 @@
 #include "viewer_permissions.hpp"
 #include "netgo_remote_client.h"
 #include "netgo_remote.h"
+#include "netgo_remote_clock.hpp"
 #include <gtk/gtk.h>
 #include <curl/curl.h>
 #include <filesystem>
@@ -1091,7 +1092,7 @@ void activate(GtkApplication *app, void *) {
         if (state->directResumePending && !saved.value("resume", "").empty()) {
             gtk_editable_set_text(GTK_EDITABLE(state->bindAddress), saved.at("resume").get<std::string>().c_str());
             gtk_editable_set_text(GTK_EDITABLE(state->mapping), saved.at("mapping").get<std::string>().c_str());
-            state->directResumeUntil = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+            state->directResumeUntil = gint64(netgo::remote::monotonic_time_ms()*1000) + 60 * G_USEC_PER_SEC;
         } else state->directResumePending = false;
         state->timer = g_timeout_add(1000, [](void *) -> gboolean {
             if (!state->alive) { state->timer = 0; return G_SOURCE_REMOVE; }
@@ -1109,7 +1110,7 @@ void activate(GtkApplication *app, void *) {
                 state->hostSession.stop(); state->directResumePending = false; hostStatus("桌面锁屏或会话断开，共享已停止；请手动重新开启");
             }
             if (state->directResumePending && !state->hostSession.running()) {
-                const auto now = g_get_monotonic_time();
+                const auto now = gint64(netgo::remote::monotonic_time_ms()*1000);
                 const auto saved = state->directDevice->snapshot();
                 if (now >= state->directResumeUntil || saved.value("resume", "").empty()) {
                     state->directResumePending = false; hostStatus("原 IP 或用户桌面未能在 60 秒内就绪，请手动开启共享");

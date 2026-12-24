@@ -1,0 +1,17 @@
+package org.netgo.client
+
+import java.lang.reflect.Modifier
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NativeIdentityAbiTest {
+    @Test fun identityInitializerHasTheExactJniNameAndSignature() {
+        // Metadata lookup does not initialize the companion or load the library.
+        // Kotlin internal methods acquire a module suffix and break JNI lookup.
+        val companion = Class.forName("org.netgo.client.NativeRemote\$Companion", false, javaClass.classLoader)
+        val method = companion.getDeclaredMethod("initializeIdentityNative", ByteArray::class.java)
+        assertTrue(Modifier.isNative(method.modifiers))
+        assertEquals(java.lang.Boolean.TYPE, method.returnType)
+    }
+}

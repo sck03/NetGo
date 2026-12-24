@@ -123,8 +123,9 @@ struct SiteItem: Identifiable, Equatable {
     @Published private(set) var directGrants: [DirectGrantItem] = []
     @Published private(set) var directResume = false
     private var directRecoveryPending = true
-    private var directRecoveryUntil = Date().addingTimeInterval(60)
-    private var nextDirectRecovery = Date.distantPast
+    private let directClock = ContinuousClock()
+    private var directRecoveryUntil = ContinuousClock().now.advanced(by:.seconds(60))
+    private var nextDirectRecovery = ContinuousClock().now
     private func refreshDirectGrants() {
         guard directDevice.policy != nil else {
             if !directGrants.isEmpty {directGrants=[]};if directResume {directResume=false};directRecoveryPending=false;return
@@ -158,10 +159,11 @@ struct SiteItem: Identifiable, Equatable {
         }
         guard directRecoveryPending else { return }
         guard directResume, !unattended, let saved=directDevice.state(), !saved.resume.isEmpty else { directRecoveryPending=false;return }
-        if Date()>=directRecoveryUntil { directRecoveryPending=false;sharingMessage="原 IP 或桌面未在 60 秒内就绪，请手动共享";return }
-        guard Date()>=nextDirectRecovery, DirectStartup.registered, DirectDesktop.available,
+        let now=directClock.now
+        if now>=directRecoveryUntil { directRecoveryPending=false;sharingMessage="原 IP 或桌面未在 60 秒内就绪，请手动共享";return }
+        guard now>=nextDirectRecovery, DirectStartup.registered, DirectDesktop.available,
               DirectDesktop.addressAvailable(saved.resume), !host.isRunning else { return }
-        nextDirectRecovery=Date().addingTimeInterval(10)
+        nextDirectRecovery=now.advanced(by:.seconds(10))
         shareDirect(saved.resume,mapping:saved.mapping)
     }
     func shareDirect(_ ip: String, mapping: String) {
