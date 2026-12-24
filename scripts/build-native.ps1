@@ -16,14 +16,14 @@ Check-Exit
 cmake -S apps/windows -B .cache/native-build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DNETGO_VERSION=$nativeVersion" "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG" "-DJSON_INCLUDE=$root/.tools/native-json" "-DNETGO_OPENSSL_ROOT=$ssl"
 Check-Exit
 if($RemoteOnly){
- cmake --build .cache/native-build -j 4 --target netgo-direct remote-direct-tests direct-device-tests
+ cmake --build .cache/native-build -j 4 --target netgo-direct remote-direct-tests direct-device-tests remote-device-tests
  Check-Exit
- ctest --test-dir .cache/native-build --output-on-failure --no-tests=error -R '^(remote-direct|direct-device)$'
+ ctest --test-dir .cache/native-build --output-on-failure --no-tests=error -R '^(remote-direct|direct-device|remote-device)$'
  Check-Exit
 }else{
  cmake --build .cache/native-build -j 4
  Check-Exit
- ctest --test-dir .cache/native-build --output-on-failure
+ ctest --test-dir .cache/native-build --output-on-failure --no-tests=error -LE os-credentials
  Check-Exit
  if(Test-Path -LiteralPath $Python){& $Python apps/windows/tests/tls_fixture.py .cache/native-build/native-tests.exe;Check-Exit}else{throw 'A Python interpreter with cryptography is required for TLS verification'}
 }

@@ -4,9 +4,11 @@
 #include <stdexcept>
 #include <string>
 namespace netgo::desktop_linux {
-void configureStartup(bool enabled) {
+namespace {
+void configure(bool enabled, bool direct) {
     auto directory = std::filesystem::path(g_get_user_config_dir()) / "autostart";
-    auto target = directory / "org.netgo.desktop.desktop";
+    auto target = directory / (direct ? "org.netgo.remote.desktop" : "org.netgo.desktop.desktop");
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(target))) throw std::runtime_error("登录启动项不能是链接");
     if (!enabled) {
         std::error_code error;
         std::filesystem::remove(target, error);
@@ -27,6 +29,7 @@ void configureStartup(bool enabled) {
         quoted += c;
     }
     quoted += '"';
+    if (direct) quoted += " --direct --resume-direct";
     auto content = "[Desktop Entry]\nType=Application\nName=NetGo Unattended\nExec=" + quoted +
                    "\nTerminal=false\nX-GNOME-Autostart-enabled=true\n";
     GError *error = nullptr;
@@ -37,4 +40,7 @@ void configureStartup(bool enabled) {
     if (!saved)
         throw std::runtime_error("无法保存登录启动项");
 }
+}
+void configureStartup(bool enabled) { configure(enabled, false); }
+void configureDirectStartup(bool enabled) { configure(enabled, true); }
 }

@@ -1,5 +1,6 @@
 """Stage an explicit platform asset list, separate from logs and raw App folders."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,27 @@ def archive_check(path):
                 safe(item.name)
                 if item.name in names or not (item.isfile() or item.isdir()): raise ValueError('重复或特殊归档条目')
                 names.add(item.name)
+            if '-remote-linux-' in path.name:
+                folder = 'remote-linux-amd64/'
+                files = {'netgo-remote', 'netgo-remote.desktop', 'THIRD_PARTY_NOTICES.md', 'README.md'}
+                if names != {folder + name for name in files | {'SHA256SUMS'}}:
+                    raise ValueError('Linux 独立直连包文件清单不符')
+                with archive.extractfile(folder + 'SHA256SUMS') as manifest:
+                    lines = manifest.read().decode('utf-8').splitlines()
+                expected = {}
+                for line in lines:
+                    digest, separator, name = line.partition('  ')
+                    if not separator or name not in files or name in expected or len(digest) != 64:
+                        raise ValueError('Linux 独立直连包摘要清单无效')
+                    expected[name] = digest
+                if expected.keys() != files:
+                    raise ValueError('Linux 独立直连包缺少文件摘要')
+                for name, digest in expected.items():
+                    with archive.extractfile(folder + name) as source:
+                        if hashlib.file_digest(source, 'sha256').hexdigest() != digest:
+                            raise ValueError('Linux 独立直连包摘要不符：' + name)
+                if expected['netgo-remote'] != checksum(path.parent / 'remote-linux-amd64/netgo-remote'):
+                    raise ValueError('Linux 独立直连包与构建程序不符')
 
 def assets(data, root=ROOT):
     target, version, arch = data['target'], data['version'], data['arch']
@@ -47,7 +69,9 @@ def assets(data, root=ROOT):
             (f'dist/remote-windows-{arch}/NetGoRemote-{version}-windows-{arch}.zip', None),
             ('dist/windows-client/BUILDINFO.json', 'BUILDINFO'),
         ],
-        'linux-client': [('dist/'+prefix+'-linux-client-'+arch+'.tar.gz',None),('dist/linux-desktop-amd64/BUILDINFO.json','BUILDINFO')],
+        'linux-client': [('dist/'+prefix+'-linux-client-'+arch+'.tar.gz',None),
+                         ('dist/'+prefix+'-remote-linux-'+arch+'.tar.gz',None),
+                         ('dist/linux-desktop-amd64/BUILDINFO.json','BUILDINFO')],
         'linux-server': [('dist/linux-server/'+prefix+'-linux-'+arch+'.zip',None),('dist/linux-server/netgo-server-installer-linux-'+arch,None),('dist/linux-server/BUILDINFO-server.json','BUILDINFO'),('dist/linux-server/SBOM-server.cdx.json','SBOM.cdx')],
         'vps': [('dist/vps-package/'+prefix+'-vps-linux-'+arch+'.zip',None),('dist/vps-package/netgo-vps-installer-linux-'+arch,None),('dist/vps-package/BUILDINFO-vps.json','BUILDINFO')],
         'android': [('dist/android-client/'+prefix+'-android-'+arch+'-debug.apk',None),('dist/android-client/'+prefix+'-android-'+arch+'-unsigned.apk',None),('dist/android-client/BUILDINFO.json','BUILDINFO')],

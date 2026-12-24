@@ -13,7 +13,7 @@ struct Frame {
 struct HostCallbacks {
     std::function<bool()> running;
     std::function<void(std::string)> status;
-    std::function<bool(const std::string &, uint32_t)> consent;
+    std::function<bool(const std::string &, uint32_t, int64_t *)> consent;
     bool unattended = false;
     const ng_direct_identity *direct = nullptr; // owned by window until both workers join
     std::string bindAddress;

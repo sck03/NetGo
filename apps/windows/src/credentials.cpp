@@ -14,7 +14,10 @@ std::string credentialRead(const std::string& target) {
         throw Error("credential_read_failed");
     }
     std::unique_ptr<void, decltype(&CredFree)> owner(c, CredFree);
-    if (!c->CredentialBlobSize) return {};
+    if (!c->CredentialBlobSize) {
+        if (target == "direct-v1/identity") throw Error("direct_identity_corrupt");
+        return {};
+    }
     return {reinterpret_cast<char*>(c->CredentialBlob), c->CredentialBlobSize};
 }
 void credentialWrite(const std::string& target, const std::string& value) {

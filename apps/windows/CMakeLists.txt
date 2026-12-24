@@ -30,7 +30,8 @@ add_subdirectory(../../packages/remote-ticket remote-ticket)
 add_subdirectory(../../packages/remote-transport remote-transport)
 add_subdirectory(../../packages/remote-client remote-client)
 add_library(netgo-remote-window STATIC src/remote_process.cpp remote/src/remote_runtime.cpp
-    remote/src/host_input.cpp remote/src/remote_window.cpp remote/src/remote_dialogs.cpp remote/src/direct_device.cpp)
+    remote/src/host_input.cpp remote/src/remote_window.cpp remote/src/remote_dialogs.cpp
+    remote/src/remote_consent.cpp remote/src/direct_device.cpp)
 target_include_directories(netgo-remote-window PUBLIC remote/include)
 target_link_libraries(netgo-remote-window PUBLIC netgo-keys netgo-capture netgo-video netgo-audio
     netgo-remote-client shell32 comctl32 comdlg32 uxtheme gdi32 imm32 iphlpapi wtsapi32)
@@ -46,6 +47,11 @@ if(MINGW)
 endif()
 
 include(CheckIPOSupported)
+option(NETGO_MEDIA_PROBE "Build the manual isolated two-device media probe" OFF)
+if(NETGO_MEDIA_PROBE)
+  add_executable(netgo-media-probe ../../tests/network/native_media_probe.cpp)
+  target_link_libraries(netgo-media-probe PRIVATE netgo-remote-window)
+endif()
 check_ipo_supported(RESULT netgo_ipo_supported OUTPUT netgo_ipo_error LANGUAGES CXX)
 if(netgo_ipo_supported)
   set_property(TARGET netgo-platform netgo-keys netgo-connection netgo-remote-window netgo-direct netgo PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)

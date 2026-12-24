@@ -75,7 +75,7 @@ func PruneDependencies(before, st *State) {
 		_, oldHost := before.Hosts[r.HostID]
 		_, oldController := before.Devices[r.ControllerID]
 		if !u && oldUser || !h && oldHost || !c && oldController || c && d.DeletePending {
-			r.Close(time.Now())
+			r.Close(time.Now(), "dependency_changed")
 			st.RemoteSessions[id] = r
 		}
 	}

@@ -56,6 +56,21 @@ func TestRuntimeAlertsAreBoundedRedactedAndNeverInventNetworkAcceptance(t *testi
 	}
 }
 
+func TestAuthenticationFailureWindow(t *testing.T) {
+	var w failureWindow
+	for range 2500 {
+		w.add(10)
+	}
+	w.add(69)
+	if w.total(69) != 2501 || w.total(70) != 1 {
+		t.Fatal("truncated burst or stale bucket")
+	}
+	w.add(70)
+	if w.total(70) != 2 || w.total(130) != 0 {
+		t.Fatal("bucket reuse")
+	}
+}
+
 func TestConfiguredCertificateRenewalAndHostnameAlerts(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

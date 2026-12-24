@@ -114,7 +114,7 @@ onUnmounted(() => { alive = false; query.invalidate(); stopPoll?.(); clearTimeou
   <section class="card">
     <h3>本页电脑正在进行的远控</h3>
     <div v-for="session in activeSessions" :key="session.id" class="access-row">
-      <div><strong>{{ inventory.users[session.user_id] || session.user_id }}</strong><small>连接 {{ hostNames[session.host_id] || session.host_id }}</small></div>
+      <div><strong>{{ inventory.users[session.user_id] || session.user_id }}</strong><small>主控设备：{{ session.controller_id }}</small><small>连接 {{ hostNames[session.host_id] || session.host_id }}</small></div>
       <div><span class="status-pill" :class="session.state === 'active' ? 'ready' : 'busy'">{{ session.state === 'active' ? '已连接' : '连接验证中' }}</span><small>{{ label(session.capabilities) }}</small></div>
       <button class="secondary danger-text" :disabled="busy" @click="stopSession(session.id)">停止会话</button>
     </div>

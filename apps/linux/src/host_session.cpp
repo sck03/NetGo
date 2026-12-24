@@ -22,7 +22,7 @@ void HostSession::run(const std::string& site, const std::string& socket,
     } bridge{*this, site, socket, callbacks, {}};
     try {
         auto caps = bridge.media.prepare(59, std::filesystem::path(root) / (callbacks.direct ? "direct-portal" : "portal-restore"),
-                                         unattended, [this] { return active_.load(); });
+                                         unattended || callbacks.portalRestore, [this] { return active_.load(); });
         auto folder = std::filesystem::path(root) / (callbacks.direct ? "DirectExchange" : "Exchange");
         std::filesystem::create_directories(folder);
         if (chmod(folder.c_str(), 0700) != 0) throw std::runtime_error("remote_exchange_permissions");
@@ -36,16 +36,20 @@ void HostSession::run(const std::string& site, const std::string& socket,
         o.capabilities = caps;
         o.unattended = unattended;
         o.context = &bridge;
-        o.active = [](void* p) -> int32_t { return static_cast<Context*>(p)->session.active_; };
+        o.active = [](void* p) -> int32_t {
+            auto &b = *static_cast<Context*>(p);
+            return b.session.active_ && (!b.callbacks.desktopAvailable || b.callbacks.desktopAvailable());
+        };
         o.control = [](void* p, const char* method, const char* path, const char* body, const char* key,
                        char* output, size_t capacity, size_t* length) -> int32_t {
             auto& b = *static_cast<Context*>(p);
             return remoteControl(b.socket, b.site, b.session.active_, method, path, body, key, output, capacity, length);
         };
-        o.consent = [](void* p, const char* user, uint32_t capabilities) -> int32_t {
+        o.consent = [](void* p, const char* user, uint32_t capabilities, int64_t *expires) -> int32_t {
             auto& b = *static_cast<Context*>(p);
             return requestConsent(b.callbacks.window, b.callbacks.dispatch,
-                                  [&b] { return b.session.active_.load(); }, user, capabilities, b.callbacks.direct != nullptr);
+                                  [&b] { return b.session.active_.load() && (!b.callbacks.desktopAvailable || b.callbacks.desktopAvailable()); },
+                                  user, capabilities, b.callbacks.direct != nullptr, b.callbacks.directDevice, expires);
         };
         o.open = [](void* p, uint32_t capabilities, uint32_t* w, uint32_t* h, uint32_t* fps) -> int32_t {
             auto& b = *static_cast<Context*>(p);
@@ -81,7 +85,8 @@ void HostSession::run(const std::string& site, const std::string& socket,
         o.status = [](void* p, const char* code) {
             std::string text = code;
             if (text == "remote_host_unattended") text = "无人值守共享已开启；仅接受站点授权账号";
-            else if (text == "remote_host_waiting") text = "共享已开启，连接需要本机确认";
+            else if (text == "remote_host_waiting") text = static_cast<Context*>(p)->callbacks.directDevice ?
+                "共享已开启；已授权设备可免确认，其余连接需本机确认" : "共享已开启，连接需要本机确认";
             else if (text == "remote_host_connected") text = "正在共享桌面";
             static_cast<Context*>(p)->callbacks.status(netgo::remote::accessMessage(text));
         };

@@ -1,4 +1,5 @@
 #include "remote_inventory.hpp"
+#include "remote_format.hpp"
 #include "remote_control.hpp"
 #include "remote_acquire.hpp"
 #include "remote_scheduling.hpp"
@@ -294,11 +295,11 @@ void stream(ng_remote_client &c, netgo::remote::Connection &connection, uint32_t
         lease->heartbeat();
         connection.authorize(live);
     }
-    auto width = format.at("width").get<uint32_t>(), height = format.at("height").get<uint32_t>(),
-         fps = format.at("fps").get<uint32_t>();
-    require(width >= 2 && width <= 8192 && height >= 2 && height <= 8192 && fps >= 1 && fps <= 120 &&
-                format.value("capabilities", caps) == caps,
+    const auto video = netgo::remote::VideoFormat::parse(format);
+    require(video.valid() && format.contains("capabilities") && format.at("capabilities").is_number_unsigned() &&
+                format.at("capabilities") == caps,
             "remote_format_unsupported");
+    const auto [width, height, fps] = video;
     require(c.options.format(c.options.context, width, height, fps, caps) == 0,
             "remote_decoder_unavailable");
     c.status("remote_connected");
@@ -446,18 +447,11 @@ void run(ng_remote_client &c) {
     auto ctx = c.call("CONTEXT", "");
     require(ctx.at("site_id") == c.site, "remote_site_mismatch");
     auto inventory = netgo::remote::inventoryPage([&](const std::string& path){return c.call("GET",path);}, {}, c.host);
-    uint32_t available = 0;
-    bool found = false;
-    for (const auto &h : inventory.at("hosts"))
-        if (h.at("id") == c.host) {
-            found = true;
-            auto state = h.at("status").get<std::string>();
-            require(state != "busy", "remote_host_busy");
-            require(state == "ready", "remote_host_unavailable");
-            available = h.at("available_capabilities").get<uint32_t>() & h.at("capabilities").get<uint32_t>();
-        }
-    require(found, "remote_host_unavailable");
-    auto requested = c.options.capabilities & available;
+    const auto &hosts = inventory.at("hosts");
+    require(!hosts.empty(), "remote_host_unavailable");
+    const auto &host = hosts.front(); // inventoryPage verifies the exact target and at most one row.
+    if (auto error = netgo::remote::connectionError(host)) throw std::runtime_error(error);
+    auto requested = c.options.capabilities & host.at("available_capabilities").get<uint32_t>();
     require((requested & NG_REMOTE_VIEW) != 0, "remote_view_forbidden");
     Key nonce{};
     require(RAND_bytes(nonce.data(), nonce.size()) == 1, "remote_random_failed");

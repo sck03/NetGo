@@ -227,11 +227,14 @@ struct Connection::Impl {
         bool interactive = false;
         std::array<std::uint8_t, 12> header{'N', 'G', 'R', '2'};
         std::vector<uint8_t> bytes;
+        std::size_t mediaSize = 0;
+        std::size_t size() const { return mediaSize ? mediaSize : bytes.size(); }
         std::size_t offset = 0;
         Clock::time_point deadline;
     };
     // Stable nodes preserve SSL_write retry buffer addresses during insertion.
     std::list<Output> output;
+    std::unique_ptr<std::uint8_t[]> media;
     std::size_t outputBytes = 0;
     bool outputWantsWrite = true;
     void checkOutput(Kind type, std::size_t size) const {
@@ -364,8 +367,11 @@ void Connection::send(const Message &message) {
         impl_->transfer(const_cast<std::uint8_t *>(message.body.data()), message.body.size(), true, deadline);
 }
 void Connection::enqueue(Message message) {
+    queue(std::move(message), 0);
+}
+void Connection::queue(Message message, std::size_t mediaSize) {
     auto kind = static_cast<std::uint32_t>(message.kind);
-    auto size = message.body.size();
+    auto size = mediaSize ? mediaSize : message.body.size();
     auto &p = *impl_;
     p.checkOutput(message.kind, size);
     Impl::Output item;
@@ -376,8 +382,9 @@ void Connection::enqueue(Message message) {
     put(item.header.data() + 4, kind);
     put(item.header.data() + 8, std::uint32_t(size));
     item.bytes = std::move(message.body);
+    item.mediaSize = mediaSize;
     item.deadline = Clock::now() + std::chrono::seconds(3);
-    p.outputBytes += item.bytes.size() + item.header.size();
+    p.outputBytes += size + item.header.size();
     // Never move the front: OpenSSL may require an exact retry even before its
     // offset advances. Preserve order within both control and media/file lanes.
     auto position = p.output.end();
@@ -387,12 +394,15 @@ void Connection::enqueue(Message message) {
     }
     p.output.insert(position, std::move(item));
 }
-void Connection::enqueue(Kind type, const std::uint8_t *bytes, std::size_t size) {
-    impl_->checkOutput(type, size);
-    require(bytes || !size, "remote_invalid_message");
-    Message message{type, {}};
-    if (size) message.body.assign(bytes, bytes + size);
-    enqueue(std::move(message));
+std::uint8_t *Connection::mediaBuffer() {
+    require(!outputPending(), "remote_output_backpressure");
+    if (!impl_->media) impl_->media.reset(new std::uint8_t[max_message]);
+    return impl_->media.get();
+}
+void Connection::enqueueMedia(Kind kind, std::size_t size) {
+    require(!outputPending(), "remote_output_backpressure");
+    require(impl_->media && size && (kind == Kind::video || kind == Kind::audio), "remote_invalid_media");
+    queue({kind, {}}, size);
 }
 bool Connection::outputPending() const { return !impl_->output.empty(); }
 void Connection::waitOutput(std::uint32_t idle_ms) {
@@ -410,8 +420,8 @@ bool Connection::flush() {
         require(Clock::now() < item.deadline, "remote_transport_timeout");
         auto header = item.offset < item.header.size();
         auto offset = header ? item.offset : item.offset - item.header.size();
-        auto data = header ? item.header.data() : item.bytes.data();
-        auto size = header ? item.header.size() : item.bytes.size();
+        auto data = header ? item.header.data() : item.mediaSize ? p.media.get() : item.bytes.data();
+        auto size = header ? item.header.size() : item.size();
         auto count = std::min<std::size_t>(16384, size - offset);
         std::size_t n = 0;
         int result = SSL_write_ex(p.tls.get(), data + offset, count, &n);
@@ -425,8 +435,8 @@ bool Connection::flush() {
         require(n > 0 && n <= count, "remote_connection_failed");
         p.outputWantsWrite = true;
         item.offset += n;
-        if (item.offset == item.header.size() + item.bytes.size()) {
-            p.outputBytes -= item.header.size() + item.bytes.size();
+        if (item.offset == item.header.size() + item.size()) {
+            p.outputBytes -= item.header.size() + item.size();
             p.output.pop_front();
         }
     }

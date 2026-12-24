@@ -31,7 +31,7 @@ func TestRemoteHistoryHidesExpiredRowsBeforeSweep(t *testing.T) {
 			r := a.Session
 			r.ID = fmt.Sprintf("expired-%03d", i)
 			r.CreatedAt = f.now.Add(-26 * time.Hour)
-			r.Close(f.now.Add(-25 * time.Hour))
+			r.Close(f.now.Add(-25 * time.Hour), "host_closed")
 			st.RemoteSessions[r.ID] = r
 		}
 		return nil

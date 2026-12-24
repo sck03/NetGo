@@ -2,7 +2,7 @@
 import { onUnmounted, ref } from 'vue'
 import { LatestQuery } from '../../../packages/ui/query'
 import { adminAPI } from '../../../packages/ui/admin-api'
-import { remotePermissions } from '../../../packages/ui/remote'
+import { closeReasonLabel, remotePermissions } from '../../../packages/ui/remote'
 import type { RemoteHistoryPage, AdminRequest } from '../../../packages/ui/contracts'
 const props = defineProps<{ request: AdminRequest }>()
 const page = ref<RemoteHistoryPage>({ sessions: [], next_before: '', users: {}, hosts: {} })
@@ -29,8 +29,8 @@ onUnmounted(() => { alive=false; query.invalidate() })
     <div class="panel-heading"><div><h3>已结束的远控</h3><p>显示最近 24 小时内结束的会话，按申请时间倒序排列。更早的操作可在审计记录中查询。</p></div><button class="secondary" :disabled="busy" @click="load()">{{ loaded ? '刷新记录' : '查看记录' }}</button></div>
     <p v-if="error" class="alert error" role="alert">{{ error }}</p>
     <div v-for="session in page.sessions" :key="session.id" class="access-row">
-      <div><strong>{{ page.users[session.user_id] || session.user_id }}</strong><small>{{ page.hosts[session.host_id] || session.host_id }}</small></div>
-      <div><small>申请：{{ new Date(session.created_at).toLocaleString() }}</small><small>结束：{{ new Date(session.closed_at).toLocaleString() }}</small></div>
+      <div><strong>{{ page.users[session.user_id] || session.user_id }}</strong><small>主控设备：{{ session.controller_id }}</small><small>连接 {{ page.hosts[session.host_id] || session.host_id }}</small></div>
+      <div><small>申请：{{ new Date(session.created_at).toLocaleString() }}</small><small>结束：{{ new Date(session.closed_at).toLocaleString() }}</small><small>{{ closeReasonLabel(session.close_reason) }}</small></div>
       <div><small>授权生效时长：{{ duration(session.activated_at, session.closed_at) }}</small><small>{{ remotePermissions.filter(p => session.capabilities & p.bit).map(p => p.name).join('、') }}</small></div>
     </div>
     <p v-if="loaded && !page.sessions.length" class="empty">没有保留的已结束会话。</p>

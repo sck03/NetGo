@@ -68,6 +68,7 @@ def exercise(page, url, width):
     sessions = page.get_by_role('region', name='有效会话')
     for section in (devices, sessions):
         expect(section.locator('.resource')).to_have_count(50)
+    expect(sessions.get_by_text('设备：' + 'd' * 64, exact=True)).to_be_visible()
     check_layout(page)
     for section, label, nd, ns in [(devices, '下一页', 1, 50), (sessions, '下一页', 1, 1), (devices, '第一页', 50, 1)]:
         section.get_by_text(label).click()
@@ -76,6 +77,9 @@ def exercise(page, url, width):
 
     tab('远程桌面')
     expect(page.locator('.remote-stats strong').first).to_have_text('0')
+    button('查看记录').click()
+    expect(page.get_by_text('主控设备：' + 'c' * 64, exact=True)).to_be_visible()
+    expect(page.get_by_text('被控端结束', exact=True)).to_be_visible()
     check_layout(page)
     tab('诊断与审计')
     audit = page.get_by_role('table', name='管理审计')

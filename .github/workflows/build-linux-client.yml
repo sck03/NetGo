@@ -79,13 +79,17 @@ jobs:
       - name: Check native window lifecycle
         env:
           GTK_A11Y: none
-        run: xvfb-run -a dist/linux-desktop-amd64/netgo-desktop --smoke
+        run: |
+          xvfb-run -a dist/linux-desktop-amd64/netgo-desktop --smoke
+          xvfb-run -a dist/remote-linux-amd64/netgo-remote --smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ needs.prepare.outputs.artifact_name }}
           path: |
             dist/NetGo-*-linux-client-*.tar.gz
             dist/linux-desktop-amd64/SHA256SUMS
+            dist/NetGo-*-remote-linux-*.tar.gz
+            dist/remote-linux-amd64/SHA256SUMS
           if-no-files-found: error
 
       - name: Stage verified runtime assets for optional release

@@ -8,6 +8,8 @@
 #include "remote_viewer_session.hpp"
 #include "control_jobs.hpp"
 #include "startup.hpp"
+#include "direct_device.hpp"
+#include "direct_trust_controls.hpp"
 #include "service.hpp"
 #include "remote_actions.hpp"
 #include "viewer_permissions.hpp"
@@ -44,8 +46,12 @@ struct State {
     GtkWidget *window = nullptr, *profiles = nullptr, *alias = nullptr, *password = nullptr,
               *notice = nullptr, *hosts = nullptr, *picture = nullptr, *connect = nullptr,
               *remoteButton = nullptr, *hostMore = nullptr;
-    std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)> direct{nullptr, ng_direct_identity_destroy};
+    std::unique_ptr<netgo::desktop_linux::DirectDevice> directDevice;
+    std::shared_ptr<const ng_direct_identity> direct;
     GtkWidget *invitation = nullptr, *bindAddress = nullptr, *mapping = nullptr;
+    std::unique_ptr<netgo::desktop_linux::DirectTrustControls> directTrust;
+    bool directResumePending = false, directResumeRestart = false;
+    gint64 directResumeUntil = 0;
     GtkIMContext *ime = nullptr;
     netgo::desktop_linux::ServiceSupervisor service;
     GtkWidget *internet = nullptr;
@@ -296,6 +302,7 @@ void view(std::string host) {
     if (state->viewer.joinable())
         state->viewer.join();
     gtk_widget_set_sensitive(state->remoteButton, FALSE);
+    if (state->direct) gtk_widget_set_sensitive(state->invitation, FALSE);
     auto site = state->site;
     const auto version = *started;
     const auto requested = state->permissions.begin();
@@ -441,6 +448,7 @@ void view(std::string host) {
             if (state->viewing.finish(version) && state->alive) {
                 clearViewer();
                 state->permissions.finish();
+                if (state->direct) gtk_widget_set_sensitive(state->invitation, TRUE);
                 gtk_widget_set_sensitive(state->remoteButton, TRUE);
             }
         });
@@ -462,6 +470,9 @@ void shareDesktop() {
     const bool unattended = !state->direct && gtk_check_button_get_active(GTK_CHECK_BUTTON(state->unattended));
     const char *address = state->direct ? gtk_editable_get_text(GTK_EDITABLE(state->bindAddress)) : "";
     if (state->direct) {
+        if (!state->directDevice->desktopAvailable()) {
+            hostStatus("当前用户桌面未就绪或已锁屏，禁止共享；无法读取桌面状态时也不会共享"); return;
+        }
         char text[NG_DIRECT_INVITATION_SIZE]{};
         if (ng_direct_make_invitation(state->direct.get(), address, NG_DIRECT_PORT, nullptr, text, sizeof(text))) {
             hostStatus("请输入本机可达的 IPv4 或 IPv6 地址");
@@ -469,14 +480,23 @@ void shareDesktop() {
         }
     }
     try {
-        if (state->hostSession.start(state->site, state->socket, state->root, unattended,
-                {[] { return GTK_WINDOW(state->window); }, mainThread, hostStatus,
-                 [epoch] { mainThread([epoch] {
+        netgo::desktop_linux::HostSession::Callbacks callbacks;
+        callbacks.window = [] { return GTK_WINDOW(state->window); };
+        callbacks.dispatch = mainThread; callbacks.status = hostStatus;
+        callbacks.permissionBlocked = [epoch] { mainThread([epoch] {
                      if (state->alive && state->epoch.matches(epoch)) state->suspended = true;
-                 }); }, state->direct.get(), address, [] { mainThread([] {
+                 }); };
+        callbacks.direct = state->direct.get(); callbacks.bindAddress = address;
+        if (state->directDevice) {
+            callbacks.directDevice = state->directDevice->policy();
+            callbacks.desktopAvailable = [] { return state->alive && state->directDevice->desktopAvailable(); };
+            callbacks.portalRestore = !state->directDevice->snapshot().value("resume", "").empty();
+        }
+        callbacks.finished = [] { mainThread([] {
                      if (state->alive && state->direct && !state->hostSession.running())
                          gtk_widget_set_sensitive(state->bindAddress, TRUE);
-                 }); }})) {
+                 }); };
+        if (state->hostSession.start(state->site, state->socket, state->root, unattended, std::move(callbacks))) {
             state->suspended = false;
             if (state->direct) gtk_widget_set_sensitive(state->bindAddress, FALSE);
         }
@@ -774,8 +794,30 @@ void directSharingControls(GtkWidget *row) {
             return;
         }
         gdk_clipboard_set_text(gtk_widget_get_clipboard(state->window), invitation);
-        status("已复制邀请。共享开启后，仍需在本机确认每次连接。");
+        status("已复制邀请。只有已授权且权限未超出的设备可免确认，其余连接需本机确认。");
     }), nullptr);
+}
+void refreshDirectGrants() {
+    if (state->directTrust) state->directTrust->refresh();
+}
+void directTrustControls(GtkWidget *box) {
+    state->directTrust = std::make_unique<netgo::desktop_linux::DirectTrustControls>(*state->directDevice,
+        GTK_WINDOW(state->window), box, [] { return std::pair<std::string,std::string>{
+            gtk_editable_get_text(GTK_EDITABLE(state->bindAddress)),gtk_editable_get_text(GTK_EDITABLE(state->mapping))}; },
+        [] {state->directResumePending=false;state->directResumeRestart=false;state->hostSession.stop();},
+        [](bool enabled) {state->directResumePending=false;state->directResumeRestart=false;
+            if(enabled && state->hostSession.running()){state->directResumeRestart=true;state->hostSession.stop();}},hostStatus);
+}
+void invitationChanged(GtkEditable *entry, void *) {
+    if (!state->alive || !gtk_widget_get_sensitive(state->invitation)) return;
+    const char *invitation = gtk_editable_get_text(entry);
+    char address[NG_DIRECT_INVITATION_SIZE]{};
+    const bool valid = *invitation && !ng_direct_invitation_address(state->direct.get(), invitation, address, sizeof(address));
+    state->permissions.reset();
+    state->permissions.setEnabled(valid);
+    gtk_widget_set_sensitive(state->remoteButton, valid);
+    if (valid) status(std::string("目标地址：") + address + "；默认仅观看，可另选本次权限。");
+    else status(*invitation ? "邀请无效，请粘贴另一台设备的完整邀请。" : "请粘贴对方的直连邀请。");
 }
 void activate(GtkApplication *app, void *) {
     // GtkApplication emits activate again when a second launcher forwards its
@@ -797,12 +839,15 @@ void activate(GtkApplication *app, void *) {
     gtk_window_set_child(GTK_WINDOW(state->window), box);
     auto row = state->direct ? directControls(box) : siteControls(box);
     state->permissions.append(row);
-    if (state->direct)
-        g_signal_connect(state->invitation, "changed", callback(+[](GtkEditable *, void *) { state->permissions.reset(); }), nullptr);
-    else
-        g_signal_connect(state->hosts, "notify::selected", callback(+[](GObject *, GParamSpec *, void *) { state->permissions.reset(); }), nullptr);
     state->remoteButton = gtk_button_new_with_label("打开远程桌面");
     gtk_box_append(GTK_BOX(row), state->remoteButton);
+    if (state->direct) {
+        gtk_widget_set_sensitive(state->remoteButton, FALSE);
+        state->permissions.setEnabled(false);
+        g_signal_connect(state->invitation, "changed", callback(invitationChanged), nullptr);
+    } else {
+        g_signal_connect(state->hosts, "notify::selected", callback(+[](GObject *, GParamSpec *, void *) { state->permissions.reset(); }), nullptr);
+    }
     g_signal_connect(state->remoteButton, "clicked", callback(+[](GtkButton *, void *) {
                          if (state->direct) {
                              view(gtk_editable_get_text(GTK_EDITABLE(state->invitation)));
@@ -817,6 +862,7 @@ void activate(GtkApplication *app, void *) {
     gtk_box_append(GTK_BOX(box), row);
     if (state->direct) directSharingControls(row);
     else startupControls(row);
+    if (state->direct) directTrustControls(box);
     auto hostScope = gtk_label_new("共享已登录的用户桌面；系统权限变化时可能需要本机确认");
     gtk_label_set_wrap(GTK_LABEL(hostScope), TRUE);
     gtk_box_append(GTK_BOX(box), hostScope);
@@ -827,6 +873,13 @@ void activate(GtkApplication *app, void *) {
     gtk_box_append(GTK_BOX(row), stopShare);
     g_signal_connect(stopShare, "clicked", callback(+[](GtkButton *, void *) {
                          state->suspended = true;
+                         state->directResumePending = false;
+                         state->directResumeRestart = false;
+                         if (state->directDevice) {
+                             const auto result = ng_direct_device_set_resume(state->directDevice->policy(), "", "");
+                             refreshDirectGrants();
+                             if (result) hostStatus("共享已停止，但关闭登录恢复保存失败；请重试");
+                         }
                          state->hostSession.stop();
                          hostStatus("正在停止本机共享");
                      }), nullptr);
@@ -1033,7 +1086,42 @@ void activate(GtkApplication *app, void *) {
             nullptr);
         return;
     }
-    if (state->direct) return;
+    if (state->direct) {
+        const auto saved = state->directDevice->snapshot();
+        if (state->directResumePending && !saved.value("resume", "").empty()) {
+            gtk_editable_set_text(GTK_EDITABLE(state->bindAddress), saved.at("resume").get<std::string>().c_str());
+            gtk_editable_set_text(GTK_EDITABLE(state->mapping), saved.at("mapping").get<std::string>().c_str());
+            state->directResumeUntil = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+        } else state->directResumePending = false;
+        state->timer = g_timeout_add(1000, [](void *) -> gboolean {
+            if (!state->alive) { state->timer = 0; return G_SOURCE_REMOVE; }
+            const auto expired = ng_direct_device_expire(state->directDevice->policy());
+            if (expired < 0) { state->directResumePending = false; state->hostSession.stop(); hostStatus("授权到期保存失败，共享已停止"); }
+            refreshDirectGrants();
+            if (state->directResumeRestart && !state->hostSession.running()) {
+                state->directResumeRestart = false;
+                const auto saved = state->directDevice->snapshot();
+                if (!saved.value("resume", "").empty() && state->directDevice->desktopAvailable() &&
+                    netgo::desktop_linux::DirectDevice::addressAvailable(saved.at("resume").get<std::string>())) shareDesktop();
+                else hostStatus("登录恢复已保存，当前桌面或原 IP 未就绪，请手动重新开启共享");
+            }
+            if (state->hostSession.running() && !state->directDevice->desktopAvailable()) {
+                state->hostSession.stop(); state->directResumePending = false; hostStatus("桌面锁屏或会话断开，共享已停止；请手动重新开启");
+            }
+            if (state->directResumePending && !state->hostSession.running()) {
+                const auto now = g_get_monotonic_time();
+                const auto saved = state->directDevice->snapshot();
+                if (now >= state->directResumeUntil || saved.value("resume", "").empty()) {
+                    state->directResumePending = false; hostStatus("原 IP 或用户桌面未能在 60 秒内就绪，请手动开启共享");
+                } else if (now >= state->nextShare && state->directDevice->desktopAvailable() &&
+                           netgo::desktop_linux::DirectDevice::addressAvailable(saved.at("resume").get<std::string>())) {
+                    state->nextShare = now + 10 * G_USEC_PER_SEC; shareDesktop(); state->directResumePending = false;
+                }
+            }
+            return G_SOURCE_CONTINUE;
+        }, nullptr);
+        return;
+    }
     state->timer = g_timeout_add(
         1000,
         [](void *) -> gboolean {
@@ -1118,16 +1206,30 @@ int main(int argc, char **argv) {
     auto config = g_get_user_config_dir();
     state->root = std::string(config) + "/NetGo";
     state->socket = state->root + "/client.sock";
+    bool directMode = false;
+#ifdef NETGO_REMOTE_ONLY
+    directMode = true;
+#endif
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--smoke")
             state->smoke = true;
         else if (std::string(argv[i]) == "--direct") {
-            state->direct.reset(ng_direct_identity_create(nullptr, 0));
-            if (!state->direct) return 1;
-        } else if (std::string(argv[i]) == "--socket" && i + 1 < argc)
+            directMode = true;
+        }
+        else if (std::string(argv[i]) == "--resume-direct") { directMode = true; state->directResumePending = true; }
+#ifndef NETGO_REMOTE_ONLY
+        else if (std::string(argv[i]) == "--socket" && i + 1 < argc)
             state->socket = argv[++i];
+#endif
         else
             return 2;
+    }
+    if (directMode) {
+        try {
+            state->root = std::string(config) + "/NetGoRemote";
+            state->directDevice = std::make_unique<netgo::desktop_linux::DirectDevice>(state->root);
+            state->direct = std::shared_ptr<const ng_direct_identity>(state->directDevice->key(), [](const auto *) {});
+        } catch (const std::exception &e) { g_printerr("%s\n", e.what()); return 1; }
     }
     curl_global_init(CURL_GLOBAL_DEFAULT);
     auto app = gtk_application_new(state->direct ? "org.netgo.direct" : "org.netgo.desktop", G_APPLICATION_DEFAULT_FLAGS);

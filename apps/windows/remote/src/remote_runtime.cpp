@@ -274,8 +274,8 @@ void host(video::MediaRuntime &media, const std::string &site, HostCallbacks cb)
             return control_error(error, output, capacity, length);
         }
     };
-    o.consent = [](void *p, const char *user, uint32_t caps) -> int32_t {
-        return static_cast<Host *>(p)->cb.consent(user, caps);
+    o.consent = [](void *p, const char *user, uint32_t caps, int64_t *expires) -> int32_t {
+        return static_cast<Host *>(p)->cb.consent(user, caps, expires);
     };
     o.open = [](void *p, uint32_t caps, uint32_t *w, uint32_t *height, uint32_t *rate) -> int32_t {
         try {

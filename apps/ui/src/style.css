@@ -247,6 +247,11 @@ dd {
 .resource strong {
   min-width: 110px;
 }
+.resource > div {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .resource code {
   color: #177e70;
   background: #f0f7f4;

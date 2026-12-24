@@ -34,11 +34,12 @@ public:
         gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), popup);
         gtk_box_append(GTK_BOX(row), button);
     }
+    void setEnabled(bool enabled) const { gtk_widget_set_sensitive(button, enabled); }
     uint32_t begin() const {
         uint32_t caps = NG_REMOTE_VIEW;
         for (auto &item : options)
             if (gtk_check_button_get_active(GTK_CHECK_BUTTON(item.widget))) caps |= item.bit;
-        gtk_widget_set_sensitive(button, FALSE);
+        setEnabled(false);
         return caps;
     }
     void reset() const {
@@ -46,7 +47,7 @@ public:
     }
     void finish() const {
         reset();
-        gtk_widget_set_sensitive(button, TRUE);
+        setEnabled(true);
     }
 };
 }

@@ -3,6 +3,7 @@
 #include "remote_transport.hpp"
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <iostream>
 #include <thread>
 #ifdef _WIN32
@@ -79,9 +80,13 @@ int main() {
     ng_remote_host *host = nullptr;
     auto create = [&] { return ng_direct_host_create(&h, local, "127.0.0.1", port, &host); };
     check(create() && !host, "missing consent accepted");
-    h.consent = [](void *, const char *code, uint32_t caps) -> int32_t {
+    h.consent = [](void *, const char *code, uint32_t caps, int64_t *expires) -> int32_t {
         check(expected == code && caps == NG_REMOTE_VIEW, "peer identity / caps");
-        ++prompts; return approve ? 1 : 0;
+        check(expires && !*expires, "deadline leaked across sessions");
+        const auto sequence = ++prompts;
+        if (sequence == 2) *expires = std::time(nullptr) - 1;
+        if (sequence == 3) *expires = std::time(nullptr) + 2;
+        return approve ? 1 : 0;
     };
     h.unattended = 1;
     check(create() && !host, "inherited site permissions");
@@ -119,6 +124,15 @@ int main() {
     check(!viewer(invite) && ng_remote_client_run(client) != 0 && prompts == 1 && denied && !opened, "refusal");
     ng_remote_client_destroy(client);
     approve = true;
+    check(!viewer(invite) && ng_remote_client_run(client) != 0 && !opened, "expired grant opened media");
+    ng_remote_client_destroy(client);
+    check(!viewer(invite), "time-limited viewer");
+    std::thread timed([&] { ng_remote_client_run(client); });
+    wait([] { return frames > 0; });
+    wait([] { return closed == 1; });
+    timed.join();
+    ng_remote_client_destroy(client);
+    frames = 0;
     check(!viewer(invite), "viewer");
     ng_direct_identity_destroy(peer);
     std::thread viewing([&] { ng_remote_client_run(client); });
@@ -129,7 +143,7 @@ int main() {
     wait([before] { return frames >= before + 3; });
     ng_remote_host_cancel(host);
     serving.join(); viewing.join();
-    check(closed == 1 && opened == 1 && connected == 1 && prompts == 2, "lifecycle");
+    check(closed == 2 && opened == 2 && connected == 2 && prompts == 4, "lifecycle");
     ng_remote_client_destroy(client); ng_remote_host_destroy(host);
 #ifdef _WIN32
     WSACleanup();

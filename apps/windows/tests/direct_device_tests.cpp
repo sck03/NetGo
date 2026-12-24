@@ -60,9 +60,9 @@ int main() {
     check(!loginItem && DirectDevice().resumeAddress().empty(), "login rollback");
     loaded.setResume(ip);
     check(loginItem && DirectDevice().resumeAddress() == ip, "restore address");
-    auto saved = netgo::Json::parse(vault["direct-v2/approved-devices"]);
+    auto saved = netgo::Json::parse(vault["direct-v3/approved-devices"]);
     saved["resume"] = std::string("192.0.2.1\0other", 15);
-    vault["direct-v2/approved-devices"] = saved.dump();
+    vault["direct-v3/approved-devices"] = saved.dump();
     check(DirectDevice().resumeAddress().empty(), "invalid saved IP restored");
     loaded.remember(b, view, 7);
     check(!loginItem && loaded.permits(a, control) && !loaded.permits(b, control) && DirectDevice().resumeAddress().empty(), "login transferred");
@@ -87,9 +87,9 @@ int main() {
     check(!loginItem && !loaded.permits(b, view) && DirectDevice().trusted().empty(), "revoke");
     for (size_t i = 0; i < DirectDevice::maxGrants; ++i) loaded.remember(std::string(43, char('A' + i)), view, 30);
     mustFail([&] { loaded.remember(std::string(43, 'Z'), view, 1); });
-    check(DirectDevice().trusted().size() == DirectDevice::maxGrants && vault["direct-v2/approved-devices"].size() <= 2560, "vault capacity");
+    check(DirectDevice().trusted().size() == DirectDevice::maxGrants && vault["direct-v3/approved-devices"].size() <= 2560, "vault capacity");
     vault.erase("direct-v1/identity");
     check(!DirectDevice().permits(a, view), "grant transferred to replacement host");
-    vault["direct-v2/approved-devices"] = "{";
-    check(DirectDevice().trusted().empty(), "corrupt grant accepted");
+    vault["direct-v3/approved-devices"] = "{";
+    mustFail([] { DirectDevice device; });
 }

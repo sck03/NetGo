@@ -8,9 +8,54 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 type loginVault map[string][]byte
+
+type blockedLoginVault struct {
+	loginVault
+	started, resume chan struct{}
+}
+
+func (v blockedLoginVault) Write(id string, b []byte) error {
+	if string(b) != "{}" {
+		close(v.started)
+		<-v.resume
+	}
+	return v.loginVault.Write(id, b)
+}
+
+func TestSlowLoginSaveAllowsStatusAndCannotOvertakeDisable(t *testing.T) {
+	v := blockedLoginVault{loginVault{}, make(chan struct{}), make(chan struct{})}
+	c := &Controller{Root: t.TempDir(), Vault: v, remember: true}
+	saved, disabled := make(chan error, 1), make(chan error, 1)
+	go func() { saved <- c.saveVerifiedLogin(0, site.Profile{ID: "site"}, "user", "test", false) }()
+	select {
+	case <-v.started:
+	case <-time.After(2 * time.Second):
+		close(v.resume)
+		t.Fatal("save did not start")
+	}
+	go func() { disabled <- c.DisableUnattended() }()
+	read := make(chan Status, 1)
+	go func() { read <- c.Status() }()
+	select {
+	case <-read:
+	case <-time.After(time.Second):
+		t.Error("status blocked by vault I/O")
+	}
+	close(v.resume)
+	if err := <-saved; err != nil {
+		t.Error(err)
+	}
+	if err := <-disabled; err != nil {
+		t.Error(err)
+	}
+	if c.UnattendedSite() != "" || string(v.loginVault[unattendedKey("site")]) != "{}" {
+		t.Fatal("stale verified login survived disable")
+	}
+}
 
 func (v loginVault) Read(id string) ([]byte, error) {
 	b, ok := v[id]

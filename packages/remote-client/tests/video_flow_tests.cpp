@@ -1,4 +1,5 @@
 #include "remote_video_flow.hpp"
+#include "remote_format.hpp"
 #include "test_check.hpp"
 
 void check(bool ok, const char *) { CHECK(ok); }
@@ -92,6 +93,16 @@ void delayedRecovery() {
 }
 
 int main() {
+    using netgo::remote::VideoFormat;
+    nlohmann::json format{{"width",4096},{"height",2160},{"fps",60}};
+    CHECK(VideoFormat::parse(format).valid());
+    for (const auto &invalid : nlohmann::json::array({-1, 15, 4097, 4294967312ULL, 16.5, "64", true})) {
+        format["width"] = invalid;
+        CHECK(!VideoFormat::parse(format).valid());
+    }
+    format["width"] = 16;
+    format["fps"] = 61;
+    CHECK(!VideoFormat::parse(format).valid());
     encoderHeaders();
     delayedRecovery();
     netgo::remote::VideoStats stats(10);

@@ -28,8 +28,11 @@ type DeviceVault interface {
 	Write(string, []byte) error
 }
 type Controller struct {
+	// Lock order: op (public operations), loginMu (vault/fences), mu
+	// (in-memory state). The worker never needs op; never wait for it with loginMu held.
 	mu               sync.Mutex
 	op               sync.Mutex
+	loginMu          sync.Mutex
 	Root             string
 	Vault            DeviceVault
 	Engine           Engine
@@ -108,12 +111,14 @@ func (c *Controller) disconnect() error {
 }
 
 func (c *Controller) disconnectWithin(timeout time.Duration) error {
+	c.loginMu.Lock()
 	c.mu.Lock()
 	cancel, done := c.cancel, c.done
 	c.status.Generation++
 	c.status.reset("disconnecting", "")
 	c.remote = nil
 	c.mu.Unlock()
+	c.loginMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
@@ -162,9 +167,9 @@ func (c *Controller) connectLocked(login unattendedLogin, replace, remember bool
 		return errors.New("invalid site")
 	}
 	if login.Profile == "" {
-		c.mu.Lock()
-		c.loginFloor = c.status.Generation + 1
-		c.mu.Unlock()
+		c.loginMu.Lock()
+		c.loginFloor = c.Status().Generation + 1
+		c.loginMu.Unlock()
 	}
 	b, e := os.ReadFile(filepath.Join(c.Root, id+".json"))
 	if e != nil {
@@ -187,15 +192,14 @@ func (c *Controller) connectLocked(login unattendedLogin, replace, remember bool
 	if e = c.disconnect(); e != nil {
 		return e
 	}
+	// op serializes attempts and disconnect drained the previous worker.
+	gen, e := nextGeneration(c.Root, c.Status().Generation)
+	if e != nil {
+		return e
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	c.mu.Lock()
-	gen, e := nextGeneration(c.Root, c.status.Generation)
-	if e != nil {
-		c.mu.Unlock()
-		cancel()
-		return e
-	}
 	c.status = Status{Generation: gen, State: "probing", SiteID: id, Internet: internet}
 	c.cancel = cancel
 	c.remember = remember

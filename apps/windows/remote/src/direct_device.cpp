@@ -2,52 +2,37 @@
 #include "startup.hpp"
 #include "remote_video_profile.hpp"
 #include "netgo_remote.h"
-#include <bcrypt.h>
 #include <iphlpapi.h>
 #include <algorithm>
 
 namespace netgo::desktop {
-namespace {
-constexpr auto identityTarget = "direct-v1/identity";
-constexpr auto grantTarget = "direct-v2/approved-devices";
-constexpr int64_t day = 86400;
-bool validPeer(const std::string &peer, const std::string &host) {
-    return peer != host && peer.size() == 43 &&
-        peer.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") == std::string::npos;
-}
-}
 DirectDevice::DirectDevice() {
-    auto seed = credentialRead(identityTarget);
-    struct Wipe { std::string &seed; ~Wipe() { wipe(seed); } } clear{seed};
-    if (seed.empty()) {
-        seed.resize(32);
-        if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(seed.data()), 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG))
-            throw Error("无法生成直连设备身份");
-        credentialWrite(identityTarget, seed);
-    }
-    identity.reset(ng_direct_identity_create(reinterpret_cast<const uint8_t *>(seed.data()), seed.size()));
-    if (!identity) throw Error("无法读取直连设备身份");
-    auto saved = Json::parse(credentialRead(grantTarget), nullptr, false);
-    if (!saved.is_object() || saved["host"] != code() || !saved["devices"].is_object() ||
-        saved["devices"].size() > maxGrants || !saved["resume"].is_string()) return;
-    DirectGrants parsed;
-    const auto now = std::time(nullptr);
-    for (auto &[peer, item] : saved["devices"].items()) {
-        if (!validPeer(peer, code()) || !item.is_object() || !item["caps"].is_number_unsigned() ||
-            item["caps"].get<uint64_t>() > NG_REMOTE_ALL_CAPABILITIES || !item["expires"].is_number_unsigned() ||
-            item["expires"].get<uint64_t>() > uint64_t(now + 30 * day)) return;
-        DirectGrant grant{item["caps"].get<uint32_t>(), item["expires"].get<int64_t>()};
-        if (!ng_remote_capabilities_valid(grant.caps)) return;
-        if (grant.expires > now) parsed.emplace(peer, grant);
-    }
-    grants = std::move(parsed);
-    if (!grants.empty()) {
-        const auto address = saved["resume"].get<std::string>();
-        if (!address.empty()) {
-            try { invitation(address); resume = address; }
-            catch (const Error &) {} // A malformed address disables login recovery, never try a different NIC.
-        }
-    }
+    ng_direct_device_options o{}; o.struct_size=sizeof(o); o.abi_version=NG_DIRECT_DEVICE_ABI;
+    o.read=[](void *, const char *name, uint8_t *out, size_t capacity, size_t *size) -> int32_t {
+        try { auto value=credentialRead(name); struct Wipe { std::string &value; ~Wipe() { wipe(value); } } clear{value};
+              if(value.size()>capacity) return -1;
+              std::copy(value.begin(),value.end(),out); *size=value.size();return 0; }
+        catch(...) { return -1; }
+    };
+    o.write=[](void *, const char *name, const uint8_t *data, size_t size) -> int32_t {
+        try { if(size) credentialWrite(name,std::string(reinterpret_cast<const char *>(data),size));else credentialDelete(name);return 0; }
+        catch(...) { return -1; }
+    };
+    o.startup=[](void *,int32_t enabled) -> int32_t { try {directStartup(enabled);return 0;}catch(...){return -1;} };
+    ng_direct_device *raw=nullptr;
+    if(ng_direct_device_create(&o,&raw)) throw Error("直连身份或授权存储不可用，身份不会自动重置");
+    device.reset(raw); sync();
+}
+void DirectDevice::sync() {
+    char text[NG_DIRECT_DEVICE_SNAPSHOT_SIZE]{}; size_t size=0;
+    if(ng_direct_device_snapshot(device.get(),text,sizeof(text),&size)) throw Error("无法读取直连授权");
+    const auto saved=Json::parse(text,text+size); grants.clear();
+    for(const auto &[peer,value]:saved.at("devices").items()) grants.emplace(peer,DirectGrant{value.at("caps"),value.at("expires")});
+    resume=saved.at("resume").get<std::string>();
+}
+void DirectDevice::check(int32_t result) {
+    sync();
+    if(result<0) throw Error(result==NG_DIRECT_DEVICE_LIMIT ? "已达 12 台设备上限，请先撤销旧授权" : "设备、权限、期限或存储操作失败，请检查登录启动项和凭据管理器");
 }
 std::string DirectDevice::invitation(const std::string &address, const std::string &mapping) const {
     char text[NG_DIRECT_INVITATION_SIZE]{};
@@ -90,60 +75,26 @@ std::vector<std::string> DirectDevice::addresses() {
     return result;
 }
 bool DirectDevice::permits(const std::string &peer, uint32_t caps, int64_t now) const {
-    auto it = grants.find(peer);
-    return it != grants.end() && now < it->second.expires && ng_remote_capabilities_valid(caps) && !(caps & ~it->second.caps);
+    return ng_direct_device_permits_at(device.get(),peer.c_str(),caps,now,nullptr)==1;
 }
 int64_t DirectDevice::nextExpiry() const {
     int64_t next = 0;
     for (const auto &[_, grant] : grants) if (!next || grant.expires < next) next = grant.expires;
     return next;
 }
-void DirectDevice::persist(DirectGrants next, std::string address) {
-    Json devices = Json::object();
-    for (const auto &[peer, grant] : next) devices[peer] = {{"caps", grant.caps}, {"expires", grant.expires}};
-    const bool enable = resume.empty() && !address.empty(), disable = !resume.empty() && address.empty();
-    if (enable) directStartup(true);
-    try {
-        if (next.empty()) credentialDelete(grantTarget);
-        else credentialWrite(grantTarget, Json{{"host", code()}, {"devices", devices}, {"resume", address}}.dump());
-    }
-    catch (...) {
-        if (enable) { try { directStartup(false); } catch (...) {} }
-        throw;
-    }
-    grants = std::move(next);
-    resume = std::move(address);
-    if (disable) {
-        try { directStartup(false); }
-        catch (const std::exception &) { throw Error("授权变更已保存，登录恢复已关闭，但旧启动项未能移除"); }
-    }
-}
 void DirectDevice::remember(const std::string &peer, uint32_t caps, unsigned days) {
-    if (!validPeer(peer, code()) || !ng_remote_capabilities_valid(caps) || (days != 1 && days != 7 && days != 30))
-        throw Error("设备、权限或期限无效");
-    auto next = grants;
-    next[peer] = {caps, std::time(nullptr) + days * day};
-    if (next.size() > maxGrants) throw Error("已达 12 台设备上限，请先撤销旧授权");
-    persist(std::move(next), {});
+    if(peer.find('\0')!=std::string::npos) throw Error("无效设备码");
+    check(ng_direct_device_remember(device.get(),peer.c_str(),caps,days));
 }
 bool DirectDevice::expire(int64_t now) {
-    if (grants.empty() || nextExpiry() > now) return false;
-    auto next = grants;
-    std::erase_if(next, [now](const auto &item) { return item.second.expires <= now; });
-    auto address = next.empty() ? std::string() : resume;
-    persist(std::move(next), std::move(address));
-    return true;
+    const auto result=ng_direct_device_expire_at(device.get(),now);check(result);return result>0;
 }
 void DirectDevice::setResume(const std::string &address) {
-    if (!address.empty()) {
-        if (grants.empty() || nextExpiry() <= std::time(nullptr)) throw Error("请先明确授权有效的控制端");
-        invitation(address);
-    }
-    persist(grants, address);
+    if(address.find('\0')!=std::string::npos) throw Error("无效本机 IP");
+    check(ng_direct_device_set_resume(device.get(),address.c_str(),""));
 }
 void DirectDevice::forget(const std::string &peer) {
-    auto next = grants;
-    if (!next.erase(peer)) throw Error("授权已变更，请重新选择");
-    persist(std::move(next), {});
+    if(peer.find('\0')!=std::string::npos) throw Error("无效设备码");
+    check(ng_direct_device_revoke(device.get(),peer.c_str()));
 }
 } // namespace netgo::desktop

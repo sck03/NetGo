@@ -150,6 +150,7 @@ export type RemoteGrant = {
 export type LiveSession = {
   id: string
   user_id: string
+  controller_id: string
   host_id: string
   grant_id: string
   policy_revision: number
@@ -160,7 +161,9 @@ export type HistorySession = {
   capabilities: number
   id: string
   user_id: string
+  controller_id: string
   host_id: string
+  close_reason: string
   created_at: string
   activated_at: string
   closed_at: string

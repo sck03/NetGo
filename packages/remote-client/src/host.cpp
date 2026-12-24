@@ -1,4 +1,5 @@
 #include "direct.hpp"
+#include "remote_format.hpp"
 #include "remote_poll_wait.hpp"
 #include "remote_control.hpp"
 #include "remote_scheduling.hpp"
@@ -174,10 +175,11 @@ struct Monitor {
         : host(h), boot(std::move(b)), worker([this] {
               try {
                   while (live()) {
-                      auto next = monotonic_time_ms() + 3000;
+                      uint64_t next;
                       try {
                           const auto s = session.snapshot();
                           const auto sent = monotonic_time_ms();
+                          next = sent + (s.second.empty() ? 5000 : 3000);
                           auto reply = host.call("POST", std::string(base) + "/host/heartbeat",
                                                  {{"boot", boot}, {"session_id", s.second}});
                           if (!live())
@@ -307,9 +309,8 @@ void serve(ng_remote_host &h, Connection &channel, uint32_t caps, const Access &
         ng_remote_host &host;
         ~Media() { host.o.close(host.o.context); }
     } media{h};
-    uint32_t w = 0, height = 0, fps = 0;
-    require(h.o.open(h.o.context, caps, &w, &height, &fps) == 0 && w >= 16 &&
-                w <= 4096 && height >= 16 && height <= 2160 && fps >= 1 && fps <= 60,
+    VideoFormat format;
+    require(h.o.open(h.o.context, caps, &format.width, &format.height, &format.fps) == 0 && format.valid(),
             "remote_capture_unavailable");
     const bool fileAccess = caps & (NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD);
     CommandWorker clipboardWorker([&](const Json& request, const Continue& running) {
@@ -333,10 +334,9 @@ void serve(ng_remote_host &h, Connection &channel, uint32_t caps, const Access &
         const Access &access;
         ~Revoke() { access.revoke(); }
     } revoke{access};
-    channel.send(message(Kind::accepted, {{"width", w}, {"height", height},
-                                          {"fps", fps}, {"capabilities", caps}}));
+    channel.send(message(Kind::accepted, {{"width", format.width}, {"height", format.height},
+                                          {"fps", format.fps}, {"capabilities", caps}}));
     h.status("remote_host_connected");
-    Bytes buffer(max_message);
     uint64_t commandWindow = monotonic_time_ms(), lastCommand = commandWindow;
     uint64_t lastKeyframeRequest = 0;
     unsigned commands = 0;
@@ -447,14 +447,14 @@ void serve(ng_remote_host &h, Connection &channel, uint32_t caps, const Access &
         }
         size_t size = 0;
         uint32_t kind = 5;
-        require(h.o.poll(h.o.context, &kind, buffer.data(), buffer.size(), &size) == 0 &&
-                    size <= buffer.size(),
+        require(h.o.poll(h.o.context, &kind, channel.mediaBuffer(), max_message, &size) == 0 &&
+                    size <= max_message,
                 "remote_capture_failed");
         if (size) {
             require(kind == 5 || kind == 10, "remote_invalid_media");
             if (kind == 10 && !access.check(NG_REMOTE_AUDIO)) continue;
             require(live(), "remote_closed");
-            channel.enqueue(static_cast<Kind>(kind), buffer.data(), size);
+            channel.enqueueMedia(static_cast<Kind>(kind), size);
         } else
             idleWait = 8;
     }
@@ -479,12 +479,13 @@ void runDirect(ng_remote_host &h) {
                     "remote_capabilities_mismatch");
             const auto caps = requested.get<uint32_t>() & h.o.capabilities;
             require((caps & NG_REMOTE_VIEW) && live(), "remote_capabilities_mismatch");
-            if (h.o.consent(h.o.context, code.c_str(), caps) != 1) {
+            int64_t expires = 0;
+            if (h.o.consent(h.o.context, code.c_str(), caps, &expires) != 1) {
                 if (live()) connection->send({Kind::close, {}});
                 throw std::runtime_error("remote_consent_denied");
             }
             require(live(), "remote_closed");
-            serve(h, *connection, caps, {{}, {}, std::make_shared<DirectLease>(caps)});
+            serve(h, *connection, caps, {{}, {}, std::make_shared<DirectLease>(caps, expires)});
         } catch (const std::exception &e) {
             if (!live()) break;
             h.status(e.what());
@@ -576,7 +577,7 @@ void run(ng_remote_host &h) {
                         "remote_proof_invalid");
                 if (result == NG_REMOTE_CONSENT_REQUIRED) {
                     auto user = s.at("user_id").get<std::string>();
-                    require(h.o.consent && h.o.consent(h.o.context, user.c_str(), s.at("capabilities")) == 1,
+                    require(h.o.consent && h.o.consent(h.o.context, user.c_str(), s.at("capabilities"), nullptr) == 1,
                             "remote_consent_denied");
                     require(ng_remote_gate_consent(gate.value, 1) == NG_REMOTE_OK, "remote_ticket_expired");
                 }
@@ -589,6 +590,7 @@ void run(ng_remote_host &h) {
                           {"channel", encode64(channel.data(), channel.size())},
                           {"signature", encode64(proof.body.data(), proof.body.size())}}}});
                 monitor.session.bind(id);
+                monitor.wait.request();
                 Renewal renewal{monitor, gate, id, gate.offer(a.at("ticket"))};
                 serve(h, *connection, s.at("capabilities"), {gateState, monitor.authority, {}}, &renewal);
             } catch (const std::exception &e) {

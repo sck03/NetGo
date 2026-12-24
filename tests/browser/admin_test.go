@@ -59,6 +59,9 @@ func seed(st *model.State) error {
 		}
 		st.Users[id] = u
 		device := "device" + id
+		if i == 1 {
+			device = strings.Repeat("d", 64)
+		}
 		ip := fmt.Sprintf("10.0.0.%d", i+1)
 		st.Devices[device] = model.Device{ID: device, UserID: id, IP: ip, CreatedAt: now}
 		st.Leases[id] = model.Lease{ID: id, UserID: id, DeviceID: device, IP: ip, ExpiresAt: now.Add(time.Hour)}
@@ -69,6 +72,10 @@ func seed(st *model.State) error {
 		st.Record("", "fixture.old", "test")
 	}
 	st.Record(strings.Repeat("a", 64), "admin.account.cleanup.long_action", strings.Repeat("b", 64))
+	st.RemoteSessions["history"] = model.RemoteSession{ID: "history", UserID: "u001",
+		ControllerID: strings.Repeat("c", 64), HostID: strings.Repeat("h", 64), Capabilities: 1,
+		CreatedAt: now.Add(-30 * time.Minute), ActivatedAt: now.Add(-15 * time.Minute),
+		ClosedAt: now.Add(-time.Minute), State: "closed", CloseReason: "host_closed"}
 	return nil
 }
 

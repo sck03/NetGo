@@ -10,6 +10,7 @@
 #include "remote_input.hpp"
 #include <cstring>
 #include <array>
+#include <openssl/crypto.h>
 
 extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_00024Companion_fileNameValidNative(
     JNIEnv *env, jobject, jbyteArray name) {
@@ -41,11 +42,9 @@ struct Env {
             vm->DetachCurrentThread();
     }
 };
-ng_direct_identity *directIdentity() {
-    static std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)> identity(
-        ng_direct_identity_create(nullptr, 0), ng_direct_identity_destroy);
-    return identity.get();
-}
+std::mutex identityMutex;
+std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)> identity(nullptr, ng_direct_identity_destroy);
+ng_direct_identity *directIdentity() { std::lock_guard lock(identityMutex); return identity.get(); }
 struct Session {
     bool direct = false;
     JavaVM *vm = nullptr;
@@ -258,6 +257,20 @@ void run(jlong handle, std::shared_ptr<Session> s) {
     sessions.erase(handle);
 }
 } // namespace
+extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_00024Companion_initializeIdentityNative(
+    JNIEnv *env, jobject, jbyteArray bytes) {
+    if (!bytes || env->GetArrayLength(bytes) != 32) return JNI_FALSE;
+    std::array<uint8_t, 32> seed{};
+    env->GetByteArrayRegion(bytes, 0, 32, reinterpret_cast<jbyte *>(seed.data()));
+    if (env->ExceptionCheck()) { OPENSSL_cleanse(seed.data(), seed.size()); return JNI_FALSE; }
+    std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)> candidate(
+        ng_direct_identity_create(seed.data(), seed.size()), ng_direct_identity_destroy);
+    OPENSSL_cleanse(seed.data(), seed.size());
+    if (!candidate) return JNI_FALSE;
+    std::lock_guard lock(identityMutex);
+    if (identity) return std::strcmp(ng_direct_public_code(identity.get()), ng_direct_public_code(candidate.get())) == 0;
+    identity = std::move(candidate); return JNI_TRUE;
+}
 extern "C" JNIEXPORT jstring JNICALL Java_org_netgo_client_NativeRemote_00024Companion_deviceCodeNative(
     JNIEnv *env, jobject) {
     const auto *code = ng_direct_public_code(directIdentity());
@@ -276,6 +289,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_netgo_client_NativeRemote_startNativ
                                                                                   jstring site,
                                                                                   jstring host, jint capabilities, jboolean direct) {
     try {
+        if (direct && !directIdentity()) return 0;
         if ((capabilities & ~NG_REMOTE_ALL_CAPABILITIES) != 0 || !(capabilities & NG_REMOTE_VIEW)) return 0;
         auto s = std::make_shared<Session>();
         s->capabilities = uint32_t(capabilities);

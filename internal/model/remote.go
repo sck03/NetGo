@@ -51,6 +51,7 @@ type RemoteSession struct {
 	CreatedAt       time.Time `json:"created_at"`
 	ActivatedAt     time.Time `json:"activated_at"`
 	ClosedAt        time.Time `json:"closed_at"`
+	CloseReason     string    `json:"close_reason,omitempty"`
 	IssuedAt        time.Time `json:"issued_at"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	State           string    `json:"state"`
@@ -59,13 +60,17 @@ type RemoteSession struct {
 	ControllerAuth  string    `json:"controller_auth"`
 }
 
-// Close preserves the first termination time across retries and later ACL edits.
-func (r *RemoteSession) Close(now time.Time) {
-	if r.State != "closed" {
-		r.State = "closed"
-		r.ClosedAt = now.UTC()
+// Close returns true only for the first transition, including when both peers
+// report a disconnect. Later ACL edits must not rewrite history.
+func (r *RemoteSession) Close(now time.Time, reason string) bool {
+	if r.State == "closed" {
+		return false
 	}
+	r.State = "closed"
+	r.ClosedAt = now.UTC()
+	r.CloseReason = reason
 	r.ControllerAuth = ""
+	return true
 }
 
 type RemoteOperation struct {

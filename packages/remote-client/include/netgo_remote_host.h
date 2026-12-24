@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_HOST_ABI 4u
+#define NG_REMOTE_HOST_ABI 5u
 enum { NG_REMOTE_INPUT_APPLIED = 0, NG_REMOTE_INPUT_UNSUPPORTED = 1,
        NG_REMOTE_INPUT_PENDING = 2, NG_REMOTE_INPUT_INTERRUPTED = 3 };
 typedef struct ng_remote_host ng_remote_host;
@@ -20,7 +20,10 @@ typedef struct ng_remote_host_options {
     int32_t (*active)(void *);
     int32_t (*control)(void *, const char *, const char *, const char *, const char *, char *, size_t,
                        size_t *);
-    int32_t (*consent)(void *, const char *, uint32_t);
+    /* Direct: write the trusted grant's Unix expiry, or leave zero for one
+     * interactive approval. Site: NULL (the signed lease governs expiry).
+     * The output pointer is valid only during this callback. */
+    int32_t (*consent)(void *, const char *, uint32_t, int64_t *expires_unix);
     int32_t (*open)(void *, uint32_t, uint32_t *, uint32_t *, uint32_t *);
     /* poll returns one H.264 Annex B or audio packet; zero bytes means no packet.
      * It must return in <=100 ms. kind 5=video, 10=PCM audio. */

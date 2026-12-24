@@ -90,7 +90,7 @@ The viewer emits local `video.stats` events every 2 s. FPS counts decoder
 acceptances. Only the host echoes the viewer's one-byte ping sequence.
 RTT includes scheduling and transport delays. It never renews authorization.
 
-The host C ABI is 4 and the viewer C ABI is 3. On sustained pressure or a
+The host C ABI is 5 and the viewer C ABI is 4. On sustained pressure or a
 reference gap the viewer sends an empty NGR2 kind-15 `keyframe_request` with
 interactive priority. The first request is immediate. Repeats are limited to
 one per 750 ms and platform callbacks to one per 250 ms. Windows Media
@@ -98,6 +98,15 @@ Foundation, macOS VideoToolbox and Linux GStreamer may ignore a request.
 Only decoder acceptance of a queued recovery frame increments `recoveries`
 and resets the request timer. `remote_h264.hpp` checks the Annex B headers
 and lets each Windows encoder retain its own bounded SPS/PPS pair.
+
+`netgo_remote_device.h` (device ABI 1) owns persistent direct identities and the
+shared desktop trust policy. Platform callbacks provide user-only atomic storage
+and optional login startup. A corrupt or unreadable seed is never regenerated.
+Grants bind the host identity, peer code, capability subset and issued/expiry
+times, with at most 12 peers and 1/7/30-day durations. Grant changes clear login
+recovery. Resume requires valid grants and the exact saved local endpoint;
+platform adapters enforce the current user desktop and OS permissions. Each
+accepted trusted session is fenced by its own wall-clock and monotonic deadline.
 
 Input uses the shared thread-safe C/C++ queue (also used by Swift). It bounds both serialized bytes and event count, coalesces pointer movement, and discards pending actions on focus release, overload or a 1-second local backlog. Each NGR2 input message contains one validated event array; the host checks authorization before every event. Local expiry does not measure time already spent on the network. NGR1 is rejected; update hosts and viewers together. Cancellation closes its server session and reports normal disconnection.
 

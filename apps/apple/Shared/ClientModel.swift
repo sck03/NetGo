@@ -51,7 +51,13 @@ struct SiteItem: Identifiable, Equatable {
         if bits == 0 { videoStats = "" }
         if bits & 2 == 0 { textInput.interrupt() }
     }
-    let directDevice = DirectDevice()
+    @Published private(set) var directDevice = DirectDevice()
+    func retryDirectIdentity() {
+        if directDevice.policy == nil { directDevice=DirectDevice() }
+#if os(macOS)
+        refreshDirectGrants()
+#endif
+    }
     @Published var directRequest: UInt32 = 1
     private var directViewer = false
     func viewDirect(_ invitation: String) {
@@ -101,6 +107,7 @@ struct SiteItem: Identifiable, Equatable {
     @Published private(set) var sharingMessage = "本机共享尚未开启"
     var unattended: Bool { sharing.enabled }
     func setUnattended(_ value: Bool) {
+        if value && directResume { sharingMessage="请先关闭直连登录恢复，再开启站点无人值守";return }
         if !value {
             if !directSharing { stopSharing() }
             disableUnattendedAction?()
@@ -113,7 +120,52 @@ struct SiteItem: Identifiable, Equatable {
     private var pendingInvitation = ""
     @Published private(set) var directSharing = false
     @Published private(set) var directInvitation = ""
+    @Published private(set) var directGrants: [DirectGrantItem] = []
+    @Published private(set) var directResume = false
+    private var directRecoveryPending = true
+    private var directRecoveryUntil = Date().addingTimeInterval(60)
+    private var nextDirectRecovery = Date.distantPast
+    private func refreshDirectGrants() {
+        guard directDevice.policy != nil else {
+            if !directGrants.isEmpty {directGrants=[]};if directResume {directResume=false};directRecoveryPending=false;return
+        }
+        do { try directDevice.expire() }
+        catch { directRecoveryPending=false;if directSharing {host.stop()};sharingMessage=error.localizedDescription+"；直连恢复已暂停" }
+        guard let state=directDevice.state() else { directGrants=[];directResume=false;return }
+        let next=state.devices.map { DirectGrantItem(code:$0.key,grant:$0.value) }.sorted { $0.code<$1.code }
+        if next != directGrants {directGrants=next}
+        let resume = !state.resume.isEmpty && DirectStartup.requested
+        if resume != directResume {directResume=resume}
+    }
+    func setDirectResume(_ enabled: Bool, address: String, mapping: String) {
+        directRecoveryPending=false
+        if enabled && unattended { sharingMessage="请先关闭站点无人值守，再开启直连登录恢复";return }
+        do { try directDevice.setResume(enabled ? address.trimmingCharacters(in:.whitespacesAndNewlines):"", mapping:enabled ? mapping.trimmingCharacters(in:.whitespacesAndNewlines):"")
+            sharingMessage=enabled ? "登录恢复已保存；请在系统设置中允许登录项。授权变更后需重新确认。":"登录恢复已关闭，设备授权保留"
+        } catch { sharingMessage=error.localizedDescription }
+        refreshDirectGrants()
+    }
+    func revokeDirect(_ peer: String) {
+        stopSharing()
+        do { try directDevice.revoke(peer);sharingMessage="所选设备授权已撤销，其他有效授权保留" }
+        catch { sharingMessage=error.localizedDescription+"；共享已停止，请重试撤销" }
+        refreshDirectGrants()
+    }
+    private func refreshDirectRecovery() {
+        refreshDirectGrants()
+        if directSharing && !DirectDesktop.available {
+            directRecoveryPending=false;stopSharing(suspend:false);sharingMessage="用户桌面锁屏或会话断开，共享已停止；请手动重新开启"
+        }
+        guard directRecoveryPending else { return }
+        guard directResume, !unattended, let saved=directDevice.state(), !saved.resume.isEmpty else { directRecoveryPending=false;return }
+        if Date()>=directRecoveryUntil { directRecoveryPending=false;sharingMessage="原 IP 或桌面未在 60 秒内就绪，请手动共享";return }
+        guard Date()>=nextDirectRecovery, DirectStartup.registered, DirectDesktop.available,
+              DirectDesktop.addressAvailable(saved.resume), !host.isRunning else { return }
+        nextDirectRecovery=Date().addingTimeInterval(10)
+        shareDirect(saved.resume,mapping:saved.mapping)
+    }
     func shareDirect(_ ip: String, mapping: String) {
+        directRecoveryPending=false
         let address = ip.trimmingCharacters(in: .whitespacesAndNewlines)
         let external = mapping.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let invitation = directDevice.invitation(for: address, mapping: external) else {
@@ -132,13 +184,21 @@ struct SiteItem: Identifiable, Equatable {
         directInvitation = ""
     }
     func stopSharing(suspend: Bool = true) {
+        directRecoveryPending=false
+        var resumeError = ""
+        if suspend && directSharing {
+            do { try directDevice.setResume("",mapping:"") }
+            catch { resumeError=error.localizedDescription }
+            refreshDirectGrants()
+        }
         clearDirectShare()
         if suspend { remoteSuspended = true }
         host.stop()
-        let text = suspend ? "本机共享已停止" : "等待网络连接"
+        let text = resumeError.isEmpty ? (suspend ? "本机共享已停止" : "等待网络连接") : "本机共享已停止；"+resumeError
         if sharingMessage != text { sharingMessage = text }
     }
     func shareDesktop() {
+        directRecoveryPending=false
         guard remoteReady,let request=remoteRequest else { return };remoteSuspended=false;let site=selected
         clearDirectShare()
         host.start(site:site,unattended:unattended) { method,_,body,_,active in
@@ -182,6 +242,7 @@ struct SiteItem: Identifiable, Equatable {
     private func refreshIfNeeded() {
         var backgroundNeeded = connected || remoteCapabilities != 0
 #if os(macOS)
+        refreshDirectRecovery()
         if sharing.requested { refreshSharing() }
         backgroundNeeded = backgroundNeeded || unattended || host.isRunning
 #endif
@@ -218,10 +279,14 @@ struct SiteItem: Identifiable, Equatable {
                 self?.remoteSuspended = true
                 self?.sharingMessage = "请在系统设置中允许 NetGo 屏幕录制，再重新开启共享"
             case .message(let text): self?.sharingMessage = text
+            case .trustedChanged: self?.refreshDirectGrants()
             }
         }
 #endif
         setVisible(true)
+#if os(macOS)
+        refreshDirectRecovery()
+#endif
     }
     private var importGeneration: UInt64 = 0
     func importSite(from url: URL) {

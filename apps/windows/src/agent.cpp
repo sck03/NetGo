@@ -39,7 +39,7 @@ int agentMain(const std::filesystem::path& root,bool test) {
     if(prefs.unattendedSite!=site || !netgo::desktop::desktopAvailable())return;
     netgo::desktop::HostCallbacks callbacks{};
     callbacks.running=std::move(active);callbacks.status=std::move(report);
-    callbacks.consent=[](const std::string&,uint32_t){return false;};
+    callbacks.consent=[](const std::string&,uint32_t,int64_t*){return false;};
     callbacks.unattended=true;
     // Cleanup must not depend on free workers in our own bounded IPC pool.
     callbacks.control=[&controller,owner=prefs.unattendedOwner](netgo::Json request,const auto& active){

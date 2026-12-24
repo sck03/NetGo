@@ -26,13 +26,16 @@ func unattendedKey(id string) string {
 	return hex.EncodeToString(sum[:])
 }
 func (c *Controller) saveVerifiedLogin(gen uint64, p site.Profile, alias, password string, internet bool) error {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.status.Generation != gen || gen < c.loginFloor {
+	current, remember := c.status.Generation, c.remember
+	c.mu.Unlock()
+	if current != gen || gen < c.loginFloor {
 		return nil
 	}
 	previous := c.UnattendedSite()
-	if !c.remember {
+	if !remember {
 		if previous == p.ID {
 			return c.clearUnattended(previous)
 		}
@@ -74,10 +77,12 @@ func (c *Controller) UnattendedSite() string {
 func (c *Controller) DisableUnattended() error {
 	c.op.Lock()
 	defer c.op.Unlock()
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.remember = false
 	c.loginFloor = c.status.Generation + 1
+	c.mu.Unlock()
 	return c.clearUnattended(c.UnattendedSite())
 }
 func (c *Controller) clearUnattended(id string) error {
@@ -110,9 +115,9 @@ func (c *Controller) RestoreUnattended(expectedSite string) error {
 	if expectedSite != id {
 		return errors.New("unattended_site_mismatch")
 	}
-	c.mu.Lock()
+	c.loginMu.Lock()
 	blocked := c.loginFloor != 0
-	c.mu.Unlock()
+	c.loginMu.Unlock()
 	if blocked {
 		return errors.New("unattended_manual_login_required")
 	}

@@ -138,12 +138,18 @@ int main(){
   {
    auto peer=std::async(std::launch::async,[&]{return listener.accept(5000);});
    auto queued=Connection::connect("127.0.0.1",listener.port(),pub,allowed);auto receiver=peer.get();
-   std::vector<uint8_t> bytes(512*1024,42);
-   queued.enqueue(Kind::video,bytes.data(),bytes.size());
-   std::fill(bytes.begin(),bytes.end(),0); // capture storage is immediately reusable
+   constexpr size_t size=512*1024;
+   auto *slot=queued.mediaBuffer();
+   std::fill_n(slot,size,42);
+   bool rejected=false;try{queued.enqueueMedia(Kind::audio,size);}catch(...){rejected=true;}
+   require(rejected,"oversized audio accepted");
+   queued.enqueueMedia(Kind::video,size);
+   bool blocked=false;try{queued.mediaBuffer();}catch(...){blocked=true;}
+   require(blocked,"overwrite before flush");
    auto received=std::async(std::launch::async,[&]{Message m;while(!receiver->receive(m,100)){};return m;});
    while(!queued.flush())queued.waitOutput(8);
-   auto message=received.get();require(message.kind==Kind::video && message.body==std::vector<uint8_t>(bytes.size(),42),"borrowed media buffer corrupted");
+   auto message=received.get();require(message.kind==Kind::video && message.body==std::vector<uint8_t>(size,42),"media slot corrupted");
+   require(queued.mediaBuffer()==slot,"capture slot not reused");
   }
   {
    auto peer=std::async(std::launch::async,[&]{return listener.accept(5000);});

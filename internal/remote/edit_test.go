@@ -16,6 +16,10 @@ func BenchmarkPeriodicHostHeartbeat(b *testing.B) {
 	benchmarkHostHeartbeat(b, 3*time.Second)
 }
 
+func BenchmarkScheduledIdleHostHeartbeat(b *testing.B) {
+	benchmarkHostHeartbeat(b, 5*time.Second)
+}
+
 func benchmarkHostHeartbeat(b *testing.B, interval time.Duration) {
 	f := setup(b)
 	// Advance the fixture clock, not wall time. Neither credential nor VPN

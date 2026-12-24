@@ -1,5 +1,6 @@
 #pragma once
 #include "netgo_remote_direct.h"
+#include "netgo_remote_device.h"
 #include <functional>
 #include <string>
 #include <atomic>
@@ -19,6 +20,9 @@ public:
         std::function<void(std::string)> status;
         std::function<void()> permissionBlocked;
         const ng_direct_identity *direct = nullptr;
+        ng_direct_device *directDevice = nullptr;
+        std::function<bool()> desktopAvailable{};
+        bool portalRestore = false;
         std::string bindAddress{};
         std::function<void()> finished{};
     };

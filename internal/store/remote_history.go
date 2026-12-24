@@ -13,7 +13,9 @@ type HistorySession struct {
 	Capabilities uint32    `json:"capabilities"`
 	ID           string    `json:"id"`
 	UserID       string    `json:"user_id"`
+	ControllerID string    `json:"controller_id"`
 	HostID       string    `json:"host_id"`
+	CloseReason  string    `json:"close_reason"`
 	CreatedAt    time.Time `json:"created_at"`
 	ActivatedAt  time.Time `json:"activated_at"`
 	ClosedAt     time.Time `json:"closed_at"`

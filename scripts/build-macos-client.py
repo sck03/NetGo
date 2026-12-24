@@ -22,6 +22,12 @@ def main():
     if args.build_number<1:parser.error('build number must be positive')
     if args.plan:print(json.dumps(dict(build_config,build_number=args.build_number)));print('macOS: SwiftUI app, Keychain-backed local controller, native viewer, independently managed NetBird daemon; macOS 14+; stable Xcode required.');return
     env=environment()
+    # Check Swift and the shared C headers before the expensive native/Go build.
+    swift_sources=sorted((ROOT/'apps/apple/Shared').glob('*.swift'))+sorted((ROOT/'apps/apple/macOS').glob('*.swift'))
+    run(['xcrun','swiftc','-swift-version','5','-typecheck','-parse-as-library',
+         '-target',args.arch+'-apple-macosx14.0','-module-cache-path',ROOT/'.cache/apple-tests/modules',
+         '-I',ROOT/'apps/apple/Bridge','-Xcc','-I'+str(ROOT/'packages/remote-client/include'),
+         '-Xcc','-I'+str(ROOT/'packages/remote-core/include'),*swift_sources],env=env)
     run(['go','test','./internal/ipc'],env=env)
     tests=ROOT/'.cache/apple-tests';tests.mkdir(parents=True,exist_ok=True)
     run(['xcrun','swiftc','-swift-version','5','-parse-as-library',ROOT/'apps/apple/Shared/ControlResponse.swift',ROOT/'apps/apple/tests/ControlResponseTests.swift','-o',tests/'control-response'],env=env)

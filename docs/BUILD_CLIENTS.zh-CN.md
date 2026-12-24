@@ -9,9 +9,17 @@
 ./scripts/build-native.ps1 -RemoteOnly -Toolchain 'D:\msys64\ucrt64' -Python (Get-Command python).Source
 ```
 
-只构建 `netgo-direct` 和两项直连测试，准备依赖时跳过 Wintun，不下载或构建 NetBird。使用同一套 OpenSSL、JSON、原生媒体库及 UI，不链接 VPN 连接目标 `netgo-connection`。产物在 `dist/remote-windows-amd64`：`NetGoRemote.exe`、版本化 ZIP、`SHA256SUMS`。重新打包已有 EXE 用 `python -B scripts/package-windows-client.py --remote-only`，不能代替重新编译和测试。
+只构建 `netgo-direct` 和直连、设备授权、公共持久身份三项测试，准备依赖时跳过 Wintun，不下载或构建 NetBird。使用同一套 OpenSSL、JSON、原生媒体库及 UI，不链接 VPN 连接目标 `netgo-connection`。产物在 `dist/remote-windows-amd64`：`NetGoRemote.exe`、版本化 ZIP、`SHA256SUMS`。重新打包已有 EXE 用 `python -B scripts/package-windows-client.py --remote-only`，不能代替重新编译和测试。
 
 完整 Windows 工作流额外构建安装版与绿色版，发布暂存要求三种包齐全。直连 ZIP 只含独立 EXE、操作说明、第三方通知、OpenSSL 许可及包内摘要；暂存还要核对内部摘要和 EXE 与构建结果一致。独立 EXE 预算 8 MiB，完整 EXE 预算 10 MiB；均检查 PE 依赖，预算不包含 VPN 引擎或安装器。
+
+## Linux 仅构建独立远程桌面
+
+在 Linux amd64 项目根目录运行 `bash scripts/build-linux-client.sh --remote-only`。原生依赖已准备时可直接运行 `bash scripts/build-linux-native.sh --remote-only`。只构建 `netgo-remote` 与直连回归，不构建 NetBird、VPN 服务或驱动；共用 GTK、媒体和远控核心。配置和交换目录与完整客户端分开。
+
+产物为 `dist/remote-linux-amd64/` 和 `dist/NetGo-<版本>-remote-linux-amd64.tar.gz`。完整 Linux 工作流同时保留两个桌面入口的窗口启停检查，并将独立归档加入发布清单。发布暂存核对固定文件清单、包内摘要和构建程序，构建成功不等于发布或实机验收。
+
+Debian 13 的 X11 被控端需要 GStreamer 的 `ximagesrc`、`h264parse` 和至少一个可用 H.264 编码器。软件回退需要 `x264enc`；运行包通常包括 `gstreamer1.0-plugins-base`、`gstreamer1.0-plugins-good`、`gstreamer1.0-plugins-bad`、`gstreamer1.0-plugins-ugly` 及其运行库依赖。可安装 `gstreamer1.0-tools` 后逐项用 `gst-inspect-1.0` 检查；仅有开发头文件不能证明插件可用。Wayland 另需 PipeWire 和匹配的桌面门户后端，详见 [Linux 说明](../apps/linux/README.md)。
 
 ## 2026-12-04 构建可靠性
 

@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import json
 import os
 import re
@@ -111,6 +112,12 @@ class ReleaseTests(unittest.TestCase):
         sample=root/'program';sample.write_bytes(b'program')
         archive=root/'dist/NetGo-0.3.1-linux-client-amd64.tar.gz'
         with tarfile.open(archive,'w:gz') as tar:tar.add(sample,arcname='linux-desktop-amd64/netgo-desktop')
+        remote=root/'dist/remote-linux-amd64';remote.mkdir()
+        files=('netgo-remote','netgo-remote.desktop','THIRD_PARTY_NOTICES.md','README.md')
+        for name in files:(remote/name).write_bytes(b'remote program' if name=='netgo-remote' else b'notice')
+        (remote/'SHA256SUMS').write_text(''.join(hashlib.sha256((remote/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in files))
+        with tarfile.open(root/'dist/NetGo-0.3.1-remote-linux-amd64.tar.gz','w:gz') as tar:
+            for name in (*files,'SHA256SUMS'):tar.add(remote/name,arcname='remote-linux-amd64/'+name)
         output=root/'release';stage.stage(data,output,root,commit=SHA);return output
     def test_versions_and_real_architectures(self):
         self.assertEqual(version('0.3.1-rc.2+build.7'),'0.3.1-rc.2+build.7')
@@ -167,9 +174,18 @@ class ReleaseTests(unittest.TestCase):
     def test_only_selected_platform_assets_and_sidecars_are_staged(self):
         with tempfile.TemporaryDirectory() as temporary,environment():
             root=Path(temporary);output=self.payload(root);data=publisher.load_payload(output)
-            self.assertEqual(len(data['assets']),4)
+            self.assertEqual(len(data['assets']),6)
             self.assertFalse(any(x['name']=='SHA256SUMS' for x in data['assets']))
             self.assertTrue(any(x['name'].endswith('.tar.gz.sha256') for x in data['assets']))
+            self.assertTrue(any(x['name']=='NetGo-0.3.1-remote-linux-amd64.tar.gz' for x in data['assets']))
+    def test_linux_remote_missing_or_changed_build_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary,environment():
+            root=Path(temporary);self.payload(root)
+            executable=root/'dist/remote-linux-amd64/netgo-remote'
+            executable.write_bytes(b'changed build')
+            with self.assertRaisesRegex(ValueError,'构建程序'):stage.assets(self.data(),root)
+            (root/'dist/NetGo-0.3.1-remote-linux-amd64.tar.gz').unlink()
+            with self.assertRaisesRegex(ValueError,'缺少已构建'):stage.assets(self.data(),root)
     def test_tampering_is_rejected_before_github_write(self):
         with tempfile.TemporaryDirectory() as temporary,environment():
             output=self.payload(Path(temporary));next(output.glob('*.tar.gz')).write_bytes(b'changed');api=FakeAPI()

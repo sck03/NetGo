@@ -16,6 +16,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
     if (Build.VERSION.SDK_INT < 37 || context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) ==
@@ -34,6 +37,13 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
 
 @Composable internal fun DirectPanel(model: ClientViewModel) {
     val context = LocalContext.current
+    val identityReady by DirectIdentityStore.ready.collectAsState()
+    val identityLoading by DirectIdentityStore.loading.collectAsState()
+    val identityStatus by DirectIdentityStore.status.collectAsState()
+    val identityScope = rememberCoroutineScope()
+    LaunchedEffect(context.applicationContext) {
+        withContext(Dispatchers.IO) { DirectIdentityStore.initialize(context.applicationContext) }
+    }
     val invite = model.directInvitation
     val idle = model.remote == null && model.pendingDirect == null
     var requested by remember(invite) { mutableIntStateOf(VIEW) }
@@ -47,20 +57,27 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
         }
     }
     Text("远程桌面 · 独立直连", style = MaterialTheme.typography.titleMedium)
-    val address = remember(invite) { if (invite.isEmpty()) null else NativeRemote.invitationAddressNative(invite) }
+    val address = remember(invite, identityReady) { if (!identityReady || invite.isEmpty()) null else NativeRemote.invitationAddressNative(invite) }
     OutlinedTextField(value = invite, enabled = idle, singleLine = true, modifier = Modifier.fillMaxWidth(),
         isError = invite.isNotEmpty() && address == null,
         onValueChange = { model.directInvitation = it.trim().take(129); denied = false },
         label = { Text("粘贴对方邀请，无需登录或 VPN") })
+    Text(identityStatus, style = MaterialTheme.typography.bodySmall)
+    if (!identityReady) {
+        Button(enabled=!identityLoading,onClick={identityScope.launch {
+            withContext(Dispatchers.IO) { DirectIdentityStore.initialize(context.applicationContext) }
+        }}) { Text("重试设备身份") }
+        return
+    }
+    val code = remember(identityReady) { NativeRemote.deviceCodeNative() }
+    Text("本机设备码（重启后保持不变）", style = MaterialTheme.typography.labelMedium)
+    SelectionContainer { Text(code, style = MaterialTheme.typography.bodySmall) }
     if (invite.isEmpty()) return
     if (address == null) {
         Text("邀请无效，请粘贴另一台设备的完整邀请。", color = MaterialTheme.colorScheme.error)
         return
     }
-    val code = remember { NativeRemote.deviceCodeNative() }
     Text("目标地址：$address", style = MaterialTheme.typography.bodySmall)
-    Text("本次应用运行的设备码", style = MaterialTheme.typography.labelMedium)
-    SelectionContainer { Text(code, style = MaterialTheme.typography.bodySmall) }
     ViewerPermissions(requested, idle) { requested = it }
     if (denied) Text("未连接。访问局域网主机需要附近设备权限，可在系统设置中允许后重试。", color = MaterialTheme.colorScheme.error)
     Button(enabled = idle && code.isNotEmpty(),

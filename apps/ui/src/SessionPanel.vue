@@ -67,7 +67,7 @@ onUnmounted(() => { mounted = false; stopPoll?.(); sessionQuery.invalidate(); de
       <p v-else-if="!sessionLoaded" class="muted" role="status">正在加载会话…</p>
       <template v-if="sessionLoaded">
       <div v-for="lease in sessions.sessions" :key="lease.id" class="resource">
-        <strong>{{ lease.owner }}</strong><code>{{ lease.ip }}</code>
+        <div><strong>{{ lease.owner }}</strong><small>设备：{{ lease.device_id }}</small></div><code>{{ lease.ip }}</code>
         <span>{{ new Date(lease.expires_at).toLocaleString() }}</span>
         <button class="secondary" :disabled="busy" @click="revoke('sessions', lease.id)">立即撤销</button>
       </div>

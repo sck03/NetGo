@@ -49,8 +49,7 @@ func (m *Manager) Heartbeat(ctx context.Context, c model.Credential, boot, sessi
 					return err
 				}
 				result.Authorization = &a
-			} else if r.State != "closed" {
-				r.Close(now)
+			} else if r.Close(now, "authorization_expired") {
 				st.RemoteSessions[r.ID] = r
 				st.Record("system", "remote.session.expire", r.ID)
 			}

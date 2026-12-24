@@ -18,7 +18,7 @@ func TestInventoryExcludesHistoryAndHistoryIsBounded(t *testing.T) {
 			r := a.Session
 			r.ID = fmt.Sprintf("closed-session-%08d", i)
 			r.Generation = uint64(i + 2)
-			r.Close(f.now)
+			r.Close(f.now, "host_closed")
 			r.ControllerAuth = "secret"
 			st.RemoteSessions[r.ID] = r
 		}
@@ -59,6 +59,43 @@ func TestInventoryExcludesHistoryAndHistoryIsBounded(t *testing.T) {
 	next, err := f.m.Store.RemoteHistory(context.Background(), page.NextBefore, 50, f.now)
 	if err != nil || len(next.Sessions) != 50 || next.Sessions[0].ID >= page.Sessions[len(page.Sessions)-1].ID {
 		t.Fatal("cursor repeated history", err)
+	}
+}
+
+func TestDisconnectIsIdempotentAcrossPeers(t *testing.T) {
+	f := setup(t)
+	a := f.acquire(t)
+	inv, err := f.m.AdminList(t.Context(), f.c, "", "")
+	if err != nil || len(inv.Sessions) != 1 || inv.Sessions[0].ControllerID != f.c.DeviceID {
+		t.Fatal("missing controller", inv, err)
+	}
+	first := f.now
+	for _, peer := range []model.Credential{f.h, f.c, f.h} {
+		if err := f.m.Revoke(t.Context(), peer, a.Session.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(time.Second)
+	}
+	history, err := f.m.Store.RemoteHistory(t.Context(), "", 10, f.now)
+	if err != nil || len(history.Sessions) != 1 {
+		t.Fatal(history, err)
+	}
+	s := history.Sessions[0]
+	if s.ControllerID != f.c.DeviceID || !s.ClosedAt.Equal(first) || s.CloseReason != "host_closed" {
+		t.Fatal(s)
+	}
+	audit, err := f.m.Store.Audit(t.Context(), 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range audit.Events {
+		if e.Object == a.Session.ID && e.Action == "remote.session.revoke" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("got %d disconnect records", n)
 	}
 }
 

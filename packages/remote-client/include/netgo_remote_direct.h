@@ -28,7 +28,7 @@ int32_t ng_direct_invitation_address(const ng_direct_identity *, const char *inv
 void ng_direct_identity_destroy(ng_direct_identity *identity);
 
 /* These factories retain their identity. Site fields, control and sign are
- * not used. The host MUST provide consent(peer_public_code, actual_caps).
+ * not used. The host MUST provide consent(peer_public_code, actual_caps, expires_unix).
  * Only a local, explicit per-device grant may satisfy that callback without
  * a prompt. The site's global unattended flag is rejected. Cancel on revoke. */
 int32_t ng_direct_host_create(const ng_remote_host_options *, const ng_direct_identity *,

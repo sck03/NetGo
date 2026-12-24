@@ -2,7 +2,15 @@
 
 Date: 2026-11-26. Status: implemented; physical-device acceptance pending.
 
-2026-12-23 update: viewer and host ABI are both 4. The viewer takes a per-session capability mask (view is required) and reports zero input bytes when idle. Direct connections use a separate identity and explicit host consent, never the site ticket path. The shared invitation builder validates an optional advertised endpoint independently of the local bind endpoint. Earlier ABI numbers below are historical.
+2026-12-24 update: viewer ABI is 4 and host ABI is 5. The host consent callback can return a per-connection trusted-grant expiry; site sessions use their signed lease. The viewer takes a per-session capability mask (view is required) and reports zero input bytes when idle. Direct connections use a separate identity and explicit host consent, never the site ticket path. The shared invitation builder validates an optional advertised endpoint independently of the local bind endpoint. Earlier ABI numbers below are historical.
+
+Device ABI 1 centralizes persistent identities and trusted-peer policy. Windows,
+Linux and macOS use the same bounded grants and expiry checks; their adapters own
+user-scoped storage and login startup. iOS uses device-only Keychain storage and
+Android uses Keystore encryption outside cloud backup. Linux/macOS direct login
+recovery remains within the logged-in user desktop and its system permissions.
+Changes clear resume consent. No legacy grant format is loaded. Platform build
+checks and physical-device acceptance are recorded separately.
 
 The existing VPN identity, signed short-lived ticket, TLS pin and exporter possession proof remain the authority. A shared host executor owns registration, consent, consumption, renewals and cancellation. Native adapters own OS resources, and never receive the device private key. A fresh transport key is registered on each host start. Commit b24182e on 2026-12-01 had viewer ABI 3 and host ABI 2. Later that day, commit 1442fec raised the host ABI to 3 while leaving the viewer ABI at 3. On 2026-12-14, host ABI 4 adds an optional nonblocking best-effort keyframe-request callback; the viewer ABI remains 3, and NGR2 kind 15 carries its empty request from viewer to host. Requests are rate-limited and platform adapters may decline them without terminating the authorized session. The host clipboard callback receives a command authorization probe whose context is valid only until that callback returns. Old registration payloads without transport_key are rejected.
 

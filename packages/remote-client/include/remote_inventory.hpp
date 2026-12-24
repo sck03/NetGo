@@ -21,10 +21,18 @@ inline std::string hostLabel(const nlohmann::json& host) {
     return name + " · " + state + " · " + policy + " · " + desktopScope(host.value("desktop_scope", ""));
 }
 
-inline bool connectableHost(const nlohmann::json& host) {
-    return !host.is_null() && host.value("status", "") == "ready" &&
-           (host.value("available_capabilities", 0u) & 1u) && host.value("connect_error", "").empty();
+inline const char* connectionError(const nlohmann::json& host) {
+    if (!host.is_object()) return "remote_host_unavailable";
+    const auto error = host.value("connect_error", "");
+    if (error == "remote_access_disabled") return "remote_access_disabled";
+    if (error == "remote_session_limit") return "remote_session_limit";
+    if (!error.empty()) return "remote_host_unavailable";
+    const auto status = host.value("status", "");
+    if (status == "busy") return "remote_host_busy";
+    if (status != "ready") return "remote_host_unavailable";
+    return (host.value("available_capabilities", 0u) & 1u) ? nullptr : "remote_view_forbidden";
 }
+inline bool connectableHost(const nlohmann::json& host) { return !connectionError(host); }
 inline bool inventoryID(const std::string& value) {
     return !value.empty() && value.size() <= 128 && std::all_of(value.begin(), value.end(), [](unsigned char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
@@ -46,13 +54,17 @@ nlohmann::json inventoryPage(Call&& call, const std::string& after = {}, const s
         (!next.empty() && (!host.empty() || !inventoryID(next) || next <= after)))
         throw std::runtime_error("remote_invalid_page");
     // Reject malformed rows on the worker, before the UI mutates its last good snapshot.
-    for (const auto &item : value.at("hosts")) {
+    for (auto &item : value.at("hosts")) {
         if (!item.contains("id") || !item.at("id").is_string()) throw std::runtime_error("remote_invalid_page");
         const auto id = item.value("id", std::string());
-        const auto caps = item.find("available_capabilities");
-        if (!inventoryID(id) || (!host.empty() && id != host) || caps == item.end() ||
-            !caps->is_number_integer() || caps->template get<uint64_t>() > UINT32_MAX)
+        if (!inventoryID(id) || (!host.empty() && id != host))
             throw std::runtime_error("remote_invalid_page");
+        for (auto key : {"available_capabilities", "capabilities"}) {
+            const auto caps = item.find(key);
+            if (caps == item.end() || !caps->is_number_integer() || caps->template get<uint64_t>() > UINT32_MAX)
+                throw std::runtime_error("remote_invalid_page");
+        }
+        item["available_capabilities"] = item.value("available_capabilities", 0u) & item.value("capabilities", 0u);
         for (auto key : {"name", "status", "desktop_scope", "connect_error"})
             if (auto field = item.find(key); field != item.end() && !field->is_string())
                 throw std::runtime_error("remote_invalid_page");

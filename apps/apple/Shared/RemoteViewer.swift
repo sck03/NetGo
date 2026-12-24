@@ -1,29 +1,6 @@
 import Foundation
 import NetGoApple
 
-// Process-local identity, never derived from a site credential.
-final class DirectDevice {
-    let identity = ng_direct_identity_create(nil, 0)
-    var code: String { guard let ptr = ng_direct_public_code(identity) else { return "" }; return String(cString: ptr) }
-    func invitation(for address: String, mapping: String) -> String? {
-        guard !address.isEmpty, !address.utf8.contains(0), !mapping.utf8.contains(0) else { return nil }
-        var text = [CChar](repeating: 0, count: Int(NG_DIRECT_INVITATION_SIZE))
-        let result = text.withUnsafeMutableBufferPointer { buffer in
-            ng_direct_make_invitation(identity, address, UInt16(NG_DIRECT_PORT), mapping, buffer.baseAddress, buffer.count)
-        }
-        return result == 0 ? String(cString: text) : nil
-    }
-    func destination(_ invitation: String) -> String? {
-        guard !invitation.utf8.contains(0), invitation.utf8.count < Int(NG_DIRECT_INVITATION_SIZE) else { return nil }
-        var text = [CChar](repeating: 0, count: 46)
-        let result = text.withUnsafeMutableBufferPointer { buffer in
-            ng_direct_invitation_address(identity, invitation, buffer.baseAddress, buffer.count)
-        }
-        return result == 0 ? String(cString: text) : nil
-    }
-    deinit { ng_direct_identity_destroy(identity) }
-}
-
 final class RemoteViewer {
     var ended: (@MainActor () -> Void)?
     static let textLimit = Int(ng_remote_input_text_limit())

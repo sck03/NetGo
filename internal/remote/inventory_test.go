@@ -13,6 +13,33 @@ import (
 	"time"
 )
 
+func TestDiscoveryAndRunningSessionUseCurrentLeaseIdentity(t *testing.T) {
+	f := setup(t)
+	r := f.acquire(t).Session
+	st, err := f.m.Store.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = st.RemoteSessions[r.ID]
+	h := st.Devices[r.HostID]
+	if !f.m.valid(&st, r, f.now) || !leasedDevices(&st, f.now)[h.ID] {
+		t.Fatal("fixture not active")
+	}
+	for _, change := range []func(*model.Device){
+		func(d *model.Device) { d.PeerID += "-changed" },
+		func(d *model.Device) { d.IP += "-changed" },
+		func(d *model.Device) { d.DeletePending = true },
+	} {
+		changed := h
+		change(&changed)
+		st.Devices[h.ID] = changed
+		_, ok := activeLease(&st, h.ID, f.now)
+		if ok || leasedDevices(&st, f.now)[h.ID] || f.m.valid(&st, r, f.now) {
+			t.Fatal("stale identity accepted")
+		}
+	}
+}
+
 func TestNativeInventoryContract(t *testing.T) {
 	data, err := os.ReadFile("../../tests/contracts/remote-inventory.json")
 	if err != nil {

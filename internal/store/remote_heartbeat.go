@@ -32,7 +32,12 @@ func (s *Store) RemoteIdleHeartbeat(ctx context.Context, c model.Credential, val
 			return err
 		}
 		idle = true
-		st := model.NewState()
+		// The callback only authenticates this device and its current VPN lease.
+		st := model.State{
+			Schema: model.Schema, Devices: make(map[string]model.Device, 1),
+			Users: make(map[string]model.User, 1), Credentials: make(map[string]model.Credential, 1),
+			Hosts: make(map[string]model.Host, 1), Leases: make(map[string]model.Lease, 1),
+		}
 		if err = decodeRow(st.Devices, c.DeviceID, d); err != nil {
 			return err
 		}
@@ -53,7 +58,7 @@ func (s *Store) RemoteIdleHeartbeat(ctx context.Context, c model.Credential, val
 		if err != nil {
 			return err
 		}
-		// Coalesce sub-second duplicates only. Normal 3 s beats always persist.
+		// Coalesce sub-second duplicates only. Normal scheduled beats always persist.
 		if elapsed := now.Sub(host.LastSeen); elapsed >= 0 && elapsed < time.Second {
 			return nil
 		}

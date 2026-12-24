@@ -44,20 +44,47 @@ struct ClientView: View {
             } else if !invitation.isEmpty {
                 Text("邀请无效，请粘贴另一台设备的完整邀请。").font(.caption).foregroundStyle(.red)
             }
-            Text("本次启动的设备码：" + model.directDevice.code).font(.caption).textSelection(.enabled)
-            ViewerPermissions(mask: $model.directRequest).disabled(model.remoteCapabilities != 0)
+            if !model.directDevice.error.isEmpty {
+                Text(model.directDevice.error).font(.caption).foregroundStyle(.red)
+                Button("重试设备身份") { model.retryDirectIdentity() }
+            }
+            Text("本机设备码（重启后保持不变）：" + model.directDevice.code).font(.caption).textSelection(.enabled)
+            ViewerPermissions(mask: $model.directRequest).disabled(destination == nil || model.remoteCapabilities != 0)
             Button("直连桌面") { model.viewDirect(invitation) }.disabled(destination == nil || model.remoteCapabilities != 0)
 #if os(macOS)
             TextField("共享使用的本机 IP", text: $directAddress).textFieldStyle(.roundedBorder).disabled(model.directSharing)
             TextField("已配置的对外 IP@端口（可选）", text: $directMapping).textFieldStyle(.roundedBorder).disabled(model.directSharing)
-            Button("直连共享此 Mac · 每次确认") { model.shareDirect(directAddress, mapping: directMapping) }.disabled(directAddress.isEmpty || model.directSharing)
+            Button("直连共享此 Mac") { model.shareDirect(directAddress, mapping: directMapping) }.disabled(directAddress.isEmpty || model.directSharing || model.directDevice.identity == nil)
+            DisclosureGroup("已授权的控制端（\(model.directGrants.count)/12）") {
+                ForEach(model.directGrants) { item in
+                    VStack(alignment:.leading) {
+                        Text(item.code).font(.caption).textSelection(.enabled)
+                        Text(item.description).font(.caption)
+                        Button("撤销并停止共享",role:.destructive) { model.revokeDirect(item.code) }
+                    }
+                }
+                if model.directGrants.isEmpty { Text("在本机确认连接时，可选择免确认 1、7 或 30 天。").font(.caption) }
+            }
+            Toggle("允许上述已授权设备在用户登录后恢复共享（原 IP）",isOn:Binding(
+                get:{model.directResume},set:{model.setDirectResume($0,address:directAddress,mapping:directMapping)}))
             if !model.directInvitation.isEmpty {
                 Text(model.directInvitation).textSelection(.enabled).font(.caption)
             }
             if model.directSharing { Button("停止直连共享") { model.stopSharing() } }
             Text(model.sharingMessage).font(.caption)
+            Text("授权增删或替换后需重新勾选登录恢复。锁屏会停止共享，不提供登录前或安全桌面控制。").font(.caption)
 #endif
         }
+        .onChange(of:model.directDevice.code) { _, _ in
+            model.directRequest=1;destination=model.directDevice.destination(invitation.trimmingCharacters(in:.whitespacesAndNewlines))
+        }
+#if os(macOS)
+        .onAppear {
+            if directAddress.isEmpty, let saved=model.directDevice.state(), !saved.resume.isEmpty {
+                directAddress=saved.resume;directMapping=saved.mapping
+            }
+        }
+#endif
     }
     var body: some View {
         ScrollView {

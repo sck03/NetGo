@@ -8,7 +8,7 @@ const disk = computed(() => {
   if (!(total > 0 && free >= 0 && free <= total)) return '暂无采样'
   return `可用 ${(free / 2 ** 30).toFixed(1)} GiB / ${(total / 2 ** 30).toFixed(1)} GiB（${(100 * free / total).toFixed(1)}%）`
 })
-const acceptance: Record<string,string> = { 'NOT-RUN': '尚未执行', PASS: '通过', FAIL: '未通过' }
+const acceptance: Record<string,string> = { 'NOT-RUN': '未接入实测结果，请核对验收报告', PASS: '通过', FAIL: '未通过' }
 </script>
 <template>
   <dl>

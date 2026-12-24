@@ -49,7 +49,7 @@ func TestActiveUpdatesPreserveHistoryAndInvalidateRoutes(t *testing.T) {
 				for i := 0; i < 100; i++ {
 					r := st.RemoteSessions["remote"]
 					r.ID = fmt.Sprintf("history-%d", i)
-					r.Close(time.Now())
+					r.Close(time.Now(), "host_closed")
 					st.RemoteSessions[r.ID] = r
 				}
 				st.RemoteOperations["keep"] = model.RemoteOperation{SessionID: "history-0"}
@@ -78,7 +78,7 @@ func TestActiveUpdatesPreserveHistoryAndInvalidateRoutes(t *testing.T) {
 				if policy {
 					delete(st.RemoteGrants, "g")
 					r := st.RemoteSessions["remote"]
-					r.Close(time.Now())
+					r.Close(time.Now(), "host_closed")
 					st.RemoteSessions[r.ID] = r
 				} else {
 					delete(st.Leases, "0")

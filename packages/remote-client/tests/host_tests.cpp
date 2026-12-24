@@ -1,4 +1,5 @@
 #include "netgo_remote_host.h"
+#include "remote_poll_wait.hpp"
 #include "netgo_remote_ticket.h"
 #include "remote_files.hpp"
 #include "remote_video_flow.hpp"
@@ -266,6 +267,13 @@ int32_t control(void *p, const char *method, const char *path, const char *body,
     }
 }
 int main() {
+    {
+        netgo::remote::PollWait wait;
+        wait.request();
+        const auto started = std::chrono::steady_clock::now();
+        wait.pause(5000);
+        check(std::chrono::steady_clock::now() - started < std::chrono::seconds(1), "lost session wake-up");
+    }
     try {
 #ifdef _WIN32
         WSADATA ws{};
@@ -292,7 +300,8 @@ int main() {
                 static_cast<Context *>(p)->f->hostStatus = text ? text : "";
             };
             h.active = [](void *p) -> int32_t { return static_cast<Context *>(p)->f->live; };
-            h.consent = [](void *p, const char *, uint32_t) -> int32_t {
+            h.consent = [](void *p, const char *, uint32_t, int64_t *expires) -> int32_t {
+                check(!expires, "site lease must govern expiry");
                 auto &f = *static_cast<Context *>(p)->f;
                 ++f.consents;
                 return !f.denied;

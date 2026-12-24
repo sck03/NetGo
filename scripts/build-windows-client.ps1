@@ -1,4 +1,4 @@
-param([string]$Toolchain='D:\msys64\ucrt64',[string]$Python='python',[switch]$SkipDependencies,[switch]$SkipUpstream,[string]$Version='',[ValidateSet('amd64')][string]$Arch='amd64',[switch]$Plan)
+param([string]$Toolchain='D:\msys64\ucrt64',[string]$Python='python',[switch]$SkipDependencies,[switch]$SkipUpstream,[string]$Version='',[ValidateSet('amd64')][string]$Arch='amd64',[switch]$Plan,[switch]$RemoteOnly)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -10,6 +10,11 @@ if($Version){$configArgs+=@('--version',$Version)}
 $env:NETGO_VERSION=& $Python -B "$PSScriptRoot/build_config.py" @configArgs
 if($LASTEXITCODE -ne 0){throw 'Invalid Windows build configuration'}
 $env:NETGO_ARCH=$Arch
+if($RemoteOnly){
+ if($Plan){Write-Host "NetGo Remote version=$env:NETGO_VERSION arch=$Arch; standalone EXE and ZIP only; no VPN engine or driver.";return}
+ & "$PSScriptRoot/build-native.ps1" -RemoteOnly -SkipDependencies:$SkipDependencies -Toolchain $Toolchain -Python $Python
+ return
+}
 if($Plan){Write-Host "Windows client version=$env:NETGO_VERSION arch=$Arch; Setup, portable and standalone remote; publishing is controlled separately by the workflow.";return}
 if(Test-Path -LiteralPath "$root/.tools/go/bin/go.exe"){$env:PATH="$root/.tools/go/bin;"+$env:PATH}
 $env:PATH=(Join-Path $Toolchain 'bin')+';'+$env:PATH

@@ -33,6 +33,10 @@ int main() {
     CHECK(hostLabel(host).find("确认方式未知") != std::string::npos);
     host["connect_error"] = "remote_access_disabled";
     CHECK(!connectableHost(host));
+    CHECK(std::string(connectionError(host)) == "remote_access_disabled");
+    CHECK(std::string(connectionError(items[2])) == "remote_session_limit");
+    host["connect_error"] = "unrecognized";
+    CHECK(!connectableHost(host));
     CHECK(accessMessage(host.at("connect_error").get<std::string>()) != "remote_access_disabled");
     host["connect_error"] = "";
     host["status"] = "offline";
@@ -41,13 +45,14 @@ int main() {
     int calls = 0;
     auto page = inventoryPage([&](const std::string& path) {
         ++calls; CHECK(path == "/netgo/v2/remote");
-        return Json{{"hosts", Json::array({{{"id", "a"}, {"available_capabilities", 1}}})}, {"next_after", "a"}};
+        return Json{{"hosts", Json::array({{{"id", "a"}, {"capabilities", 1}, {"available_capabilities", 3}}})}, {"next_after", "a"}};
     });
     CHECK(calls == 1 && page.at("next_after") == "a");
+    CHECK(page.at("hosts")[0].at("available_capabilities") == 1);
     CHECK(hostLabel(page.at("hosts")[0]).find("a · 状态未知") == 0 && !connectableHost(page.at("hosts")[0]));
     inventoryPage([&](const std::string& path) {
         ++calls; CHECK(path == "/netgo/v2/remote?host_id=z");
-        return Json{{"hosts", Json::array({{{"id", "z"}, {"available_capabilities", 1}}})}};
+        return Json{{"hosts", Json::array({{{"id", "z"}, {"capabilities", 1}, {"available_capabilities", 1}}})}};
     }, {}, "z");
     CHECK(calls == 2);
     auto invalid = [&](Json response) {
@@ -64,6 +69,9 @@ int main() {
     for (const auto &value : Json::array({true, -1, 4294967296ULL, 1.25, "1"})) {
         broken = page;
         broken["hosts"][0]["available_capabilities"] = value;
+        CHECK(invalid(broken));
+        broken = page;
+        broken["hosts"][0]["capabilities"] = value;
         CHECK(invalid(broken));
     }
     for (const auto* field : {"id", "status", "name", "desktop_scope", "connect_error"}) {

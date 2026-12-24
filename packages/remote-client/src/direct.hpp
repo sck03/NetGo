@@ -21,10 +21,13 @@ struct DirectEndpoint {
 // Both directions exchange the existing ping/echo. Includes machine sleep.
 class DirectLease {
     std::atomic<uint64_t> observed{};
-    std::atomic<bool> closed{};
+    mutable std::atomic<bool> closed{};
     const uint32_t caps;
+    const int64_t expires;
+    const int64_t issuedWall;
+    const uint64_t deadline;
   public:
-    explicit DirectLease(uint32_t permissions) : caps(permissions) { heartbeat(); }
+    explicit DirectLease(uint32_t permissions, int64_t expiry = 0);
     void heartbeat();
     void revoke() { closed = true; }
     bool check(uint32_t need = 1) const;

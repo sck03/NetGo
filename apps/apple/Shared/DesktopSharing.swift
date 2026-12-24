@@ -26,12 +26,12 @@ struct DesktopSharing {
         }
         requested = value
         UserDefaults.standard.set(value, forKey: "remoteUnattended")
-        if !value && (service.status == .enabled || service.status == .requiresApproval) { try service.unregister() }
+        if !value && !DirectStartup.requested && (service.status == .enabled || service.status == .requiresApproval) { try service.unregister() }
     }
 }
 
 enum HostEvent {
     case message(String)
-    case permissionRequired, listening, stopped
+    case permissionRequired, listening, stopped, trustedChanged
 }
 #endif

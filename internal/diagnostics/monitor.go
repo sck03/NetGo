@@ -62,9 +62,33 @@ type Monitor struct {
 	checks             []Check
 	resources          HostResources
 	requests, failures uint64
-	authFailures       []time.Time
+	authFailures       failureWindow
 	// Probe is injectable so tests never inspect or mutate the host's services.
 	Probe func(context.Context, site.Config) ([]Check, HostResources)
+}
+
+// Sixty one-second buckets, independent of the request rate. Use the same
+// monotonic clock for observations and reports, even across wall-clock changes.
+type failureWindow [60]struct {
+	second int64
+	count  int
+}
+
+func (w *failureWindow) add(second int64) {
+	b := &w[second%int64(len(w))]
+	if b.second != second {
+		b.second, b.count = second, 0
+	}
+	b.count++
+}
+
+func (w *failureWindow) total(second int64) (count int) {
+	for _, b := range w {
+		if age := second - b.second; age >= 0 && age < int64(len(w)) {
+			count += b.count
+		}
+	}
+	return count
 }
 
 func NewMonitor() *Monitor { return &Monitor{started: time.Now()} }
@@ -77,10 +101,7 @@ func (m *Monitor) Observe(status int, auth bool) {
 		m.failures++
 	}
 	if auth && status >= 400 && status < 500 {
-		m.authFailures = append(m.authFailures, time.Now())
-		if len(m.authFailures) > 1024 {
-			m.authFailures = m.authFailures[len(m.authFailures)-1024:]
-		}
+		m.authFailures.add(int64(time.Since(m.started) / time.Second))
 	}
 }
 
@@ -114,11 +135,7 @@ func (m *Monitor) Snapshot(c site.Config, st model.State, counts map[string]int)
 	now := time.Now().UTC()
 	m.mu.Lock()
 	r := RuntimeReport{GeneratedAt: now, SampledAt: m.sampled, Version: model.Version, SiteID: c.Site.ID, ConfigRevision: c.Site.ConfigRevision, Status: "ok", Checks: append([]Check{}, m.checks...), Alerts: []Alert{}, Requests: m.requests, RequestErrors: m.failures, UptimeSeconds: int64(now.Sub(m.started).Seconds()), HostResources: m.resources, Acceptance: "NOT-RUN"}
-	for _, at := range m.authFailures {
-		if now.Sub(at) < time.Minute {
-			r.AuthenticationFailures++
-		}
-	}
+	r.AuthenticationFailures = m.authFailures.total(int64(time.Since(m.started) / time.Second))
 	m.mu.Unlock()
 	samples := [...]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/sched/goroutines:goroutines"}}
 	metrics.Read(samples[:])

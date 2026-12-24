@@ -75,10 +75,15 @@ func current(st *model.State, c model.Credential, now time.Time) error {
 	}
 	return nil
 }
+func matchesLease(d model.Device, l model.Lease, now time.Time) bool {
+	return d.ID != "" && !d.DeletePending && l.DeviceID == d.ID && l.UserID == d.UserID &&
+		l.PeerID != "" && l.PeerID == d.PeerID && l.IP == d.IP && now.Before(l.ExpiresAt)
+}
+
 func activeLease(st *model.State, device string, now time.Time) (model.Lease, bool) {
 	d := st.Devices[device]
 	for _, l := range st.Leases {
-		if l.DeviceID == device && l.UserID == d.UserID && l.PeerID != "" && l.PeerID == d.PeerID && l.IP == d.IP && now.Before(l.ExpiresAt) {
+		if l.DeviceID == device && matchesLease(d, l, now) {
 			return l, true
 		}
 	}
@@ -124,8 +129,7 @@ func (m *Manager) Register(ctx context.Context, c model.Credential, h model.Host
 
 func closeHost(st *model.State, id, actor string, now time.Time) {
 	for key, r := range st.RemoteSessions {
-		if r.HostID == id && r.State != "closed" {
-			r.Close(now)
+		if r.HostID == id && r.Close(now, "host_changed") {
 			st.RemoteSessions[key] = r
 			st.Record(actor, "remote.session.close", key)
 		}
@@ -180,8 +184,7 @@ func (m *Manager) Grant(ctx context.Context, c model.Credential, g model.RemoteG
 		st.RemoteGrants[g.ID] = g
 		// Any ACL change fences previous tickets; renewal cannot increase authority.
 		for id, r := range st.RemoteSessions {
-			if r.GrantID == g.ID {
-				r.Close(now)
+			if r.GrantID == g.ID && r.Close(now, "grant_changed") {
 				st.RemoteSessions[id] = r
 			}
 		}
@@ -204,8 +207,7 @@ func (m *Manager) DeleteGrant(ctx context.Context, c model.Credential, id, token
 		}
 		delete(st.RemoteGrants, id)
 		for key, r := range st.RemoteSessions {
-			if r.GrantID == id {
-				r.Close(m.now())
+			if r.GrantID == id && r.Close(m.now(), "grant_removed") {
 				st.RemoteSessions[key] = r
 			}
 		}
@@ -225,20 +227,28 @@ func (m *Manager) expiry(st *model.State, c model.Credential, cl, hl model.Lease
 }
 
 func (m *Manager) valid(st *model.State, r model.RemoteSession, now time.Time) bool {
+	if r.State == "closed" || !now.Before(r.ExpiresAt) || now.Before(r.IssuedAt) {
+		return false
+	}
 	h, hok := st.Hosts[r.HostID]
 	g, gok := st.RemoteGrants[r.GrantID]
+	if !hok || !h.Enabled || h.Boot != r.HostBoot || !hostFresh(h, now) ||
+		!gok || g.Revision != r.PolicyRevision || !grantActive(g, now) || r.Capabilities & ^(g.Capabilities&h.Capabilities) != 0 {
+		return false
+	}
 	c, cok := st.Credentials[r.ControllerAuth]
 	c.TokenHash = r.ControllerAuth
-	cl, clok := st.Leases[r.ControllerLease]
-	hl, hlok := st.Leases[r.HostLease]
-	hu, huok := st.Users[st.Devices[r.HostID].UserID]
-	return r.State != "closed" && now.Before(r.ExpiresAt) && !now.Before(r.IssuedAt) && hok && h.Enabled && h.Boot == r.HostBoot && now.Sub(h.LastSeen) >= 0 && now.Sub(h.LastSeen) < HeartbeatTimeout && gok && g.Revision == r.PolicyRevision && (g.ExpiresAt.IsZero() || now.Before(g.ExpiresAt)) && r.Capabilities & ^(g.Capabilities&h.Capabilities) == 0 && cok && current(st, c, now) == nil && c.DeviceID == r.ControllerID && clok && hlok && cl.DeviceID == r.ControllerID && hl.DeviceID == r.HostID && now.Before(cl.ExpiresAt) && now.Before(hl.ExpiresAt) && huok && hu.Active(now)
+	host := st.Devices[r.HostID]
+	hu, huok := st.Users[host.UserID]
+	return cok && c.DeviceID == r.ControllerID && current(st, c, now) == nil && huok && hu.Active(now) &&
+		matchesLease(st.Devices[r.ControllerID], st.Leases[r.ControllerLease], now) &&
+		matchesLease(host, st.Leases[r.HostLease], now)
 }
 
 func (m *Manager) sweep(st *model.State, now time.Time) {
 	for id, r := range st.RemoteSessions {
 		if r.State != "closed" && !m.valid(st, r, now) {
-			r.Close(now)
+			r.Close(now, "authorization_expired")
 			st.RemoteSessions[id] = r
 			st.Record("system", "remote.session.expire", id)
 		}
@@ -375,19 +385,29 @@ func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, sequ
 
 func (m *Manager) Revoke(ctx context.Context, c model.Credential, id string) error {
 	return m.Store.RemoteTargetUpdate(ctx, c, id, "", func(st *model.State) error {
-		if e := current(st, c, m.now()); e != nil {
+		now := m.now()
+		if e := current(st, c, now); e != nil {
 			return e
 		}
 		r, ok := st.RemoteSessions[id]
 		if !ok {
 			return nil
 		}
-		if r.ControllerID != c.DeviceID && r.HostID != c.DeviceID && st.Users[c.UserID].Role != "admin" {
+		var reason string
+		switch {
+		case r.ControllerID == c.DeviceID:
+			reason = "controller_closed"
+		case r.HostID == c.DeviceID:
+			reason = "host_closed"
+		case st.Users[c.UserID].Role == "admin":
+			reason = "admin_stopped"
+		default:
 			return model.ErrForbidden
 		}
-		r.Close(m.now())
-		st.RemoteSessions[id] = r
-		st.Record(c.UserID, "remote.session.revoke", id)
+		if r.Close(now, reason) {
+			st.RemoteSessions[id] = r
+			st.Record(c.UserID, "remote.session.revoke", id)
+		}
 		return nil
 	})
 }

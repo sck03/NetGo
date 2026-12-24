@@ -68,11 +68,11 @@ async function change(write: () => Promise<Grant | undefined>, removedID?: strin
   if (busy.value) return false
   busy.value = true; ++revision; loading.value = false; query.invalidate(); selection.invalidate(); actionError.value = ''; notice.value = ''
   let changed = false
-  const host = props.hostId, selected = form.value.user_id
+  const selected = form.value.user_id, version = revision
   try {
     const saved = await write()
     changed = true
-    if (alive && host === props.hostId) {
+    if (alive && version === revision) {
       // Apply acknowledged writes even when the following list request fails.
       if (saved) {
         const index = page.value.grants.findIndex(grant => grant.id === saved.id)
@@ -89,7 +89,7 @@ async function change(write: () => Promise<Grant | undefined>, removedID?: strin
     }
     if (alive) emit('changed', saved?.id ?? removedID ?? '', saved?.revision)
   }
-  catch (e) { if (alive) actionError.value = e instanceof Error ? e.message : String(e) }
+  catch (e) { if (alive && version === revision) actionError.value = e instanceof Error ? e.message : String(e) }
   finally {
     if (alive) {
       busy.value = false

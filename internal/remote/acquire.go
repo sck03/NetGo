@@ -126,16 +126,16 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, req Request, 
 			return e
 		}
 		h, ok := st.Hosts[req.HostID]
-		if !ok || hostStatus(st, h, now) != "ready" {
+		hl, hok := activeLease(st, req.HostID, now)
+		if !ok || hostStatus(st, h, hok, now) != "ready" {
 			return ErrUnavailable
 		}
 		g, ok := st.RemoteGrants[model.Hash(c.UserID+":"+h.ID)]
-		if !ok || (!g.ExpiresAt.IsZero() && !now.Before(g.ExpiresAt)) || req.Capabilities & ^(g.Capabilities&h.Capabilities) != 0 {
+		if !ok || !grantActive(g, now) || req.Capabilities & ^(g.Capabilities&h.Capabilities) != 0 {
 			return model.ErrForbidden
 		}
 		cl, cok := activeLease(st, c.DeviceID, now)
-		hl, hok := activeLease(st, h.ID, now)
-		if !cok || !hok || st.Devices[c.DeviceID].ClientType == "admin" {
+		if !cok || st.Devices[c.DeviceID].ClientType == "admin" {
 			return model.ErrForbidden
 		}
 		active := 0

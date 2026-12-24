@@ -3,6 +3,7 @@
 #include "netgo_remote_clock.hpp"
 #include <algorithm>
 #include <charconv>
+#include <ctime>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <stdexcept>
@@ -32,9 +33,21 @@ void DirectEndpoint::parse(const std::string &invitation) {
     std::copy(bytes.begin(), bytes.end(), pin.begin());
 }
 void DirectLease::heartbeat() { observed = monotonic_time_ms(); }
+DirectLease::DirectLease(uint32_t permissions, int64_t expiry)
+    : caps(permissions), expires(expiry), issuedWall(std::time(nullptr)),
+      deadline(expiry > issuedWall && issuedWall > 0 ? monotonic_time_ms() +
+          uint64_t(std::min<int64_t>(expiry - issuedWall, 30 * 86400)) * 1000 : 0) { heartbeat(); }
 bool DirectLease::check(uint32_t need) const {
+    if (closed || (caps & need) != need) return false;
+    if (expires) {
+        const auto now = std::time(nullptr);
+        if (now < issuedWall || now >= expires || !deadline || monotonic_time_ms() >= deadline) {
+            closed = true;
+            return false;
+        }
+    }
     const auto last = observed.load();
-    return !closed && (caps & need) == need && monotonic_time_ms() - last < 15000;
+    return !closed && monotonic_time_ms() - last < 15000;
 }
 } // namespace netgo::remote
 

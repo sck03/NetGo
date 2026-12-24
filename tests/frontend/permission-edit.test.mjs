@@ -20,6 +20,40 @@ function panel(name, props, expose, emit = () => {}) {
   return context.exports
 }
 
+test('leaving an edit page is not a conflict, but a missing record cannot be saved', async () => {
+  for (const [name, key, row] of [
+    ['ResourcePanel', 'resources', {id:'r', name:'NAS', ports:[443], cidr:'10.0.0.1/32', edit_token:'t'}],
+    ['UserPanel', 'users', {id:'u', name:'User', resources:[], edit_revision:1}],
+  ]) {
+    const props = vue.reactive({ [key]:[row], save:() => assert.fail('saved missing item') })
+    const p = panel(name, props, 'edit, missing, stale, save')
+    p.edit(row)
+    props[key] = []
+    assert.equal(p.missing.value, true)
+    assert.equal(p.stale.value, false)
+    await p.save()
+    props[key] = [row]
+    assert.equal(p.missing.value, false)
+    assert.equal(p.stale.value, false)
+  }
+})
+
+test('old grant results cannot overwrite a new selection even after switching back', async () => {
+  for (const failed of [true, false]) {
+    const props = vue.reactive({hostId:'a', request:async () => ({grants:[], users:{}, next_after:''})})
+    const p = panel('RemoteGrants', props, 'change, actionError, notice, busy')
+    const gate = Promise.withResolvers()
+    const pending = p.change(() => gate.promise)
+    props.hostId = 'b'; props.hostId = 'a'
+    if (failed) gate.reject(new Error('stale'))
+    else gate.resolve({id:'g',revision:1})
+    await pending
+    assert.equal(p.actionError.value, '')
+    assert.equal(p.notice.value, '')
+    assert.equal(p.busy.value, false)
+  }
+})
+
 test('resource save keeps a newer draft while submitting a stable snapshot', async () => {
   const resource = { id:'nas', name:'NAS', cidr:'192.168.18.2/32', protocol:'tcp', ports:[443], enabled:true, edit_token:'first' }
   const gate = Promise.withResolvers()

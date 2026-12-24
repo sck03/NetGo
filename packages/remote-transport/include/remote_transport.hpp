@@ -50,8 +50,10 @@ class Connection final {
     void send(const Message &message);
     // Bounded nonblocking output for media loops. The connection still has one owner.
     void enqueue(Message message);
-    // Borrowed capture storage is copied once; owning messages move their body.
-    void enqueue(Kind kind, const std::uint8_t *bytes, std::size_t size);
+    // Poll into this connection's max_message-byte slot only when output is
+    // empty. After enqueueMedia the slot is immutable until flush drains it.
+    std::uint8_t *mediaBuffer();
+    void enqueueMedia(Kind kind, std::size_t size);
     bool flush();
     bool outputPending() const;
     void waitOutput(std::uint32_t idle_ms);
@@ -61,6 +63,7 @@ class Connection final {
     bool receive(Message &message, std::uint32_t idle_ms = 100);
 
   private:
+    void queue(Message message, std::size_t mediaSize);
     struct Impl;
     std::unique_ptr<Impl> impl_;
     explicit Connection(std::unique_ptr<Impl>);

@@ -40,19 +40,31 @@ type GrantSummary struct {
 	Active bool `json:"active"`
 }
 
-func hostStatus(st *model.State, h model.Host, now time.Time) string {
+// Build once per snapshot. Reusing this across transactions could keep stale leases alive.
+func leasedDevices(st *model.State, now time.Time) map[string]bool {
+	leased := make(map[string]bool, len(st.Leases))
+	for _, l := range st.Leases {
+		if matchesLease(st.Devices[l.DeviceID], l, now) {
+			leased[l.DeviceID] = true
+		}
+	}
+	return leased
+}
+
+func hostFresh(h model.Host, now time.Time) bool {
+	return !now.Before(h.LastSeen) && now.Sub(h.LastSeen) < HeartbeatTimeout
+}
+
+func hostStatus(st *model.State, h model.Host, leased bool, now time.Time) string {
 	if !h.Enabled {
 		return "disabled"
 	}
-	if now.Before(h.LastSeen) || now.Sub(h.LastSeen) >= HeartbeatTimeout {
+	if !hostFresh(h, now) {
 		return "offline"
 	}
 	d, ok := st.Devices[h.ID]
 	u, exists := st.Users[d.UserID]
-	if !ok || !exists || !u.Active(now) {
-		return "vpn_offline"
-	}
-	if _, ok := activeLease(st, h.ID, now); !ok {
+	if !leased || !ok || !exists || !u.Active(now) {
 		return "vpn_offline"
 	}
 	return "ready"
@@ -108,6 +120,7 @@ func (m *Manager) nativeInventory(c model.Credential, page store.NativeInventory
 		}
 	}
 	// The dependency graph may include hosts outside the requested page.
+	leased := leasedDevices(st, now)
 	for id, visible := range page.Hosts {
 		h, exists := st.Hosts[id]
 		if !visible || !exists {
@@ -117,7 +130,7 @@ func (m *Manager) nativeInventory(c model.Credential, page store.NativeInventory
 		if user.Role != "admin" && id != c.DeviceID && !granted {
 			continue
 		}
-		item := NativeHost{HostInfo: discoveryHost(st, h, busy[id], now)}
+		item := NativeHost{HostInfo: discoveryHost(st, h, busy[id], leased[id], now)}
 		if granted && grantActive(g, now) && id != c.DeviceID {
 			item.AvailableCapabilities = g.Capabilities & h.Capabilities
 			if item.AvailableCapabilities != 0 {
@@ -135,8 +148,8 @@ func (m *Manager) nativeInventory(c model.Credential, page store.NativeInventory
 	return out, nil
 }
 
-func discoveryHost(st *model.State, h model.Host, busy bool, now time.Time) HostInfo {
-	status := hostStatus(st, h, now)
+func discoveryHost(st *model.State, h model.Host, busy, leased bool, now time.Time) HostInfo {
+	status := hostStatus(st, h, leased, now)
 	if status == "ready" && busy {
 		status = "busy"
 	}
@@ -146,6 +159,7 @@ func discoveryHost(st *model.State, h model.Host, busy bool, now time.Time) Host
 type LiveSession struct {
 	ID             string `json:"id"`
 	UserID         string `json:"user_id"`
+	ControllerID   string `json:"controller_id"`
 	HostID         string `json:"host_id"`
 	GrantID        string `json:"grant_id"`
 	PolicyRevision uint64 `json:"policy_revision"`
@@ -183,10 +197,11 @@ func (m *Manager) AdminList(ctx context.Context, c model.Credential, after, sear
 			continue
 		}
 		busy[r.HostID] = true
-		out.Sessions = append(out.Sessions, LiveSession{ID: r.ID, UserID: r.UserID, HostID: r.HostID, GrantID: r.GrantID, PolicyRevision: r.PolicyRevision, Capabilities: r.Capabilities, State: r.State})
+		out.Sessions = append(out.Sessions, LiveSession{ID: r.ID, UserID: r.UserID, ControllerID: r.ControllerID, HostID: r.HostID, GrantID: r.GrantID, PolicyRevision: r.PolicyRevision, Capabilities: r.Capabilities, State: r.State})
 	}
+	leased := leasedDevices(&st, now)
 	for _, h := range st.Hosts {
-		out.Hosts = append(out.Hosts, HostSummary{HostInfo: discoveryHost(&st, h, busy[h.ID], now), Revision: h.Revision, Platform: h.Platform, LastSeen: h.LastSeen})
+		out.Hosts = append(out.Hosts, HostSummary{HostInfo: discoveryHost(&st, h, busy[h.ID], leased[h.ID], now), Revision: h.Revision, Platform: h.Platform, LastSeen: h.LastSeen})
 	}
 	sort.Slice(out.Hosts, func(i, j int) bool { return out.Hosts[i].ID < out.Hosts[j].ID })
 	sort.Slice(out.Sessions, func(i, j int) bool { return out.Sessions[i].ID < out.Sessions[j].ID })

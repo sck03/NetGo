@@ -1,6 +1,7 @@
 #include "remote_runtime.hpp"
 #include "direct_device.hpp"
 #include "remote_dialogs.hpp"
+#include "remote_consent.hpp"
 #include "desktop_session.hpp"
 #include "sharing_worker.hpp"
 #include "remote_input_feedback.hpp"
@@ -37,7 +38,6 @@ HWND refreshButton = nullptr, moreButton = nullptr, permissions = nullptr, mappi
 uint32_t requested = NG_REMOTE_VIEW;
 constexpr UINT_PTR retryTimer = 31, expiryTimer = 32;
 std::chrono::steady_clock::time_point retryUntil{};
-std::atomic<int64_t> grantDeadline{};
 bool watchesDesktop = false;
 std::string windowOwner;
 uint64_t windowGeneration{};
@@ -91,18 +91,7 @@ bool statusChanged = false; // protected by mutex, independent of frame notifica
 Json hosts = Json::array();
 netgo::remote::InputQueue inputs;
 bool listing = false, composing = false, releasingCapture = false;
-struct Consent {
-    std::string user;
-    uint32_t caps = 0;
-    std::promise<bool> result;
-    std::atomic_bool expired = false;
-};
-HRESULT CALLBACK consentTimer(HWND dialog, UINT event, WPARAM elapsed, LPARAM, LONG_PTR data) {
-    auto *request = reinterpret_cast<Consent *>(data);
-    if (event == TDN_TIMER && (!sharing.active() || closing || request->expired || elapsed >= 15000))
-        SendMessageW(dialog, TDM_CLICK_BUTTON, IDNO, 0);
-    return S_OK;
-}
+using Consent = desktop::ConsentRequest;
 void postStatus(std::string value) {
     if (viewing.active && ng_remote_capabilities_view_only(viewing.capabilities()))
         value += "（仅观看）";
@@ -178,8 +167,16 @@ void showPermissions(uint32_t mask) {
 void selectionChanged(bool explain) {
     showPermissions(NG_REMOTE_VIEW);
     if (directDevice) {
-        EnableWindow(connectButton, !busy && GetWindowTextLengthW(list) > 0);
-        EnableWindow(permissions, !busy);
+        const auto invitation = field(list);
+        char address[NG_DIRECT_INVITATION_SIZE]{};
+        const bool valid = !invitation.empty() &&
+            !ng_direct_invitation_address(directDevice->key(), invitation.c_str(), address, sizeof(address));
+        EnableWindow(connectButton, !busy && valid);
+        EnableWindow(permissions, !busy && valid);
+        if (explain) {
+            if (valid) postStatus(std::string("目标地址：") + address + "；默认仅观看，可另选本次权限。");
+            else postStatus(invitation.empty() ? "请粘贴对方的直连邀请。" : "邀请无效，请粘贴另一台设备的完整邀请。");
+        }
         return;
     }
     auto host = selectedHost();
@@ -253,7 +250,7 @@ void sharingStatus(std::string value) {
     auto message = std::make_unique<std::wstring>(wide(value));
     if (PostMessageW(window, sharingUpdate, 0, reinterpret_cast<LPARAM>(message.get()))) message.release();
 }
-bool requestConsent(const std::string &user, uint32_t caps) {
+bool requestConsent(const std::string &user, uint32_t caps, int64_t *expires) {
     auto request = std::make_shared<Consent>();
     request->user = user;
     request->caps = caps;
@@ -263,8 +260,10 @@ bool requestConsent(const std::string &user, uint32_t caps) {
     p.release();
     auto until = Clock::now() + std::chrono::seconds(15);
     while (sharing.active() && Clock::now() < until) {
-        if (future.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready)
-            return future.get() && sharing.active();
+        if (future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) continue;
+        if (!future.get() || !sharing.active()) return false;
+        if (expires) *expires = request->expires;
+        return true;
     }
     request->expired = true;
     return false;
@@ -313,7 +312,6 @@ void changeSharing(video::MediaRuntime &media, bool disable) {
     SetWindowTextW(hostButton, L"停止本机共享");
     SetWindowTextW(sharingNotice, disable ? L"正在停止后台共享…" : L"正在开启本机共享…");
     try {
-        grantDeadline = 0;
         sharing.start([&media, disable, unattended, address] {
             try {
                 if (unattended) {
@@ -327,10 +325,7 @@ void changeSharing(video::MediaRuntime &media, bool disable) {
                 }
                 if (!directDevice && UiPreferences::load().unattendedSite == site) throw Error("请先停止后台共享");
                 desktop::HostCallbacks cb{};
-                cb.running = [] {
-                    const auto deadline = grantDeadline.load();
-                    return sharing.active() && (!deadline || std::time(nullptr) < deadline);
-                };
+                cb.running = [] { return sharing.active(); };
                 cb.status = sharingStatus;
                 cb.consent = requestConsent;
                 if (directDevice) {
@@ -578,7 +573,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (directDevice) {
             list = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                                   0, 0, 0, 0, h, reinterpret_cast<HMENU>(1), nullptr, nullptr);
-            SendMessageW(list, EM_SETLIMITTEXT, 128, 0);
+            SendMessageW(list, EM_SETLIMITTEXT, NG_DIRECT_INVITATION_SIZE - 1, 0);
             SendMessageW(list, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴对方的直连邀请"));
             bindAddress = CreateWindowW(WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
                                          0, 0, 0, 0, h, reinterpret_cast<HMENU>(13), nullptr, nullptr);
@@ -649,7 +644,6 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == expiryTimer) {
             try {
                 if (directDevice->expire()) {
-                    if (directDevice->trusted().empty() || (grantDeadline && grantDeadline <= std::time(nullptr))) sharing.cancel();
                     sharingStatus("已移除到期的免确认授权。");
                 }
                 syncSharing();
@@ -676,8 +670,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             try {
                 switch (LOWORD(w)) {
-                case 1: if (HIWORD(w) == EN_CHANGE && !busy) selectionChanged(false); return 0;
-                case 2: if (!busy && GetWindowTextLengthW(list)) startViewer(*media, field(list)); return 0;
+                case 1: if (HIWORD(w) == EN_CHANGE && !busy) selectionChanged(true); return 0;
+                case 2: if (IsWindowEnabled(connectButton)) startViewer(*media, field(list)); return 0;
                 case 3:
                     if (sharing.pending()) {
                         sharing.cancel();
@@ -823,54 +817,12 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case ask: {
         std::unique_ptr<std::shared_ptr<Consent>> p(reinterpret_cast<std::shared_ptr<Consent> *>(l));
         auto &request = **p;
-        int button = IDNO;
-        if (sharing.active() && !closing && !request.expired && desktop::desktopAvailable()) {
-            if (directDevice && directDevice->permits(request.user, request.caps)) {
-                grantDeadline = directDevice->trusted().at(request.user).expires;
-                request.result.set_value(true);
-                return 0;
-            }
-            auto content = directDevice ? L"请先核对控制端设备码：\n" + wide(request.user)
-                                        : L"站点账号：" + wide(request.user);
-            content += L"\n请求权限：" + desktop::accessSummary(request.caps) + L"。";
-            TASKDIALOGCONFIG dialog{};
-            dialog.cbSize = sizeof(dialog);
-            dialog.hwndParent = h;
-            dialog.dwFlags = TDF_CALLBACK_TIMER | TDF_ALLOW_DIALOG_CANCELLATION;
-            dialog.pszWindowTitle = L"NetGo 远程协助";
-            dialog.pszMainInstruction = L"是否允许本次连接？";
-            dialog.pszContent = content.c_str();
-            dialog.pszFooter = L"15 秒内未确认将自动拒绝。";
-            dialog.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
-            dialog.nDefaultButton = IDNO;
-            dialog.pfCallback = consentTimer;
-            dialog.lpCallbackData = reinterpret_cast<LONG_PTR>(&request);
-            TASKDIALOG_BUTTON durations[] = {{100, L"仅允许本次"}, {101, L"此设备免确认 1 天"},
-                {107, L"此设备免确认 7 天"}, {130, L"此设备免确认 30 天"}};
-            int duration{};
-            if (directDevice) {
-                dialog.cRadioButtons = 4;
-                dialog.pRadioButtons = durations;
-                dialog.nDefaultRadioButton = 100;
-                dialog.pszFooter = L"15 秒未确认将拒绝。保存免确认权限会替换此设备的原授权，并关闭登录恢复。";
-            }
-            if (FAILED(TaskDialogIndirect(&dialog, &button, &duration, nullptr))) button = IDNO;
-            if (button == IDYES && !desktop::desktopAvailable()) button = IDNO;
-            if (directDevice && button == IDYES && sharing.active() && !closing && !request.expired) {
-                grantDeadline = 0;
-                try {
-                    if (duration > 100) {
-                        directDevice->remember(request.user, request.caps, unsigned(duration - 100));
-                        grantDeadline = directDevice->trusted().at(request.user).expires;
-                    }
-                } catch (const std::exception &e) {
-                    button = IDNO;
-                    sharingStatus(std::string("本次连接已拒绝，请检查授权保存状态：") + e.what());
-                }
-                syncSharing();
-            }
-        }
-        request.result.set_value(button == IDYES && sharing.active() && !closing && !request.expired);
+        std::string error;
+        const bool allowed = desktop::confirmConsent(h, directDevice.get(), request,
+            [] { return sharing.active() && !closing; }, error);
+        if (!error.empty()) sharingStatus(std::move(error));
+        if (directDevice) syncSharing();
+        request.result.set_value(allowed && sharing.active() && !closing && !request.expired);
         return 0;
     }
     case done: {

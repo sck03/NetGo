@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=NetGo Remote
+Comment=Direct remote desktop with local approval
+Exec=netgo-remote
+Terminal=false
+Categories=Network;RemoteAccess;

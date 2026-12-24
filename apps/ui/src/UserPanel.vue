@@ -16,7 +16,8 @@ function validateName(name: string) {
 }
 const account = ref<Account>({ Alias: '', Email: '', Name: '' })
 const latest = computed(() => props.users.find(user => user.id === draft.value?.id))
-const stale = computed(() => !!draft.value && (!latest.value || latest.value.edit_revision !== draft.value.edit_revision))
+const missing = computed(() => !!draft.value && !latest.value)
+const stale = computed(() => !!latest.value && latest.value.edit_revision !== draft.value?.edit_revision)
 function edit(user: User) { validationError.value = ''; draft.value = { ...user, resources: [...user.resources] } }
 const aliasHint = '用户名为 1–63 个字符，以英文字母或数字开头，可用英文字母、数字、下划线、点和短横线。'
 async function create() {
@@ -29,7 +30,7 @@ async function create() {
   }
 }
 async function save() {
-  if (props.busy || !draft.value || stale.value || !validateName(draft.value.name)) return
+  if (props.busy || !draft.value || missing.value || stale.value || !validateName(draft.value.name)) return
   if (await submitDraft(() => draft.value, props.save)) draft.value = null
 }
 async function remove(user: User) { if (await props.remove(user) && draft.value?.id === user.id) draft.value = null }
@@ -63,8 +64,9 @@ function setExpiry(event: Event) {
       <ResourcePicker :key="draft.id" v-model="draft.resources" :resources="resources" :request="request" :disabled="busy || stale" />
       <details><summary>设备限额和到期时间</summary><div class="account-limits"><label>最多登记设备<input v-model.number="draft.max_devices" type="number" min="1" max="100" required></label><label>最多同时连接 VPN<input v-model.number="draft.max_sessions" type="number" min="1" max="100" required></label><label>最多同时发起远控<input v-model.number="draft.max_remote_sessions" type="number" min="0" max="100" required><small>0 表示禁止发起远控；同账号两台设备互控需要至少 2 个 VPN 连接。</small></label><label>到期时间（留空为不限）<input type="datetime-local" :value="expiryValue(draft.expires_at)" @change="setExpiry"></label></div></details>
       <p class="muted">修改权限会撤销此账号已有连接，重新连接后生效；仅修改显示名称不会断开连接。必须保留至少一个启用且不过期的管理员。</p>
-      <p v-if="stale" class="muted">账号已发生变化，请重新载入并核对最新权限。<button v-if="latest" type="button" class="secondary" :disabled="busy" @click="edit(latest)">载入最新设置</button></p>
-      <div class="actions"><button class="primary" :disabled="busy || stale">保存权限</button><button type="button" class="secondary" :disabled="busy" @click="draft = null">取消</button></div>
+      <p v-if="missing" class="muted" role="status">账号不在本页，草稿已保留。请返回账号所在页核对后保存。</p>
+      <p v-else-if="stale && latest" class="muted" role="status">账号已发生变化，请重新载入并核对最新权限。<button type="button" class="secondary" :disabled="busy" @click="edit(latest)">载入最新设置</button></p>
+      <div class="actions"><button class="primary" :disabled="busy || missing || stale">保存权限</button><button type="button" class="secondary" :disabled="busy" @click="draft = null">取消</button></div>
       </fieldset>
     </form>
   </section>
