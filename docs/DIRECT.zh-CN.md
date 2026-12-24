@@ -35,3 +35,5 @@ Linux 和 macOS 的独立入口也提供已授权设备列表及逐台撤销。�
 Windows 构建入口：`./scripts/build-native.ps1 -RemoteOnly`。发布目录 `dist/remote-windows-amd64`，含独立 EXE、便携 ZIP 和校验和。独立包不包含 NetBird、Wintun、站点配置或账号。若连接失败，先确认被控端已监听、邀请对应当前设备、选定地址正确、网络路径和端口可达，再检查系统权限。不要通过关闭防火墙或跳过授权来排查。
 
 Linux 构建入口：`bash scripts/build-linux-client.sh --remote-only`，产物在 `dist/remote-linux-amd64`。独立程序仍依赖系统 GTK 和媒体运行库；部署依赖见[构建说明](BUILD_CLIENTS.zh-CN.md#linux-仅构建独立远程桌面)。
+
+macOS 可使用独立 `NetGoRemote.app`，构建入口为 `python3 -B scripts/build-macos-client.py --remote-only`。独立 App 不启动站点连接服务、VPN 引擎或网络安装器。与完整 Mac 客户端使用不同的身份和交换目录，切换程序时须重新核对设备码并授权。

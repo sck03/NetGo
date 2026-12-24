@@ -167,6 +167,29 @@ class ReleaseTests(unittest.TestCase):
             release=publisher.publish(api,output,'stable')
             self.assertEqual(release['tag_name'],'v0.3.1')
             self.assertIn('/releases',api.writes)
+    def test_macos_stages_remote_app_and_rejects_vpn_or_changed_build(self):
+        data=resolve('macos',{'NETGO_REQUESTED_VERSION':'0.3.1','NETGO_REQUESTED_ARCH':'arm64'})
+        with tempfile.TemporaryDirectory() as temporary,environment():
+            root=Path(temporary);full=root/'dist/macos-client';full.mkdir(parents=True)
+            (full/'BUILDINFO.json').write_text(json.dumps({'version':'0.3.1'}))
+            with zipfile.ZipFile(full/'NetGo-0.3.1-macos-arm64.zip','w') as archive:
+                archive.writestr('NetGo.app/Contents/MacOS/NetGo',b'full')
+            remote=root/'dist/remote-macos-arm64';executable=remote/'NetGoRemote.app/Contents/MacOS/NetGoRemote'
+            executable.parent.mkdir(parents=True);executable.write_bytes(b'remote')
+            (remote/'BUILDINFO.json').write_text(json.dumps({'version':'0.3.1','product':'remote'}))
+            package=remote/'NetGoRemote-0.3.1-macos-arm64.zip'
+            name='NetGoRemote.app/Contents/MacOS/NetGoRemote'
+            with zipfile.ZipFile(package,'w') as archive:
+                archive.writestr(name,b'remote');archive.writestr('SHA256SUMS',hashlib.sha256(b'remote').hexdigest()+'  '+name+'\n')
+            manifest=stage.stage(data,root/'release',root,commit=SHA)
+            self.assertIn(package.name,{entry['name'] for entry in manifest['assets']})
+            executable.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError,'differs'):stage.assets(data,root)
+            executable.write_bytes(b'remote')
+            with zipfile.ZipFile(package,'a') as archive:archive.writestr('NetGoRemote.app/Contents/Resources/bin/netbird',b'vpn')
+            with self.assertRaisesRegex(ValueError,'VPN'):stage.assets(data,root)
+            package.unlink()
+            with self.assertRaisesRegex(ValueError,'缺少已构建'):stage.assets(data,root)
     def test_push_cannot_publish_and_stable_rejects_dev_suffix(self):
         with self.assertRaises(ValueError):resolve('vps',{'NETGO_PUBLISH':'true','GITHUB_EVENT_NAME':'push'})
         with self.assertRaises(ValueError):resolve('vps',{'NETGO_REQUESTED_VERSION':'0.3.1-dev','NETGO_PUBLISH':'true','GITHUB_EVENT_NAME':'workflow_dispatch','NETGO_RELEASE_TYPE':'stable'})

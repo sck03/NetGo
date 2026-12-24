@@ -30,7 +30,7 @@ struct DirectGrantItem: Identifiable, Equatable {
 }
 
 private enum DirectKeychain {
-    static let service = "org.netgo.direct.device.v1"
+    static var service: String {Bundle.main.bundleIdentifier == "org.netgo.remote.mac" ? "org.netgo.remote.device.v1" : "org.netgo.direct.device.v1"}
     static func query(_ name: String) throws -> [String: Any] {
         guard ["direct-v1/identity", "direct-v3/approved-devices"].contains(name) else {
             throw NSError(domain: "NetGo.Direct", code: -1)

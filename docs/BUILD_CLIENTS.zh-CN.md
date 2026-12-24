@@ -23,6 +23,8 @@ Debian 13 的 X11 被控端需要 GStreamer 的 `ximagesrc`、`h264parse` 和至
 
 ## 2026-12-04 构建可靠性
 
+macOS 独立远控使用 `python3 -B scripts/build-macos-client.py --remote-only --arch arm64`（Intel 使用 `x86_64`）。只构建原生远控核心和 `NetGoRemote.app`，不构建或启动 Go 连接服务、NetBird 或网络安装器。产物在 `dist/remote-macos-<架构>`；完整 macOS 构建同时生成两个 App。两个程序使用不同的身份、设置和交换目录，切换程序时重新核对设备码及授权。发布暂存检查独立包摘要、构建程序和缺少 VPN 组件；实机权限与签名仍须另验。
+
 Android 在原生编译前运行 Gradle 配置预检；日志保存在 `.cache/build-logs/android/`，配置失败也会上传。Compose 直接解析锁定的 compiler implementation，只有明确的下载超时/连接重置/429/502/503/504 才有最多三次尝试；其他配置、源码、版本错误立即失败。
 
 Android/Apple OpenSSL 回执 `.netgo-build.json` 包含源码/架构/工具链/SDK/选项与输出哈希，旧库存在不代表缓存可用。输入变化使用独立构建目录；缺失或损坏产物重建。Linux root IPC 测试使用项目 TMPDIR 下短名称目录，以避免 Unix socket 路径超限。

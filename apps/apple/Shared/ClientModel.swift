@@ -16,6 +16,7 @@ struct SiteItem: Identifiable, Equatable {
     var trusted = false
 }
 @MainActor final class ClientModel: ObservableObject {
+    let remoteOnly: Bool
     @Published var sites: [SiteItem] = []
     @Published private var inventory = RemoteHostInventory()
     var hosts: [HostItem] { inventory.items }
@@ -105,7 +106,7 @@ struct SiteItem: Identifiable, Equatable {
     }
     @Published private(set) var sharing = DesktopSharing()
     @Published private(set) var sharingMessage = "本机共享尚未开启"
-    var unattended: Bool { sharing.enabled }
+    var unattended: Bool { !remoteOnly && sharing.enabled }
     func setUnattended(_ value: Bool) {
         if value && directResume { sharingMessage="请先关闭直连登录恢复，再开启站点无人值守";return }
         if !value {
@@ -261,9 +262,11 @@ struct SiteItem: Identifiable, Equatable {
     }
 #endif
 
-    init() {
+    init(remoteOnly: Bool = false) {
+        self.remoteOnly=remoteOnly
         sites = (UserDefaults.standard.stringArray(forKey:"sites") ?? []).compactMap { raw in guard let object = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any], let id = object["ID"] as? String else { return nil }; return SiteItem(id:id,name:object["Name"] as? String ?? id,raw:raw,importID:(UserDefaults.standard.dictionary(forKey:"siteImportIDs")?[id] as? String) ?? "",needsImport:UserDefaults.standard.stringArray(forKey:"pendingSites")?.contains(id) ?? false,trusted:UserDefaults.standard.stringArray(forKey:"trustedSites")?.contains(id) ?? false) }
-        selected = UserDefaults.standard.string(forKey:"remoteSite") ?? sites.first?.id ?? ""
+        if remoteOnly {sites=[]}
+        selected = remoteOnly ? "" : UserDefaults.standard.string(forKey:"remoteSite") ?? sites.first?.id ?? ""
         viewer.ended = { [weak self] in self?.directViewer = false }
         viewer.changed = { [weak self] text in self?.message = text }
         textInput.changed = { [weak self] text in self?.message = text }

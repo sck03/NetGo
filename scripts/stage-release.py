@@ -25,10 +25,17 @@ def archive_check(path):
                 safe(item.filename)
                 if item.filename in names or stat.S_ISLNK(item.external_attr >> 16): raise ValueError('重复归档条目或链接')
                 names.add(item.filename)
-            if path.name.startswith('NetGoRemote-'):
+            if path.name.startswith('NetGoRemote-') and '-windows-' in path.name:
                 allowed = {'NetGoRemote.exe', 'README.md', 'THIRD_PARTY_NOTICES.md', 'OpenSSL-LICENSE.txt', 'SHA256SUMS'}
                 if names != allowed: raise ValueError('独立直连包文件清单不符')
                 verify_archive(path, {'NetGoRemote.exe': checksum(path.with_name('NetGoRemote.exe'))})
+            elif path.name.startswith('NetGoRemote-') and '-macos-' in path.name:
+                if 'NetGoRemote.app/Contents/MacOS/NetGoRemote' not in names or any(
+                    name != 'SHA256SUMS' and not name.startswith('NetGoRemote.app/') for name in names):
+                    raise ValueError('macOS 独立远控包文件清单不符')
+                if any(Path(name).name in ('netbird','netgo-client-service','install-network.sh') for name in names):
+                    raise ValueError('macOS 独立远控包包含 VPN 组件')
+                verify_archive(path, {'NetGoRemote.app/Contents/MacOS/NetGoRemote': checksum(path.parent/'NetGoRemote.app/Contents/MacOS/NetGoRemote')})
             elif archive.testzip() is not None: raise ValueError('归档 CRC 检查失败')
     elif path.name.endswith('.tar.gz'):
         with tarfile.open(path, 'r:gz') as archive:
@@ -75,7 +82,10 @@ def assets(data, root=ROOT):
         'linux-server': [('dist/linux-server/'+prefix+'-linux-'+arch+'.zip',None),('dist/linux-server/netgo-server-installer-linux-'+arch,None),('dist/linux-server/BUILDINFO-server.json','BUILDINFO'),('dist/linux-server/SBOM-server.cdx.json','SBOM.cdx')],
         'vps': [('dist/vps-package/'+prefix+'-vps-linux-'+arch+'.zip',None),('dist/vps-package/netgo-vps-installer-linux-'+arch,None),('dist/vps-package/BUILDINFO-vps.json','BUILDINFO')],
         'android': [('dist/android-client/'+prefix+'-android-'+arch+'-debug.apk',None),('dist/android-client/'+prefix+'-android-'+arch+'-unsigned.apk',None),('dist/android-client/BUILDINFO.json','BUILDINFO')],
-        'macos': [('dist/macos-client/'+prefix+'-macos-'+arch+'.zip',None),('dist/macos-client/BUILDINFO.json','BUILDINFO')],
+        'macos': [('dist/macos-client/'+prefix+'-macos-'+arch+'.zip',None),
+                  ('dist/remote-macos-'+arch+'/NetGoRemote-'+version+'-macos-'+arch+'.zip',None),
+                  ('dist/macos-client/BUILDINFO.json','BUILDINFO'),
+                  ('dist/remote-macos-'+arch+'/BUILDINFO.json','REMOTE-BUILDINFO')],
         'ios': [('dist/ios-client/BUILDINFO.json','BUILDINFO')],
     }
     if target=='ios':
@@ -87,7 +97,7 @@ def assets(data, root=ROOT):
         if not path.is_file() or path.is_symlink():raise ValueError('缺少已构建的平台文件：'+relative)
         if any(parent.is_symlink() for parent in path.parents if parent!=Path(root) and Path(root) in parent.parents):raise ValueError('产物路径包含链接')
         name=path.name if kind is None else f"{prefix}-{target}-{arch}-{data['sdk']}-{kind}.json"
-        if kind=='BUILDINFO':
+        if kind and kind.endswith('BUILDINFO'):
             info=json.loads(path.read_text(encoding='utf-8-sig'))
             if info.get('version')!=version:raise ValueError('构建信息与请求版本不符')
         archive_check(path)

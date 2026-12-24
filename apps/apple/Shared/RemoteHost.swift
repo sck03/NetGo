@@ -30,7 +30,8 @@ final class RemoteHost {
             self.site=site; self.control=control; self.directDevice=direct; media=ng_apple_host_media_create()
             guard media != nil else { lock.lock();running=false;lock.unlock();self.control=nil;report("无法创建屏幕采集器"); return }
             defer { ng_apple_host_media_destroy(media); media=nil; self.control=nil; self.directDevice=nil; lock.lock(); running=false; lock.unlock() }
-            let directory=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent(direct == nil ? "NetGo/Exchange" : "NetGoRemote/DirectExchange",isDirectory:true)
+            let directFolder=Bundle.main.bundleIdentifier == "org.netgo.remote.mac" ? "NetGoRemote/DirectExchange":"NetGo/DirectExchange"
+            let directory=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent(direct == nil ? "NetGo/Exchange" : directFolder,isDirectory:true)
             do { try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]) } catch { report("无法创建文件交换目录"); return }
             let sitePointer=strdup(site), name=strdup(Host.current().localizedName ?? "Mac"), platform=strdup("macos"), folder=strdup(directory.path)
             defer { free(sitePointer); free(name); free(platform); free(folder) }

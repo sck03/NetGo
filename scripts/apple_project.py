@@ -13,10 +13,11 @@ def value(obj):
     if isinstance(obj,list):return '('+','.join(value(v) for v in obj)+')'
     return quote(obj)
 
-def create(platform,output,native,framework=None,resources=(),selected_version=None,build_number='1'):
+def create(platform,output,native,framework=None,resources=(),selected_version=None,build_number='1',remote_only=False):
+    if remote_only and platform!='macOS':raise ValueError('Independent remote target currently supports macOS only')
     app_version=version(selected_version);marketing=app_version.split('-',1)[0].split('+',1)[0]
     if not str(build_number).isdigit() or int(build_number)<1:raise ValueError('Apple build number must be positive')
-    output=Path(output);project=output/'NetGo.xcodeproj';project.mkdir(parents=True,exist_ok=True)
+    output=Path(output);project=output/('NetGoRemote.xcodeproj' if remote_only else 'NetGo.xcodeproj');project.mkdir(parents=True,exist_ok=True)
     objects={};project_id=ident('project');group=ident('group');products=ident('products')
     refs=[];product_refs=[];targets=[]
     def add(name,obj):key=ident(name);objects[key]=obj;return key
@@ -28,7 +29,7 @@ def create(platform,output,native,framework=None,resources=(),selected_version=N
     shared=sorted((ROOT/'apps/apple/Shared').glob('*.swift'))
     tunnel_sources={'PacketTunnelProvider.swift','TunnelRequestQueue.swift','TunnelLifecycle.swift','TunnelNetworkUpdates.swift'}
     app_sources=sorted(p for p in (ROOT/'apps/apple'/platform).glob('*.swift') if p.name not in tunnel_sources)
-    specs=[('NetGo',shared+app_sources,'app')]
+    specs=[('NetGoRemote' if remote_only else 'NetGo',shared+app_sources,'app')]
     if platform=='iOS':specs.append(('NetGoTunnel',[ROOT/'apps/apple/iOS'/name for name in sorted(tunnel_sources)]+[ROOT/'apps/apple/iOS/TunnelBridge.m'],'appex'))
     target_map={name:ident('target'+name) for name,files,extension in specs}
     for name,files,extension in specs:
@@ -54,6 +55,7 @@ def create(platform,output,native,framework=None,resources=(),selected_version=N
                   'SWIFT_INCLUDE_PATHS':str(ROOT/'apps/apple/Bridge'),'LIBRARY_SEARCH_PATHS':str(Path(native).parent),'HEADER_SEARCH_PATHS':[str(ROOT/'apps/apple/Bridge'),str(ROOT/'packages/remote-client/include')],
                   'OTHER_LDFLAGS':['-lc++','-lresolv','-framework','Security','-framework','CoreFoundation'], 'ENABLE_HARDENED_RUNTIME':'YES'}
         settings.update(MARKETING_VERSION=marketing,CURRENT_PROJECT_VERSION=str(build_number),INFOPLIST_KEY_CFBundleShortVersionString=marketing,INFOPLIST_KEY_CFBundleVersion=str(build_number))
+        if remote_only:settings.update(PRODUCT_BUNDLE_IDENTIFIER='org.netgo.remote.mac',SWIFT_ACTIVE_COMPILATION_CONDITIONS='NETGO_REMOTE_ONLY')
         if extension=='app':
             # Xcode's generated-plist settings only support selected keys;
             # merge an explicit plist so the full SemVer survives packaging.

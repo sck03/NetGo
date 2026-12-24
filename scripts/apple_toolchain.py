@@ -18,6 +18,7 @@ def environment():
     if not hasattr(os, 'uname') or os.uname().sysname != 'Darwin': raise ValueError('Apple builds require macOS with stable Xcode')
     env=dict(os.environ);cache=ROOT/'.cache/toolchain'
     env.update(GOCACHE=str(cache/'go-build'),GOPATH=str(cache/'go'),GOMODCACHE=str(cache/'go/pkg/mod'),GOTMPDIR=str(cache/'tmp'),GOBIN=str(ROOT/'.tools/bin'),GOMAXPROCS='2',GOMEMLIMIT='2GiB',GOFLAGS='-mod=mod -p=1')
+    env.update(TEMP=str(cache/'tmp'),TMP=str(cache/'tmp'),TMPDIR=str(cache/'tmp'))
     for key in ('GOCACHE','GOPATH','GOMODCACHE','GOTMPDIR','GOBIN'):Path(env[key]).mkdir(parents=True,exist_ok=True)
     env['PATH']=env['GOBIN']+os.pathsep+env['PATH']
     version=subprocess.check_output(['xcodebuild','-version'],text=True)

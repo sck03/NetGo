@@ -25,6 +25,8 @@ private struct ViewerPermissions: View {
 
 struct ClientView: View {
     @ObservedObject var model: ClientModel
+    let remoteOnly: Bool
+    init(model: ClientModel, remoteOnly: Bool = false) {_model=ObservedObject(wrappedValue:model);self.remoteOnly=remoteOnly;_directExpanded=State(initialValue:remoteOnly)}
     @State private var importing = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var uploadEpoch: UInt64?
@@ -32,8 +34,9 @@ struct ClientView: View {
     @State private var destination: String?
     @State private var directAddress = ""
     @State private var directMapping = ""
+    @State private var directExpanded = false
     private var directPanel: some View {
-        DisclosureGroup("独立直连 · 无需账号或 VPN") {
+        DisclosureGroup("独立直连 · 无需账号或 VPN",isExpanded:$directExpanded) {
             TextField("粘贴对方的直连邀请", text: $invitation).textFieldStyle(.roundedBorder).autocorrectionDisabled()
                 .onChange(of: invitation) { _, value in
                     model.directRequest = 1
@@ -54,6 +57,7 @@ struct ClientView: View {
 #if os(macOS)
             TextField("共享使用的本机 IP", text: $directAddress).textFieldStyle(.roundedBorder).disabled(model.directSharing)
             TextField("已配置的对外 IP@端口（可选）", text: $directMapping).textFieldStyle(.roundedBorder).disabled(model.directSharing)
+            hostQualityPicker
             Button("直连共享此 Mac") { model.shareDirect(directAddress, mapping: directMapping) }.disabled(directAddress.isEmpty || model.directSharing || model.directDevice.identity == nil)
             DisclosureGroup("已授权的控制端（\(model.directGrants.count)/12）") {
                 ForEach(model.directGrants) { item in
@@ -105,6 +109,8 @@ struct ClientView: View {
     }
     private var content: some View {
         VStack(spacing: 12) {
+            if remoteOnly {HStack {Text("NetGo Remote").font(.title2.bold());Spacer();Text(model.message).font(.caption)}}
+            if !remoteOnly {
             HStack { Text("NetGo").font(.title2.bold()); Spacer(); Button("导入站点") { uploadEpoch = nil; importing = true } }
             Picker("站点",selection:$model.selected) { ForEach(model.sites) { Text($0.name).tag($0.id) } }
             TextField("账号",text:$model.alias).textFieldStyle(.roundedBorder)
@@ -115,7 +121,9 @@ struct ClientView: View {
             if model.connected && !model.traffic.isEmpty { Text(model.traffic).font(.caption).monospacedDigit() }
             ForEach(model.resources,id: \.self) { Text($0).font(.caption) }
             Divider()
+            }
             directPanel
+            if !remoteOnly {
             HStack { Text("站点远程桌面"); Spacer(); Button("刷新主机") { model.loadHosts() }.disabled(!model.remoteReady || model.hostsLoading) }
             ViewerPermissions(mask: $model.siteRequest).disabled(model.remoteCapabilities != 0)
                 .onChange(of: model.selected) { _, _ in model.siteRequest = 1 }
@@ -128,13 +136,7 @@ struct ClientView: View {
             Toggle("无人值守：保存凭据并在登录后恢复（连接前开启）", isOn: Binding(get: { model.sharing.requested }, set: model.setUnattended))
                 .disabled(model.connected && !model.sharing.requested)
             Text(model.sharing.status).font(.caption)
-            Picker("本机共享画质（下次连接生效）", selection: $model.hostQuality) {
-                Text("默认").tag(0)
-                Text("省流 15 FPS").tag(1)
-                Text("均衡 30 FPS").tag(2)
-                Text("清晰 30 FPS").tag(3)
-                Text("流畅 60 FPS").tag(4)
-            }
+            hostQualityPicker
             HStack {
                 Button("共享此 Mac") { model.shareDesktop() }.disabled(!model.remoteReady || model.directSharing)
                 Button("停止站点共享") { model.stopSharing() }.disabled(model.directSharing)
@@ -142,6 +144,7 @@ struct ClientView: View {
             if !model.directSharing { Text(model.sharingMessage).font(.caption) }
             Divider()
 #endif
+            }
             ScrollView(.horizontal) {
                 HStack {
                     Button("发送剪贴板") { model.sendClipboard() }.disabled(model.remoteCapabilities & 8 == 0)
@@ -179,6 +182,14 @@ struct ClientView: View {
             }.disabled(model.remoteCapabilities & 2 == 0)
         }
     }
+#if os(macOS)
+    private var hostQualityPicker: some View {
+        Picker("本机共享画质（下次连接生效）",selection:$model.hostQuality) {
+            Text("默认").tag(0);Text("省流 15 FPS").tag(1);Text("均衡 30 FPS").tag(2)
+            Text("清晰 30 FPS").tag(3);Text("流畅 60 FPS").tag(4)
+        }
+    }
+#endif
 }
 
 private struct ClientImport: ViewModifier {
