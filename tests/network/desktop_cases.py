@@ -25,7 +25,7 @@ def cases():
                                     "站点用户归属", "跨网映射"), 1):
         entry = {"id": f"U{number:02}", "title": title, "mode": "site" if number == 5 else "direct",
                  "requirements": ["consent"]}
-        if 2 <= number <= 5:
+        if number == 5:
             entry["host"] = "windows"
         yield entry
     for number, (title, hours) in enumerate((("远控", 8), ("服务端", 72), ("无人值守", 72)), 1):
@@ -52,8 +52,6 @@ def validate_lab(value, case):
         if mode != "site" or not isinstance(system, str) or not system.strip():
             raise ValueError("server soak requires a real site server")
         return
-    if case == "S03" and mode == "direct" and isinstance(hosts.get("host"), dict) and hosts["host"].get("platform") != "windows":
-        raise ValueError("direct unattended soak requires a Windows host")
     for role, platforms in (("viewer", VIEWERS), ("host", HOSTS)):
         target = hosts.get(role)
         if not isinstance(target, dict) or not all(isinstance(target.get(k), str) and target[k].strip()

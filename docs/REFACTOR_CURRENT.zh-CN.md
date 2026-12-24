@@ -9,11 +9,11 @@
 | 1 生命周期与授权 | 会话首次关闭保存原因和时刻，重复关闭不重复审计；授权、主机或账号变化不改写已结束历史。直连期限由每条连接执行。 | 已完成本轮代码及回归；休眠、真实撤权和重连在第十阶段验证。 |
 | 2 契约和界面 | 后端与 Web 同步主控设备和结束原因；翻页保留草稿，不将离开本页误报成数据冲突。原生端共用主机状态与能力校验。 | 前端 83 项、类型检查、生产构建及 10 个视口浏览器回归通过。 |
 | 3 核心和平台边界 | Windows 确认、限时授权和弹窗生命周期拆入 `remote_consent`；主机及查看端复用视频格式规则。三个桌面端共用身份与授权 C 模块，平台只提供存储和登录启动适配。 | Windows 隔离回归 39 项通过、另 1 项真实凭据用例未执行；Debian 原生 30/30。Apple 回调已适配 ABI 5，平台编译另列。 |
-| 4 独立产品入口 | Windows `build-windows-client.ps1 -RemoteOnly`、Linux `build-linux-client.sh --remote-only`、macOS `build-macos-client.py --remote-only` 均跳过 VPN 引擎构建。Mac 独立 App 不启动站点连接服务，使用独立身份和设置。发布清单收录三个独立包并校验摘要和构建程序。 | Windows 和 Linux 独立包已构建；Mac 独立包平台编译另列。系统安装、卸载和回滚仍待实测。 |
+| 4 独立产品入口 | Windows `build-windows-client.ps1 -RemoteOnly`、Linux `build-linux-client.sh --remote-only`、macOS `build-macos-client.py --remote-only` 均跳过 VPN 引擎构建。Mac 独立 App 不启动站点连接服务，使用独立身份和设置。发布清单收录三个独立包并校验摘要和构建程序。 | Windows 和 Linux 独立包本地构建及完整 ZIP/TAR 校验通过；Mac ARM64 完整客户端及独立 App 构建、启停和发布暂存通过[工作流](https://github.com/sck03/NetGo/actions/runs/51475153778)。系统安装、卸载和回滚仍待实测。 |
 | 5 身份和无人值守 | Windows、Linux、macOS、iOS、Android 接入持久直连身份。三个桌面被控端共用最多 12 台设备、1/7/30 天、权限子集、撤销和独立登录恢复规则。Linux/macOS 新增可信设备界面和原 IP 恢复；连接期限同时受墙钟及单调时长限制。 | 原功能缺口已接入源码。Windows 及公共模块回归、Debian 30 项、Android JNI 和 C11 ABI 编译通过；Apple/Android 完整平台构建另行核对。系统凭据、Keystore/TCC/门户及登录恢复的实际交互留到第十阶段验证。 |
 | 6 媒体与交互 | 采集写入连接持有的有界缓冲，排队至发送结束期间保持地址和内容稳定，去掉逐包复制；继续保留输入优先、背压和关键帧恢复。 | TLS、传输与媒体回归通过；真实显示帧率、首帧与输入响应待实测。 |
 | 7 心跳、存储和资源 | 空闲主机 5 秒、有会话 3 秒心跳，绑定会话立即唤醒；按快照建立有效设备租约索引；认证失败计数使用固定 60 个时间桶。系统存储不再占用状态锁。 | Go 全量 race/vet 通过；Debian 上七个 Go 包回归通过（跨编译测试程序，非 Linux CGO/系统服务验收）。 |
-| 8 精简和版本文档 | 删除重复确认及媒体复制路径，同步主机 ABI 5、独立入口与发布范围。清理只针对确认可重建的开发产物。 | Python 工具 74 项，73 通过、1 项因 Windows 不具备 Linux 符号链接语义而跳过；分支均为 main。 |
+| 8 精简和版本文档 | 删除重复确认及媒体复制路径，同步主机 ABI 5、独立入口与发布范围。清理确认可重建的 Go/Gradle 缓存、旧原生测试构建和 Linux 测试程序。 | Python 工具 75 项，74 通过、1 项限 Linux 跳过；8 个清理目标共 4,858,114,823 字节，残留文件核对为 0；本地及 GitHub 分支均为 main。 |
 | 9 扩展评估 | 明确独立直连、站点网络与移动端角色；本轮增加 Linux 独立包发布，其他入口仍共用远控核心。 | 移动端仅主控，Web 仅管理；公共会合、自动打洞、独立中继、移动被控及 Web 主控未实现。 |
 | 10 实机验收 | 已准备双机媒体探针和独立桌面矩阵，实机验证放在代码收尾之后。 | 上一会话媒体探针尚无成功画面证据；第十阶段未完成，49 项矩阵和 A01–A33 不因本地回归而改成 PASS，8/72 小时长稳未执行。 |
 
@@ -24,6 +24,20 @@
 Linux 的登录恢复单独注册 XDG 启动项；首次在共享中启用时重新打开媒体，以请求门户允许的持久许可。macOS 使用系统登录项且与站点恢复互斥，系统仍可要求批准。两者仅等待原 IP 和当前用户桌面最多 60 秒；锁屏、会话切换、撤销或主动停止时停止共享，不绕过门户或 TCC。
 
 Debian 测试环境缺少部分桌面采集和 H.264 运行库。依赖仅下载并解包至远端项目的 `.tools/`，未更改系统安装。修正测试程序执行权限后，store、api、client、accounts、remote、diagnostics、model 七个包通过；这不能替代 Linux 原生 CGO 服务和安装验收。双机媒体测试按本轮顺序暂停。
+
+提交 `64459e9` 的 [Android APK/JNI/JVM](https://github.com/sck03/NetGo/actions/runs/51475153704)、[Linux 桌面及独立包](https://github.com/sck03/NetGo/actions/runs/51475153793)、[Linux 服务端](https://github.com/sck03/NetGo/actions/runs/51475153828)、[VPS 节点](https://github.com/sck03/NetGo/actions/runs/51475153888)、[Windows](https://github.com/sck03/NetGo/actions/runs/51475153842)、[iOS](https://github.com/sck03/NetGo/actions/runs/51475153728)及 macOS 两种架构工作流全部通过。前九阶段本轮源码收尾和对应构建完成。本机 Windows 隔离 39 项、TLS、PE 导入与预算校验，以及两份 Windows ZIP/EXE 一致性已通过。当前 `NetGo.exe` 7,609,856 字节，`NetGoRemote.exe` 7,089,664 字节，Linux 独立 TAR 614,232 字节。构建和组件回归不计为第十阶段实机 PASS。
+
+### 第十阶段 · 当前 Windows/Debian 实测
+
+按用户提供的设备范围，其他平台实机暂缓。Windows 使用隔离背景桌面，Debian 13 使用项目内 Xvfb；这些结果验证生产采集/解码/输入适配器及实际程序行为，不代表全部物理桌面、站点网络或安装场景。
+
+- Windows 查看 Debian：20 秒解码 597 帧，首帧 166 ms，收到文本输入成功回执，Debian 查询到鼠标已移动至测试位置。
+- Debian 查看 Windows：20 秒解码 580 帧，首帧 502 ms，Windows 使用 GPU H.264；测试窗口收到 `ngprobe`，鼠标位置及输入回执均确认。两组均为解码统计，不是显示器呈现帧率。
+- 实际 Windows 独立程序使用项目内绿色测试目录；保存 Debian 控制端限时授权，关闭后以真实登录启动参数重新打开。设备码保持不变，原 IP 自动共享；三次免弹窗重连首帧分别为 565、348、345 ms，均收到输入回执。
+- 逐台撤销后，Windows 共享监听及登录启动项均关闭，随后连接失败；系统凭据往返独立用例通过。当前仅验证程序重启与启动参数，未进行用户注销或系统重启。
+- 2026-12-24 10:24:57（Asia/Shanghai）启动 8 小时 Debian→Windows 连续远控及 72 小时 Windows 资源采样。运行中，未达到时长，不能标为 PASS。资源采样也不能单独完成 S03 的恢复验收；服务端 S02 尚未运行。
+
+验收矩阵仍保留完整用例要求：49 项未全部执行、8/72 小时未完成，发行门槛 CLOSED。音频因隔离桌面没有独立输出端点尚未测试；现有 Debian 服务为较早的实验部署，未为测试替换其服务和数据。
 
 ## 2026-12-23 十阶段重构与交付（基线 6470481）
 

@@ -201,6 +201,16 @@ class EvidenceTests(unittest.TestCase):
         for change in ({"duration_seconds": 72 * 3600 - 1}, {"finished": "2026-01-03T23:59:59Z"}):
             with self.assertRaisesRegex(ValueError, "72 hours"):
                 evidence.desktop_cases.check_duration(record | change)
+    def test_trusted_desktop_acceptance_supports_all_three_hosts(self):
+        self.real_fixture()
+        self.env.update(commit="a" * 40,mode="direct")
+        for platform in ("windows","linux","macos"):
+            self.env["hosts"]={"viewer":{"id":"viewer","platform":"android","os":"fixture","hardware":"fixture"},
+                               "host":{"id":"host","platform":platform,"os":"fixture","hardware":"fixture"}}
+            for case in ("U02","U03","U04","S03"):
+                evidence.environment(self.env,case=case)
+        self.env["hosts"]["host"]["platform"]="android"
+        with self.assertRaises(ValueError):evidence.environment(self.env,case="S03")
 
     def test_server_only_lab_is_valid_for_initialization_and_server_soak_only(self):
         self.real_fixture()
