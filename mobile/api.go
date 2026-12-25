@@ -3,13 +3,13 @@
 package mobile
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"netgo/internal/client"
 	"netgo/internal/site"
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -32,28 +32,24 @@ type Client struct {
 	controller    *client.Controller
 	mu            sync.Mutex
 	closeNative   func()
-	networkChange func(bool, string)
+	networkChange func(bool)
 }
 
 func (c *Client) ImportProfile(text string) error {
-	if len(text) > 65536 {
-		return errors.New("profile_too_large")
-	}
-	var profile site.Profile
-	if err := site.Decode(bytes.NewBufferString(text), &profile); err != nil {
-		return err
-	}
-	return c.controller.Import(profile)
+	return importProfile(text, c.controller.Import)
 }
 func (c *Client) ImportProfileTrusted(text string) error {
+	return importProfile(text, c.controller.ImportTrusted)
+}
+func importProfile(text string, save func(site.Profile) error) error {
 	if len(text) > 65536 {
 		return errors.New("profile_too_large")
 	}
 	var p site.Profile
-	if err := site.Decode(bytes.NewBufferString(text), &p); err != nil {
+	if err := site.Decode(strings.NewReader(text), &p); err != nil {
 		return err
 	}
-	return c.controller.ImportTrusted(p)
+	return save(p)
 }
 func (c *Client) Profiles() (string, error) {
 	p, err := c.controller.Profiles()
@@ -84,12 +80,12 @@ func (c *Client) SignPossession(site string, message []byte) ([]byte, error) {
 	}
 	return base64.RawURLEncoding.DecodeString(signed)
 }
-func (c *Client) NetworkChanged(available bool, dns string) {
+func (c *Client) NetworkChanged(available bool) {
 	c.mu.Lock()
 	notify := c.networkChange
 	c.mu.Unlock()
 	if notify != nil {
-		notify(available, dns)
+		notify(available)
 	}
 }
 func (c *Client) Close() error {

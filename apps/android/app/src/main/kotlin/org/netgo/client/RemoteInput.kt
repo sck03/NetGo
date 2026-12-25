@@ -90,7 +90,7 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
         val extended = code in 33..40 || code == 45 || code == 46 || code == 91 || code == 92 || code == 111 || code == 144 || code == 163 || code == 165 || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
         if (!send(JSONObject().put("type", "key").put("code", code).put("extended", extended).put("down", event.action == KeyEvent.ACTION_DOWN))) {
             release()
-            NetGoRuntime.message.value = "按键尚未发送，请重试"
+            viewerMessage.value = "按键尚未发送，请重试"
         }
         return true
     }

@@ -18,8 +18,9 @@ internal enum class RemotePhase { CONNECTING, CONNECTED, ENDED, FAILED }
 // downloads belong to the application store, independently of the viewer.
 internal class RemoteSessionState(
     val context: Context, val site: String, val host: String,
-    private val requested: Int, val direct: Boolean = false
+    private val requested: Int, private val control: SiteControl? = null
 ) : AutoCloseable {
+    val direct get() = control == null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val textInput = RemoteTextInput(scope)
     var remote by mutableStateOf<NativeRemote?>(null)
@@ -51,13 +52,8 @@ internal class RemoteSessionState(
         presentationOwner = owner
         val output = texture ?: available.also { texture = it }
         if (!started && !closed && !finished) {
-            val client = if (direct) null else NetGoRuntime.client
-            if (!direct && client == null) {
-                finish("站点连接已断开，请重新连接站点。")
-                return output
-            }
             started = true
-            val session = NativeRemote(site, host, Surface(output), client, requested, direct)
+            val session = NativeRemote(site, host, Surface(output), control, requested)
             remote = session
             session.videoSizeChanged = { videoRatio = it }
             session.capabilitiesChanged = {
@@ -99,17 +95,17 @@ internal class RemoteSessionState(
         if (value.optString("action") == "video.stats") { videoStats = value.optString("summary"); return }
         if (value.optString("action") == "input") { textInput.receive(value); return }
         when {
-            value.has("error") -> NetGoRuntime.message.value = "操作失败：" + value.optString("error")
+            value.has("error") -> viewerMessage.value = "操作失败：" + value.optString("error")
             value.optString("action") == "clipboard.get" && capabilities and 8 != 0 -> {
                 context.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("NetGo", value.optString("text")))
-                NetGoRuntime.message.value = "已复制远端剪贴板"
+                viewerMessage.value = "已复制远端剪贴板"
             }
             value.has("files") && capabilities and 32 != 0 -> {
                 val list = value.getJSONArray("files")
                 files = (0 until list.length()).map { list.getJSONObject(it).getString("name") }
             }
-            value.has("bytes") -> NetGoRuntime.message.value =
+            value.has("bytes") -> viewerMessage.value =
                 "传输：${value.optLong("bytes")} / ${value.optLong("size")} 字节"
         }
     }

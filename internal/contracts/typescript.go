@@ -29,7 +29,7 @@ func TypeScript() string {
 		store.AdminDevicePage{}, store.AdminDeviceRow{}, store.AdminSessionPage{}, store.AdminSessionRow{},
 		store.AccountCleanupTask{}, store.AccountCleanupPage{}, store.AuditEntry{}, store.AuditPage{},
 		model.RemoteGrant{}, remote.LiveSession{}, store.HistorySession{}, remote.HostSummary{}, remote.GrantSummary{}, remote.InventoryPage{}, remote.GrantPage{},
-		store.UserChoice{}, store.UserChoices{}, store.ResourceChoices{}, store.RemoteHistory{}, diagnostics.Check{}, diagnostics.Alert{}, diagnostics.HostResources{}, diagnostics.RuntimeReport{},
+		store.UserChoice{}, store.UserChoices{}, store.ResourceChoice{}, store.ResourceChoices{}, store.RemoteHistory{}, diagnostics.Check{}, diagnostics.Alert{}, diagnostics.HostResources{}, diagnostics.RuntimeReport{},
 	} {
 		t := reflect.TypeOf(value)
 		fmt.Fprintf(&out, "export type %s = {\n", t.Name())

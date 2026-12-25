@@ -38,8 +38,9 @@ const query = LatestQuery.page(after, (cursor, signal) => api.inventory(cursor, 
     notice.value = '所选主机支持的权限已变化，请核对后再保存。'
   }
   if (cursor !== after.value || appliedSearch !== search.value) {
-    hostID.value = ''; statusFilter.value = 'all'; appliedSearch = search.value
-  } else if (hostID.value && !updatedHost) {
+    statusFilter.value = 'all'; appliedSearch = search.value
+  }
+  if (hostID.value && !updatedHost) {
     hostID.value = ''
     notice.value = '所选主机已不在本页，请重新选择后设置授权。'
   }

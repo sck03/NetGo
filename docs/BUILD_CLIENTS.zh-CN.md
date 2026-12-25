@@ -153,7 +153,19 @@ python3 scripts/build-ios-client.py --version 0.3.1-dev --arch arm64 --sdk iphon
 
 去掉 Plan/--plan 即执行构建。环境变量 NETGO_VERSION、NETGO_ARCH 可传入公共构建设置，脚本参数优先；具体架构仍以支持表为准。
 
-Windows 站点版输出 Setup 和绿色版（入口 NetGo.exe），另有独立直连 ZIP（入口 NetGoRemote.exe）。Linux 桌面包保留3个程序、desktop入口、摘要和许可证；LAN/VPS运行维护使用Go，最终用户不需要Python。Android输出调试及未签名APK，iOS输出模拟器ZIP/未签名设备IPA，macOS输出App ZIP。
+Windows 站点版输出 Setup 和绿色版（入口 NetGo.exe），另有独立直连 ZIP（入口 NetGoRemote.exe）。Linux 桌面包保留 3 个程序、desktop 入口、摘要和许可证。LAN/VPS 运行维护使用 Go，最终用户不需要 Python。iOS 输出模拟器 ZIP 和未签名设备 IPA，macOS 输出 App ZIP。
+
+### Android 双版本构建
+
+需要 JDK 17、Android SDK 37.2、NDK 30.0.16248370 和 CMake 3.31.6。仅支持 Android 12 及以上 ARM64。Windows 从项目根目录先执行 `. .\scripts\project-environment.ps1`。使用 `python -B scripts/build-android-client.py --edition remote` 可单独构建远控版。追加 `--plan` 只检查参数和构建计划。
+
+| `--edition` | 产物目录 | 应用 |
+| --- | --- | --- |
+| `both`（默认和 CI） | `dist/android-client` | 两个版本，发布流程收齐四个 APK 和 BUILDINFO 才打包 |
+| `remote` | `dist/android-remote` | NetGoRemote，应用 ID 为 `org.netgo.remote`，无 VPN 服务，跳过 gomobile 绑定 |
+| `full` | `dist/android-full` | NetGo，应用 ID 为 `org.netgo.client`，包含站点与独立直连 |
+
+每个版本都有 `debug` 调试包和 `unsigned` 未签名包。正式安装前需对未签名包签名。构建脚本按版本检查清单、VPN 服务、Go 动态库、原生查看器和 ZIP 校验值。两个应用使用各自的 Android 沙箱。
 
 ## 工具链和验证范围
 

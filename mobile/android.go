@@ -13,8 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 )
 
 // Platform supplies OS permissions, TUN ownership and encrypted device storage.
@@ -29,13 +27,11 @@ type Platform interface {
 	ConfigureDNS(dns string) error
 }
 type androidBackend struct {
-	mu                                       sync.Mutex
-	node                                     *sdk.Client
-	platform                                 Platform
-	root, device, config, ip, ip6, lastError string
-	connected                                bool
-	internetDNS                              []string
-	done                                     chan struct{}
+	engineState
+	node                          *sdk.Client
+	platform                      Platform
+	root, device, config, ip, ip6 string
+	internetDNS                   []string
 }
 type platformFiles struct{ config, root string }
 
@@ -51,10 +47,9 @@ func NewClient(root string, platform Platform, apiLevel int, deviceName string) 
 	}
 	b := &androidBackend{platform: platform, root: root, device: deviceName}
 	b.node = sdk.NewClient(apiLevel, deviceName, "NetGo/0.3.0", platform, platform, b)
-	b.node.SetConnectionListener(b)
 	c := &Client{controller: &client.Controller{Root: filepath.Join(root, "profiles"), Vault: deviceStore{platform}, Engine: b}}
 	c.closeNative = func() { b.node.Stop() }
-	c.networkChange = func(available bool, _ string) {
+	c.networkChange = func(available bool) {
 		b.node.SetNetworkAvailable(available)
 		if available {
 			b.node.NotifyNetworkChange()
@@ -136,156 +131,81 @@ func (b *androidBackend) Up(ctx context.Context, _ site.Profile) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.done != nil {
+	if !b.run.ended() {
 		return nil
 	}
 	if b.config == "" {
 		return errors.New("network_not_prepared")
 	}
-	done := make(chan struct{})
-	b.done = done
+	run := newEngineRun(nil)
+	b.run = run
+	b.ip, b.ip6 = "", ""
 	files := platformFiles{b.config, b.root}
 	env := sdk.NewEnvList()
 	env.Put("NB_LAZY_CONN", "false")
 	go func() {
+		b.node.SetConnectionListener(run)
 		err := b.node.RunWithoutLogin(files, b.dns(), b, env)
-		b.mu.Lock()
-		b.connected = false
-		if err != nil {
-			b.lastError = "network_engine_failed"
-		}
-		if b.done == done {
-			b.done = nil
-		}
-		b.mu.Unlock()
-		close(done)
+		b.node.SetConnectionListener(nil)
+		run.finish(err)
 	}()
 	return nil
 }
 func (b *androidBackend) Down(ctx context.Context) error {
-	b.node.Stop()
-	b.mu.Lock()
-	done := b.done
-	b.connected = false
-	b.mu.Unlock()
-	if done != nil {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return errors.New("network_cleanup_timeout")
-		}
-	}
-	return nil
+	return b.currentRun().stop(ctx, b.node.Stop)
 }
 func (b *androidBackend) Status(ctx context.Context, p site.Profile) (netbird.DataStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return netbird.DataStatus{}, err
 	}
 	b.mu.Lock()
-	out := netbird.DataStatus{State: "disconnected", Path: "negotiating", IP: strings.Split(b.ip, "/")[0]}
-	if b.connected {
+	out := netbird.DataStatus{State: "disconnected", Path: "negotiating", IP: strings.SplitN(b.ip, "/", 2)[0]}
+	if b.run.online() {
 		out.State = "connected"
 	}
 	b.mu.Unlock()
+	if out.State != "connected" {
+		return out, nil
+	}
 	peers := b.node.PeersList()
 	for i := 0; i < peers.Size(); i++ {
 		peer := peers.Get(i)
-		out.ObservePeer(&p, peer.IP, peer.ConnStatus == sdk.ConnStatusConnected, peer.Relayed, "", peer.BytesRx, peer.BytesTx)
+		out.ObservePeer(&p, peer.IP, peer.ConnStatus == sdk.ConnStatusConnected, peer.Relayed, peer.RelayAddress, peer.BytesRx, peer.BytesTx)
 	}
 	return out, nil
 }
-func (b *androidBackend) WaitConnected(ctx context.Context, p site.Profile) error {
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		state, err := b.Status(ctx, p)
-		if err != nil {
-			return err
-		}
-		if state.State == "connected" {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-	}
-}
 func (b *androidBackend) Routes(ctx context.Context, resources []model.Resource) error {
-	wanted := map[string]bool{}
-	for _, r := range resources {
-		wanted[r.CIDR] = true
-	}
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	return b.currentRun().selectRoutes(ctx, resources, func() ([]routeOption, error) {
 		routes := b.node.Networks()
-		found := map[string]bool{}
-		for i := 0; i < routes.Size(); i++ {
-			network := routes.Get(i)
-			if wanted[network.Network] {
-				found[network.Network] = true
-			}
+		if routes == nil {
+			return nil, nil
 		}
-		if len(found) == len(wanted) {
-			for i := 0; i < routes.Size(); i++ {
-				network := routes.Get(i)
-				var err error
-				if wanted[network.Network] {
-					err = b.node.SelectRoute(network.Name)
-				} else {
-					err = b.node.DeselectRoute(network.Name)
-				}
-				if err != nil {
-					return err
-				}
-			}
-			return nil
+		options := make([]routeOption, routes.Size())
+		for i := range options {
+			route := routes.Get(i)
+			options[i] = routeOption{route.Name, route.Network, route.IsSelected}
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-	}
+		return options, nil
+	}, b.node.SelectRoute, b.node.DeselectRoute)
 }
-func (b *androidBackend) OnStateChanged(_ int) {}
-func (b *androidBackend) OnConnected()         { b.mu.Lock(); b.connected = true; b.mu.Unlock() }
-func (b *androidBackend) OnDisconnected()      { b.mu.Lock(); b.connected = false; b.mu.Unlock() }
-func (b *androidBackend) OnConnecting()        { b.OnDisconnected() }
-func (b *androidBackend) OnDisconnecting()     { b.OnDisconnected() }
-func (b *androidBackend) OnAddressChanged(ip, ip6 string) {
-	b.mu.Lock()
-	b.ip = ip
-	b.ip6 = ip6
-	b.mu.Unlock()
-}
-func (b *androidBackend) OnPeersListChanged(_ int)   {}
 func (b *androidBackend) SetInterfaceIP(ip string)   { b.mu.Lock(); b.ip = ip; b.mu.Unlock() }
 func (b *androidBackend) SetInterfaceIPv6(ip string) { b.mu.Lock(); b.ip6 = ip; b.mu.Unlock() }
 func (b *androidBackend) OnNetworkChanged(_ string)  { b.rebuildTun() }
 func (b *androidBackend) OnReady()                   { b.rebuildTun() }
 func (b *androidBackend) rebuildTun() {
 	settings, err := b.node.GetTunSettings()
-	if err != nil {
+	if err != nil || settings == nil {
 		return
 	}
 	b.mu.Lock()
-	ip, ip6 := b.ip, b.ip6
-	b.mu.Unlock()
-	if ip == "" {
-		return
-	}
-	b.mu.Lock()
+	ip, ip6, run := b.ip, b.ip6, b.run
 	dns := strings.Join(b.internetDNS, ";")
 	b.mu.Unlock()
-	fd, err := b.platform.ConfigureInterface(ip, ip6, 1280, dns, settings.SearchDomains, settings.Routes)
-	if err != nil {
+	if ip == "" || run.ended() {
 		return
 	}
-	_ = b.node.RenewTun(fd)
+	fd, err := b.platform.ConfigureInterface(ip, ip6, 1280, dns, settings.SearchDomains, settings.Routes)
+	if err != nil || b.node.RenewTun(fd) != nil {
+		run.interfaceFailed(b.node.Stop)
+	}
 }

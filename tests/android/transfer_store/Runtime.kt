@@ -1,6 +1,6 @@
 package org.netgo.client
 import kotlinx.coroutines.flow.MutableStateFlow
-object NetGoRuntime { val message = MutableStateFlow("") }
+val viewerMessage = MutableStateFlow("")
 object NativeRemote {
  fun fileNameValidNative(bytes: ByteArray): Boolean {
   val text = bytes.toString(Charsets.UTF_8)

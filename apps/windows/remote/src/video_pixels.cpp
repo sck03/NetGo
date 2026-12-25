@@ -25,10 +25,32 @@ void bgra_to_nv12(const std::uint8_t* data,std::uint32_t w,std::uint32_t h,std::
 }
 Frame bgra_to_nv12(const std::uint8_t* data,std::uint32_t w,std::uint32_t h,std::uint32_t stride,std::uint32_t ow,std::uint32_t oh){Frame out;bgra_to_nv12(data,w,h,stride,ow,oh,out);return out;}
 
-void nv12_to_bgra(const FrameView& f, std::vector<std::uint8_t>& out) {
+static void validate_nv12(const FrameView& f) {
  dimensions(f.width, f.height);
  if (f.stride < f.width || f.stride > 16384 || f.y.size() < size_t(f.stride) * f.height ||
      f.uv.size() < size_t(f.stride) * (f.height / 2)) throw std::invalid_argument("NV12 input bounds");
+}
+
+void copy_nv12(const FrameView& f, Frame& out) {
+ validate_nv12(f);
+ out.nv12.resize(size_t(f.width) * f.height * 3 / 2);
+ out.width = f.width;
+ out.height = f.height;
+ auto dest = out.nv12.data();
+ auto copy_plane = [&](auto plane, unsigned rows) {
+  if (f.width == f.stride) {
+   dest = std::copy_n(plane.data(), size_t(f.width) * rows, dest);
+   return;
+  }
+  for (unsigned i = 0; i < rows; ++i)
+   dest = std::copy_n(plane.data() + size_t(i) * f.stride, f.width, dest);
+ };
+ copy_plane(f.y, f.height);
+ copy_plane(f.uv, f.height / 2);
+}
+
+void nv12_to_bgra(const FrameView& f, std::vector<std::uint8_t>& out) {
+ validate_nv12(f);
  out.resize(size_t(f.width) * f.height * 4);
  auto clip = [](int v) { return std::uint8_t(std::clamp(v >> 8, 0, 255)); };
  // NV12 shares one chroma sample across four pixels. Compute its contribution
@@ -49,10 +71,14 @@ void nv12_to_bgra(const FrameView& f, std::vector<std::uint8_t>& out) {
   }
  }
 }
-void nv12_to_bgra(const Frame& f, std::vector<std::uint8_t>& out) {
+FrameView frame_view(const Frame& f) {
  dimensions(f.width, f.height);
  const size_t plane = size_t(f.width) * f.height;
  if (f.nv12.size() != plane * 3 / 2) throw std::invalid_argument("NV12 input bounds");
- nv12_to_bgra(FrameView{f.width, f.height, f.width, {f.nv12.data(), plane}, {f.nv12.data() + plane, plane / 2}}, out);
+ return {f.width, f.height, f.width, {f.nv12.data(), plane}, {f.nv12.data() + plane, plane / 2}};
+}
+
+void nv12_to_bgra(const Frame& f, std::vector<std::uint8_t>& out) {
+ nv12_to_bgra(frame_view(f), out);
 }
 }

@@ -20,6 +20,6 @@ const acceptance: Record<string,string> = { 'NOT-RUN': '未接入实测结果，
     <dt>峰值驻留内存</dt><dd>{{ Math.round(report.host_resources.process_max_rss_bytes / 2 ** 20) }} MiB</dd>
     <dt>数据库所在磁盘</dt><dd>{{ disk }}</dd>
     <dt>近一分钟认证失败</dt><dd>{{ report.authentication_failures_last_minute }}</dd>
-    <dt>实际网络验收</dt><dd>{{ acceptance[report.real_network_acceptance] || '未知' }}</dd>
+    <dt>实际网络验收</dt><dd>{{ acceptance[report.real_network_acceptance] || '未知' }}<small v-if="report.network_report_at" class="muted"> · 报告生成于 {{ new Date(report.network_report_at).toLocaleString() }}</small></dd>
   </dl>
 </template>

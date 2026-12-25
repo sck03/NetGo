@@ -27,16 +27,18 @@ type Check struct {
 	Detail string `json:"detail,omitempty"`
 }
 type DoctorReport struct {
-	OS          string    `json:"os"`
-	Arch        string    `json:"arch"`
-	GeneratedAt time.Time `json:"generated_at"`
-	Ready       bool      `json:"ready"`
-	Checks      []Check   `json:"checks"`
-	Acceptance  string    `json:"real_network_acceptance"`
+	OS           string    `json:"os"`
+	Arch         string    `json:"arch"`
+	GeneratedAt  time.Time `json:"generated_at"`
+	Ready        bool      `json:"ready"`
+	Checks       []Check   `json:"checks"`
+	Acceptance   string    `json:"real_network_acceptance"`
+	AcceptanceAt string    `json:"network_report_at,omitempty"`
 }
 
 func Doctor(ctx context.Context, c site.Config) DoctorReport {
-	out := DoctorReport{OS: runtime.GOOS, Arch: runtime.GOARCH, GeneratedAt: time.Now().UTC(), Ready: true, Acceptance: "NOT-RUN"}
+	out := DoctorReport{OS: runtime.GOOS, Arch: runtime.GOARCH, GeneratedAt: time.Now().UTC(), Ready: true}
+	out.Acceptance, out.AcceptanceAt = readAcceptance(c).status(c, out.GeneratedAt)
 	add := func(name string, err error, detail string) {
 		status := "PASS"
 		if err != nil {
@@ -98,6 +100,7 @@ func Doctor(ctx context.Context, c site.Config) DoctorReport {
 	}
 	selector, err := controlpath.New(c.Site)
 	if err == nil {
+		defer selector.CloseIdleConnections()
 		candidate, e := selector.Select(ctx)
 		err = e
 		if e == nil {

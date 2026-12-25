@@ -18,7 +18,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
 
 @Composable internal fun RemoteScreen(state: RemoteSessionState, picker: DocumentPicker, onClose: () -> Unit) {
-    val message by NetGoRuntime.message.collectAsState()
+    val message by viewerMessage.collectAsState()
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -90,7 +90,7 @@ import org.json.JSONObject
         }
         when (tab) {
             0 -> {
-                if (phase == RemotePhase.CONNECTED && capabilities and 2 == 0) Text("本次为仅观看，连接前可选择键鼠权限。", style = MaterialTheme.typography.bodySmall)
+                if (phase == RemotePhase.CONNECTED && capabilities and 2 == 0) Text("本次未授予键鼠权限。", style = MaterialTheme.typography.bodySmall)
                 val tooLong = remember(input.text) { input.text.toByteArray(Charsets.UTF_8).size > textLimit }
                 OutlinedTextField(input, enabled = capabilities and 2 != 0, onValueChange = { input = it },
                     isError = tooLong, label = { Text("发送文字") }, modifier = Modifier.fillMaxWidth())

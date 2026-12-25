@@ -143,7 +143,7 @@ func BenchmarkVPNRenewSnapshot(b *testing.B) {
 		update func(func(*model.State) error) error
 	}{
 		{"FullState", s.Update}, {"Targeted", func(fn func(*model.State) error) error {
-			return s.VPNRenew(context.Background(), c, "0", time.Now, func(st *model.State, _ time.Time) error { return fn(st) }, RenewalGate{Refresh: func(model.Lease) (bool, error) { return true, nil }})
+			return s.VPNRenew(context.Background(), c, "0", time.Now, func(st *model.State, _ time.Time) error { return fn(st) }, RenewalGate{Refresh: func(model.Lease, int) (bool, error) { return true, nil }})
 		}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
@@ -188,7 +188,7 @@ func BenchmarkVPNRenewActive(b *testing.B) {
 					lease.ExpiresAt = lease.ExpiresAt.Add(time.Nanosecond)
 					st.Leases["0"] = lease
 					return nil
-				}, RenewalGate{Refresh: func(model.Lease) (bool, error) { return true, nil }})
+				}, RenewalGate{Refresh: func(model.Lease, int) (bool, error) { return true, nil }})
 				if err != nil {
 					b.Fatal(err)
 				}

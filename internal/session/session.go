@@ -249,8 +249,8 @@ func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, gene
 		st.Leases[id] = l
 		result = l
 		return nil
-	}, store.RenewalGate{Refresh: func(next model.Lease) (bool, error) {
-		handled, err := m.refreshLease(ctx, next)
+	}, store.RenewalGate{Refresh: func(next model.Lease, encodedBytes int) (bool, error) {
+		handled, err := m.refreshLease(ctx, next, encodedBytes)
 		// Capacity rejection did not touch the gate. Any other error may have.
 		touched = handled || (err != nil && !errors.Is(err, gateway.ErrCapacity))
 		return handled, err

@@ -53,6 +53,7 @@ type RuntimeReport struct {
 	HostResources          HostResources  `json:"host_resources"`
 	Counts                 map[string]int `json:"counts"`
 	Acceptance             string         `json:"real_network_acceptance"`
+	AcceptanceAt           string         `json:"network_report_at,omitempty"`
 }
 
 type Monitor struct {
@@ -61,6 +62,7 @@ type Monitor struct {
 	sampled            time.Time
 	checks             []Check
 	resources          HostResources
+	acceptance         networkAcceptance
 	requests, failures uint64
 	authFailures       failureWindow
 	// Probe is injectable so tests never inspect or mutate the host's services.
@@ -111,7 +113,9 @@ func (m *Monitor) Sample(ctx context.Context, c site.Config) {
 		probe = runtimeChecks
 	}
 	checks, resources := probe(ctx, c)
+	acceptance := readAcceptance(c)
 	m.mu.Lock()
+	m.acceptance = acceptance
 	m.checks, m.resources, m.sampled = checks, resources, time.Now().UTC()
 	m.mu.Unlock()
 }
@@ -134,9 +138,11 @@ func (m *Monitor) Run(ctx context.Context, c site.Config) {
 func (m *Monitor) Snapshot(c site.Config, st model.State, counts map[string]int) RuntimeReport {
 	now := time.Now().UTC()
 	m.mu.Lock()
-	r := RuntimeReport{GeneratedAt: now, SampledAt: m.sampled, Version: model.Version, SiteID: c.Site.ID, ConfigRevision: c.Site.ConfigRevision, Status: "ok", Checks: append([]Check{}, m.checks...), Alerts: []Alert{}, Requests: m.requests, RequestErrors: m.failures, UptimeSeconds: int64(now.Sub(m.started).Seconds()), HostResources: m.resources, Acceptance: "NOT-RUN"}
+	r := RuntimeReport{GeneratedAt: now, SampledAt: m.sampled, Version: model.Version, SiteID: c.Site.ID, ConfigRevision: c.Site.ConfigRevision, Status: "ok", Checks: append([]Check{}, m.checks...), Alerts: []Alert{}, Requests: m.requests, RequestErrors: m.failures, UptimeSeconds: int64(now.Sub(m.started).Seconds()), HostResources: m.resources}
+	acceptance := m.acceptance
 	r.AuthenticationFailures = m.authFailures.total(int64(time.Since(m.started) / time.Second))
 	m.mu.Unlock()
+	r.Acceptance, r.AcceptanceAt = acceptance.status(c, now)
 	samples := [...]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/sched/goroutines:goroutines"}}
 	metrics.Read(samples[:])
 	r.HeapBytes, r.Goroutines = samples[0].Value.Uint64(), int(samples[1].Value.Uint64())
@@ -234,6 +240,7 @@ func runtimeChecks(ctx context.Context, c site.Config) ([]Check, HostResources) 
 			check, cancel := context.WithTimeout(ctx, 3*time.Second)
 			_, err = selector.Select(check)
 			cancel()
+			selector.CloseIdleConnections()
 		}
 		status, detail := "PASS", "同一站点 TLS、协议与健康响应通过；此检查不代表 LAN 数据可达。"
 		if err != nil {

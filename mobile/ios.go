@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 )
 
 type Platform interface {
@@ -26,13 +25,16 @@ type Platform interface {
 	ConfigureNetwork(address, address6, dns, routes string) error
 }
 type iosBackend struct {
-	mu                            sync.Mutex
+	engineState
+	configMu sync.Mutex
+	applied  struct {
+		node     *sdk.Client
+		settings [4]string
+	}
 	node                          *sdk.Client
 	platform                      Platform
 	root, device, config, ip, ip6 string
-	connected                     bool
 	internetDNS                   []string
-	done                          chan struct{}
 }
 
 func NewClient(root string, platform Platform, apiLevel int, deviceName string) (*Client, error) {
@@ -52,7 +54,7 @@ func NewClient(root string, platform Platform, apiLevel int, deviceName string) 
 			node.Stop()
 		}
 	}
-	c.networkChange = func(available bool, _ string) {
+	c.networkChange = func(available bool) {
 		b.mu.Lock()
 		node := b.node
 		b.mu.Unlock()
@@ -121,7 +123,7 @@ func (b *iosBackend) Up(ctx context.Context, _ site.Profile) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.done != nil {
+	if !b.run.ended() {
 		return nil
 	}
 	if b.config == "" {
@@ -132,144 +134,84 @@ func (b *iosBackend) Up(ctx context.Context, _ site.Profile) error {
 		return err
 	}
 	b.node = sdk.NewClient(b.config, filepath.Join(b.root, "network-state"), filepath.Join(b.root, "network-cache"), "console", b.device, "17", "iOS", b, b)
-	b.node.SetConnectionListener(b)
 	node := b.node
-	done := make(chan struct{})
-	b.done = done
+	run := newEngineRun(b.configure)
+	b.run = run
+	b.ip, b.ip6 = "", ""
 	env := sdk.NewEnvList()
 	env.Put("NB_LAZY_CONN", "false")
 	go func() {
-		_ = node.Run(int32(fd), b.platform.InterfaceName(), env)
-		b.mu.Lock()
-		b.connected = false
-		if b.done == done {
-			b.done = nil
-		}
-		b.mu.Unlock()
-		close(done)
+		node.SetConnectionListener(run)
+		err := node.Run(int32(fd), b.platform.InterfaceName(), env)
+		node.SetConnectionListener(nil)
+		run.finish(err)
 	}()
 	return nil
 }
 func (b *iosBackend) Down(ctx context.Context) error {
 	b.mu.Lock()
-	node, done := b.node, b.done
-	b.connected = false
+	node, run := b.node, b.run
 	b.mu.Unlock()
-	if node != nil {
-		node.StopWithoutWait()
+	if node == nil {
+		return nil
 	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return errors.New("network_cleanup_timeout")
-		}
-	}
-	return nil
+	return run.stop(ctx, node.StopWithoutWait)
 }
 func (b *iosBackend) Status(ctx context.Context, p site.Profile) (netbird.DataStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return netbird.DataStatus{}, err
 	}
 	b.mu.Lock()
-	node, connected, ip := b.node, b.connected, b.ip
+	node, connected, ip := b.node, b.run.online(), b.ip
 	b.mu.Unlock()
-	out := netbird.DataStatus{State: "disconnected", Path: "negotiating", IP: strings.Split(ip, "/")[0]}
+	out := netbird.DataStatus{State: "disconnected", Path: "negotiating", IP: strings.SplitN(ip, "/", 2)[0]}
 	if connected {
 		out.State = "connected"
 	}
-	if node == nil {
+	if node == nil || !connected {
 		return out, nil
 	}
+	out.StatsStale = node.RefreshWireGuardStats() != nil
 	details := node.GetStatusDetails()
 	for n := 0; n < details.Size(); n++ {
 		peer := details.Get(n)
-		out.ObservePeer(&p, peer.IP, strings.EqualFold(peer.ConnStatus, "connected"), peer.Relayed, "", peer.BytesRx, peer.BytesTx)
+		out.ObservePeer(&p, peer.IP, strings.EqualFold(peer.ConnStatus, "connected"), peer.Relayed, peer.RelayAddress, peer.BytesRx, peer.BytesTx)
 	}
 	return out, nil
 }
-func (b *iosBackend) WaitConnected(ctx context.Context, p site.Profile) error {
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		state, err := b.Status(ctx, p)
-		if err != nil {
-			return err
-		}
-		if state.State == "connected" {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-	}
-}
 func (b *iosBackend) Routes(ctx context.Context, resources []model.Resource) error {
-	wanted := map[string]bool{}
-	for _, r := range resources {
-		wanted[r.CIDR] = true
-	}
 	b.mu.Lock()
-	node := b.node
+	node, run := b.node, b.run
 	b.mu.Unlock()
 	if node == nil {
 		return errors.New("network_not_ready")
 	}
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	return run.selectRoutes(ctx, resources, func() ([]routeOption, error) {
 		routes, err := node.GetRoutesSelectionDetails()
-		if err != nil {
-			return err
+		if err != nil || routes == nil {
+			return nil, err
 		}
-		found := map[string]bool{}
-		for n := 0; n < routes.Size(); n++ {
-			r := routes.Get(n)
-			if wanted[r.Network] {
-				found[r.Network] = true
-			}
+		options := make([]routeOption, routes.Size())
+		for i := range options {
+			route := routes.Get(i)
+			options[i] = routeOption{route.ID, route.Network, route.Selected}
 		}
-		if len(found) == len(wanted) {
-			for n := 0; n < routes.Size(); n++ {
-				r := routes.Get(n)
-				if r.Selected == wanted[r.Network] {
-					continue
-				}
-				if wanted[r.Network] {
-					err = node.SelectRoute(r.ID)
-				} else {
-					err = node.DeselectRoute(r.ID)
-				}
-				if err != nil {
-					return err
-				}
-			}
-			b.configure()
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-	}
+		return options, nil
+	}, node.SelectRoute, node.DeselectRoute)
 }
 func (b *iosBackend) configure() {
+	b.configMu.Lock()
+	defer b.configMu.Unlock()
 	b.mu.Lock()
-	node, ip, ip6 := b.node, b.ip, b.ip6
+	node, ip, ip6, run := b.node, b.ip, b.ip6, b.run
 	dnsBytes, _ := json.Marshal(map[string]any{"Servers": b.internetDNS})
 	dns := string(dnsBytes)
 	b.mu.Unlock()
-	if node == nil || ip == "" {
+	if node == nil || ip == "" || run.ended() {
 		return
 	}
 	routes, err := node.GetRoutesSelectionDetails()
-	if err != nil {
+	if err != nil || routes == nil {
 		return
 	}
 	selected := []string{}
@@ -279,7 +221,15 @@ func (b *iosBackend) configure() {
 			selected = append(selected, r.Network)
 		}
 	}
-	_ = b.platform.ConfigureNetwork(ip, ip6, dns, strings.Join(selected, ";"))
+	settings := [4]string{ip, ip6, dns, strings.Join(selected, ";")}
+	if b.applied.node == node && b.applied.settings == settings {
+		return
+	}
+	if err := b.platform.ConfigureNetwork(ip, ip6, dns, settings[3]); err != nil {
+		run.interfaceFailed(node.StopWithoutWait)
+		return
+	}
+	b.applied.node, b.applied.settings = node, settings
 }
 
 // NetGo configures site/system resolvers through its explicit DNS policy.
@@ -297,16 +247,3 @@ func (b *iosBackend) SetInterfaceIPv6(value string) {
 	b.configure()
 }
 func (b *iosBackend) OnNetworkChanged(string) { b.configure() }
-func (b *iosBackend) OnStateChanged(int)      {}
-func (b *iosBackend) OnConnected()            { b.mu.Lock(); b.connected = true; b.mu.Unlock(); b.configure() }
-func (b *iosBackend) OnDisconnected()         { b.mu.Lock(); b.connected = false; b.mu.Unlock() }
-func (b *iosBackend) OnConnecting()           { b.OnDisconnected() }
-func (b *iosBackend) OnDisconnecting()        { b.OnDisconnected() }
-func (b *iosBackend) OnAddressChanged(ip, ip6 string) {
-	b.mu.Lock()
-	b.ip = ip
-	b.ip6 = ip6
-	b.mu.Unlock()
-	b.configure()
-}
-func (b *iosBackend) OnPeersListChanged(int) {}

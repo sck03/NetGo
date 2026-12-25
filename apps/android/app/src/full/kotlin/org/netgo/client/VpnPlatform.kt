@@ -52,7 +52,7 @@ class VpnPlatform(private val service: NetGoVpnService) : Platform {
         return builder.establish()?.use { it.detachFd().toLong() } ?: error("VPN 授权已失效")
     }
 	@Synchronized override fun configureDNS(dns: String) { selectedDns = dns }
-    @Synchronized override fun updateAddr(address: String) { if (this.address != address) { this.address = address; NetGoRuntime.client?.networkChanged(true, networkDNS()) } }
+    @Synchronized override fun updateAddr(address: String) { if (this.address != address) { this.address = address; NetGoRuntime.client?.networkChanged(true) } }
     override fun protectSocket(fd: Int): Boolean = service.protect(fd)
     override fun networkDNS(): String {
         val manager = service.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

@@ -10,7 +10,7 @@ import (
 
 // Called only under Manager.mu. Capacity is updated from the serialized delta,
 // avoiding a full policy serialization for every unchanged lease renewal.
-func (m *Manager) refreshLease(ctx context.Context, next model.Lease) (bool, error) {
+func (m *Manager) refreshLease(ctx context.Context, next model.Lease, encodedBytes int) (bool, error) {
 	renewer, ok := m.Gate.(gateway.Renewer)
 	if !ok || m.lastApply.IsZero() {
 		return false, nil
@@ -27,11 +27,7 @@ func (m *Manager) refreshLease(ctx context.Context, next model.Lease) (bool, err
 	if err != nil {
 		return false, err
 	}
-	after, err := json.Marshal(next)
-	if err != nil {
-		return false, err
-	}
-	size := m.appliedBytes + len(after) - len(before)
+	size := m.appliedBytes + encodedBytes - len(before)
 	if size > gateway.MaxPolicyBytes {
 		return false, gateway.ErrCapacity
 	}

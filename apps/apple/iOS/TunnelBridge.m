@@ -73,7 +73,7 @@
  return [result dataUsingEncoding:NSUTF8StringEncoding];
 }
 - (NSString *)status { return [self.client status] ?: @"{\"state\":\"disconnected\"}"; }
-- (void)networkAvailable:(BOOL)available{[self.client networkChanged:available dns:@""];}
+- (void)networkAvailable:(BOOL)available{[self.client networkChanged:available];}
 - (void)cancel{self.cancelled=YES;[self.client cancel];}
 - (void)stop{NSError *error=nil;MobileClient *client=self.client;self.client=nil;[client cancel];[client close:&error];}
 @end

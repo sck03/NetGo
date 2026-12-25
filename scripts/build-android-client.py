@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build only the Android client, including VPN bindings and the C ABI viewer."""
+"""Build Android full and/or standalone viewer packages."""
 import argparse
 import hashlib
 import json
@@ -91,8 +91,27 @@ def openssl(sdk, env):
         run(['make','-j4'],cwd=build,env=native); run(['make','install_sw'],cwd=build,env=native)
     record(prefix, inputs, OPENSSL_OUTPUTS)
 
+def verify_apk(source, edition):
+    with zipfile.ZipFile(source) as archive:
+        names = archive.namelist()
+        manifest = archive.read('AndroidManifest.xml')
+        def declared(key):
+            return any(key.encode(enc) in manifest for enc in ('utf-8', 'utf-16-le'))
+        full = edition == 'full'
+        if not declared('org.netgo.client' if full else 'org.netgo.remote'):
+            raise ValueError(f'{edition}: unexpected application ID')
+        if declared('android.permission.BIND_VPN_SERVICE') != full or declared('NetGoVpnService') != full:
+            raise ValueError(f'{edition}: unexpected VPN service declaration')
+        if any(n.endswith('/libgojni.so') for n in names) != full:
+            raise ValueError(f'{edition}: unexpected VPN library set')
+        if 'lib/arm64-v8a/libnetgo-remote-jni.so' not in names:
+            raise ValueError(f'{edition}: missing native viewer')
+        if archive.testzip() is not None:
+            raise ValueError('APK CRC failed')
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--edition', choices=('both','full','remote'), default='both')
     parser.add_argument('--sdk', type=Path)
     parser.add_argument('--version')
     parser.add_argument('--arch', choices=('arm64',), default='arm64')
@@ -101,7 +120,8 @@ def main():
     parser.add_argument('--skip-bind', action='store_true', help='developer iteration with an already built AAR')
     args = parser.parse_args();build=config('android',args.version,args.arch)
     if not 1<=args.version_code<=2100000000:parser.error('Android versionCode 必须是 1 到 2100000000 的整数')
-    if args.plan:print(json.dumps(dict(build,version_code=args.version_code)));return
+    editions = ('full', 'remote') if args.edition == 'both' else (args.edition,)
+    if args.plan:print(json.dumps(dict(build,version_code=args.version_code,editions=editions)));return
     env = environment();env['NETGO_VERSION']=build['version'];env['NETGO_ARCH']=build['arch']
     prepare_json()
     sdk = (args.sdk or Path(env.get('ANDROID_HOME', ROOT / '.tools/android'))).resolve()
@@ -118,9 +138,9 @@ def main():
     # Resolve plugins/configuration before expensive Go and OpenSSL compilation.
     gradle(gradle_args + ['help'], cwd=project, env=env, log=ROOT/'.cache/build-logs/android/configuration.log')
     openssl(sdk, env)
-    go = shutil.which('go', path=env['PATH'])
-    if not go: raise ValueError('the pinned Go toolchain is required')
-    if not args.skip_bind:
+    if 'full' in editions and not args.skip_bind:
+        go = shutil.which('go', path=env['PATH'])
+        if not go: raise ValueError('the pinned Go toolchain is required')
         run([go,'install','golang.org/x/mobile/cmd/gomobile@' + MOBILE],env=env)
         run([go,'install','golang.org/x/mobile/cmd/gobind@' + MOBILE],env=env)
         libs = project / 'app/libs'; libs.mkdir(parents=True, exist_ok=True)
@@ -131,18 +151,27 @@ def main():
             # anet v0.0.5 documents this flag for Go 1.23+; its zone-cache ABI
             # matches the pinned Go 1.27.5 source. It does not alter TLS checks.
             run([gomobile,'bind','-target=android/arm64','-androidapi=31','-ldflags='+project_ldflags(build['version'],netbird_ldflags()+' -checklinkname=0'),'-javapkg=org.netgo.runtime','-o',libs / 'netgo-mobile.aar','./mobile'],cwd=source,env=env)
-    gradle(gradle_args + ['testDebugUnitTest','assembleDebug','assembleRelease','lintDebug'], cwd=project, env=env,
-           log=ROOT/'.cache/build-logs/android/assemble.log')
-    output = ROOT / 'dist/android-client'; output.mkdir(parents=True, exist_ok=True)
-    for source, name in [('app/build/outputs/apk/debug/app-debug.apk',f"NetGo-{build['version']}-android-{build['arch']}-debug.apk"), ('app/build/outputs/apk/release/app-release-unsigned.apk',f"NetGo-{build['version']}-android-{build['arch']}-unsigned.apk")]:
-        source = project / source
-        with zipfile.ZipFile(source) as archive:
-            names = archive.namelist()
-            if not any(n.endswith('/libgojni.so') for n in names) or not any(n.endswith('/libnetgo-remote-jni.so') for n in names): raise ValueError('APK is missing VPN or remote libraries')
-            if archive.testzip() is not None: raise ValueError('APK CRC failed')
-        shutil.copy2(source, output / name)
-    write_buildinfo(output,'android',build['version'],build['arch'],version_code=args.version_code)
-    files = sorted(output.glob('*.apk'))+[output/'BUILDINFO.json']
+    tasks = []
+    for edition in editions:
+        variant = edition.capitalize()
+        tasks.extend([f'test{variant}DebugUnitTest', f'assemble{variant}Debug',
+                      f'assemble{variant}Release', f'lint{variant}Debug'])
+    gradle(gradle_args + tasks, cwd=project, env=env, log=ROOT/'.cache/build-logs/android/assemble.log')
+    output = ROOT / ('dist/android-client' if args.edition == 'both' else f'dist/android-{args.edition}')
+    output.mkdir(parents=True, exist_ok=True)
+    files = []
+    for edition in editions:
+        product = 'NetGo' if edition == 'full' else 'NetGoRemote'
+        apk = project / 'app/build/outputs/apk' / edition
+        for kind, suffix in [('debug','debug'), ('release','unsigned')]:
+            variant = 'debug' if kind == 'debug' else 'release-unsigned'
+            source = apk / kind / f'app-{edition}-{variant}.apk'
+            verify_apk(source, edition)
+            target = output / f"{product}-{build['version']}-android-{build['arch']}-{suffix}.apk"
+            shutil.copy2(source, target)
+            files.append(target)
+    write_buildinfo(output,'android',build['version'],build['arch'],version_code=args.version_code,editions=editions)
+    files.append(output/'BUILDINFO.json')
     (output / 'SHA256SUMS').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n' for p in files),encoding='utf-8')
     print('Android client:', output)
 

@@ -244,7 +244,8 @@ struct SiteItem: Identifiable, Equatable {
         let entrance = candidate.isEmpty ? "" : "控制入口 \(candidate) · "
         let route = ["direct":"直连", "local_relay":"本地中继", "auxiliary_relay":"VPS 中继", "relay_unknown":"中继（待识别）"][data["path"] as? String ?? ""] ?? "等待连接"
         func kib(_ key: String) -> Int64 { ((data[key] as? NSNumber)?.int64Value ?? 0) / 1024 }
-        return "\(entrance)\(route) · 接收 / 发送（KiB）\n网关 \(kib("rx")) / \(kib("tx")) · 全部节点 \(kib("total_rx")) / \(kib("total_tx"))"
+        let freshness = data["stats_stale"] as? Bool == true ? "（上次统计）" : ""
+        return "\(entrance)\(route) · 接收 / 发送（KiB）\(freshness)\n网关 \(kib("rx")) / \(kib("tx")) · 全部节点 \(kib("total_rx")) / \(kib("total_tx"))"
     }
 
     func setVisible(_ value: Bool) {

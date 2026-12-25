@@ -4,17 +4,15 @@ import android.view.Surface
 import androidx.annotation.Keep
 import org.json.JSONObject
 import org.json.JSONArray
-import org.netgo.runtime.mobile.Client
-import org.netgo.runtime.mobile.RemoteActivity
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Keep
-class NativeRemote(private val site: String, private val host: String, private val surface: Surface, private val controlClient: Client?, private val requestedCapabilities: Int, private val direct: Boolean) : RemoteActivity {
+class NativeRemote internal constructor(private val site: String, private val host: String, private val surface: Surface, private val controlClient: SiteControl?, private val requestedCapabilities: Int) {
+    private val direct get() = controlClient == null
     @Volatile private var active = true
     private val closed = AtomicBoolean(false)
 	val isActive: Boolean get() = active
-	@Keep override fun controlActive(): Boolean = active
 	@Volatile var presenting = true
     var capabilitiesChanged: ((Int) -> Unit)? = null
     var videoSizeChanged: ((Float) -> Unit)? = null
@@ -31,7 +29,7 @@ class NativeRemote(private val site: String, private val host: String, private v
     private external fun commandNative(handle:Long,json:ByteArray):Boolean
     fun command(value:JSONObject):Boolean {
         val accepted = active && capabilities != 0 && handle != 0L && commandNative(handle,value.toString().toByteArray(Charsets.UTF_8))
-        if (!accepted) NetGoRuntime.message.value = "操作尚未提交，连接不可用或任务队列已满"
+        if (!accepted) viewerMessage.value = "操作尚未提交，连接不可用或任务队列已满"
         return accepted
     }
     @Keep fun onEvent(bytes: ByteArray) {
@@ -67,17 +65,17 @@ class NativeRemote(private val site: String, private val host: String, private v
     // The native core owns retry policy. Preserve terminal authorization errors
     // instead of letting JNI clear them into an indistinguishable transport error.
     @Keep fun control(method: String, path: String, body: String, key: String): ByteArray = try {
-        (if (method == "CONTEXT") checkNotNull(controlClient).remoteContext(site) else checkNotNull(controlClient).remoteCall(site, method, path, body, key, this)).toByteArray(Charsets.UTF_8)
+        checkNotNull(controlClient).call(method, path, body, key) { active }.toByteArray(Charsets.UTF_8)
     } catch (error: Exception) {
         JSONObject().put("error", error.message ?: "remote_invalid_control_response").toString().toByteArray(Charsets.UTF_8)
     }
-    @Keep fun sign(message: ByteArray): ByteArray = checkNotNull(controlClient).signPossession(site, message)
+    @Keep fun sign(message: ByteArray): ByteArray = checkNotNull(controlClient).sign(message)
     @Keep fun onFormat(width: Int, height: Int, fps: Int, caps: Int): Boolean = try {
         if (!active || width !in 2..4096 || height !in 2..2160) false else {
             releaseMedia()
             audioUnavailable = false
             decoder = RemoteVideo(surface, width, height, fps, { active && presenting }, { onStatus("remote_decoder_failed"); stop() })
-            if (caps and 4 != 0) sound = RemoteAudio { audioUnavailable = true; if (active) NetGoRuntime.message.value = "音频设备不可用，继续显示画面" }
+            if (caps and 4 != 0) sound = RemoteAudio { audioUnavailable = true; if (active) viewerMessage.value = "音频设备不可用，继续显示画面" }
             videoAspectRatio = width.toFloat() / height
             capabilities = caps
             main.post { if (active) { videoSizeChanged?.invoke(videoAspectRatio); capabilitiesChanged?.invoke(caps) } }
@@ -96,7 +94,7 @@ class NativeRemote(private val site: String, private val host: String, private v
             "remote_connected", "remote_waiting_consent", "remote_closed", "remote_disconnected" -> Unit
             else -> failure = if (message == code) remoteAccessMessage("remote_failed") else message
         }
-        NetGoRuntime.message.value = message +
+        viewerMessage.value = message +
             if (code == "remote_connected" && audioUnavailable) "（声音不可用）" else ""
     }
     private fun releaseMedia() {

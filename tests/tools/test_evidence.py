@@ -126,6 +126,20 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             evidence.verdict(directory, evidence.verify(directory))
 
+    def test_only_reviewed_network_outcomes_reach_site_summary(self):
+        self.real_fixture()
+        self.env["hosts"]["L"].update(site_id="lab", config_revision=2, version="test")
+        self.save_env()
+        directory, _ = self.collect()
+        evidence.report(self.root, self.root / "pending")
+        self.assertFalse((self.root / "pending/network-acceptance.json").exists())
+        evidence.review(directory, "FAIL", "reviewer", "Synthetic negative case only.", [])
+        evidence.report(self.root, self.root / "failed")
+        summary = evidence.load(self.root / "failed/network-acceptance.json")
+        self.assertEqual(summary["cases"], {"A01": "FAIL"})
+        self.assertEqual(summary["site_id"], "lab")
+        self.assertNotIn("hosts", summary)
+
     def test_older_pass_cannot_hide_new_failed_attempt(self):
         self.real_fixture()
         directory, _ = self.collect(name="A01/runs/first")

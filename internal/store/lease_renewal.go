@@ -12,7 +12,7 @@ import (
 // RenewalGate keeps an unchanged lease on the bounded refresh path. Returning
 // false requests the current full membership under the same transaction fence.
 type RenewalGate struct {
-	Refresh func(model.Lease) (bool, error)
+	Refresh func(next model.Lease, encodedBytes int) (bool, error)
 	Apply   func([]model.Lease) error
 }
 
@@ -85,7 +85,7 @@ func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, clo
 		return err
 	}
 	if gate.Refresh != nil {
-		handled, err := gate.Refresh(next)
+		handled, err := gate.Refresh(next, len(raw))
 		if err != nil {
 			return err
 		}

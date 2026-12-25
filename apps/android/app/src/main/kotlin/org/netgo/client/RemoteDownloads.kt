@@ -44,7 +44,7 @@ internal class RemoteDownloads private constructor(context: Context) {
 
     init {
         initialized.invokeOnCompletion { error ->
-            if (error != null) NetGoRuntime.message.value = "无法读取下载记录，请检查应用存储空间"
+            if (error != null) viewerMessage.value = "无法读取下载记录，请检查应用存储空间"
         }
     }
 
@@ -115,7 +115,7 @@ internal class RemoteDownloads private constructor(context: Context) {
                     else file.parentFile?.let { removeTree(it) }
                     refresh()
                 }
-            } catch (_: Exception) { NetGoRuntime.message.value = "无法保存下载记录，请检查存储空间" }
+            } catch (_: Exception) { viewerMessage.value = "无法保存下载记录，请检查存储空间" }
         }
     }
 
@@ -139,10 +139,10 @@ internal class RemoteDownloads private constructor(context: Context) {
                 ready()
                 mutex.withLock {
                     check(entries.value.any { it.file == file } && owned(file.parentFile!!))
-                    NetGoRuntime.message.value = action()
+                    viewerMessage.value = action()
                     refresh()
                 }
-            } catch (_: Exception) { NetGoRuntime.message.value = "文件操作失败，原文件保留时可重试" }
+            } catch (_: Exception) { viewerMessage.value = "文件操作失败，原文件保留时可重试" }
             finally { working.value = false }
         }
     }

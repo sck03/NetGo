@@ -46,6 +46,14 @@ int main(){try{
  for(size_t i=0;i<uvplane.size();++i)uvplane[i]=std::uint8_t(i*37+29);
  netgo::video::FrameView view{16,18,32,yplane,uvplane};
  netgo::video::nv12_to_bgra(view,bgra);
+ netgo::video::Frame pending;
+ netgo::video::copy_nv12(view,pending);
+ auto buffer=pending.nv12.data();
+ netgo::video::copy_nv12(view,pending);
+ check(pending.nv12.data()==buffer && pending.nv12.size()==16*18*3/2);
+ std::vector<std::uint8_t> restored;
+ netgo::video::nv12_to_bgra(pending,restored);
+ check(restored==bgra);
  auto clip=[](int v){return std::uint8_t(std::clamp(v,0,255));};
  for(unsigned y=0;y<18;++y)for(unsigned x=0;x<16;++x){
   int c=yplane[y*32+x]-16,d=uvplane[(y/2)*32+(x&~1u)]-128,e=uvplane[(y/2)*32+(x&~1u)+1]-128;

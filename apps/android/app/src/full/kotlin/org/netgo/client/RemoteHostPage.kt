@@ -8,37 +8,6 @@ internal fun JSONObject.remoteActiveFor(site: String) =
 
 internal fun JSONObject.remoteReadyFor(site: String) = remoteActiveFor(site) && opt("remote_ready") == true
 
-fun remoteAccessMessage(code: String): String = when (code) {
-    "remote_connected" -> "远程桌面已连接"
-    "remote_waiting_consent" -> "等待主机确认…"
-    "remote_invalid_invitation" -> "邀请无效，请核对地址、端口和对方设备码"
-    "remote_host_identity_failed" -> "对方设备身份不符，请重新核对邀请"
-    "remote_connect_failed" -> "无法连接主机，请确认已开启共享且地址和端口可达"
-    "remote_bind_failed" -> "无法开启共享，请确认本机地址可用且端口未被占用"
-    "remote_consent_denied" -> "对方拒绝了连接或未在规定时间内确认"
-    "remote_handshake_timeout" -> "连接确认超时，请稍后重试"
-    "remote_client_failed" -> "无法启动远程桌面，请检查连接设置"
-    "remote_host_failed" -> "无法启动桌面共享，请检查本机地址与权限"
-    "remote_capture_unavailable" -> "无法采集桌面，请检查屏幕录制权限和桌面状态"
-    "remote_closed" -> "连接已关闭"
-    "remote_disconnected" -> "远程桌面已结束"
-    "remote_host_busy" -> "对方正在使用远程桌面，请稍后刷新"
-    "remote_host_unavailable" -> "对方暂不可连接，请检查 VPN 和桌面共享"
-    "remote_view_forbidden" -> "当前账号没有观看权限"
-    "remote_invalid_page" -> "主机列表响应无效，请刷新后重试"
-    "remote_clock_invalid", "remote_generation_invalid" -> "服务端远控信息不完整，请同步更新服务端与客户端"
-    "remote_failed" -> "远程桌面连接失败，请重试"
-    "remote_audio_unavailable" -> "远程音频不可用"
-    "remote_decoder_stalled", "remote_decoder_backpressure" -> "画面处理持续繁忙，连接已结束，请重试"
-    "remote_decoder_failed" -> "无法解码远程画面，连接已结束"
-    "remote_decoder_unavailable" -> "当前系统无法解码此远程画面"
-    "remote_input_result_timeout" -> "对方未返回输入结果，连接已结束。请检查远端后再重试"
-    "remote_access_disabled" -> "此账号未启用远程桌面，请联系管理员调整远控限额"
-    "remote_session_limit" -> "远控连接数已达上限，请先结束已有连接"
-    "remote_capacity_exceeded" -> "远控服务暂时繁忙，请稍后重试"
-    else -> code
-}
-
 data class RemoteHost(val id: String, val name: String, val status: String, val capabilities: Int,
                       val desktopScope: String = "", val connectError: String = "", val requireConsent: Boolean? = null) {
     private val consent get() = when (requireConsent) { true -> "需本机确认"; false -> "授权免确认"; null -> "确认方式未知" }

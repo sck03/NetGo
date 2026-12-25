@@ -4,6 +4,7 @@ import { pollDelay, visiblePoll } from '../../../packages/ui/poll'
 import { remoteCapabilities, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { expiryInput, expiryPayload } from '../../../packages/ui/editor'
 import { LatestQuery } from '../../../packages/ui/query'
+import { GrantDrafts } from '../../../packages/ui/grant-drafts'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import type { AdminRequest, RemoteHost as Host, RemoteGrant as Grant } from '../../../packages/ui/contracts'
 import type { GrantPage } from '../../../packages/ui/models.generated'
@@ -15,6 +16,7 @@ const emit = defineEmits<{ 'update:hostId': [value: string]; changed: [grantID: 
 const selectedHost = computed(() => props.hosts.find(h => h.id === props.hostId))
 const page = ref<GrantPage>({ grants: [], users: {}, next_after: '' }), after = ref('')
 const form = ref({ user_id: '', capabilities: 1, expiry: '', edit_token: '' })
+const drafts = new GrantDrafts()
 const selectedGrant = ref<Grant>(), selectionReady = ref(false)
 const supported = computed(() => selectedHost.value?.capabilities ?? 0)
 const configured = computed(() => selectedGrant.value?.capabilities ?? 0)
@@ -30,7 +32,14 @@ const selection = new LatestQuery(signal => api.grants(props.hostId, { user: for
 function acceptSelection(grant: Grant | undefined, label: string) {
   selectedGrant.value = grant
   selectedLabel.value = label
-  if (!selectionReady.value) reloadGrant()
+  if (!selectionReady.value) {
+    const draft = drafts.take(props.hostId, form.value.user_id)
+    reloadGrant()
+    if (draft) {
+      Object.assign(form.value, draft)
+      notice.value = '已恢复本页未保存的授权草稿，请核对后保存。'
+    }
+  }
   selectionReady.value = true
 }
 let alive = true, revision = 0, stopPoll: (() => void) | undefined
@@ -38,6 +47,7 @@ function reloadGrant() {
   form.value.capabilities = selectedGrant.value?.capabilities ?? 1
   form.value.expiry = expiryInput(selectedGrant.value?.expires_at ?? '')
   form.value.edit_token = selectedGrant.value?.edit_token ?? ''
+  drafts.loaded(form.value)
 }
 async function refresh(cursor?: string) {
   if (!props.hostId || busy.value || !alive || document.hidden) return
@@ -64,13 +74,14 @@ function editGrant(grant: Grant) {
   form.value.user_id = grant.user_id
   document.getElementById('remote-grant')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
-async function change(write: () => Promise<Grant | undefined>, removedID?: string) {
+async function change(write: () => Promise<Grant | undefined>, removed?: Grant) {
   if (busy.value) return false
   busy.value = true; ++revision; loading.value = false; query.invalidate(); selection.invalidate(); actionError.value = ''; notice.value = ''
   let changed = false
-  const selected = form.value.user_id, version = revision
+  const selected = form.value.user_id, host = props.hostId, version = revision, removedID = removed?.id
   try {
     const saved = await write()
+    drafts.take(host, removed?.user_id ?? selected)
     changed = true
     if (alive && version === revision) {
       // Apply acknowledged writes even when the following list request fails.
@@ -109,9 +120,10 @@ async function save() {
 }
 async function revoke(grant: Grant) {
   if (window.confirm('撤销“' + (page.value.users[grant.user_id] || grant.user_id) + '”对此电脑的桌面权限？正在进行的远控也会结束。'))
-    await change(async () => { await api.deleteGrant(grant) }, grant.id)
+    await change(async () => { await api.deleteGrant(grant) }, grant)
 }
-watch(() => [props.hostId, form.value.user_id], ([host], [oldHost]) => {
+watch(() => [props.hostId, form.value.user_id], ([host], [oldHost, oldUser]) => {
+  if (selectionReady.value) drafts.leave(oldHost, oldUser, form.value)
   ++revision; loading.value = false; actionError.value = ''; error.value = ''; notice.value = ''
   selection.invalidate(); selectedGrant.value = undefined; selectionReady.value = false; selectedLabel.value = ''
   if (host !== oldHost) { query.invalidate(); after.value = ''; page.value = { grants: [], users: {}, next_after: '' } }

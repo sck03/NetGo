@@ -225,8 +225,14 @@ export type UserChoices = {
   users: UserChoice[]
   next_after: string
 }
+export type ResourceChoice = {
+  id: string
+  name: string
+  cidr: string
+  enabled: boolean
+}
 export type ResourceChoices = {
-  resources: Resource[]
+  resources: ResourceChoice[]
   next_after: string
 }
 export type RemoteHistory = {
@@ -269,4 +275,5 @@ export type RuntimeReport = {
   host_resources: HostResources
   counts: Record<string, number>
   real_network_acceptance: string
+  network_report_at?: string
 }

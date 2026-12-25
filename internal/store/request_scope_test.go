@@ -52,7 +52,7 @@ func TestResourceChoicesPageAndSelectedLabels(t *testing.T) {
 	err = s.Update(func(st *model.State) error {
 		for i := 0; i < 55; i++ {
 			id := fmt.Sprintf("r%03d", i)
-			st.Resources[id] = model.Resource{ID: id, Name: "NAS " + id}
+			st.Resources[id] = model.Resource{ID: id, Name: "NAS " + id, CIDR: "10.1.2.3/32", Enabled: true}
 		}
 		st.Users["u"] = model.User{ID: "u", Resources: []string{"r054"}}
 		return nil
@@ -73,7 +73,7 @@ func TestResourceChoicesPageAndSelectedLabels(t *testing.T) {
 		t.Fatal(p, err)
 	}
 	p, err = s.ResourceChoices(context.Background(), "", "NAS r054")
-	if err != nil || len(p.Resources) != 1 || p.Resources[0].ID != "r054" {
+	if err != nil || len(p.Resources) != 1 || p.Resources[0].ID != "r054" || !p.Resources[0].Enabled || p.Resources[0].CIDR != "10.1.2.3/32" {
 		t.Fatal(p, err)
 	}
 }

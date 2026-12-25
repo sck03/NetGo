@@ -81,7 +81,9 @@ def assets(data, root=ROOT):
                          ('dist/linux-desktop-amd64/BUILDINFO.json','BUILDINFO')],
         'linux-server': [('dist/linux-server/'+prefix+'-linux-'+arch+'.zip',None),('dist/linux-server/netgo-server-installer-linux-'+arch,None),('dist/linux-server/BUILDINFO-server.json','BUILDINFO'),('dist/linux-server/SBOM-server.cdx.json','SBOM.cdx')],
         'vps': [('dist/vps-package/'+prefix+'-vps-linux-'+arch+'.zip',None),('dist/vps-package/netgo-vps-installer-linux-'+arch,None),('dist/vps-package/BUILDINFO-vps.json','BUILDINFO')],
-        'android': [('dist/android-client/'+prefix+'-android-'+arch+'-debug.apk',None),('dist/android-client/'+prefix+'-android-'+arch+'-unsigned.apk',None),('dist/android-client/BUILDINFO.json','BUILDINFO')],
+        'android': [(f'dist/android-client/{product}-{version}-android-{arch}-{kind}.apk', None)
+                    for product in ('NetGo', 'NetGoRemote') for kind in ('debug', 'unsigned')]
+                   + [('dist/android-client/BUILDINFO.json', 'BUILDINFO')],
         'macos': [('dist/macos-client/'+prefix+'-macos-'+arch+'.zip',None),
                   ('dist/remote-macos-'+arch+'/NetGoRemote-'+version+'-macos-'+arch+'.zip',None),
                   ('dist/macos-client/BUILDINFO.json','BUILDINFO'),

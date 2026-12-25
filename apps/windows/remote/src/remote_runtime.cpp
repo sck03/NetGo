@@ -459,6 +459,23 @@ void view(video::MediaRuntime &media, const std::string &site, const std::string
         std::unique_ptr<audio::Stream> sound;
         uint32_t capabilities = 0;
         std::array<std::shared_ptr<Frame>, 3> frames{};
+        // The decoder and tick callbacks share one client loop. Keep only the
+        // latest compact picture while hidden, even if the stream goes idle.
+        video::Frame pending{};
+
+        bool visible() const { return !cb.displayActive || cb.displayActive(); }
+        bool present(const video::FrameView& decoded) {
+            for (auto& frame : frames) {
+                if (!frame) frame = std::make_shared<Frame>();
+                if (frame.use_count() != 1) continue;
+                frame->width = decoded.width;
+                frame->height = decoded.height;
+                video::nv12_to_bgra(decoded, frame->bgra);
+                cb.present(frame);
+                return true;
+            }
+            return false;
+        }
     };
     Bridge bridge{media, site, std::move(cb), nullptr, {}, {}};
     ng_remote_client_options options{};
@@ -531,6 +548,8 @@ void view(video::MediaRuntime &media, const std::string &site, const std::string
     options.tick = [](void *p) {
         try {
             auto &b = *static_cast<Bridge *>(p);
+            if (!b.pending.nv12.empty() && b.visible() && b.present(video::frame_view(b.pending)))
+                b.pending = {};
             if (b.cb.commands)
                 for (const auto &command : b.cb.commands()) {
                     auto s = command.dump();
@@ -547,6 +566,7 @@ void view(video::MediaRuntime &media, const std::string &site, const std::string
         try {
             auto &b = *static_cast<Bridge *>(p);
             b.decoder = std::make_unique<video::Codec>(b.media, video::Codec::Mode::decode, w, h, rate);
+            b.pending = {};
             b.capabilities = caps;
             if (caps & NG_REMOTE_AUDIO) {
                 try { b.sound = std::make_unique<audio::Stream>(false); }
@@ -575,19 +595,13 @@ void view(video::MediaRuntime &media, const std::string &site, const std::string
         try {
             auto &b = *static_cast<Bridge *>(p);
             b.decoder->decode(bytes, size, stamp, [&](const video::FrameView& decoded) {
-                if (b.cb.displayActive && !b.cb.displayActive()) {
-                    // Keep decoding reference frames, but avoid pixel conversion,
-                    // UI wakeups and spare display surfaces while minimized.
+                if (!b.visible()) {
                     for (auto& frame : b.frames) if (frame.use_count() == 1) frame.reset();
-                    return;
-                }
-                for (auto& frame : b.frames) {
-                    if (!frame) frame = std::make_shared<Frame>();
-                    if (frame.use_count() != 1) continue;
-                    frame->width = decoded.width; frame->height = decoded.height;
-                    video::nv12_to_bgra(decoded, frame->bgra);
-                    b.cb.present(frame);
-                    break; // A slow presenter may hold at most three surfaces; discard stale frames.
+                    video::copy_nv12(decoded, b.pending);
+                } else if (b.present(decoded)) {
+                    if (!b.pending.nv12.empty()) b.pending = {};
+                } else {
+                    video::copy_nv12(decoded, b.pending);
                 }
             });
             return 0;

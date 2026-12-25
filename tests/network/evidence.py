@@ -333,6 +333,32 @@ def initialize(output, env_path=None, suite="network"):
     return {"cases": len(cases), "status": "NOT-RUN"}
 
 
+def network_acceptance(result, bindings):
+    """Export only reviewed outcomes for one deployment, without lab metadata."""
+    if result["suite"] != "network" or result["integrity_errors"]:
+        return
+    if result["release_gate"] != "PASS" and not result["counts"].get("FAIL"):
+        return
+    reviews = {}
+    deployment = None
+    for case, entry in result["cases"].items():
+        if entry["status"] not in ("PASS", "FAIL"):
+            continue
+        current = bindings.get(entry["latest_run"])
+        if not current or (deployment and current != deployment):
+            return
+        deployment = current
+        reviews[case] = entry["status"]
+    if not deployment:
+        return
+    site_id, revision, version, _ = deployment
+    if not (isinstance(site_id, str) and site_id and isinstance(version, str) and version
+            and type(revision) is int and revision > 0):
+        return
+    return {"schema": 1, "suite": "network", "site_id": site_id, "config_revision": revision,
+            "version": version, "generated": result["generated"], "cases": reviews}
+
+
 def report(source, output):
     source = Path(source).resolve()
     if not source.is_dir():
@@ -341,6 +367,7 @@ def report(source, output):
     suite = load(manifest)["suite"] if manifest.exists() else "network"
     cases = SUITES[suite]
     entries = {case: {**entry, "status": "NOT-RUN", "runs": []} for case, entry in cases.items()}
+    bindings = {}
     errors = []
     for path in sorted(source.rglob("result.json")):
         root = path.parent
@@ -360,6 +387,9 @@ def report(source, output):
             entry = {"path": name, "status": status, "collection_status": record["status"], "finished": record["finished"]}
             if suite == "desktop" and record["environment_kind"] == "real":
                 entry["commit"] = load(root / "environment.json")["commit"]
+            if suite == "network" and status in ("PASS", "FAIL"):
+                host = load(root / "environment.json")["hosts"]["L"]
+                bindings[name] = tuple(host.get(k) for k in ("site_id", "config_revision", "version", "config_sha256"))
             entries[record["case"]]["runs"].append(entry)
         except (ValueError, KeyError, TypeError, OSError) as error:
             errors.append({"path": name, "error": str(error)})
@@ -401,6 +431,9 @@ def report(source, output):
     output = Path(output).resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     write(output / "summary.json", encode(result))
+    acceptance = network_acceptance(result, bindings)
+    if acceptance:
+        write(output / "network-acceptance.json", encode(acceptance))
     write(output / "REPORT.zh-CN.md", ("\n".join(lines) + "\n").encode("utf-8"))
     return result
 

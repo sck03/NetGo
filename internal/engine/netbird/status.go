@@ -8,14 +8,15 @@ import (
 // RX/TX are gateway counters. TotalRX/TotalTX include every reported peer,
 // including the gateway. These are current engine counters, not lifetime usage.
 type DataStatus struct {
-	State   string `json:"state"`
-	Path    string `json:"path"`
-	IP      string `json:"ip"`
-	Relay   string `json:"relay"`
-	RX      int64  `json:"rx"`
-	TX      int64  `json:"tx"`
-	TotalRX int64  `json:"total_rx"`
-	TotalTX int64  `json:"total_tx"`
+	State      string `json:"state"`
+	Path       string `json:"path"`
+	IP         string `json:"ip"`
+	Relay      string `json:"relay"`
+	RX         int64  `json:"rx"`
+	TX         int64  `json:"tx"`
+	TotalRX    int64  `json:"total_rx"`
+	TotalTX    int64  `json:"total_tx"`
+	StatsStale bool   `json:"stats_stale,omitempty"`
 }
 
 func (s *DataStatus) ObservePeer(p *site.Profile, address string, connected, relayed bool, relay string, rx, tx int64) {

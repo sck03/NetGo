@@ -1,3 +1,33 @@
+diff --git a/client/android/client.go b/client/android/client.go
+--- a/client/android/client.go
++++ b/client/android/client.go
+@@ -459,2 +459,3 @@
+ 			Relayed:                    p.Relayed,
++			RelayAddress:               p.RelayServerAddress,
+ 			RosenpassEnabled:           p.RosenpassEnabled,
+diff --git a/client/android/peer_notifier.go b/client/android/peer_notifier.go
+--- a/client/android/peer_notifier.go
++++ b/client/android/peer_notifier.go
+@@ -32,3 +32,4 @@
+ 	Relayed                    bool
++	RelayAddress               string
+ 	RosenpassEnabled           bool
+ 	LastWireguardHandshake     string
+diff --git a/client/ios/NetBirdSDK/client.go b/client/ios/NetBirdSDK/client.go
+--- a/client/ios/NetBirdSDK/client.go
++++ b/client/ios/NetBirdSDK/client.go
+@@ -399,2 +399,3 @@
+ 			Relayed:                    p.Relayed,
++			RelayAddress:               p.RelayServerAddress,
+ 			RosenpassEnabled:           p.RosenpassEnabled,
+diff --git a/client/ios/NetBirdSDK/peer_notifier.go b/client/ios/NetBirdSDK/peer_notifier.go
+--- a/client/ios/NetBirdSDK/peer_notifier.go
++++ b/client/ios/NetBirdSDK/peer_notifier.go
+@@ -22,3 +22,4 @@
+ 	Relayed                    bool
++	RelayAddress               string
+ 	RosenpassEnabled           bool
+ 	Routes                     RoutesDetails
 diff --git a/client/android/exec.go b/client/android/exec.go
 index 805d312..38b1a39 100644
 --- a/client/android/exec.go

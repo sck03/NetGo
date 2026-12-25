@@ -7,7 +7,7 @@
   "operator": "",
   "description": "填写真实拓扑、软件版本和故障恢复步骤后，将 kind 改为 real、ready 改为 true。自动工具自测使用 local-automation。",
   "hosts": {
-    "L": {"role": "local-linux", "os": "Debian 13 amd64", "kernel": "", "software": {}, "config_sha256": ""},
+    "L": {"role": "local-linux", "os": "Debian 13 amd64", "kernel": "", "software": {}, "config_sha256": "", "site_id": "", "config_revision": 0, "version": ""},
     "C1": {"role": "remote-client", "os": "Windows 11 x64", "software": {}},
     "C2": {"role": "remote-client", "os": "", "software": {}},
     "D": {"role": "lan-target", "service": "", "test_data_sha256": ""},

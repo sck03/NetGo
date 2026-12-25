@@ -25,9 +25,9 @@ class NetGoVpnService : VpnService() {
     private lateinit var platform: VpnPlatform
     private lateinit var manager: ConnectivityManager
     private val changes = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { engine?.networkChanged(true, platform.networkDNS()) }
-        override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) { engine?.networkChanged(true, platform.networkDNS()) }
-        override fun onLost(network: Network) { val available = manager.allNetworks.any { manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false }; engine?.networkChanged(available, platform.networkDNS()) }
+        override fun onAvailable(network: Network) { engine?.networkChanged(true) }
+        override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) { engine?.networkChanged(true) }
+        override fun onLost(network: Network) { val available = manager.allNetworks.any { manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false }; engine?.networkChanged(available) }
     }
     override fun onCreate() {
         super.onCreate(); platform = VpnPlatform(this); manager = getSystemService(ConnectivityManager::class.java)

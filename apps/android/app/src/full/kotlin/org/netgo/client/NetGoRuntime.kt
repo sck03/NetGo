@@ -15,7 +15,7 @@ object NetGoRuntime {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile var client: Client? = null
         private set
-    val message = MutableStateFlow("")
+    val message = viewerMessage
     val profiles = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val inventory = MutableStateFlow(RemoteHostInventory())
     @Synchronized private fun clearHosts() { inventory.value = RemoteHostInventory() }

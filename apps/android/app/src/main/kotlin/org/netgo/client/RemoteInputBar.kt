@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 @Composable internal fun RemoteInputBar(remote: NativeRemote?, enabled: Boolean) {
     var keys by remember { mutableStateOf(false) }
     fun submit(action: (NativeRemote) -> Boolean) {
-        if (remote == null || !action(remote)) NetGoRuntime.message.value = "操作尚未发送，请重试"
+        if (remote == null || !action(remote)) viewerMessage.value = "操作尚未发送，请重试"
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(enabled = enabled, onClick = { submit { it.click(2) } }) { Text("右键") }

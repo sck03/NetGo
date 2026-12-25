@@ -353,7 +353,9 @@ Go、C++、Swift 和 Kotlin 共用[原生主机清单样例](../tests/contracts/
 - 远控创建由共享核心负责一次用户操作内的结果恢复：保留 host、generation、capabilities 和 Idempotency-Key，最多三次尝试，间隔 250/500ms，等待中响应取消。每次 HTTP 尝试重新签名和生成 nonce；不得依赖连接池重放签名。每次尝试重新记录请求单调时钟，避免恢复后的服务端时间与首次请求时间错配。授权拒绝、非法响应、主机占用和主动取消不重试。Go 空/截断成功响应、Windows 未收完即关闭的 HTTP 响应归为 control_unreachable；协议格式错误仍拒绝。
 - 账号用户名/邮箱/所有权冲突统一为 HTTP 409 + account_conflict；session_conflict 仅用于会话领域，edit_conflict 用于编辑版本。账号服务和账号预留存储使用同一领域错误，管理端提供不同中文提示。新增错误不保留旧语义映射。
 - Linux 音频播放缓冲保持 19200 字节上限，拥塞丢弃当前独立 PCM 包；设备初始化/运行失败释放播放器并静音，继续视频和键鼠。非法 PCM 仍返回失败，音频权限仍逐包检查。平台适配负责设备降级，共享核心负责协议和授权。
-- Android 的 ClientViewModel 保存内存中的 VPN 待授权操作和 RemoteSessionState；后者拥有 native 会话、解码 SurfaceTexture 和传输目录。Activity/Compose 重建只解绑/重绑展示，不结束会话；真正退到后台（文件选择器除外）、显式退出和 ViewModel 清除仍关闭。密码不写 Bundle/SavedStateHandle，进程死亡要求重新登录。文件导入/导出协程属于会话，界面重建不撤销正在执行的 IO；原生 IO 结束后才能释放其文件。
+- Android 的 `main` 源集由两版共用。ClientViewModel 持有 RemoteSessionState，后者拥有原生会话、解码 SurfaceTexture 和传输目录。仅 `full` 源集包含 SiteViewModel、VPN 待授权操作、服务和 Go 绑定，通过 SiteControl 接入站点请求。独立版的 `remote` 入口只需要共享查看器。Activity/Compose 重建只重新绑定展示，真正退到后台（文件选择器除外）、显式退出和 ViewModel 清除仍关闭会话。密码不写 Bundle/SavedStateHandle，进程死亡要求重新登录。文件导入和导出协程属于会话，原生 IO 结束后才能释放文件。
+- 登录与恢复按 Login、Up、WaitConnected 的顺序执行，再应用租约路由。移动端用每次启动独立的监听器等待连接，区分路由快照未就绪和空集合。平台调用 `NetworkChanged(available)`，DNS 延用站点及系统设置。iOS 统计刷新失败时通过 `data.stats_stale` 标记旧数值。
+- 资源选项分页仅返回 `id`、`name`、`cidr` 和 `enabled`。桌面授权草稿按主机和用户在当前面板内存中暂存，恢复时沿用原编辑令牌。服务端版本变化必须先重新载入，离开面板后草稿不再保留。
 - iOS TunnelNetworkUpdates 在 provider 串行队列内协调系统网络配置：规范化路由集合，保留 DNS 顺序，跳过相同快照；最多一个正在应用的请求和一个最新目标。换网恢复使已应用快照失效，必要时强制重建；关闭后忽略迟到结果。Go 路由选择跳过已经匹配的选择状态。
 - 导入站点只有 os.IsNotExist 可走首次保存；其他旧配置读取错误直接返回，不绕过身份/CA/版本检查。关闭远控会话为释放部分唯一索引提前更新后，保存基线同步到已写入值，同一事务不再重复 UPDATE。
 - 已消除账号、网关快照、续租身份中的剩余反射比较；使用带字段覆盖测试的 model.Equal。SQLite 单写、FULL、防重放持久化和网关提交边界保持不变；磁盘并发/媒体自适应仍需测量，不报告未经验证的性能提升。

@@ -18,10 +18,18 @@ android {
     externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
   }
 
+  flavorDimensions += "edition"
+  productFlavors {
+    create("full") { dimension = "edition" }
+    create("remote") {
+      dimension = "edition"
+      applicationId = "org.netgo.remote"
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = false
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
   compileOptions {
@@ -50,7 +58,7 @@ kotlin {
 dependencies {
   testImplementation("junit:junit:4.13.2")
   testImplementation("org.json:json:20261213")
-  implementation(files("libs/netgo-mobile.aar"))
+  add("fullImplementation", files("libs/netgo-mobile.aar"))
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
 

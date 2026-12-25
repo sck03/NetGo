@@ -61,6 +61,31 @@ class FakeAPI:
         raise AssertionError((path,method))
 
 class ReleaseTests(unittest.TestCase):
+    def test_android_editions_and_release_assets(self):
+        android = module('android_client', 'build-android-client.py')
+        data = dict(target='android', version='0.3.1', arch='arm64', sdk='android')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            output = root / 'dist/android-client'
+            output.mkdir(parents=True)
+            (output / 'BUILDINFO.json').write_text(json.dumps(data))
+            for edition, product in [('full', 'NetGo'), ('remote', 'NetGoRemote')]:
+                full = edition == 'full'
+                manifest = 'org.netgo.client NetGoVpnService android.permission.BIND_VPN_SERVICE' if full else 'org.netgo.remote'
+                for kind in ['debug', 'unsigned']:
+                    path = output / f'{product}-0.3.1-android-arm64-{kind}.apk'
+                    with zipfile.ZipFile(path, 'w') as archive:
+                        archive.writestr('AndroidManifest.xml', manifest.encode('utf-16-le'))
+                        archive.writestr('lib/arm64-v8a/libnetgo-remote-jni.so', b'viewer')
+                        if full:
+                            archive.writestr('lib/arm64-v8a/libgojni.so', b'vpn')
+                    android.verify_apk(path, edition)
+            self.assertEqual(len(stage.assets(data, root)), 5)
+            with zipfile.ZipFile(path, 'a') as archive:
+                archive.writestr('lib/arm64-v8a/libgojni.so', b'vpn')
+            with self.assertRaisesRegex(ValueError, 'VPN library'):
+                android.verify_apk(path, 'remote')
+
     def test_locked_inputs_match_builds(self):
         root = SCRIPTS.parent
         def load(path):

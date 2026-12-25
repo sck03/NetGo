@@ -17,14 +17,17 @@ import (
 	"time"
 )
 
-type recoveringEngine struct{ starts atomic.Int32 }
+type recoveringEngine struct{ starts, waits atomic.Int32 }
 
 func (*recoveringEngine) Prepare(context.Context, site.Profile) (string, error) { return "key", nil }
 func (*recoveringEngine) Login(context.Context, site.Profile, string) error     { return nil }
 func (e *recoveringEngine) Up(context.Context, site.Profile) error              { e.starts.Add(1); return nil }
 func (*recoveringEngine) Down(context.Context) error                            { return nil }
 func (*recoveringEngine) Routes(context.Context, []model.Resource) error        { return nil }
-func (*recoveringEngine) WaitConnected(context.Context, site.Profile) error     { return nil }
+func (e *recoveringEngine) WaitConnected(context.Context, site.Profile) error {
+	e.waits.Add(1)
+	return nil
+}
 func (e *recoveringEngine) Status(context.Context, site.Profile) (netbird.DataStatus, error) {
 	state := "Disconnected"
 	if e.starts.Load() > 1 {
@@ -56,7 +59,7 @@ func TestConnectionRecoversEngineBeforeDueRenewal(t *testing.T) {
 			result = lease
 		case "/netgo/v2/sessions/lease":
 		case "/netgo/v2/sessions/lease/renew":
-			recovered := engine.starts.Load() > 1
+			recovered := engine.starts.Load() > 1 && engine.waits.Load() == engine.starts.Load()
 			renewed <- recovered
 			if !recovered {
 				w.WriteHeader(http.StatusForbidden)

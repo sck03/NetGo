@@ -9,7 +9,9 @@ NetGo 提供两种连接方式。只需要远程桌面时，**控制端可以直
 
 两种模式不会自动切换，也不共用设备授权。独立邀请不是访问密码；跨网需要可达的数字 IP 和 TCP 端口，没有自动打洞或公共中继。站点管理网页不展示或撤销独立会话。
 
-当前为 **0.3.0-dev / API v2 / schema 10 开发版**。Windows、Linux、macOS 有主控与被控入口，Android、iOS 仅主控。共享范围限已登录的用户桌面。**本轮 Windows 已完成原生构建和 TLS 回环验证，其他端构建、双机实测及长稳验收按平台单独记录。** 见[重构与验证记录](docs/REFACTOR_CURRENT.zh-CN.md)。
+当前为 **0.3.0-dev / API v2 / schema 10 开发版**。Windows、Linux、macOS 有主控与被控入口，Android、iOS 仅主控。共享范围限已登录的用户桌面。各平台构建、双机实测及长稳验收见[重构与验证记录](docs/REFACTOR_CURRENT.zh-CN.md)。
+
+Android 12 及以上的 ARM64 设备可选择两个版本。**NetGo Remote** 只提供独立直连，无需 VPN 服务。**NetGo** 同时提供独立直连和站点网络。两个应用可并存，设备身份、授权和下载文件相互独立。详见[直连使用说明](docs/DIRECT.zh-CN.md)。
 
 管理端的设备和有效会话独立分页，每页最多 50 项，请求成功后才切页。网页隐藏时暂停定时轮询，重新可见时立即刷新。账号和资源保存期间锁定提交的草稿，迟到响应不会关闭新编辑器。运行诊断显示生成时间、配置版本、设备计数、磁盘可用比例和网络验收状态。
 
@@ -30,7 +32,7 @@ schema 1–9 数据库在修改前拒绝，需要在新目录初始化，不提�
 | Windows 仅远程桌面 | [Windows client](https://github.com/sck03/NetGo/actions/workflows/build-windows-client.yml) | `dist/remote-windows-amd64/NetGoRemote-0.3.0-dev-windows-amd64.zip`，解压后直接打开 `NetGoRemote.exe` |
 | Windows 完整客户端 | [Windows client](https://github.com/sck03/NetGo/actions/workflows/build-windows-client.yml) | `NetGo-0.3.0-dev-windows-amd64-Setup.exe` 或 `NetGo-0.3.0-dev-windows-amd64-portable.zip`，位于 `dist/windows-client/` |
 | Linux 桌面客户端 | [Linux desktop client](https://github.com/sck03/NetGo/actions/workflows/build-linux-client.yml) | `NetGo-0.3.0-dev-linux-client-amd64.tar.gz`，解压后打开 `netgo-desktop` |
-| Android 客户端 | [Android client](https://github.com/sck03/NetGo/actions/workflows/build-android-client.yml) | 调试 APK 用于测试；未签名 APK 需签名后安装 |
+| Android 完整版与独立远控版 | [Android client](https://github.com/sck03/NetGo/actions/workflows/build-android-client.yml) | NetGo 和 NetGoRemote 各提供调试 APK 和未签名 APK。未签名包需签名后安装 |
 | macOS 客户端 | [macOS client](https://github.com/sck03/NetGo/actions/workflows/build-macos-client.yml) | macOS ZIP 中的 `NetGo.app`，目标设备上的权限和功能仍待验收 |
 | iPhone/iPad 客户端 | [iOS client](https://github.com/sck03/NetGo/actions/workflows/build-ios-client.yml) | 设备 IPA 需有效签名；模拟器 ZIP 用于 Xcode 模拟器 |
 

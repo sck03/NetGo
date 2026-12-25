@@ -44,9 +44,9 @@ internal class RemoteTransfers(
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: InvalidRemoteFileName) {
-                    if (isActive) NetGoRuntime.message.value = "文件名不受支持，请缩短或重命名后重试；不能以点开头或包含特殊字符"
+                    if (isActive) viewerMessage.value = "文件名不受支持，请缩短或重命名后重试；不能以点开头或包含特殊字符"
                 } catch (error: Exception) {
-                    if (isActive) NetGoRuntime.message.value = if (action == "download")
+                    if (isActive) viewerMessage.value = if (action == "download")
                         error.message ?: "无法准备下载文件" else "无法读取文件，单文件上限 1 GiB"
                 } finally { pending.value = owned != null }
             }

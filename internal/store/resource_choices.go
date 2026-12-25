@@ -2,37 +2,45 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"netgo/internal/model"
-	"sort"
 	"strings"
 )
 
+type ResourceChoice struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	CIDR    string `json:"cidr"`
+	Enabled bool   `json:"enabled"`
+}
+
 type ResourceChoices struct {
-	Resources []model.Resource `json:"resources"`
+	Resources []ResourceChoice `json:"resources"`
 	NextAfter string           `json:"next_after"`
 }
 
 func (s *Store) ResourceChoices(ctx context.Context, after, search string) (ResourceChoices, error) {
-	page := ResourceChoices{Resources: []model.Resource{}}
+	page := ResourceChoices{Resources: []ResourceChoice{}}
 	if !validSearch(after, search) {
 		return page, errors.New("invalid_resource_page")
 	}
-	st, err := s.viewWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
-		st, err := readContext(ctx, tx, 0)
-		if err == nil {
-			err = readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id>? AND instr(lower(coalesce(json_extract(data,'$.name'),'')||' '||coalesce(json_extract(data,'$.cidr'),'')),lower(?))>0 ORDER BY id LIMIT ?", after, strings.TrimSpace(search), adminPageSize+1)
-		}
-		return st, err
-	})
+	rows, err := s.reader.QueryContext(ctx, `SELECT id, json_extract(data,'$.name'),
+		json_extract(data,'$.cidr'), json_extract(data,'$.enabled')
+		FROM resources WHERE id>? AND instr(lower(json_extract(data,'$.name')||' '||json_extract(data,'$.cidr')),lower(?))>0
+		ORDER BY id LIMIT ?`, after, strings.TrimSpace(search), adminPageSize+1)
 	if err != nil {
 		return page, err
 	}
-	page.NextAfter = trimPage(st.Resources, adminPageSize)
-	for _, r := range st.Resources {
+	defer rows.Close()
+	for rows.Next() {
+		if len(page.Resources) == adminPageSize {
+			page.NextAfter = page.Resources[adminPageSize-1].ID
+			break
+		}
+		var r ResourceChoice
+		if err := rows.Scan(&r.ID, &r.Name, &r.CIDR, &r.Enabled); err != nil {
+			return page, err
+		}
 		page.Resources = append(page.Resources, r)
 	}
-	sort.Slice(page.Resources, func(i, j int) bool { return page.Resources[i].ID < page.Resources[j].ID })
-	return page, nil
+	return page, rows.Err()
 }

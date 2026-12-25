@@ -15,6 +15,17 @@ import (
 	"time"
 )
 
+// Starting the process does not imply that its network engine is ready.
+func connectEngine(ctx context.Context, engine Engine, p site.Profile, token string) error {
+	if err := engine.Login(ctx, p, token); err != nil {
+		return err
+	}
+	if err := engine.Up(ctx, p); err != nil {
+		return err
+	}
+	return engine.WaitConnected(ctx, p)
+}
+
 func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias string, password *string, replace, internet bool) (result error) {
 	defer func() { *password = "" }()
 	selector, e := controlpath.New(p)
@@ -101,13 +112,7 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 		return errors.New("internet_not_supported")
 	}
 	c.set(gen, func(s *Status) { s.Control = selector.Current().Kind; s.ControlCandidate = selector.Current().ID })
-	if e = c.Engine.Login(loginCtx, engineProfile(), auth.IDToken); e != nil {
-		return e
-	}
-	if e = c.Engine.Up(loginCtx, engineProfile()); e != nil {
-		return e
-	}
-	if e = c.Engine.WaitConnected(loginCtx, engineProfile()); e != nil {
+	if e = connectEngine(loginCtx, c.Engine, engineProfile(), auth.IDToken); e != nil {
 		return e
 	}
 	var peer struct{ ID string }
@@ -158,10 +163,7 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 	restoreEngine := func(token string) error {
 		recovery, cancel := context.WithTimeout(ctx, min(20*time.Second, lease.ExpiresAt.Sub(selector.Now())))
 		defer cancel()
-		if err := c.Engine.Login(recovery, engineProfile(), token); err != nil {
-			return err
-		}
-		if err := c.Engine.Up(recovery, engineProfile()); err != nil {
+		if err := connectEngine(recovery, c.Engine, engineProfile(), token); err != nil {
 			return err
 		}
 		return applySelectedRoutes(recovery, c.Engine, lease.Resources)
@@ -171,6 +173,7 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 	lastRenew := time.Now()
 	var refreshAt time.Time
 	refreshFailed := false
+	needsRestore := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -211,15 +214,17 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 				}
 				refreshAt = nextRefresh(selector.Now(), auth.ExpiresAt, renewed.ExpiresAt)
 				refreshFailed = false
-				tokenChanged := renewed.IDToken != auth.IDToken
+				needsRestore = needsRestore || renewed.IDToken != auth.IDToken
 				auth = renewed
-				if tokenChanged {
-					e = restoreEngine(renewed.IDToken)
-				}
-				if e != nil {
-					c.set(gen, func(s *Status) { s.State = "recovering"; s.Error = e.Error() })
+			}
+			// A connected transport alone does not confirm that the new token
+			// and the lease's route selection were both applied.
+			if needsRestore {
+				if err := restoreEngine(auth.IDToken); err != nil {
+					c.set(gen, func(s *Status) { s.State = "recovering"; s.Error = err.Error() })
 					continue
 				}
+				needsRestore = false
 			}
 			// An offline peer cannot renew. Recover first and wait for the next
 			// observed connected state before asking the server to verify it.
@@ -227,8 +232,11 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 			ds, de := c.Engine.Status(stateCtx, engineProfile())
 			done()
 			if de != nil || !strings.EqualFold(ds.State, "connected") {
-				_ = restoreEngine(auth.IDToken)
 				c.set(gen, func(s *Status) { s.State = "recovering"; s.Error = "engine_recovering" })
+				if err := restoreEngine(auth.IDToken); err != nil {
+					needsRestore = true
+					c.set(gen, func(s *Status) { s.Error = err.Error() })
+				}
 				continue
 			}
 			if !selector.Now().Before(lease.ExpiresAt) {
