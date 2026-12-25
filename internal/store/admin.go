@@ -37,13 +37,19 @@ func (s *Store) AdminSummary(ctx context.Context, now time.Time) (model.State, m
 	return st, counts, err
 }
 
-// Page lists share the state envelope but load only the page and the supporting
-// options/labels needed to edit it. This is not a full policy snapshot.
-func (s *Store) AdminPage(ctx context.Context, section, after string) (model.State, string, error) {
+// AdminRows keeps user-page labels separate from editable resource policies.
+type AdminRows struct {
+	Users         map[string]model.User
+	Resources     map[string]model.Resource
+	ResourceNames map[string]string
+}
+
+func (s *Store) AdminPage(ctx context.Context, section, after string) (AdminRows, string, error) {
 	if section != "users" && section != "resources" {
-		return model.State{}, "", errors.New("invalid_admin_section")
+		return AdminRows{}, "", errors.New("invalid_admin_section")
 	}
 	next := ""
+	names := make(map[string]string)
 	st, err := s.viewWithContext(ctx, func(tx *sql.Tx) (model.State, error) {
 		st := model.State{Users: make(map[string]model.User), Resources: make(map[string]model.Resource)}
 		const page = "WHERE id>? ORDER BY id LIMIT ?"
@@ -65,9 +71,22 @@ func (s *Store) AdminPage(ctx context.Context, section, after string) (model.Sta
 		if len(ids) == 0 {
 			return st, nil
 		}
-		return st, readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id IN (SELECT value FROM json_each(?))", keyJSON(ids))
+		rows, err := tx.QueryContext(ctx, `SELECT id, json_extract(data,'$.name') FROM resources
+			WHERE id IN (SELECT value FROM json_each(?))`, keyJSON(ids))
+		if err != nil {
+			return st, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, name string
+			if err := rows.Scan(&id, &name); err != nil {
+				return st, err
+			}
+			names[id] = name
+		}
+		return st, rows.Err()
 	})
-	return st, next, err
+	return AdminRows{Users: st.Users, Resources: st.Resources, ResourceNames: names}, next, err
 }
 
 func trimPage[T any](items map[string]T, limit int) string {

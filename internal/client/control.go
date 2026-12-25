@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"netgo/internal/identity"
 	"netgo/internal/model"
@@ -16,6 +17,8 @@ import (
 	"strconv"
 	"time"
 )
+
+var errControlUnreachable = errors.New("control_unreachable")
 
 type Remote struct {
 	auth           authGate
@@ -47,6 +50,24 @@ func (r *Remote) Call(ctx context.Context, method, path string, in, out any, key
 		return errors.New("authentication_refresh_pending")
 	}
 	return r.call(ctx, method, path, in, out, key)
+}
+
+// Recover a committed lease after a lost reply. Keep the operation key and
+// payload but sign each attempt independently within one overall deadline.
+func (r *Remote) acquireLease(ctx context.Context, peer string, generation uint64, replace bool) (model.Lease, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	key := model.ID()
+	body := map[string]any{"peer_id": peer, "generation": generation, "replace": replace}
+	var lease model.Lease
+	first, stop := context.WithTimeout(ctx, 10*time.Second)
+	err := r.Call(first, "POST", "/netgo/v2/sessions", body, &lease, key)
+	stop()
+	if ctx.Err() == nil && (errors.Is(err, errControlUnreachable) || errors.Is(err, context.DeadlineExceeded)) {
+		lease = model.Lease{}
+		err = r.Call(ctx, "POST", "/netgo/v2/sessions", body, &lease, key)
+	}
+	return lease, err
 }
 
 // Rotate credentials between requests. In-flight desktop requests finish with
@@ -121,7 +142,7 @@ func (r *Remote) call(ctx context.Context, method, path string, in, out any, key
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("control_unreachable")
+		return errControlUnreachable
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
@@ -143,8 +164,9 @@ func (r *Remote) call(ctx context.Context, method, path string, in, out any, key
 		// A successful status with a lost/truncated body has an unknown result.
 		// The caller may recover it with its original operation key, re-signing
 		// each attempt. Other JSON errors remain terminal protocol failures.
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return errors.New("control_unreachable")
+		var networkError net.Error
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &networkError) {
+			return errControlUnreachable
 		}
 		return err
 	}

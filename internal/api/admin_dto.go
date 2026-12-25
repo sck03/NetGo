@@ -1,6 +1,7 @@
 package api
 
 import (
+	"netgo/internal/accounts"
 	"netgo/internal/diagnostics"
 	"netgo/internal/model"
 	"netgo/internal/site"
@@ -9,16 +10,22 @@ import (
 
 // Response DTOs also generate the TypeScript contract used by the admin UI.
 type AdminPageState struct {
-	Users     map[string]AdminUser      `json:"users"`
-	Resources map[string]model.Resource `json:"resources"`
-	Network   *site.Access              `json:"network,omitempty"`
-	NextAfter string                    `json:"next_after"`
+	ResourceNames map[string]string         `json:"resource_names"`
+	Users         map[string]AdminUser      `json:"users"`
+	Resources     map[string]model.Resource `json:"resources"`
+	Network       *site.Access              `json:"network,omitempty"`
+	NextAfter     string                    `json:"next_after"`
 }
 
 // Derived account status is a response field, never stored in the database.
 type AdminUser struct {
-	model.User
-	Status string `json:"status"`
+	accounts.UpdateUserRequest
+	model.CleanupRetry
+	ID            string `json:"id"`
+	Alias         string `json:"alias"`
+	Email         string `json:"email"`
+	DeletePending bool   `json:"delete_pending"`
+	Status        string `json:"status"`
 }
 type AdminCreated struct {
 	User     AdminUser `json:"user"`
@@ -26,7 +33,10 @@ type AdminCreated struct {
 }
 
 func adminUser(user model.User, now time.Time) AdminUser {
-	return AdminUser{User: user, Status: user.Status(now)}
+	return AdminUser{
+		UpdateUserRequest: accounts.Editable(user), CleanupRetry: user.CleanupRetry,
+		ID: user.ID, Alias: user.Alias, Email: user.Email, DeletePending: user.DeletePending, Status: user.Status(now),
+	}
 }
 
 func adminUsers(users map[string]model.User, now time.Time) map[string]AdminUser {

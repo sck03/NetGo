@@ -123,6 +123,8 @@ func TestExplicitImportTrustAndRevision(t *testing.T) {
 		{"confirmed stale change", true, 1, "https://new.example:10443", false},
 		{"confirmed same revision", true, 2, "https://new.example:10443", false},
 		{"versioned port change", false, 3, "https://old.example:11443", true},
+		{"host case and port", false, 3, "https://OLD.example:11443", true},
+		{"unversioned port change", false, 2, "https://old.example:11443", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Controller{Root: t.TempDir()}

@@ -11,6 +11,8 @@
 #include <bit>
 
 namespace netgo {
+struct ControlRejection final : Error { using Error::Error; };
+
 struct Transport::Link {
  std::timed_mutex mutex;
  SOCKET socket=INVALID_SOCKET;
@@ -208,7 +210,7 @@ Json Transport::requestAt(size_t index,const std::string& method,const std::stri
  if(response.status<200||response.status>=300) {
   auto v=Json::parse(response.body,nullptr,false);std::string e=v.is_object()?v.value("error","remote_rejected"):"remote_rejected";
   if(!validErrorCode(e))e="remote_rejected";
-  throw Error(e,response.retryAfter);
+  throw ControlRejection(e,response.retryAfter);
  }
  if(response.body.empty())return Json::object();
  return Json::parse(response.body);
@@ -261,6 +263,27 @@ std::chrono::system_clock::time_point Transport::now() const {
  if(selected>=clocks_.size()||!clocks_[selected].valid)return std::chrono::system_clock::now();
  const auto& sample=clocks_[selected];return sample.server+std::chrono::duration_cast<std::chrono::system_clock::duration>(Clock::now()-sample.received);
 }
+Json Transport::acquireLease(const Json& request, const std::string& seed, const std::string& token) {
+    const auto key = randomID();
+    const auto start = Clock::now();
+    for (int attempt = 1; ; ++attempt) {
+        RequestOptions options;
+        options.deadline = start + std::chrono::seconds(10 * attempt);
+        try {
+            // call() signs each attempt separately, even when the operation key is reused.
+            auto lease = call("POST", "/netgo/v2/sessions", request, seed, token, key, options);
+            if (lease.empty()) throw Error("control_unreachable");
+            return lease;
+        } catch (const ControlRejection&) {
+            throw;
+        } catch (const Error& e) {
+            const std::string reason = e.what();
+            if (attempt != 1 || (reason != "control_unreachable" && reason != "control_timeout" &&
+                                 reason != "control_tls_failed")) throw;
+        }
+    }
+}
+
 Json Transport::call(const std::string& method,const std::string& path,const Json& value,const std::string& seed,const std::string& token,const std::string& idem,const RequestOptions& options) {
  std::string body=value.is_null()?"":value.dump(),headers="X-NetGo-Protocol: 2\r\n";
  if(!idem.empty())headers+="Idempotency-Key: "+idem+"\r\n";

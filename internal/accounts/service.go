@@ -11,9 +11,7 @@ import (
 	"netgo/internal/coordination"
 	"netgo/internal/model"
 	"netgo/internal/session"
-	"netgo/internal/site"
 	"netgo/internal/store"
-	"slices"
 	"strings"
 	"time"
 )
@@ -27,7 +25,11 @@ type Service struct {
 	Sessions   *session.Manager
 	Management Management
 }
-type NewUser struct{ Alias, Email, Name string }
+type NewUser struct {
+	Alias string `json:"Alias"`
+	Email string `json:"Email"`
+	Name  string `json:"Name"`
+}
 type Created struct {
 	User     model.User `json:"user"`
 	Password string     `json:"initial_password"`
@@ -57,70 +59,6 @@ func permanentAdmin(u model.User) bool {
 	return u.Role == "admin" && !u.Disabled && !u.DeletePending && u.ExpiresAt.IsZero()
 }
 
-// Metadata is not authority. Keeping this comparison explicit prevents new
-// display fields from accidentally revoking credentials and VPN sessions.
-func sameAccess(a, b model.User) bool {
-	return a.Role == b.Role && a.Disabled == b.Disabled && a.DeletePending == b.DeletePending &&
-		a.ExpiresAt.Equal(b.ExpiresAt) && a.MaxDevices == b.MaxDevices &&
-		a.MaxSessions == b.MaxSessions && a.MaxRemoteSessions == b.MaxRemoteSessions && slices.Equal(a.Resources, b.Resources)
-}
-func (s *Service) Update(ctx context.Context, u model.User) (model.User, error) {
-	u.Name = strings.TrimSpace(u.Name)
-	if u.Name == "" {
-		u.Name = u.Alias
-	}
-	if len(u.Name) > 256 {
-		return u, errors.New("invalid display name")
-	}
-	if !site.ValidID(u.Alias) || (u.Role != "admin" && u.Role != "user") || u.MaxDevices < 1 || u.MaxDevices > 100 || u.MaxSessions < 1 || u.MaxSessions > 100 || u.MaxRemoteSessions < 0 || u.MaxRemoteSessions > 100 {
-		return u, errors.New("invalid user")
-	}
-	u.Resources = slices.Clone(u.Resources)
-	slices.Sort(u.Resources)
-	u.Resources = slices.Compact(u.Resources)
-	if saved, handled, err := s.updateMetadata(ctx, u); handled || err != nil {
-		return saved, err
-	}
-	e := s.Sessions.EditUser(ctx, u.ID, u.Resources, func(st *model.State) error {
-		if err := authorization.CheckAdmin(ctx, st); err != nil {
-			return err
-		}
-		old := st.Users[u.ID]
-		if err := validateEdit(old, u); err != nil {
-			return err
-		}
-		u.CleanupRetry = old.CleanupRetry
-		for _, id := range u.Resources {
-			if _, ok := st.Resources[id]; !ok {
-				return errors.New("unknown resource")
-			}
-		}
-		old.Resources = slices.Clone(old.Resources)
-		slices.Sort(old.Resources)
-		if old.Role == "admin" && !permanentAdmin(u) {
-			if e := protectAdmin(st, old); e != nil {
-				return e
-			}
-		}
-		u.AuthRevision = old.AuthRevision
-		if old.Equal(u) {
-			return nil
-		}
-		if err := u.AdvanceEditRevision(); err != nil {
-			return err
-		}
-		st.Users[u.ID] = u
-		if !sameAccess(old, u) {
-			if e := st.InvalidateUser(u.ID); e != nil {
-				return e
-			}
-		}
-		u = st.Users[u.ID]
-		st.Record(authorization.Actor(ctx), "user.update", u.ID)
-		return nil
-	})
-	return u, e
-}
 func (s *Service) Delete(ctx context.Context, id string, revision uint64) (model.DeleteResult, error) {
 	if guard, ok := s.Management.(interface {
 		CheckUserDeletion(context.Context, string) error

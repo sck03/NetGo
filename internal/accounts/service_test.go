@@ -66,7 +66,7 @@ func TestBlockedCreateAllowsRevocationAndRechecksActor(t *testing.T) {
 	<-entered
 	changed := make(chan error, 1)
 	target.Disabled = true
-	go func() { _, err := service.Update(context.Background(), target); changed <- err }()
+	go func() { _, err := service.Update(context.Background(), target.ID, Editable(target)); changed <- err }()
 	select {
 	case err := <-changed:
 		if err != nil {
@@ -185,19 +185,17 @@ func TestLoginNameIsImmutableAndDisplayNameIsEditable(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := Service{Store: db, Sessions: &session.Manager{Store: db, Gate: gate{}}}
-	changed := user
-	changed.Alias = "renamed"
-	if _, err = service.Update(context.Background(), changed); err == nil || err.Error() != "alias_immutable" {
-		t.Fatalf("rename accepted: %v", err)
+	// The update projection must never carry client-supplied identity data.
+	user.Alias = "renamed"
+	user.Email = "other@example.test"
+	user.Name = "New display name"
+	saved, err := service.Update(context.Background(), user.ID, Editable(user))
+	if err != nil || saved.Name != user.Name || saved.Alias != "login" || saved.Email != "user@example.test" {
+		t.Fatalf("display name update: %+v %v", saved, err)
 	}
 	st, err := db.View()
-	if err != nil || st.Users[user.ID].Alias != "login" || len(st.Credentials) != 1 || len(st.Leases) != 1 {
-		t.Fatalf("rejected rename changed identity or sessions: %v", err)
-	}
-	user.Name = "New display name"
-	saved, err := service.Update(context.Background(), user)
-	if err != nil || saved.Name != user.Name || saved.Alias != "login" {
-		t.Fatalf("display name update: %+v %v", saved, err)
+	if err != nil || len(st.Credentials) != 1 || len(st.Leases) != 1 {
+		t.Fatalf("display name changed sessions: %v", err)
 	}
 }
 

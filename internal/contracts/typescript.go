@@ -5,6 +5,7 @@ package contracts
 
 import (
 	"fmt"
+	"netgo/internal/accounts"
 	"netgo/internal/api"
 	"netgo/internal/diagnostics"
 	"netgo/internal/model"
@@ -23,7 +24,7 @@ func TypeScript() string {
 	fmt.Fprintf(&out, "export const RemoteCapability = { view: %d, input: %d, audio: %d, clipboard: %d, upload: %d, download: %d, all: %d } as const\n",
 		ticket.CapabilityView, ticket.CapabilityInput, ticket.CapabilityAudio, ticket.CapabilityClipboard, ticket.CapabilityUpload, ticket.CapabilityDownload, ticket.AllCapabilities)
 	for _, value := range []any{
-		api.AdminCreated{}, api.AdminUser{},
+		accounts.NewUser{}, accounts.UpdateUserRequest{}, api.AdminCreated{}, api.AdminUser{},
 		api.AdminPageState{}, api.AdminSummary{}, site.Access{}, model.CleanupRetry{}, model.Resource{}, model.User{}, model.DeleteResult{},
 		store.AdminDevicePage{}, store.AdminDeviceRow{}, store.AdminSessionPage{}, store.AdminSessionRow{},
 		store.AccountCleanupTask{}, store.AccountCleanupPage{}, store.AuditEntry{}, store.AuditPage{},

@@ -328,6 +328,20 @@ func (m *Manager) EditUser(ctx context.Context, user string, resources []string,
 	})
 }
 func (m *Manager) MutateResource(ctx context.Context, resource string, fn func(*model.State) error) error {
+	return m.mutateResource(ctx, resource, store.ResourceEdit, fn)
+}
+
+func (m *Manager) DeleteResource(ctx context.Context, resource string, check func(*model.State) error) error {
+	return m.mutateResource(ctx, resource, store.ResourceDelete, func(st *model.State) error {
+		if err := check(st); err != nil {
+			return err
+		}
+		delete(st.Resources, resource)
+		return nil
+	})
+}
+
+func (m *Manager) mutateResource(ctx context.Context, resource string, change store.ResourceChange, fn func(*model.State) error) error {
 	if err := m.mu.Lock(ctx); err != nil {
 		return err
 	}
@@ -338,6 +352,9 @@ func (m *Manager) MutateResource(ctx context.Context, resource string, fn func(*
 			return err
 		}
 		after, exists := st.Resources[resource]
+		if change == store.ResourceEdit && existed && !exists {
+			return errors.New("resource deletion requires assignment cleanup")
+		}
 		if exists == existed && before.SameAccess(after) {
 			return nil
 		}
@@ -351,7 +368,7 @@ func (m *Manager) MutateResource(ctx context.Context, resource string, fn func(*
 		}
 		return nil
 	}, func(ctx context.Context, fn func(*model.State) error) error {
-		return m.Store.VPNResourceUpdate(ctx, authorization.Credential(ctx), resource, fn)
+		return m.Store.VPNResourceUpdate(ctx, authorization.Credential(ctx), resource, change, fn)
 	})
 }
 func (m *Manager) MutateDevice(ctx context.Context, device string, fn func(*model.State) error) error {
@@ -379,27 +396,26 @@ func (m *Manager) Sweep(ctx context.Context) error {
 		return err
 	}
 	defer m.mu.Unlock()
-	if !m.lastApply.IsZero() && m.now().Sub(m.lastApply) < time.Minute {
-		due, err := m.Store.SessionCleanupDue(ctx, m.now())
+	now := m.now()
+	if !m.lastApply.IsZero() && now.Sub(m.lastApply) < time.Minute {
+		due, err := m.Store.SessionCleanupDue(ctx, now)
 		if err != nil || !due {
 			return err
 		}
 	}
 	return m.updateWith(ctx, func(st *model.State) error {
-		now := m.now()
 		for k, o := range st.Operations {
 			if !now.Before(o.ExpiresAt) {
 				delete(st.Operations, k)
 			}
 		}
+		retained := map[string]bool{}
 		for k, c := range st.Credentials {
 			if !now.Before(c.ExpiresAt) {
 				delete(st.Credentials, k)
+			} else {
+				retained[c.DeviceID] = true
 			}
-		}
-		retained := map[string]bool{}
-		for _, credential := range st.Credentials {
-			retained[credential.DeviceID] = true
 		}
 		for id, device := range st.Devices {
 			if device.ClientType == "admin" && !retained[id] {
@@ -407,5 +423,7 @@ func (m *Manager) Sweep(ctx context.Context) error {
 			}
 		}
 		return nil
-	}, m.Store.VPNUpdate)
+	}, func(ctx context.Context, fn func(*model.State) error) error {
+		return m.Store.VPNSweep(ctx, now, fn)
+	})
 }

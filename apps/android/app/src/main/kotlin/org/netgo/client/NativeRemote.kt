@@ -26,7 +26,8 @@ class NativeRemote(private val site: String, private val host: String, private v
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile private var handle = 0L
     var event: ((JSONObject)->Unit)? = null
-    var finished: (() -> Unit)? = null
+    @Volatile private var failure: String? = null
+    var finished: ((String?) -> Unit)? = null
     private external fun commandNative(handle:Long,json:ByteArray):Boolean
     fun command(value:JSONObject):Boolean {
         val accepted = active && capabilities != 0 && handle != 0L && commandNative(handle,value.toString().toByteArray(Charsets.UTF_8))
@@ -76,7 +77,7 @@ class NativeRemote(private val site: String, private val host: String, private v
             releaseMedia()
             audioUnavailable = false
             decoder = RemoteVideo(surface, width, height, fps, { active && presenting }, { onStatus("remote_decoder_failed"); stop() })
-            if (caps and 4 != 0) sound = RemoteAudio { audioUnavailable = true; onStatus("音频设备不可用，继续显示画面") }
+            if (caps and 4 != 0) sound = RemoteAudio { audioUnavailable = true; if (active) NetGoRuntime.message.value = "音频设备不可用，继续显示画面" }
             videoAspectRatio = width.toFloat() / height
             capabilities = caps
             main.post { if (active) { videoSizeChanged?.invoke(videoAspectRatio); capabilitiesChanged?.invoke(caps) } }
@@ -89,7 +90,13 @@ class NativeRemote(private val site: String, private val host: String, private v
     } catch (_: Exception) { -1 }
     @Keep fun onAudio(bytes: ByteArray): Boolean = active && sound?.write(bytes) == true
     @Keep fun onStatus(code: String) {
-        if (active) NetGoRuntime.message.value = remoteAccessMessage(code) +
+        if (!active) return
+        val message = remoteAccessMessage(code)
+        when (code) {
+            "remote_connected", "remote_waiting_consent", "remote_closed", "remote_disconnected" -> Unit
+            else -> failure = if (message == code) remoteAccessMessage("remote_failed") else message
+        }
+        NetGoRuntime.message.value = message +
             if (code == "remote_connected" && audioUnavailable) "（声音不可用）" else ""
     }
     private fun releaseMedia() {
@@ -104,7 +111,7 @@ class NativeRemote(private val site: String, private val host: String, private v
         releaseMedia()
         surface.release()
         main.post {
-            capabilitiesChanged?.invoke(0); finished?.invoke()
+            capabilitiesChanged?.invoke(0); finished?.invoke(failure)
         }
         current.compareAndSet(this, null)
     }

@@ -1,16 +1,29 @@
-// Each mounted view owns one subscription. Stop the timer while hidden and
-// refresh once on return, without waiting for the next scheduled tick.
-export function visiblePoll(tick: () => void, interval: number, resume = tick) {
-  let timer: ReturnType<typeof setInterval> | undefined
+type Poll = () => unknown
+
+// Re-evaluate after each completed read. Older completions cannot re-arm a
+// hidden, unmounted or newly resumed page.
+export function visiblePoll(tick: Poll, interval: number | (() => number), resume = tick) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let generation = 0, active = false
   function pause() {
-    clearInterval(timer)
-    timer = undefined
+    active = false
+    generation++
+    clearTimeout(timer)
+  }
+  function run(read: Poll, version: number) {
+    const schedule = () => {
+      if (version !== generation || !active) return
+      timer = setTimeout(() => run(tick, version), typeof interval === 'number' ? interval : interval())
+    }
+    const pending = read()
+    if (pending instanceof Promise) void pending.then(schedule, schedule)
+    else schedule()
   }
   function sync() {
     if (document.hidden) return pause()
-    if (timer !== undefined) return
-    timer = setInterval(tick, interval)
-    resume()
+    if (active) return
+    active = true
+    run(resume, generation)
   }
   document.addEventListener('visibilitychange', sync)
   sync()
@@ -18,4 +31,8 @@ export function visiblePoll(tick: () => void, interval: number, resume = tick) {
     document.removeEventListener('visibilitychange', sync)
     pause()
   }
+}
+
+export function pollDelay(active: boolean, failed: boolean) {
+  return failed ? 30000 : active ? 5000 : 15000
 }

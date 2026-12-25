@@ -16,7 +16,16 @@ func TestScopedEditsKeepGateAndRemoteOwners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = s.VPNResourceUpdate(t.Context(), c, "2", func(st *model.State) error {
+	err = s.VPNResourceUpdate(t.Context(), c, "2", ResourceEdit, func(st *model.State) error {
+		if len(st.Users) != 2 || len(st.Resources) != 1 || len(st.Leases) != 2 || len(model.RemoteRoutes(*st)) != 1 {
+			t.Fatal("edit loaded offline owners or omitted live dependencies")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.VPNResourceUpdate(t.Context(), c, "2", ResourceDelete, func(st *model.State) error {
 		if len(st.Users) != 3 || len(st.Resources) != 1 || len(st.Leases) != 2 || len(model.RemoteRoutes(*st)) != 1 {
 			t.Fatal("resource scope omitted an owner or loaded inactive rows")
 		}
@@ -38,6 +47,18 @@ func TestScopedEditsKeepGateAndRemoteOwners(t *testing.T) {
 	after, err := s.View()
 	if err != nil || len(after.Users["2"].Resources) != 0 || after.Users["2"].EditRevision != before.Users["2"].EditRevision+1 || len(after.Credentials) != 199 || len(model.RemoteRoutes(after)) != 0 || after.Revision != before.Revision+2 {
 		t.Fatal("ownership or policy revision lost", err)
+	}
+}
+
+func TestVPNSweepLoadsOnlyDueRowsAndActiveGraph(t *testing.T) {
+	s, _ := renewalFixture(t)
+	if err := s.VPNSweep(t.Context(), time.Now(), func(st *model.State) error {
+		if len(st.Users) != 2 || len(st.Devices) != 2 || len(st.Credentials) != 1 || len(st.Resources) != 0 || len(st.Operations) != 0 || len(model.RemoteRoutes(*st)) != 1 {
+			t.Fatal("sweep loaded unrelated history or lost active dependencies")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

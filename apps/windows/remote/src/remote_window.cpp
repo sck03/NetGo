@@ -203,13 +203,21 @@ void restoreWindow() {
     layout();
     showWindowControls(true);
 }
+// Capture belongs to the UI thread even after the session loses input rights.
+void releaseLocalCapture() {
+    if (GetCapture() != window) return;
+    releasingCapture = true;
+    ReleaseCapture();
+    releasingCapture = false;
+}
+void resetInput() {
+    if (inputEnabled()) inputs.push({{"type", "release"}});
+    releaseLocalCapture();
+}
 void toggleFullscreen() {
     if (!fullscreen && (!viewing.active || !receiving))
         return;
-    if (inputEnabled())
-        inputs.push({{"type", "release"}});
-    if (GetCapture() == window)
-        ReleaseCapture();
+    resetInput();
     if (!fullscreen) {
         placement.length = sizeof(placement);
         if (!GetWindowPlacement(window, &placement))
@@ -239,6 +247,7 @@ void enableUnattended() {
     });
 }
 void stop() {
+    resetInput();
     viewing.stop();
     {
         std::lock_guard lock(mutex);
@@ -499,7 +508,7 @@ void exchangeMenu(bool options = false) {
             submit(token, {{"action", "cancel"}});
             break;
         case SessionAction::toggleInput:
-            if (!pauseInput) queue({{"type", "release"}});
+            if (!pauseInput) resetInput();
             pauseInput = !pauseInput;
             postStatus(pauseInput ? "已暂停键鼠操作，可在会话选项中恢复。" : "已恢复键鼠操作。");
             break;
@@ -881,6 +890,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (worker.joinable())
             worker.join();
         receiving = false;
+        releaseLocalCapture();
         EnableWindow(stopButton, FALSE);
         if (closing) {
             busy = false;
@@ -1043,13 +1053,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                                   : (m == WM_RBUTTONDOWN || m == WM_RBUTTONUP) ? 2
                                                                                : 3},
                        {"down", down}});
-                if (!down && GetCapture() == h && !(w & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) {
-                    releasingCapture = true;
-                    ReleaseCapture();
-                    releasingCapture = false;
-                }
             }
         }
+        if ((m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_MBUTTONUP) &&
+            !(w & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) releaseLocalCapture();
         return 0;
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL:
@@ -1109,9 +1116,9 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (!releasingCapture && viewing.active && receiving)
             queue({{"type", "release"}});
         break;
+    case WM_CANCELMODE:
     case WM_KILLFOCUS:
-        if (viewing.active)
-            queue({{"type", "release"}});
+        resetInput();
         break;
     case WM_WTSSESSION_CHANGE:
         if (w == WTS_SESSION_LOCK || w == WTS_SESSION_LOGOFF || w == WTS_CONSOLE_DISCONNECT || w == WTS_REMOTE_DISCONNECT) {
@@ -1145,6 +1152,7 @@ struct WindowSession {
     video::MediaRuntime media;
     ~WindowSession() {
         closing = true;
+        releaseLocalCapture();
         viewing.stop();
         sharing.cancel();
         sharing.join();

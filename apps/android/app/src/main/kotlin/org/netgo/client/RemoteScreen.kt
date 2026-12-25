@@ -24,11 +24,20 @@ import org.json.JSONObject
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("远程会话", style = MaterialTheme.typography.titleLarge)
-                Text(if (state.capabilities == 0) "正在连接 · ${if (state.direct) "独立直连" else "站点连接"}"
-                    else if (state.capabilities == VIEW) "仅观看" else "已连接 · 按本次授权操作",
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val label = when (state.phase) {
+                    RemotePhase.CONNECTING -> if (state.direct) "正在连接 · 独立直连" else "正在连接 · 站点连接"
+                    RemotePhase.CONNECTED -> if (state.capabilities == VIEW) "仅观看" else "已连接 · 按本次授权操作"
+                    RemotePhase.ENDED -> "远程会话已结束"
+                    RemotePhase.FAILED -> "远程会话异常结束"
+                }
+                Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            OutlinedButton(onClick = onClose, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("结束观看") }
+            if (state.finished) Button(onClick = onClose) { Text("返回") }
+            else OutlinedButton(onClick = onClose, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("结束观看") }
+        }
+        if (state.finished) {
+            Text(state.endReason, style = MaterialTheme.typography.bodyMedium)
+            return@Column
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val toolHeight = minOf(260.dp, maxHeight * 0.5f)
@@ -81,7 +90,7 @@ import org.json.JSONObject
         }
         when (tab) {
             0 -> {
-                if (capabilities and 2 == 0) Text("本次为仅观看，连接前可选择键鼠权限。", style = MaterialTheme.typography.bodySmall)
+                if (phase == RemotePhase.CONNECTED && capabilities and 2 == 0) Text("本次为仅观看，连接前可选择键鼠权限。", style = MaterialTheme.typography.bodySmall)
                 val tooLong = remember(input.text) { input.text.toByteArray(Charsets.UTF_8).size > textLimit }
                 OutlinedTextField(input, enabled = capabilities and 2 != 0, onValueChange = { input = it },
                     isError = tooLong, label = { Text("发送文字") }, modifier = Modifier.fillMaxWidth())

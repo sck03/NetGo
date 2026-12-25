@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
+import { adminAPI } from '../../packages/ui/admin-api.ts'
 import { AdminSession, validateHealth } from '../../packages/ui/auth.ts'
 import { nextRefresh, retryDelay } from '../../packages/ui/auth-refresh.ts'
 import { readFileSync } from 'node:fs'
@@ -8,6 +9,24 @@ const enc = new TextEncoder()
 const unb64 = s => Buffer.from(s, 'base64url')
 const sha = s => createHash('sha256').update(s).digest('hex')
 const health = { protocol: 2, site_id: 'site', server_unix: Math.floor(Date.now()/1000), capabilities: ['native-auth-v1','device-signature-v1','leases-v1','profile-revision-v1','admin-v1','diagnostics-v1'] }
+test('search proof uses the URL actually sent for punctuation, Chinese and spaces', async t => {
+  const fixture = server(t), upstream = globalThis.fetch
+  globalThis.fetch = (path, options) => {
+    const target = new URL(new Request('https://localhost' + path).url)
+    return upstream(target.pathname + target.search, options)
+  }
+  const session = new AdminSession()
+  await session.login('site', 'admin', 'password')
+  const api = adminAPI(session.request.bind(session))
+  const q = "O'Neil 中文 + 50%"
+  for (const search of [api.userChoices, api.resourceChoices, api.inventory]) {
+    await search('', q, new AbortController().signal)
+    assert.equal(new URL(fixture.paths.at(-1), 'https://localhost').searchParams.get('q'), q)
+  }
+  await session.request("/netgo/v2/admin/users/choices?q=O'Neil")
+  assert.match(fixture.paths.at(-1), /O%27Neil/)
+})
+
 test('refresh scheduling follows the shared native contract', () => {
   const fixture = JSON.parse(readFileSync(new URL('../contracts/connection.json', import.meta.url)))
   for (const c of fixture.refresh) assert.equal(nextRefresh(c.now*1000,c.previous*1000,c.expires*1000),c.next*1000,c.name)

@@ -109,11 +109,11 @@ func TestPermanentAdminAndMetadataOnlyUpdate(t *testing.T) {
 	service := Service{Store: db, Sessions: &session.Manager{Store: db, Gate: gate{}}}
 	expiring := u
 	expiring.ExpiresAt = time.Now().Add(time.Hour)
-	if _, err = service.Update(context.Background(), expiring); err == nil || err.Error() != "last_permanent_administrator" {
+	if _, err = service.Update(context.Background(), expiring.ID, Editable(expiring)); err == nil || err.Error() != "last_permanent_administrator" {
 		t.Fatal("last admin may expire", err)
 	}
 	u.Name = "Changed"
-	if _, err = service.Update(context.Background(), u); err != nil {
+	if _, err = service.Update(context.Background(), u.ID, Editable(u)); err != nil {
 		t.Fatal(err)
 	}
 	st, err := db.View()
@@ -127,7 +127,7 @@ func TestPermanentAdminAndMetadataOnlyUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	expiring.EditRevision = st.Users[u.ID].EditRevision
-	if _, err = service.Update(context.Background(), expiring); err != nil {
+	if _, err = service.Update(context.Background(), expiring.ID, Editable(expiring)); err != nil {
 		t.Fatal("backup admin not recognized", err)
 	}
 	st, _ = db.View()

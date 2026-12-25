@@ -41,7 +41,10 @@ export class AdminSession {
 
   private async send<T = unknown>(path: string, method: string, input?: unknown, signal?: AbortSignal, generation = this.generation): Promise<T> {
     signal?.throwIfAborted()
-    if (!path.startsWith('/netgo/v2/') || path.includes('#') || path.includes('\n')) throw Error('无效的管理请求')
+    const url = new URL(path, globalThis.location?.origin ?? 'https://localhost')
+    if (!path.startsWith('/netgo/v2/') || !url.pathname.startsWith('/netgo/v2/') || /[#\r\n]/.test(path)) throw Error('无效的管理请求')
+    // Use the serialized request target for both proof and transport.
+    path = url.pathname + url.search
     if (generation !== this.generation) throw Error('管理登录已取消')
     const token = this.token, key = this.key
     const body = input === undefined ? '' : JSON.stringify(input)

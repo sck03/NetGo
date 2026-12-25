@@ -84,7 +84,7 @@ func TestInvalidResourceEditDoesNotRevokeExistingAccess(t *testing.T) {
 	r.SetPathValue("id", original.ID)
 	w := httptest.NewRecorder()
 	s.putResource(w, r)
-	if w.Code != 400 || bytes.Contains(w.Body.Bytes(), []byte("operation_failed")) {
+	if w.Code != 400 || !bytes.Contains(w.Body.Bytes(), []byte("resource_outside_lan")) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	st, err := db.View()

@@ -52,6 +52,7 @@ const stateQuery = LatestQuery.page<string, Partial<AdminState>>(listAfter, (cur
   })
 function listPage(after = '') { return refresh(true, after) }
 const users = computed(() => Object.values(state.value.users))
+const resourceLabels = computed(() => Object.entries(state.value.resource_names).map(([id, name]) => ({ id, name })))
 const resources = computed(() => Object.values(state.value.resources))
 async function action(fn: () => Promise<void>) {
   if (busy.value) return false
@@ -246,7 +247,7 @@ onUnmounted(() => {
         </section>
       </template>
       <template v-else-if="page === 'users'">
-      <UserPanel :request="request" :users="users" :resources="resources" :busy="busy" :create="createUser" :save="saveUser" :remove="deleteUser" />
+      <UserPanel :request="request" :users="users" :resources="resourceLabels" :busy="busy" :create="createUser" :save="saveUser" :remove="deleteUser" />
         <AccountCreations :request="request" />
       </template>
       <ResourcePanel v-else-if="page === 'resources' && state.network" :resources="resources" :network="state.network" :busy="busy" :save="saveResource" :remove="deleteResource" />

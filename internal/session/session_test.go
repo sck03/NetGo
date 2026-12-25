@@ -190,7 +190,7 @@ func TestScopedMutationPreservesOtherUsers(t *testing.T) {
 	if len(g.leases) != 1 || g.leases[0].UserID != "v" {
 		t.Fatal("unrelated user disconnected")
 	}
-	if err := m.MutateResource(ctx, "nas", func(st *model.State) error { delete(st.Resources, "nas"); return nil }); err != nil {
+	if err := m.DeleteResource(ctx, "nas", func(*model.State) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if len(g.leases) != 1 {

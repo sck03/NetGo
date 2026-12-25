@@ -12,6 +12,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.json.JSONObject
 
+internal enum class RemotePhase { CONNECTING, CONNECTED, ENDED, FAILED }
+
 // Owns the native session, surface and in-progress transfer reservations. Finished
 // downloads belong to the application store, independently of the viewer.
 internal class RemoteSessionState(
@@ -34,7 +36,11 @@ internal class RemoteSessionState(
         private set
     private var presentationOwner: Any? = null
     private var started = false
-    private var finished = false
+    var phase by mutableStateOf(RemotePhase.CONNECTING)
+        private set
+    val finished get() = phase == RemotePhase.ENDED || phase == RemotePhase.FAILED
+    var endReason by mutableStateOf("")
+        private set
     private var closed = false
     val transfers = RemoteTransfers(context, scope) { action, file, name ->
         !closed && remote?.command(JSONObject().put("action", action)
@@ -44,29 +50,38 @@ internal class RemoteSessionState(
     fun attach(owner: Any, available: SurfaceTexture): SurfaceTexture {
         presentationOwner = owner
         val output = texture ?: available.also { texture = it }
-        if (!started && !closed) {
-            val client = if (direct) null else (NetGoRuntime.client ?: return output)
+        if (!started && !closed && !finished) {
+            val client = if (direct) null else NetGoRuntime.client
+            if (!direct && client == null) {
+                finish("站点连接已断开，请重新连接站点。")
+                return output
+            }
             started = true
             val session = NativeRemote(site, host, Surface(output), client, requested, direct)
             remote = session
             session.videoSizeChanged = { videoRatio = it }
             session.capabilitiesChanged = {
+                if (it != 0) phase = RemotePhase.CONNECTED
                 capabilities = it
                 transfers.permissions(it)
                 if (it and 32 == 0) files = emptyList()
                 if (it and 2 == 0) textInput.interrupt()
             }
             session.event = ::receive
-            session.finished = {
-                finished = true
-                transfers.drained()
-                videoStats = ""
-                releaseTextureIfUnused()
-            }
+            session.finished = ::finish
             session.start()
         }
         remote?.presenting = true
         return output
+    }
+
+    private fun finish(failure: String?) {
+        phase = if (failure == null) RemotePhase.ENDED else RemotePhase.FAILED
+        endReason = failure ?: "可以返回主机列表或使用邀请重新连接。"
+        remote = null
+        transfers.drained()
+        videoStats = ""
+        releaseTextureIfUnused()
     }
 
     fun detach(owner: Any) {
@@ -105,7 +120,7 @@ internal class RemoteSessionState(
     }
 
     private fun releaseTextureIfUnused() {
-        if (closed && (!started || finished) && presentationOwner == null) {
+        if ((finished || (closed && !started)) && presentationOwner == null) {
             texture?.release()
             texture = null
         }

@@ -62,6 +62,7 @@ public:
  explicit Transport(Json profile,std::chrono::milliseconds cooldown=std::chrono::seconds(30),std::function<bool()> cancelled = {});
  void select();
  void recover();
+ Json acquireLease(const Json& request, const std::string& seed, const std::string& token);
  std::string kind() const;
  std::string candidate() const;
  std::chrono::system_clock::time_point now() const;

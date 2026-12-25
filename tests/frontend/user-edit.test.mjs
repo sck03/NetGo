@@ -50,7 +50,7 @@ test('account status renders the server decision and is omitted from mutation in
   assert.doesNotMatch(html, /用户 · 正常/)
   let sent
   const saved = await adminAPI(async (_, method, input) => { assert.equal(method, 'PUT'); sent = input; return user }).saveUser(user)
-  assert.equal('status' in sent, false)
+  assert.deepEqual(Object.keys(sent).sort(), ['disabled', 'edit_revision', 'expires_at', 'max_devices', 'max_remote_sessions', 'max_sessions', 'name', 'resources', 'role'])
   assert.equal(saved.status, 'expired')
 })
 

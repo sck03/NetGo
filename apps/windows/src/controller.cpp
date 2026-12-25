@@ -168,7 +168,7 @@ void Controller::connect(const Json& r) {
 }
 void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,bool replace,bool remember,bool internet) {
  std::string seed,token,refresh,jwt;Json lease=Json::object();std::unique_ptr<Transport> transport;
- std::shared_timed_mutex authMutex;std::atomic_bool remoteStop=false;std::thread remoteWorker;
+ std::shared_timed_mutex authMutex;std::atomic_bool remoteStop=false;
  bool prepared=false, refreshPending=false;
  const auto scope=accountScope(p.at("ID"),alias);
  auto check=[&]{if(cancel_)throw Error("cancelled");};
@@ -181,7 +181,6 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
  auto cleanup=[&]{
   remoteStop=true;
   closeRemote();
-  if(remoteWorker.joinable())remoteWorker.join();
   std::atomic_bool cleanupCancel=false;
   if(transport&&!token.empty()&&lease.contains("id"))try{transport->call("DELETE","/netgo/v2/sessions/"+lease["id"].get<std::string>(),nullptr,seed,token,"",{{},true});}catch(...){}
   if(prepared)try{engineCall({{"action","down"}},cleanupCancel);cleanupFailed_=false;}catch(...){cleanupFailed_=true;}
@@ -217,7 +216,7 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
   while(Clock::now()<timeout){check();auto d=engine("status");if(d.value("state","")=="Connected"||d.value("state","")=="connected"){connected=true;break;}Sleep(200);}
   if(!connected)throw Error("engine_connect_timeout");
   check();auto peer=transport->call("GET","/netgo/v2/peer",nullptr,seed,token);
-  lease=transport->call("POST","/netgo/v2/sessions",{{"peer_id",peer.at("ID")},{"generation",gen},{"replace",replace}},seed,token,randomID());
+  lease = transport->acquireLease({{"peer_id",peer.at("ID")},{"generation",gen},{"replace",replace}}, seed, token);
   if(internet&&p.value("InternetDNS",Json::array()).empty())throw Error("internet_not_configured");
   auto installRoutes = [&](Json& next) {
    auto resources = selectedResources(next.at("resources"), internet);
@@ -249,9 +248,13 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
     check();job->result.set_value(std::move(value));
    }catch(const std::exception& e){job->result.set_value({{"error",e.what()}});}
   };
-  // The bounded command worker stays responsive while WAN probing and route
-  // recovery wait on the network engine. Cleanup joins it before wiping keys.
-  remoteWorker=std::thread([&]{
+  // Join before remoteWork leaves scope, including during exception unwinding.
+  std::jthread remoteWorker([&](std::stop_token stop) {
+   std::stop_callback wake(stop, [&] {
+    std::lock_guard lock(mutex_);
+    remoteStop = true;
+    remoteWake_.notify_all();
+   });
    while(!remoteStop&&!cancel_){
     std::shared_ptr<RemoteJob> job;
     {std::unique_lock lock(mutex_);remoteWake_.wait(lock,[&]{return remoteStop||cancel_||!remoteJobs_.empty();});

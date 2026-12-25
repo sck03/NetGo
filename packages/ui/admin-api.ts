@@ -1,6 +1,6 @@
 import type { AdminRequest } from './contracts.ts'
 import type { AccountCleanupPage, AdminPageState, AdminSessionPage, AdminSummary, AuditPage, GrantPage, InventoryPage, RemoteHistory, ResourceChoices, UserChoices } from './models.generated.ts'
-import type { AdminCreated, AdminDevicePage, AdminUser, DeleteResult, GrantSummary, RemoteGrant, Resource } from './models.generated.ts'
+import type { NewUser, UpdateUserRequest, AdminCreated, AdminDevicePage, AdminUser, DeleteResult, GrantSummary, RemoteGrant, Resource } from './models.generated.ts'
 
 type GrantInput = Pick<RemoteGrant, 'user_id' | 'host_id' | 'capabilities' | 'edit_token'> & { expires_at?: string }
 
@@ -8,7 +8,7 @@ type GrantInput = Pick<RemoteGrant, 'user_id' | 'host_id' | 'capabilities' | 'ed
 export function adminAPI(request: AdminRequest) {
   const get = <T>(route: string, signal?: AbortSignal) => request<T>('/netgo/v2/admin/' + route, 'GET', undefined, signal)
   const after = (cursor: string) => 'after=' + encodeURIComponent(cursor)
-  const search = (cursor: string, q: string) => '?' + after(cursor) + '&q=' + encodeURIComponent(q)
+  const search = (cursor: string, q: string) => '?' + new URLSearchParams({ after: cursor, q })
   const item = (kind: string, id: string) => '/netgo/v2/admin/' + kind + '/' + encodeURIComponent(id)
   return {
     site: () => request('/netgo/v2/site'),
@@ -29,10 +29,11 @@ export function adminAPI(request: AdminRequest) {
     history: (before: string, signal: AbortSignal) => get<RemoteHistory>('remote/history?limit=50&before=' + encodeURIComponent(before), signal),
     grants: (host: string, filter: { user: string } | { cursor: string }, signal: AbortSignal) => get<GrantPage>('remote/grants?host_id=' + encodeURIComponent(host) + '&' + ('user' in filter ? 'user_id=' + encodeURIComponent(filter.user) : after(filter.cursor)), signal),
     saveUser: (user: AdminUser) => {
-      const { status, ...input } = user
+      const { name, role, disabled, expires_at, max_devices, max_sessions, max_remote_sessions, resources, edit_revision } = user
+      const input: UpdateUserRequest = { name, role, disabled, expires_at, max_devices, max_sessions, max_remote_sessions, resources, edit_revision }
       return request<AdminUser>(item('users', user.id), 'PUT', input)
     },
-    createUser: (account: { Alias: string; Email: string; Name: string }) => request<AdminCreated>('/netgo/v2/admin/users', 'POST', account),
+    createUser: (account: NewUser) => request<AdminCreated>('/netgo/v2/admin/users', 'POST', account),
     deleteUser: ({ id, edit_revision }: Pick<AdminUser, 'id' | 'edit_revision'>) => request<DeleteResult>(item('users', id), 'DELETE', { edit_revision }),
     saveResource: (resource: Resource) => request<Resource>(item('resources', resource.id), 'PUT', resource),
     deleteResource: ({ id, edit_token }: Pick<Resource, 'id' | 'edit_token'>) => request<{ deleted: boolean }>(item('resources', id), 'DELETE', { edit_token }),

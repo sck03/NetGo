@@ -568,21 +568,19 @@ void chooseProfile(GObject *dialog, GAsyncResult *result, void *) {
             throw std::runtime_error("invalid_site_profile");
         Json profile;
         input >> profile;
-        bool changed = false;
-        for (const auto &old : call("GET", "/desktop/profiles"))
-            if (old.at("ID") == profile.at("ID") && (old.value("Origin", "") != profile.value("Origin", "") ||
-                                                     old.value("CA", "") != profile.value("CA", "")))
-                changed = true;
-        if (!changed) {
+        try {
             call("POST", "/desktop/import", profile);
             status("站点已导入");
             return;
+        } catch (const std::runtime_error &error) {
+            if (std::string(error.what()) != "site_trust_changed_use_new_id")
+                throw;
         }
         mainThread([profile = std::move(profile)] {
             if (!state->alive)
                 return;
             auto dialog =
-                gtk_alert_dialog_new("文件更改了站点地址或证书。请确认它来自你的服务器管理员后继续。");
+                gtk_alert_dialog_new("文件更改了主机名或证书。请确认它来自你的服务器管理员后继续。");
             const char *buttons[] = {"取消", "确认导入", nullptr};
             gtk_alert_dialog_set_buttons(dialog, buttons);
             gtk_alert_dialog_set_cancel_button(dialog, 0);

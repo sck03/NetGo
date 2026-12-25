@@ -9,6 +9,45 @@ import (
 	"testing"
 )
 
+func TestLeaseRecovery(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []int{http.StatusOK, http.StatusConflict} {
+		var key, payload, nonce string
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			raw, _ := io.ReadAll(r.Body)
+			k, n := r.Header.Get("Idempotency-Key"), r.Header.Get("X-NetGo-Nonce")
+			if k == "" || n == "" || r.URL.Path != "/netgo/v2/sessions" {
+				t.Error("missing lease proof or unexpected path")
+			}
+			if requests == 1 {
+				key, payload, nonce = k, string(raw), n
+				w.WriteHeader(status)
+				io.WriteString(w, `{"id":`)
+				return
+			}
+			if key != k || payload != string(raw) || n == nonce {
+				t.Error("operation or proof mismatch")
+			}
+			io.WriteString(w, `{"id":"original"}`)
+		}))
+		r := &Remote{HTTP: server.Client(), Origin: server.URL, Token: "token", Private: private}
+		lease, err := r.acquireLease(t.Context(), "peer", 9, true)
+		server.Close()
+		if status == http.StatusOK {
+			if err != nil || lease.ID != "original" || requests != 2 {
+				t.Fatal(lease, requests, err)
+			}
+		} else if err == nil || requests != 1 {
+			t.Fatal("business rejection replayed", requests, err)
+		}
+	}
+}
+
 func TestTruncatedControlResponseCanBeRecoveredWithFreshProof(t *testing.T) {
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

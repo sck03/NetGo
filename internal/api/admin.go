@@ -24,7 +24,7 @@ func (s *Server) adminRoutes(secured registerSecured) {
 			failure(w, e)
 			return
 		}
-		page := AdminPageState{Users: adminUsers(st.Users, time.Now()), Resources: st.Resources, NextAfter: next}
+		page := AdminPageState{Users: adminUsers(st.Users, time.Now()), Resources: st.Resources, ResourceNames: st.ResourceNames, NextAfter: next}
 		if section == "resources" {
 			network := s.Config.Access()
 			page.Network = &network

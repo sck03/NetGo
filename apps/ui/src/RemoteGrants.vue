@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { visiblePoll } from '../../../packages/ui/poll'
+import { pollDelay, visiblePoll } from '../../../packages/ui/poll'
 import { remoteCapabilities, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { expiryInput, expiryPayload } from '../../../packages/ui/editor'
 import { LatestQuery } from '../../../packages/ui/query'
@@ -117,7 +117,7 @@ watch(() => [props.hostId, form.value.user_id], ([host], [oldHost]) => {
   if (host !== oldHost) { query.invalidate(); after.value = ''; page.value = { grants: [], users: {}, next_after: '' } }
   reloadGrant(); void refresh()
 }, { flush: 'sync' })
-onMounted(() => { stopPoll = visiblePoll(refresh, 5000) })
+onMounted(() => { stopPoll = visiblePoll(refresh, () => pollDelay(false, !!error.value)) })
 onUnmounted(() => { alive = false; query.invalidate(); selection.invalidate(); stopPoll?.() })
 </script>
 <template>

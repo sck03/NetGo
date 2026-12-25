@@ -27,6 +27,9 @@ func (b *writeBatch) renameUser(ctx context.Context, id, name string, validate f
 	if err != nil {
 		return model.User{}, err
 	}
+	if name == "" {
+		name = u.Alias
+	}
 	// Validation may normalize the resource list. Keep the stored order intact.
 	current := u
 	current.Resources = slices.Clone(u.Resources)

@@ -114,8 +114,8 @@ func (c *Controller) run(ctx context.Context, gen uint64, p site.Profile, alias 
 	if e = remote.Call(loginCtx, "GET", "/netgo/v2/peer", nil, &peer, ""); e != nil {
 		return e
 	}
-	var lease model.Lease
-	if e = remote.Call(loginCtx, "POST", "/netgo/v2/sessions", map[string]any{"peer_id": peer.ID, "generation": gen, "replace": replace}, &lease, model.ID()); e != nil {
+	lease, e := remote.acquireLease(loginCtx, peer.ID, gen, replace)
+	if e != nil {
 		return e
 	}
 	defer func() {

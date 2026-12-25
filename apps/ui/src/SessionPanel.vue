@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { visiblePoll } from '../../../packages/ui/poll'
+import { pollDelay, visiblePoll } from '../../../packages/ui/poll'
 import { LatestQuery } from '../../../packages/ui/query'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import type { AdminSessionPage, AdminDevicePage, AdminRequest, DeleteResult } from '../../../packages/ui/contracts'
@@ -54,7 +54,8 @@ async function revoke(kind: 'sessions' | 'devices', id: string) {
   finally { if (mounted) { await refresh(); busy.value = false } }
 }
 onMounted(() => {
-  stopPoll = visiblePoll(() => { if (!busy.value) void refresh() }, 5000)
+  stopPoll = visiblePoll(() => busy.value ? undefined : refresh(),
+    () => pollDelay(sessions.value.sessions.length > 0, !!(sessionError.value || deviceError.value)))
 })
 onUnmounted(() => { mounted = false; stopPoll?.(); sessionQuery.invalidate(); deviceQuery.invalidate() })
 </script>

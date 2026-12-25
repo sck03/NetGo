@@ -23,6 +23,11 @@ func (c Config) Access() Access {
 		c.Bypass.Gateway, append([]string{}, c.Bypass.DNS...), c.Bypass.FakeIPCIDR}
 }
 
+var (
+	ErrInternetNotConfigured = errors.New("请先在服务器菜单中配置互联网出口，再启用旁路由资源")
+	ErrResourceOutsideLAN    = errors.New("资源地址必须位于服务器配置的局域网网段内，请修改目标地址或先在服务器菜单中添加网段")
+)
+
 func (c Config) ValidateResource(resource model.Resource) error {
 	if err := ValidateResource(resource, c.OverlayCIDR); err != nil {
 		return err
@@ -32,7 +37,7 @@ func (c Config) ValidateResource(resource model.Resource) error {
 	}
 	if resource.Protocol == "internet" {
 		if !c.Bypass.Enabled {
-			return errors.New("请先在服务器菜单中配置互联网出口，再启用旁路由资源")
+			return ErrInternetNotConfigured
 		}
 		return nil
 	}
@@ -43,5 +48,5 @@ func (c Config) ValidateResource(resource model.Resource) error {
 			return nil
 		}
 	}
-	return errors.New("资源地址必须位于服务器配置的局域网网段内；请修改目标地址或先在服务器菜单中添加网段")
+	return ErrResourceOutsideLAN
 }

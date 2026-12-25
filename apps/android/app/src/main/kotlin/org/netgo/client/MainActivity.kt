@@ -7,7 +7,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,8 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.launch
-import org.json.JSONObject
 import org.netgo.client.ui.theme.NetGoTheme
 
 class MainActivity : ComponentActivity(), DocumentPicker {
@@ -106,28 +103,12 @@ class MainActivity : ComponentActivity(), DocumentPicker {
     val status by NetGoRuntime.status.collectAsState()
     var site by rememberSaveable { mutableStateOf(NetGoRuntime.selectedSite) }
     var alias by rememberSaveable(site) { mutableStateOf("") }; var password by remember(site) { mutableStateOf("") }
-    var select by remember { mutableStateOf(false) }; val target = model.remote?.host ?: ""
+    var select by remember { mutableStateOf(false) }
     var internet by rememberSaveable(site) { mutableStateOf(false) }; var replace by rememberSaveable(site) { mutableStateOf(false) }
     val remoteReady = status.remoteReadyFor(site)
     var requested by remember(site) { mutableStateOf(VIEW) }
-    var pendingImport by remember { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(profiles) { if (site.isEmpty() && profiles.isNotEmpty()) { site = profiles.first().first; NetGoRuntime.selectedSite = site } }
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) NetGoRuntime.scope.launch {
-            try {
-                val text = context.contentResolver.openInputStream(uri)!!.use { stream ->
-                    val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(4096)
-                    while (true) { val count = stream.read(buffer); if (count < 0) break; require(output.size() + count <= 65536); output.write(buffer, 0, count) }
-                    output.toByteArray().toString(Charsets.UTF_8)
-                }
-                val next = JSONObject(text); val previous = org.json.JSONArray(NetGoRuntime.ready().profiles())
-                val old = (0 until previous.length()).map { previous.getJSONObject(it) }.firstOrNull { it.getString("ID") == next.getString("ID") }
-                if (old != null && (old.optString("Origin") != next.optString("Origin") || old.optString("CA") != next.optString("CA"))) pendingImport = text else NetGoRuntime.importProfile(text)
-            } catch (_: Exception) { NetGoRuntime.message.value = "无法读取有效站点配置" }
-        }
-    }
-    if (pendingImport != null) AlertDialog(onDismissRequest = { pendingImport = null }, title = { Text("确认新的站点身份") }, text = { Text("文件更改了站点地址或证书。请确认它来自你的服务器管理员后继续。") }, confirmButton = { TextButton(onClick = { pendingImport?.let { NetGoRuntime.importProfile(it, true) }; pendingImport = null }) { Text("确认导入") } }, dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("取消") } })
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("站点网络", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -136,7 +117,8 @@ class MainActivity : ComponentActivity(), DocumentPicker {
                     model.pending = null; model.closeSiteRemote()
                     site = item.first; NetGoRuntime.selectedSite = site; select = false
                 }) } }
-            }; OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "text/plain")) }) { Text("导入站点") }
+            }
+            SiteImportButton()
         }
         OutlinedTextField(alias, onValueChange = { alias = it }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(password, onValueChange = { password = it }, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -162,9 +144,9 @@ class MainActivity : ComponentActivity(), DocumentPicker {
         HorizontalDivider()
         Text("站点远程桌面", style = MaterialTheme.typography.titleMedium)
         OutlinedButton(onClick = { NetGoRuntime.refreshHosts() }, enabled = remoteReady && !inventory.loading) { Text("更新远程主机") }
-        ViewerPermissions(requested, target.isEmpty()) { requested = it }
+        ViewerPermissions(requested, enabled = true) { requested = it }
         inventory.hosts.forEach { host ->
-            OutlinedButton(enabled = target.isEmpty() && host.ready && remoteReady, onClick = {
+            OutlinedButton(enabled = host.ready && remoteReady, onClick = {
                 model.openRemote(context, site, host.id, requested and host.capabilities)
                 requested = VIEW
             }) { Text(host.label) }

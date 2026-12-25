@@ -108,7 +108,8 @@ class Session:
         return result
 
     def save_user(self,user):
-        saved=self.call('/netgo/v2/admin/users/'+user['id'],'PUT',{k:v for k,v in user.items() if k!='status'})
+        fields=('name','role','disabled','expires_at','max_devices','max_sessions','max_remote_sessions','resources','edit_revision')
+        saved=self.call('/netgo/v2/admin/users/'+user['id'],'PUT',{key:user[key] for key in fields})
         user.clear();user.update(saved)
         return saved
 

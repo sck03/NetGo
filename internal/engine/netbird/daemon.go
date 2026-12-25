@@ -141,6 +141,11 @@ func (d *Daemon) Routes(ctx context.Context, resources []model.Resource) error {
 	// Match the Windows adapter's bounded wait without selecting a partial map.
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	// Multiple network IDs can advertise the same authorized CIDR.
+	wanted := make(map[string]bool, len(resources))
+	for _, resource := range resources {
+		wanted[resource.CIDR] = false
+	}
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -151,23 +156,28 @@ func (d *Daemon) Routes(ctx context.Context, resources []model.Resource) error {
 		if err != nil {
 			return err
 		}
-		ids := []string{}
-		seen := map[string]bool{}
-		complete := true
-		for _, r := range resources {
-			found := false
-			for _, n := range v.GetRoutes() {
-				if n.GetRange() == r.CIDR && n.GetID() != "" {
-					if !seen[n.ID] {
-						ids = append(ids, n.ID)
-						seen[n.ID] = true
-					}
-					found = true
-				}
-			}
-			complete = complete && found
+		ids := make([]string, 0, len(wanted))
+		seen := make(map[string]bool, len(wanted))
+		for cidr := range wanted {
+			wanted[cidr] = false
 		}
-		if complete {
+		missing := len(wanted)
+		for _, route := range v.GetRoutes() {
+			cidr, id := route.GetRange(), route.GetID()
+			found, allowed := wanted[cidr]
+			if !allowed || id == "" {
+				continue
+			}
+			if !found {
+				wanted[cidr] = true
+				missing--
+			}
+			if !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+		}
+		if missing == 0 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}

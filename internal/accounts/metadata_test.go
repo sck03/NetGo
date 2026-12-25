@@ -28,18 +28,18 @@ func TestMetadataEditRechecksAdminAndEditRevision(t *testing.T) {
 	s := Service{Store: db} // Display edits need no VPN manager or upstream IO.
 	ctx := authorization.WithAdmin(t.Context(), c)
 	u.Name = "New name"
-	saved, err := s.Update(ctx, u)
+	saved, err := s.Update(ctx, u.ID, Editable(u))
 	if err != nil || saved.EditRevision != 1 || saved.AuthRevision != 0 {
 		t.Fatal(saved, err)
 	}
-	if _, err := s.Update(ctx, u); !errors.Is(err, model.ErrEditConflict) {
+	if _, err := s.Update(ctx, u.ID, Editable(u)); !errors.Is(err, model.ErrEditConflict) {
 		t.Fatal("stale editor accepted", err)
 	}
 	if err := db.Update(func(st *model.State) error { delete(st.Credentials, c.TokenHash); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	saved.Name = "Rejected"
-	if _, err := s.Update(ctx, saved); !errors.Is(err, model.ErrUnauthorized) {
+	if _, err := s.Update(ctx, saved.ID, Editable(saved)); !errors.Is(err, model.ErrUnauthorized) {
 		t.Fatal("revoked admin accepted", err)
 	}
 }

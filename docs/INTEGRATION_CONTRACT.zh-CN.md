@@ -15,6 +15,11 @@ Windows 被控端采用可选的 `ng_direct_host_create_selective`。回调收�
 
 `ng_direct_make_invitation` 校验本机端点和可选的 `数字IP@端口`，只发布一个可达地址，不配置网络。`ng_direct_invitation_address` 是无网络访问的预检，拒绝本机身份或格式错误的邀请。三个桌面入口使用同一解析器。Windows 12 位短号只供辨认，不参与寻址和授权。已授权设备绑定本机身份，不读取旧版单设备授权。新增、替换或撤销设备后需重新确认登录恢复。
 
+### 2026-12-25 站点导入和租约恢复
+
+- 同一站点按协议、站点 ID、忽略大小写的主机名和 CA 判断身份。已发布配置改变端口须提高 `ConfigRevision`。主机名或 CA 改变还要在本机明确确认。自动更新不能替换身份。Linux 和 Android 先执行普通导入，仅在控制器返回 `site_trust_changed_use_new_id` 时请求确认。Apple 离线导入在本地比较身份，旧端点的同版本状态不会确认待导入的端口修改。
+- Go 和 Windows 对 `POST /netgo/v2/sessions` 的传输中断或超时最多恢复一次。两次使用同一操作键和请求内容，每次重新签名。首试最多 10 秒，总计最多 20 秒，父级取消或更短时限优先。收到明确的 HTTP 拒绝即结束。此规则只用于 VPN 租约申请。
+
 ### 2026-12-23 连接与恢复约束
 
 - 查看端请求使用 `capabilities` 位掩码：观看 1（必选）、键鼠 2、音频 4、文本剪贴板 8、上传 16、下载 32。默认 1；未知位和缺少观看均无效。连接时固定本次选择，不能通过其他选项附带申请额外权限。站点还与服务端授权取交集。原生查看器、平台桥和共享库一起构建，不保留旧的双布尔入口。
@@ -33,7 +38,13 @@ Windows 被控端采用可选的 `ng_direct_host_create_selective`。回调收�
 - Apple 的[文件选择和准备](../apps/apple/Shared/RemoteTransferAccess.swift)在提交时再次核对权限与操作代次。结束旧会话后，已交给原生模块的操作仍可完成资源清理，不再更新新会话界面。
 - Android 的[传输状态](../apps/android/app/src/main/kotlin/org/netgo/client/RemoteTransfers.kt)由观看会话持有，不依赖界面重绘。命令提交前由准备任务清理缓存和下载预留；提交成功后由匹配操作及路径的完成回调或原生线程退出负责释放。取消不删除已完成的下载。
 
-## 2026-12-14 管理端路由核对
+## 2026-12-25 管理端接口
+
+- `PUT /netgo/v2/admin/users/{id}` 使用生成的 `UpdateUserRequest`，提交 `name`、`role`、`disabled`、`expires_at`、`max_devices`、`max_sessions`、`max_remote_sessions`、`resources` 和 `edit_revision`。返回 `AdminUser`。身份、清理状态和认证版本由服务端保有。回传整份账号对象会得到 `400 invalid_request`。只改显示名保留当前连接，空名称回退为账号别名。
+- 资源保存失败区分 `internet_not_configured`、`resource_outside_lan` 和 `invalid_resource`。管理端根据错误码显示中文提示。请求签名和发送使用同一串序列化后的路径及查询参数。
+- 会话、远控和授权列表在页面可见时刷新。读取完成后再计时，有活动会话时等 5 秒，无会话或只读授权列表等 15 秒，读取出错等 30 秒。恢复可见时立即尝试读取。写入和分页仍可主动刷新。
+
+### 管理端路由核对
 
 管理端通过 [adminAPI](../packages/ui/admin-api.ts) 调用 22 条管理路由和两条与原生客户端共用的路由：`GET /netgo/v2/site`、`DELETE /netgo/v2/remote/sessions/{id}`。登录、刷新与健康检查由会话模块处理，不在这 24 个方法之内。
 
@@ -242,7 +253,7 @@ Go、C++、Swift 和 Kotlin 共用[原生主机清单样例](../tests/contracts/
 
 - Resource 和 RemoteGrant 读取结果包含 `edit_token`。创建使用空字符串（省略字段也解码为空），更新必须携带最近读取的 token；对象已存在但 token 为空、token 不匹配或旧对象已被删除，均返回 HTTP 409 / `edit_conflict`。删除后重建使用全新随机 token，不能复用旧表单。
 - 通过校验且实际有变化的保存生成新 token；无变化保存保持 token 和远控授权 revision。前端不自动重放冲突写入，保留草稿，刷新并由操作者重新载入最新设置。
-- `GET /netgo/v2/admin/resources/choices?after=<id>&q=<query>` 返回 `{resources: Resource[], next_after: string}`，按 ID 排序，每页最多 50 项，可按名称/CIDR 搜索。空 `next_after` 表示结束；各页为独立快照。账号列表的 resources 仅包含当前页账号已选资源，选择器独立查询并保留跨页选择。
+- `GET /netgo/v2/admin/resources/choices?after=<id>&q=<query>` 返回 `{resources: Resource[], next_after: string}`，按 ID 排序，每页最多 50 项，可按名称或 CIDR 搜索。空 `next_after` 表示结束。各页为独立快照。账号页的 `resource_names` 只包含当页已选资源的 ID 到名称映射，顶层 `resources` 为空对象。资源页仍返回完整资源。选择器独立查询并保留跨页选择。
 - 运行诊断及其脱敏导出统一读取 `GET /netgo/v2/admin/summary` 的 `runtime`；删除重复的 `/admin/diagnostics` 路由。
 - 远控请求的 context 传到读写事务和后台清理，连接池/写锁等待可取消。请求取消不取消必要补偿：远控回滚及账号/设备失败退避记录有独立 2 秒截止。后台远控与租约清理各有 4 秒截止。
 - 当前模型为 schema 10，旧 schema 1–9 在修改前拒绝，须用新目录初始化，无迁移或双写。发行打包从 Go 的 Protocol/Schema 常量校验程序元数据。

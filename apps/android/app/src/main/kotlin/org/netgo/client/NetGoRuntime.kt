@@ -86,7 +86,19 @@ object NetGoRuntime {
         profiles.value = (0 until data.length()).map { data.getJSONObject(it).let { p -> p.getString("ID") to p.getString("Name") } }
         if (selectedSite.isEmpty() && profiles.value.isNotEmpty()) selectedSite = profiles.value.first().first
     }
-    fun importProfile(text: String, approved: Boolean = false) = execute { if (approved) it.importProfileTrusted(text) else it.importProfile(text); refreshProfiles(it); message.value = "站点已导入" }
+    // Only the controller decides whether an import needs explicit approval.
+    suspend fun importProfile(text: String, approved: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val value = ready()
+        try {
+            if (approved) value.importProfileTrusted(text) else value.importProfile(text)
+        } catch (error: Exception) {
+            if (!approved && error.message == "site_trust_changed_use_new_id") return@withContext false
+            throw error
+        }
+        refreshProfiles(value)
+        message.value = "站点已导入"
+        true
+    }
     fun connect(site: String, alias: String, password: String, internet: Boolean, replace: Boolean) {
         selectedSite = site
         val version = epoch.incrementAndGet()

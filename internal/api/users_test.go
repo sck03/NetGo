@@ -13,6 +13,17 @@ import (
 	"testing"
 )
 
+func TestUserEditRejectsReadOnlyFields(t *testing.T) {
+	for _, field := range []string{"id", "alias", "auth_revision", "delete_pending", "active"} {
+		r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(fmt.Sprintf(`{"%s":null}`, field)))
+		w := httptest.NewRecorder()
+		new(Server).putUser(w, r)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_request") {
+			t.Fatal(field, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestConcurrentUserCreationPreservesUniqueAlias(t *testing.T) {
 	db, err := store.Open(":memory:")
 	if err != nil {

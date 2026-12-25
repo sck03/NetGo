@@ -73,12 +73,15 @@ func BenchmarkVPNMutationScopes(b *testing.B) {
 		write func(context.Context, func(*model.State) error) error
 	}{
 		{"FullReplaySet", db.VPNUpdate},
+		{"Sweep", func(ctx context.Context, fn func(*model.State) error) error {
+			return db.VPNSweep(ctx, time.Now(), fn)
+		}},
 		{"AccessMutation", db.VPNAccessUpdate},
 		{"LeaseRevocation", func(ctx context.Context, fn func(*model.State) error) error {
 			return db.VPNLeaseUpdate(ctx, credential, fn)
 		}},
 		{"ResourceEdit", func(ctx context.Context, fn func(*model.State) error) error {
-			return db.VPNResourceUpdate(ctx, credential, "2", fn)
+			return db.VPNResourceUpdate(ctx, credential, "2", ResourceEdit, fn)
 		}},
 		{"PermissionEdit", func(ctx context.Context, fn func(*model.State) error) error {
 			return db.VPNUserEdit(ctx, credential, "2", []string{"2"}, fn)

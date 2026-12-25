@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { hostAccessLabel, hostStatusLabel, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { LatestQuery } from '../../../packages/ui/query'
-import { visiblePoll } from '../../../packages/ui/poll'
+import { pollDelay, visiblePoll } from '../../../packages/ui/poll'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import RemoteHistory from './RemoteHistory.vue'
 import ListPager from './ListPager.vue'
@@ -87,7 +87,7 @@ watch(search, () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => { searchTimer = undefined; void navigate() }, 250)
 }, { flush: 'sync' })
-onMounted(() => { stopPoll = visiblePoll(refresh, 5000) })
+onMounted(() => { stopPoll = visiblePoll(refresh, () => pollDelay(activeSessions.value.length > 0, !!loadError.value)) })
 onUnmounted(() => { alive = false; query.invalidate(); stopPoll?.(); clearTimeout(searchTimer) })
 </script>
 <template>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"netgo/internal/model"
+	"time"
 )
 
 // VPN and account/resource/device transitions load all live ownership dependencies.
@@ -60,13 +61,43 @@ func (s *Store) withGatewayGraph(ctx context.Context, c model.Credential, load f
 	}, fn)
 }
 
-func (s *Store) VPNResourceUpdate(ctx context.Context, c model.Credential, id string, fn func(*model.State) error) error {
+// VPNSweep loads expired rows using the expiry indexes. Admin devices need all
+// their credentials so a second valid login prevents premature removal.
+func (s *Store) VPNSweep(ctx context.Context, now time.Time, fn func(*model.State) error) error {
+	return s.withGatewayGraph(ctx, model.Credential{}, func(tx *sql.Tx, st *model.State) error {
+		const expired = "WHERE julianday(json_extract(data,'$.expires_at')) <= julianday(?)"
+		const admins = "WHERE json_extract(data,'$.client_type')='admin'"
+		cutoff := now.UTC().Format(time.RFC3339Nano)
+		if err := readRowsContext(ctx, tx, "operation_keys", st.Operations, expired, cutoff); err != nil {
+			return err
+		}
+		if err := readRowsContext(ctx, tx, "credentials", st.Credentials, expired, cutoff); err != nil {
+			return err
+		}
+		if err := readRowsContext(ctx, tx, "devices", st.Devices, admins); err != nil {
+			return err
+		}
+		return readRowsContext(ctx, tx, "credentials", st.Credentials, "WHERE device_id IN (SELECT id FROM devices "+admins+")")
+	}, fn)
+}
+
+type ResourceChange uint8
+
+const (
+	ResourceEdit ResourceChange = iota
+	ResourceDelete
+)
+
+func (s *Store) VPNResourceUpdate(ctx context.Context, c model.Credential, id string, change ResourceChange, fn func(*model.State) error) error {
 	return s.withGatewayGraph(ctx, c, func(tx *sql.Tx, st *model.State) error {
 		if err := readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id=?", id); err != nil {
 			return err
 		}
-		// Deletion also prunes assignments and advances offline owners' edit revisions.
-		return readRowsContext(ctx, tx, "users", st.Users, `WHERE EXISTS (SELECT 1 FROM json_each(users.data,'$.resources') WHERE value=?)`, id)
+		if change == ResourceDelete {
+			// Deletion prunes assignments and advances offline owners' edit revisions.
+			return readRowsContext(ctx, tx, "users", st.Users, `WHERE EXISTS (SELECT 1 FROM json_each(users.data,'$.resources') WHERE value=?)`, id)
+		}
+		return nil
 	}, fn)
 }
 

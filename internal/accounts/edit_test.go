@@ -28,7 +28,7 @@ func TestStaleAccountEditCannotRestoreAuthority(t *testing.T) {
 			} else {
 				change.Disabled = true
 			}
-			saved, err := s.Update(context.Background(), change)
+			saved, err := s.Update(context.Background(), change.ID, Editable(change))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -37,14 +37,14 @@ func TestStaleAccountEditCannotRestoreAuthority(t *testing.T) {
 			}
 			stale := original
 			stale.Name = "Stale name"
-			if _, err = s.Update(context.Background(), stale); !errors.Is(err, model.ErrEditConflict) {
+			if _, err = s.Update(context.Background(), stale.ID, Editable(stale)); !errors.Is(err, model.ErrEditConflict) {
 				t.Fatal("stale edit accepted", err)
 			}
 			current, err := db.User(t.Context(), original.ID)
 			if err != nil || current.Disabled != saved.Disabled || current.Name != saved.Name {
 				t.Fatal("stale edit overwrote account", current, err)
 			}
-			unchanged, err := s.Update(context.Background(), current)
+			unchanged, err := s.Update(context.Background(), current.ID, Editable(current))
 			if err != nil || unchanged.EditRevision != current.EditRevision {
 				t.Fatal("no-op advanced version", err)
 			}

@@ -49,7 +49,7 @@ func TestResourceDeletionCleansGrantsAndRevokesLease(t *testing.T) {
 	if _, e := m.Acquire(context.Background(), c, "p1", 1, false, "first"); e != nil {
 		t.Fatal(e)
 	}
-	if e := m.MutateResource(context.Background(), "nas", func(st *model.State) error { delete(st.Resources, "nas"); return nil }); e != nil {
+	if e := m.DeleteResource(context.Background(), "nas", func(*model.State) error { return nil }); e != nil {
 		t.Fatal(e)
 	}
 	st, e := m.Store.View()

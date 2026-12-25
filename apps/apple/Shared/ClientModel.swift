@@ -14,6 +14,23 @@ struct SiteItem: Identifiable, Equatable {
     var importID = ""
     var needsImport = false
     var trusted = false
+
+    // Offline imports must use the same authority as the Go profile validator.
+    static func originHost(_ value: [String: Any]) -> String? {
+        guard let origin = value["Origin"] as? String, origin.hasPrefix("https://"),
+              let parts = URLComponents(string: origin), let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.path.isEmpty,
+              parts.query == nil, parts.fragment == nil, !origin.hasSuffix(":"),
+              (1...65535).contains(parts.port ?? 443) else { return nil }
+        return host.lowercased()
+    }
+
+    static func sameAuthority(_ old: [String: Any], _ next: [String: Any]) -> Bool {
+        guard let host = originHost(old), host == originHost(next) else { return false }
+        return old["ID"] as? String == next["ID"] as? String &&
+            old["Protocol"] as? Int == next["Protocol"] as? Int &&
+            (old["CA"] as? String ?? "") == (next["CA"] as? String ?? "")
+    }
 }
 @MainActor final class ClientModel: ObservableObject {
     let remoteOnly: Bool
@@ -326,12 +343,20 @@ struct SiteItem: Identifiable, Equatable {
         do {
             guard data.count <= 65536, let object = try JSONSerialization.jsonObject(with:data) as? [String:Any], let id = object["ID"] as? String, let name = object["Name"] as? String, object["Protocol"] as? Int == 2 else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"请选择有效的站点配置文件"]) }
             let raw = String(decoding:data,as:UTF8.self)
-            if !approved, let previous = sites.first(where:{$0.id == id}), let old = try? JSONSerialization.jsonObject(with:Data(previous.raw.utf8)) as? [String:Any], (old["Origin"] as? String != object["Origin"] as? String || old["CA"] as? String != object["CA"] as? String) { pendingImport = data; confirmTrust = true; return }
+            guard SiteItem.originHost(object) != nil else {
+                throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"站点地址无效"])
+            }
             let previous = sites.first(where:{$0.id == id})?.raw ?? ""
             if let old = try? JSONSerialization.jsonObject(with:Data(previous.utf8)) as? [String:Any] {
                 let oldRevision = old["ConfigRevision"] as? UInt64 ?? 0
                 let revision = object["ConfigRevision"] as? UInt64 ?? 0
-                guard revision >= oldRevision, !approved || revision > oldRevision else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"配置版本过旧，请重新从服务器导出"]) }
+                let changed = !SiteItem.sameAuthority(old, object)
+                guard revision >= oldRevision, !changed || revision > oldRevision else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"配置版本过旧，请重新从服务器导出"]) }
+                if changed && !approved {
+                    pendingImport = data
+                    confirmTrust = true
+                    return
+                }
                 if oldRevision > 0 && revision == oldRevision {
                     var a = old, b = object; a.removeValue(forKey:"Name"); b.removeValue(forKey:"Name")
                     guard NSDictionary(dictionary:a).isEqual(to:b) else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"同一版本的配置内容不一致"]) }
@@ -364,7 +389,11 @@ struct SiteItem: Identifiable, Equatable {
         for value in values {
             guard let id=value["ID"] as? String, let bytes=try? JSONSerialization.data(withJSONObject:value,options:.sortedKeys) else {continue}
             if let pending=sites.first(where:{$0.id==id && $0.needsImport}), let old=try? JSONSerialization.jsonObject(with:Data(pending.raw.utf8)) as? [String:Any] {
-                if old["Origin"] as? String != value["Origin"] as? String || old["CA"] as? String != value["CA"] as? String || (old["ConfigRevision"] as? UInt64 ?? 0) > (value["ConfigRevision"] as? UInt64 ?? 0) {continue}
+                let pendingRevision = old["ConfigRevision"] as? UInt64 ?? 0
+                let revision = value["ConfigRevision"] as? UInt64 ?? 0
+                guard SiteItem.sameAuthority(old, value), revision >= pendingRevision else { continue }
+                // A status refresh at the old endpoint cannot acknowledge a pending import.
+                if revision == pendingRevision && old["Origin"] as? String != value["Origin"] as? String { continue }
             }
             let item = SiteItem(id:id,name:value["Name"] as? String ?? id,raw:String(decoding:bytes,as:UTF8.self))
             if let index=updated.firstIndex(where:{$0.id==id}) { updated[index]=item } else { updated.append(item) }

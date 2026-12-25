@@ -26,10 +26,10 @@ func (s *Service) Create(ctx context.Context, b NewUser) (Created, error) {
 		b.Name = b.Alias
 	}
 	if len(b.Name) > 256 {
-		return result, errors.New("invalid display name")
+		return result, errors.New("invalid_display_name")
 	}
 	if !site.ValidID(b.Alias) || !strings.Contains(b.Email, "@") {
-		return result, errors.New("invalid alias/email")
+		return result, errors.New("invalid_account_identity")
 	}
 	release, ok := s.work.Try("alias:"+strings.ToLower(b.Alias), "email:"+strings.ToLower(b.Email))
 	if !ok {

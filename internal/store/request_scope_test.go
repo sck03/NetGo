@@ -61,8 +61,8 @@ func TestResourceChoicesPageAndSelectedLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _, err := s.AdminPage(context.Background(), "users", "")
-	if err != nil || len(state.Resources) != 1 || state.Resources["r054"].ID == "" {
-		t.Fatal(state.Resources, err)
+	if err != nil || len(state.Resources) != 0 || len(state.ResourceNames) != 1 || state.ResourceNames["r054"] != "NAS r054" {
+		t.Fatal(state.ResourceNames, err)
 	}
 	p, err := s.ResourceChoices(context.Background(), "", "")
 	if err != nil || len(p.Resources) != 50 || p.NextAfter != "r049" {

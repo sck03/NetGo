@@ -1,4 +1,18 @@
 const messages: Record<string, string> = {
+  forbidden: '没有执行此操作的权限，请核对账号授权。',
+  not_found: '目标已不存在，请刷新列表。',
+  unknown_resource: '所选资源已不存在，请刷新后重新选择。',
+  invalid_user: '请检查账号角色和设备、连接数限制。',
+  invalid_display_name: '显示名称过长，请缩短后重试。',
+  invalid_account_identity: '请检查用户名和邮箱格式。',
+  internet_not_configured: '请先在服务器菜单中配置互联网出口，再启用旁路由资源。',
+  resource_outside_lan: '请修改目标地址，或先在服务器菜单中添加对应的局域网网段。',
+  invalid_resource: '请检查资源名称、地址段、协议和端口，地址段不能与虚拟网段重叠。',
+  resource_id_mismatch: '资源标识不一致，请重新载入资源。',
+  invalid_request: '请求内容无效，请检查输入。',
+  control_cancelled: '请求已取消，请刷新后核对结果。',
+  remote_host_busy: '主机正在使用中，请稍后重试。',
+  remote_host_unavailable: '主机暂时不可用，请检查共享状态。',
   unauthorized: '身份验证失败，请核对账号和密码后重新登录。',
   account_conflict: '账号信息发生冲突。请检查用户名、邮箱是否已存在，或刷新账号状态后重试。',
   session_conflict: '连接状态发生冲突。请刷新连接列表，确认已有连接后重试。',
@@ -25,7 +39,8 @@ const messages: Record<string, string> = {
 
 export function requestError(code: unknown): string {
   if (typeof code !== 'string' || !code) return '请求失败'
-  return messages[code.split(':', 1)[0]] || code
+  const key = code.split(':', 1)[0]
+  return Object.hasOwn(messages, key) ? messages[key] : '操作失败，请刷新后核对结果。'
 }
 
 export class RequestError extends Error {

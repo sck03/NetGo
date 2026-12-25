@@ -7,21 +7,18 @@ import (
 	"netgo/internal/accounts"
 	"netgo/internal/authorization"
 	"netgo/internal/model"
+	"netgo/internal/site"
 	"slices"
 	"time"
 )
 
 func (s *Server) putUser(w http.ResponseWriter, r *http.Request) {
-	var u model.User
-	if e := body(w, r, &u); e != nil {
+	var edit accounts.UpdateUserRequest
+	if e := body(w, r, &edit); e != nil {
 		failure(w, e)
 		return
 	}
-	if u.ID != r.PathValue("id") {
-		failure(w, errors.New("user ID mismatch"))
-		return
-	}
-	u, e := s.Accounts.Update(r.Context(), u)
+	u, e := s.Accounts.Update(r.Context(), r.PathValue("id"), edit)
 	if e != nil {
 		failure(w, e)
 		return
@@ -48,10 +45,18 @@ func (s *Server) putResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v.ID != r.PathValue("id") {
-		failure(w, errors.New("resource ID mismatch"))
+		failure(w, errors.New("resource_id_mismatch"))
 		return
 	}
 	if e := s.Config.ValidateResource(v); e != nil {
+		switch {
+		case errors.Is(e, site.ErrInternetNotConfigured):
+			e = errors.New("internet_not_configured")
+		case errors.Is(e, site.ErrResourceOutsideLAN):
+			e = errors.New("resource_outside_lan")
+		default:
+			e = errors.New("invalid_resource")
+		}
 		failure(w, e)
 		return
 	}
@@ -108,14 +113,13 @@ func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	err = s.Sessions.MutateResource(r.Context(), id, func(st *model.State) error {
+	err = s.Sessions.DeleteResource(r.Context(), id, func(st *model.State) error {
 		if err := authorization.CheckAdmin(r.Context(), st); err != nil {
 			return err
 		}
 		if st.Resources[id].EditToken != token {
 			return model.ErrEditConflict
 		}
-		delete(st.Resources, id)
 		st.Record(authorization.Actor(r.Context()), "resource.delete", id)
 		return nil
 	})

@@ -19,7 +19,7 @@ func TestAdminUserStatusMatchesAuthorization(t *testing.T) {
 		{model.User{Disabled: true, DeletePending: true}, "deleting"},
 	} {
 		got := adminUsers(map[string]model.User{"u": tc.user}, now)["u"]
-		if got.Status != tc.status || got.Active(now) != (tc.status == "active") {
+		if got.Status != tc.status || tc.user.Active(now) != (tc.status == "active") {
 			t.Fatalf("%+v: %s", tc.user, got.Status)
 		}
 	}
