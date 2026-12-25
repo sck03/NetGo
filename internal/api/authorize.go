@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -47,12 +48,12 @@ func (s *Server) authorize(admin bool, next http.Handler) http.Handler {
 			failure(w, model.ErrUnauthorized)
 			return
 		}
-		b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBytes))
 		if e != nil {
 			failure(w, e)
 			return
 		}
-		r.Body = io.NopCloser(strings.NewReader(string(b)))
+		r.Body = io.NopCloser(bytes.NewReader(b))
 		if !identity.Verify(d.PublicKey, identity.SignatureMessage(r.Method, r.URL.RequestURI(), stamp, nonce, b, token), sig) {
 			failure(w, model.ErrUnauthorized)
 			return

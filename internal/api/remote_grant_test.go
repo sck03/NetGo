@@ -34,26 +34,31 @@ func TestGrantMutationReturnsTheSameSummaryAsList(t *testing.T) {
 	s := Server{Store: db, Remote: &remote.Manager{Store: db, Now: func() time.Time { return now }}}
 	mux := http.NewServeMux()
 	s.remoteRoutes(func(pattern string, _ bool, handler http.HandlerFunc) { mux.HandleFunc(pattern, handler) })
-	call := func(method, path, body string) *httptest.ResponseRecorder {
+	call := func(method, path, body string, want int) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req = req.WithContext(context.WithValue(req.Context(), credKey, c))
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
-		if w.Code != 200 {
+		if w.Code != want {
 			t.Fatalf("%s: %d %s", method, w.Code, w.Body.String())
 		}
 		return w
 	}
 	var saved remote.GrantSummary
-	w := call("PUT", "/netgo/v2/admin/remote/grants", `{"user_id":"u","host_id":"h","capabilities":1}`)
+	const path = "/netgo/v2/admin/remote/grants"
+	w := call("PUT", path, `{"user_id":"u","host_id":"h","capabilities":1}`, http.StatusOK)
 	if err = json.Unmarshal(w.Body.Bytes(), &saved); err != nil {
 		t.Fatal(err)
 	}
 	if !saved.Active || saved.EditToken == "" {
 		t.Fatal("mutation omitted authoritative grant summary", w.Body.String())
 	}
+	// The list and mutation share an output type, never a write payload.
+	if rejected := call("PUT", path, w.Body.String(), http.StatusBadRequest); !strings.Contains(rejected.Body.String(), "invalid_request") {
+		t.Fatal("unexpected response for read-only fields", rejected.Body.String())
+	}
 	var page remote.GrantPage
-	w = call("GET", "/netgo/v2/admin/remote/grants?host_id=h", "")
+	w = call("GET", path+"?host_id=h", "", http.StatusOK)
 	if err = json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}

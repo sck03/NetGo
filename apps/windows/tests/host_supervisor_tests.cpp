@@ -6,12 +6,24 @@
 
 int main() {
     using namespace std::chrono_literals;
+    using Supervisor = netgo::HostSupervisor;
     try {
+        auto policyFor = [](std::string site, bool ready = true) {
+            return Supervisor::Policy{{std::move(site), "owner", 1}, ready};
+        };
         std::promise<void> started, stopped;
         std::atomic_bool enabled = true;
-        netgo::HostSupervisor supervisor([&] { return enabled ? "test-site" : ""; },
-            [&](const std::string& site, auto active, auto report) {
-                if(site!="test-site") throw std::runtime_error("wrong site");
+        std::atomic_bool recovering = false;
+        std::promise<void> checked;
+        Supervisor supervisor([&] {
+            if (!enabled) return Supervisor::Policy{};
+            if (recovering.exchange(false)) {
+                checked.set_value();
+                return policyFor("test-site", false);
+            }
+            return policyFor("test-site");
+        }, [&](const auto& target, auto active, auto report) {
+                if(target.site!="test-site") throw std::runtime_error("wrong site");
                 report("running"); started.set_value();
                 while(active()) std::this_thread::sleep_for(1ms);
                 stopped.set_value();
@@ -20,16 +32,19 @@ int main() {
         if(!supervisor.snapshot().running) throw std::runtime_error("missing running state");
         supervisor.stopSession("other-site");
         if(!supervisor.snapshot().running) throw std::runtime_error("unrelated site stopped the host");
+        recovering = true;
+        if (checked.get_future().wait_for(3s) != std::future_status::ready || !supervisor.snapshot().running)
+            throw std::runtime_error("recovery stopped the existing host");
         enabled=false;
         supervisor.stopSession("test-site");
         if(stopped.get_future().wait_for(1s)!=std::future_status::ready || supervisor.snapshot().running)
             throw std::runtime_error("host outlived explicit stop");
         supervisor.shutdown(); supervisor.shutdown();
-        // A completed host must not be restarted after the persisted target is cleared.
+        // Explicitly stopped hosts cannot be restarted in recovery.
         std::atomic_uint starts = 0;
         std::atomic_bool requested = true;
-        netgo::HostSupervisor restart([&] { return requested ? "same-site" : ""; },
-            [&](const std::string&, auto active, auto) {
+        Supervisor restart([&] { return policyFor("same-site", requested); },
+            [&](const auto&, auto active, auto) {
                 ++starts;
                 while(active()) std::this_thread::sleep_for(1ms);
             });
@@ -45,8 +60,8 @@ int main() {
         std::promise<void> running, ended;
         netgo::HostSupervisor policy([&] {
             if (!readable) throw std::runtime_error("policy unavailable");
-            return "active-site";
-        }, [&](const std::string&, auto active, auto) {
+            return policyFor("active-site");
+        }, [&](const auto&, auto active, auto) {
             running.set_value();
             while (active()) std::this_thread::sleep_for(1ms);
             ended.set_value();

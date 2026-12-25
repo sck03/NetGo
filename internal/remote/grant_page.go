@@ -3,7 +3,6 @@ package remote
 import (
 	"context"
 	"netgo/internal/model"
-	"sort"
 )
 
 type GrantPage struct {
@@ -13,22 +12,20 @@ type GrantPage struct {
 }
 
 func (m *Manager) AdminGrants(ctx context.Context, c model.Credential, host, user, after string) (GrantPage, error) {
-	st, next, err := m.Store.AdminGrantPage(ctx, c, host, user, after)
+	page, err := m.Store.AdminGrantPage(ctx, c, host, user, after)
 	if err != nil {
 		return GrantPage{}, err
 	}
 	now := m.now()
-	if err = current(&st, c, now); err != nil {
+	if err = current(&page.Caller, c, now); err != nil {
 		return GrantPage{}, err
 	}
-	if st.Users[c.UserID].Role != "admin" {
+	if page.Caller.Users[c.UserID].Role != "admin" {
 		return GrantPage{}, model.ErrForbidden
 	}
-	out := GrantPage{Grants: []GrantSummary{}, Users: map[string]string{}, NextAfter: next}
-	for _, g := range st.RemoteGrants {
+	out := GrantPage{Grants: make([]GrantSummary, 0, len(page.Grants)), Users: page.Users, NextAfter: page.NextAfter}
+	for _, g := range page.Grants {
 		out.Grants = append(out.Grants, GrantSummary{RemoteGrant: g, Active: grantActive(g, now)})
-		out.Users[g.UserID] = st.Users[g.UserID].Alias
 	}
-	sort.Slice(out.Grants, func(i, j int) bool { return out.Grants[i].ID < out.Grants[j].ID })
 	return out, nil
 }

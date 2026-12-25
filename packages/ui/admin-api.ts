@@ -1,8 +1,7 @@
 import type { AdminRequest } from './contracts.ts'
 import type { AccountCleanupPage, AdminPageState, AdminSessionPage, AdminSummary, AuditPage, GrantPage, InventoryPage, RemoteHistory, ResourceChoices, UserChoices } from './models.generated.ts'
-import type { NewUser, UpdateUserRequest, AdminCreated, AdminDevicePage, AdminUser, DeleteResult, GrantSummary, RemoteGrant, Resource } from './models.generated.ts'
-
-type GrantInput = Pick<RemoteGrant, 'user_id' | 'host_id' | 'capabilities' | 'edit_token'> & { expires_at?: string }
+import type { NewUser, AdminCreated, AdminDevicePage, AdminUser, DeleteByToken, DeleteUserRequest, DeleteResult, GrantSummary, GrantInput, Resource } from './models.generated.ts'
+import { userUpdate } from './editor.ts'
 
 // Keep endpoint paths, query encoding and generated response types together.
 export function adminAPI(request: AdminRequest) {
@@ -28,16 +27,12 @@ export function adminAPI(request: AdminRequest) {
     inventory: (cursor: string, q: string, signal: AbortSignal) => get<InventoryPage>('remote/inventory' + search(cursor, q), signal),
     history: (before: string, signal: AbortSignal) => get<RemoteHistory>('remote/history?limit=50&before=' + encodeURIComponent(before), signal),
     grants: (host: string, filter: { user: string } | { cursor: string }, signal: AbortSignal) => get<GrantPage>('remote/grants?host_id=' + encodeURIComponent(host) + '&' + ('user' in filter ? 'user_id=' + encodeURIComponent(filter.user) : after(filter.cursor)), signal),
-    saveUser: (user: AdminUser) => {
-      const { name, role, disabled, expires_at, max_devices, max_sessions, max_remote_sessions, resources, edit_revision } = user
-      const input: UpdateUserRequest = { name, role, disabled, expires_at, max_devices, max_sessions, max_remote_sessions, resources, edit_revision }
-      return request<AdminUser>(item('users', user.id), 'PUT', input)
-    },
+    saveUser: (user: AdminUser) => request<AdminUser>(item('users', user.id), 'PUT', userUpdate(user)),
     createUser: (account: NewUser) => request<AdminCreated>('/netgo/v2/admin/users', 'POST', account),
-    deleteUser: ({ id, edit_revision }: Pick<AdminUser, 'id' | 'edit_revision'>) => request<DeleteResult>(item('users', id), 'DELETE', { edit_revision }),
+    deleteUser: ({ id, edit_revision }: Pick<AdminUser, 'id' | 'edit_revision'>) => request<DeleteResult>(item('users', id), 'DELETE', { edit_revision } satisfies DeleteUserRequest),
     saveResource: (resource: Resource) => request<Resource>(item('resources', resource.id), 'PUT', resource),
-    deleteResource: ({ id, edit_token }: Pick<Resource, 'id' | 'edit_token'>) => request<{ deleted: boolean }>(item('resources', id), 'DELETE', { edit_token }),
+    deleteResource: ({ id, edit_token }: DeleteByToken & { id: string }) => request<{ deleted: boolean }>(item('resources', id), 'DELETE', { edit_token }),
     saveGrant: (grant: GrantInput) => request<GrantSummary>('/netgo/v2/admin/remote/grants', 'PUT', grant),
-    deleteGrant: ({ id, edit_token }: Pick<RemoteGrant, 'id' | 'edit_token'>) => request<{ deleted: boolean }>(item('remote/grants', id), 'DELETE', { edit_token }),
+    deleteGrant: ({ id, edit_token }: DeleteByToken & { id: string }) => request<{ deleted: boolean }>(item('remote/grants', id), 'DELETE', { edit_token }),
   }
 }

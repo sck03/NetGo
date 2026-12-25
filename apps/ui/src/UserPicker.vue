@@ -20,13 +20,14 @@ onUnmounted(cancel)
 </script>
 <template>
   <div>
-    <label>查找账号<input v-model="search" type="search" maxlength="128" :disabled="disabled" placeholder="用户名或显示名称"></label>
+    <label>查找账号<input v-model="search" type="search" maxlength="128" :disabled="disabled" placeholder="用户名或显示名称" @keydown.enter.prevent></label>
     <label>账号<select :value="modelValue" :disabled="disabled || busy" required @change="emit('update:modelValue', ($event.target as HTMLSelectElement).value)">
       <option value="" disabled>选择可用账号</option>
       <option v-if="modelValue && !selectedOnPage" :value="modelValue">{{ selectedLabel }}</option>
       <option v-for="user in page.users" :key="user.id" :value="user.id">{{ userLabel(user) }}</option>
     </select></label>
-    <small class="muted">仅列出启用且未到期的账号；已有授权仍保留原账号名称。</small>
+    <small v-if="modelValue && search" class="muted" role="status">当前授权对象为 {{ selectedLabel }}，搜索不会改变选择。</small>
+    <small v-else class="muted">仅列出启用且未到期的账号；已有授权仍保留原账号名称。</small>
     <p v-if="error" class="alert error" role="alert">{{ error }} <button type="button" class="secondary" :disabled="busy || disabled" @click="load(after)">重试</button></p>
     <ListPager :after="after" :next="page.next_after" :busy="disabled || busy" @navigate="load" />
   </div>

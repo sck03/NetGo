@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { expiryInput as expiryValue, expiryPayload, idPattern, validID, submitDraft } from '../../../packages/ui/editor'
+import { expiryInput, expiryPayload, idPattern, validID, submitDraft, userUpdateTooLarge } from '../../../packages/ui/editor'
 import type { User, AdminRequest } from '../../../packages/ui/contracts'
 import CleanupStatus from './CleanupStatus.vue'
 import ResourcePicker from './ResourcePicker.vue'
@@ -18,7 +18,21 @@ const account = ref<Account>({ Alias: '', Email: '', Name: '' })
 const latest = computed(() => props.users.find(user => user.id === draft.value?.id))
 const missing = computed(() => !!draft.value && !latest.value)
 const stale = computed(() => !!latest.value && latest.value.edit_revision !== draft.value?.edit_revision)
-function edit(user: User) { validationError.value = ''; draft.value = { ...user, resources: [...user.resources] } }
+const expiry = ref('')
+function edit(user: User) {
+  validationError.value = ''
+  expiry.value = expiryInput(user.expires_at)
+  draft.value = { ...user, resources: [...user.resources] }
+}
+const prepared = computed(() => {
+  if (!draft.value) return { user: null, error: '' }
+  try {
+    const expires_at = expiryPayload(expiry.value, draft.value.expires_at) ?? '0001-01-01T00:00:00Z'
+    const user = { ...draft.value, expires_at }
+    const error = userUpdateTooLarge(user) ? '权限设置超出单次请求大小限制，请减少所选资源。' : ''
+    return { user, error }
+  } catch (e) { return { user: null, error: e instanceof Error ? e.message : String(e) } }
+})
 const aliasHint = '用户名为 1–63 个字符，以英文字母或数字开头，可用英文字母、数字、下划线、点和短横线。'
 async function create() {
   if (props.busy) return
@@ -30,14 +44,10 @@ async function create() {
   }
 }
 async function save() {
-  if (props.busy || !draft.value || missing.value || stale.value || !validateName(draft.value.name)) return
-  if (await submitDraft(() => draft.value, props.save)) draft.value = null
+  if (props.busy || !draft.value || missing.value || stale.value || prepared.value.error || !validateName(draft.value.name)) return
+  if (await submitDraft(() => prepared.value.user, props.save)) draft.value = null
 }
 async function remove(user: User) { if (await props.remove(user) && draft.value?.id === user.id) draft.value = null }
-function setExpiry(event: Event) {
-  const input = event.target as HTMLInputElement
-  if (draft.value && input.validity.valid) draft.value.expires_at = expiryPayload(input.value, draft.value.expires_at) ?? '0001-01-01T00:00:00Z'
-}
 </script>
 <template>
   <p v-if="validationError" role="alert" class="error">{{ validationError }}</p>
@@ -62,11 +72,12 @@ function setExpiry(event: Event) {
       <label>用户名<input :value="draft.alias" readonly><small>登录名固定；可修改下方显示名称。</small></label><label>显示名称<input v-model="draft.name" placeholder="可留空，使用用户名"></label><label>角色<select v-model="draft.role"><option value="user">用户</option><option value="admin">管理员</option></select></label>
       <label class="check"><input v-model="draft.disabled" type="checkbox">停用账号</label>
       <ResourcePicker :key="draft.id" v-model="draft.resources" :resources="resources" :request="request" :disabled="busy || stale" />
-      <details><summary>设备限额和到期时间</summary><div class="account-limits"><label>最多登记设备<input v-model.number="draft.max_devices" type="number" min="1" max="100" required></label><label>最多同时连接 VPN<input v-model.number="draft.max_sessions" type="number" min="1" max="100" required></label><label>最多同时发起远控<input v-model.number="draft.max_remote_sessions" type="number" min="0" max="100" required><small>0 表示禁止发起远控；同账号两台设备互控需要至少 2 个 VPN 连接。</small></label><label>到期时间（留空为不限）<input type="datetime-local" :value="expiryValue(draft.expires_at)" @change="setExpiry"></label></div></details>
+      <details><summary>设备限额和到期时间</summary><div class="account-limits"><label>最多登记设备<input v-model.number="draft.max_devices" type="number" min="1" max="100" required></label><label>最多同时连接 VPN<input v-model.number="draft.max_sessions" type="number" min="1" max="100" required></label><label>最多同时发起远控<input v-model.number="draft.max_remote_sessions" type="number" min="0" max="100" required><small>0 表示禁止发起远控；同账号两台设备互控需要至少 2 个 VPN 连接。</small></label><label>到期时间（留空为不限）<input v-model="expiry" type="datetime-local"></label></div></details>
+      <p v-if="prepared.error" role="alert" class="error">{{ prepared.error }}</p>
       <p class="muted">修改权限会撤销此账号已有连接，重新连接后生效；仅修改显示名称不会断开连接。必须保留至少一个启用且不过期的管理员。</p>
       <p v-if="missing" class="muted" role="status">账号不在本页，草稿已保留。请返回账号所在页核对后保存。</p>
       <p v-else-if="stale && latest" class="muted" role="status">账号已发生变化，请重新载入并核对最新权限。<button type="button" class="secondary" :disabled="busy" @click="edit(latest)">载入最新设置</button></p>
-      <div class="actions"><button class="primary" :disabled="busy || missing || stale">保存权限</button><button type="button" class="secondary" :disabled="busy" @click="draft = null">取消</button></div>
+      <div class="actions"><button class="primary" :disabled="busy || missing || stale || !!prepared.error">保存权限</button><button type="button" class="secondary" :disabled="busy" @click="draft = null">取消</button></div>
       </fieldset>
     </form>
   </section>

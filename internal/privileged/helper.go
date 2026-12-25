@@ -3,7 +3,6 @@ package privileged
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -42,10 +41,7 @@ func (c *Client) Renew(ctx context.Context, lease model.Lease) (bool, error) {
 	return c.request(ctx, "/renew", []model.Lease{lease})
 }
 func (c *Client) request(ctx context.Context, path string, leases []model.Lease) (bool, error) {
-	if e := gateway.ValidateCapacity(leases); e != nil {
-		return false, e
-	}
-	b, e := json.Marshal(leases)
+	b, e := gateway.EncodePolicy(leases)
 	if e != nil {
 		return false, e
 	}

@@ -26,6 +26,7 @@ Windows 被控端采用可选的 `ng_direct_host_create_selective`。回调收�
 - 查看端 `input` 空闲时返回成功且 `length=0`；非空时写入不带 NUL 的 JSON 数组。`ng_remote_input_read` 的缓冲区至少 61,440 字节。视频包已被接收且有积压时立即处理下一包；解码器 `RETRY` 仍有最短等待和总超时。
 - Linux/macOS 通过本机 IPC `POST /desktop/unattended/restore?site=<ID>` 恢复。必须有且仅有一个有效站点；与保存的站点、文件内 ID 和信任身份一致。手动登录或禁用恢复后，旧代回调不能重新启用恢复。`remote_active` 仅表示原会话可存续；新建还需 `remote_ready` 且 `site_id` 匹配。
 - Windows 站点共享偏好同时保存 `unattended_site` 和 `unattended_owner`，后者绑定站点信任身份、已认证用户及设备。后台共享须由已记住凭据的同一身份在有效交互桌面上运行。更换该站点的共享身份或取消记住后，不沿用原共享恢复。自动连接不能提交手动表单的替换会话或互联网出口选项。
+- Windows 后台共享在启动时固定站点、`host_owner` 与连接代次 `generation`。每次从后台共享派发到连接控制器时核对该组合。恢复期间同一组合下的 `remote_active` 仅允许保留已有工作线程。重启仍需 `remote_ready`。引擎重新登录、启动、等待就绪和恢复路由全部成功后才能续租。
 - 管理端“主机就绪”不是连接许可。初始密码默认隐藏，仅在创建账号的登录周期内可主动查看，切页隐藏，清除或退出后丢弃。关闭历史按 `closed_at` 实时过滤超过 24 小时的记录，不依赖物理清理进度；`next_before` 以不可变的 `created_at,id` 定位，原行已删除仍能翻页。
 
 站点 DTO：`overlay_cidr` 由站点返回，Web 新建或编辑资源时同步预检与虚拟网段的冲突，最终由服务端校验。远控历史的 `activated_at` 只在首次成功消费票据时记录，续租不覆盖；缺失时不以申请时间推算已连接时长。它表示授权生效，不证明首帧已经显示。
@@ -41,7 +42,11 @@ Windows 被控端采用可选的 `ng_direct_host_create_selective`。回调收�
 ## 2026-12-25 管理端接口
 
 - `PUT /netgo/v2/admin/users/{id}` 使用生成的 `UpdateUserRequest`，提交 `name`、`role`、`disabled`、`expires_at`、`max_devices`、`max_sessions`、`max_remote_sessions`、`resources` 和 `edit_revision`。返回 `AdminUser`。身份、清理状态和认证版本由服务端保有。回传整份账号对象会得到 `400 invalid_request`。只改显示名保留当前连接，空名称回退为账号别名。
+- `PUT /netgo/v2/admin/remote/grants` 接收 `GrantInput`，字段为 `user_id`、`host_id`、`capabilities`、`edit_token` 和可选的 `expires_at`。新建时编辑令牌为空，修改时取当前授权的令牌。返回与列表项一致的 `GrantSummary`。回传 `id`、`revision` 或 `active` 等只读字段会得到 `400 invalid_request`。删除账号使用 `DeleteUserRequest.edit_revision`，删除资源或授权使用 `DeleteByToken.edit_token`。
+- 删除账号时必须提交数字版本号，即使其值为 0 也要保留。缺失或传入 `null` 会得到 `409 edit_conflict`。
+- 管理请求体上限为 65,536 字节，超限返回 `413 request_too_large`。管理端从 Go 生成 `maxRequestBytes`，按实际提交的账号更新 JSON 的 UTF-8 字节数预检，包含转义字符。账号和远控授权的到期时间按浏览器本地时区编辑，未改动时原样保留时间戳，修改时拒绝夏令时跳过的本地时间。
 - 资源保存失败区分 `internet_not_configured`、`resource_outside_lan` 和 `invalid_resource`。管理端根据错误码显示中文提示。请求签名和发送使用同一串序列化后的路径及查询参数。
+- [管理页读取](../apps/ui/src/useAdminPage.ts)在本轮轮询请求全部结束后计时。概览等待 10 秒，诊断与最新审计等待 15 秒，账号和资源等待 30 秒，失败后等待 30 秒。查看历史审计时只定时刷新诊断摘要。页面隐藏时暂停轮询，恢复可见或重新聚焦时尝试刷新。切页丢弃旧请求的结果。
 - 会话、远控和授权列表在页面可见时刷新。读取完成后再计时，有活动会话时等 5 秒，无会话或只读授权列表等 15 秒，读取出错等 30 秒。恢复可见时立即尝试读取。写入和分页仍可主动刷新。
 
 ### 管理端路由核对
@@ -201,7 +206,7 @@ Go、C++、Swift 和 Kotlin 共用[原生主机清单样例](../tests/contracts/
 - 设备删除先提交本地撤权：移除凭据、VPN 租约、被控登记、相关授权及远控会话。上游删除失败返回 HTTP 202 `{deleted:false,cleanup_pending:true}`，设备显示 `delete_pending:true`，禁止重新签发该设备凭据。后台清理独立于租约过期检查，每分钟扫描到期待重试项；单项超时 2 秒，失败按 1–32 分钟退避并继续处理其他项。账号删除采用相同的 202、delete_pending 和持久化重试语义，待删除账号禁止恢复权限；上游 404 视为成功。管理页区分已完成与待清理，支持手动重试。
 - 认证事务只在实际注册的匿名路由限流：直接来源最多 90 请求/分钟、全局最多 900；本机 TLS 代理共享全局预算，不信任任意转发头。签名验证通过后的刷新按设备独立限制 12 次/分钟；账号失败尝试仍独立限制 5 次/分钟，成功登录不占失败预算。
 - `GET /netgo/v2/remote` 只返回当前活动会话；`next_generation` 仍计入保留的历史会话。`GET /netgo/v2/admin/remote/history?before=<cursor>&limit=50` 返回 `{sessions,next_before,users,hosts}`，上限 100，管理员专用。created_at 为毫秒精度、不可变的创建时间；issued_at 是当前票据签发时间；closed_at 记录首次关闭，关闭后保留 24 小时。按 created_at 与 ID 组合倒序分页；next_before 为不透明游标，客户端原样回传，即使上页末行已清理仍能继续分页。每页通过同一 SQL 查询附带对应账号/主机标签，不依赖当前主机列表页；已删除对象回退显示 ID。控制凭据字段不对外返回。
-- 已认证账号可建立没有 LAN 资源的 overlay 租约。空资源集合不会产生 LAN/互联网授权，桌面访问仍须独立远控授权与主机门禁。互联网出口继续单独检查。Go/Windows 本地状态新增 remote_ready，表示当前身份、租约和远控工作者就绪；所有平台远控入口、主机列表和停止逻辑使用该字段，与 LAN 网关路径独立。
+- 已认证账号可建立没有 LAN 资源的 overlay 租约。空资源集合不会产生 LAN/互联网授权，桌面访问仍须独立远控授权与主机门禁。互联网出口继续单独检查。新建远控和刷新主机列表要求 `remote_ready`。恢复期间用 `remote_active` 判断是否可以保留已有会话，仍须通过会话自身的有效性检查。两者与 LAN 网关路径独立。
 - 主机允许 NetBird 管理 ACL 生效，保持默认拒绝；网络策略只授予获准控制端到主机指定 TCP 端口。未受管的启用策略仍阻止 NetGo 应用策略。不得用全局放行代替授权。
 - 客户端清理超时保留旧 worker 的完成信号；旧 worker 结束前不能启动新连接。Android 文档选择器只暂停画面呈现并释放输入，普通退后台、退出或销毁仍停止远控。
 - 后台策略核对独立于本地过期清理：本地版本变化及时处理，至少每分钟检查上游漂移，失败按 5–60 秒退避。数据库持久化层不拥有领域依赖清理规则，规则统一在 `model.PruneDependencies`。

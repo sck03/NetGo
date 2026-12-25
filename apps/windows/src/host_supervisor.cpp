@@ -3,7 +3,7 @@
 #include <utility>
 
 namespace netgo {
-HostSupervisor::HostSupervisor(std::function<std::string()> desired, Run run)
+HostSupervisor::HostSupervisor(std::function<Policy()> desired, Run run)
     : desired_(std::move(desired)), run_(std::move(run)) {
     owner_ = std::thread([this] {
         while (!stopped_) {
@@ -29,26 +29,28 @@ void HostSupervisor::stopLocked() {
     active_ = false;
     if (session_.joinable()) session_.join();
     finished_ = false;
-    site_.clear();
+    target_ = {};
     { std::lock_guard report(report_); message_.clear(); }
     retry_ = {};
     backoff_ = 2;
 }
 void HostSupervisor::stopSession(const std::string& site) {
     std::lock_guard lock(lifecycle_);
-    if (site.empty() || site == site_) stopLocked();
+    if (site.empty() || site == target_.site) stopLocked();
 }
 HostSupervisor::Snapshot HostSupervisor::snapshot() {
     std::lock_guard life(lifecycle_);
     std::lock_guard report(report_);
-    return {site_, message_, active_ && !finished_};
+    return {target_.site, message_, active_ && !finished_};
 }
 void HostSupervisor::reconcile() {
     std::lock_guard lock(lifecycle_);
     if (stopped_) return;
-    const auto target = desired_();
-    if (target != site_) { stopLocked(); site_ = target; }
-    if (site_.empty()) return;
+    const auto policy = desired_();
+    if (!target_.site.empty() && policy.target != target_) stopLocked();
+    // Recovery can keep an existing worker, never create or restart one.
+    if (policy.target.site.empty() || !policy.ready) return;
+    target_ = policy.target;
     const auto now = std::chrono::steady_clock::now();
     if (session_.joinable()) {
         if (!finished_) return;
@@ -60,9 +62,9 @@ void HostSupervisor::reconcile() {
     }
     if (now < retry_) return;
     active_ = true; finished_ = false; started_ = now;
-    session_ = std::thread([this, site = site_] {
+    session_ = std::thread([this, target = target_] {
         auto report = [this](std::string text) { std::lock_guard lock(report_); message_ = std::move(text); };
-        try { run_(site, [this] { return active_ && !stopped_; }, report); }
+        try { run_(target, [this] { return active_ && !stopped_; }, report); }
         catch (const std::exception& error) { report(error.what()); }
         catch (...) { report("remote_host_failed"); }
         finished_ = true;

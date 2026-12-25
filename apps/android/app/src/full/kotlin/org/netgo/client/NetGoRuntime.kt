@@ -72,7 +72,7 @@ object NetGoRuntime {
                 catch (error: Exception) {
                     if (client === value && version == epoch.get()) {
                         status.value = JSONObject(status.value.toString()).put("remote_ready", false)
-                        message.value = error.message ?: "暂时无法读取连接状态"
+                        message.value = "暂时无法读取连接状态"
                     }
                 }
                 delay(2000)
@@ -117,7 +117,7 @@ object NetGoRuntime {
                 if (version == epoch.get()) {
                     running.value = false
                     status.value = JSONObject().put("state", "failed")
-                    message.value = error.message ?: "连接失败"
+                    message.value = siteStatus("failed", error.message)
                 }
             } finally { starting.compareAndSet(version, 0) }
         }

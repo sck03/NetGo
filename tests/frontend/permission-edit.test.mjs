@@ -9,13 +9,24 @@ import * as resources from '../../packages/ui/resources.ts'
 import * as editor from '../../packages/ui/editor.ts'
 import * as remote from '../../packages/ui/remote.ts'
 import { LatestQuery } from '../../packages/ui/query.ts'
+import { GrantDrafts } from '../../packages/ui/grant-drafts.ts'
+import * as poll from '../../packages/ui/poll.ts'
 import { useChoicePage } from '../../apps/ui/src/useChoicePage.ts'
 import { adminAPI } from '../../packages/ui/admin-api.ts'
 
 function panel(name, props, expose, emit = () => {}) {
   const { descriptor } = parse(fs.readFileSync(new URL('../../apps/ui/src/' + name + '.vue', import.meta.url), 'utf8'))
   const script = descriptor.scriptSetup.content + '\nObject.assign(exports, {' + expose + '});'
-  const context = { exports: {}, defineProps: () => props, defineEmits: () => emit, setTimeout, clearTimeout, document: { getElementById: () => null }, require: name => name.endsWith('/editor') ? editor : name === 'vue' ? { ...vue, onMounted() {}, onUnmounted() {} } : name.endsWith('/resources') ? resources : name.endsWith('/remote') ? remote : name.endsWith('/admin-api') ? { adminAPI } : name.endsWith('/useChoicePage') ? { useChoicePage } : { LatestQuery } }
+  const modules = {
+    vue: { ...vue, onMounted() {}, onUnmounted() {} }, editor, resources, remote, poll,
+    'admin-api': { adminAPI }, useChoicePage: { useChoicePage }, query: { LatestQuery }, 'grant-drafts': { GrantDrafts },
+  }
+  const context = { Blob, exports: {}, defineProps: () => props, defineEmits: () => emit, setTimeout, clearTimeout,
+    document: { getElementById: () => null }, require(path) {
+      const key = path.split('/').at(-1)
+      assert.ok(Object.hasOwn(modules, key), 'Unmapped panel import ' + path)
+      return modules[key]
+    } }
   vm.runInNewContext(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
   return context.exports
 }
@@ -215,7 +226,7 @@ test('revocation clears selected grant without a successful refresh', async () =
   } }
   const p = panel('RemoteGrants', props, 'form, editGrant, refresh, change, selectedGrant, stale, page')
   p.editGrant(grant); await p.refresh()
-  assert.equal(await p.change(async () => { await props.request('/netgo/v2/admin/remote/grants/g', 'DELETE') }, 'g'), true)
+  assert.equal(await p.change(async () => { await props.request('/netgo/v2/admin/remote/grants/g', 'DELETE') }, grant), true)
   assert.equal(p.selectedGrant.value, undefined)
   assert.equal(p.page.value.grants.length, 0)
   assert.equal(p.form.value.edit_token, '')

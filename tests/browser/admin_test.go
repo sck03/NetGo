@@ -66,6 +66,7 @@ func seed(st *model.State) error {
 		st.Devices[device] = model.Device{ID: device, UserID: id, IP: ip, CreatedAt: now}
 		st.Leases[id] = model.Lease{ID: id, UserID: id, DeviceID: device, IP: ip, ExpiresAt: now.Add(time.Hour)}
 	}
+	st.Hosts["deviceu002"] = model.Host{ID: "deviceu002", Name: "Office", Enabled: true, Capabilities: 3, Revision: 1, LastSeen: now}
 	st.Resources["test"] = model.Resource{ID: "test", Name: strings.Repeat("resource", 8), CIDR: "192.168.1.1/32",
 		Protocol: "tcp", Ports: []uint16{80}, Enabled: true}
 	for range 100 {

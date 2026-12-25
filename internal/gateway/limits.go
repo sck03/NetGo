@@ -11,18 +11,22 @@ const MaxPolicyBytes = 1 << 20
 
 var ErrCapacity = errors.New("gateway_capacity_exceeded")
 
-// ValidateCapacity is shared by the coordinator and privileged IPC boundary.
-// Reject an oversized candidate before touching the currently installed policy.
-func ValidateCapacity(leases []model.Lease) error {
+// EncodePolicy validates before applying and returns the exact IPC representation.
+func EncodePolicy(leases []model.Lease) ([]byte, error) {
 	if len(leases) > MaxLeases {
-		return ErrCapacity
+		return nil, ErrCapacity
 	}
-	b, e := json.Marshal(leases)
-	if e != nil {
-		return e
+	data, err := json.Marshal(leases)
+	if err != nil {
+		return nil, err
 	}
-	if len(b) > MaxPolicyBytes {
-		return ErrCapacity
+	if len(data) > MaxPolicyBytes {
+		return nil, ErrCapacity
 	}
-	return nil
+	return data, nil
+}
+
+func ValidateCapacity(leases []model.Lease) error {
+	_, err := EncodePolicy(leases)
+	return err
 }

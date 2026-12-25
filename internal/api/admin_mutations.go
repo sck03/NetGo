@@ -93,10 +93,17 @@ func deleteCondition(w http.ResponseWriter, r *http.Request, input any) error {
 	return err
 }
 
+type DeleteByToken struct {
+	EditToken string `json:"edit_token"`
+}
+
+type DeleteUserRequest struct {
+	// The decoder must distinguish a missing revision from a valid zero.
+	EditRevision *uint64 `json:"edit_revision" contract:"required"`
+}
+
 func deleteToken(w http.ResponseWriter, r *http.Request) (string, error) {
-	var input struct {
-		EditToken string `json:"edit_token"`
-	}
+	var input DeleteByToken
 	if err := deleteCondition(w, r, &input); err != nil {
 		return "", err
 	}
@@ -131,9 +138,7 @@ func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		EditRevision *uint64 `json:"edit_revision"`
-	}
+	var input DeleteUserRequest
 	if err := deleteCondition(w, r, &input); err != nil {
 		failure(w, err)
 		return

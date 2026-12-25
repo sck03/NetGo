@@ -33,6 +33,18 @@ inline bool sameRecoveryAccount(const std::string& requested, const std::string&
 inline bool remoteActiveState(const std::string& state) {
     return state == "connected" || state == "negotiating" || state == "recovering";
 }
+
+// A partial login/up/routes sequence must be retried even if status says Connected.
+class EngineRestore {
+    bool pending_ = false;
+public:
+    void require() { pending_ = true; }
+    template<class Apply> void retry(Apply apply) {
+        if (!pending_) return;
+        apply();
+        pending_ = false;
+    }
+};
 inline std::chrono::system_clock::time_point nextAuthRefresh(
     std::chrono::system_clock::time_point now,
     std::chrono::system_clock::time_point previous,

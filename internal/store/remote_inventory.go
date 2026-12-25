@@ -32,12 +32,13 @@ func inventoryState(ctx context.Context, tx *sql.Tx, c model.Credential, after, 
 	for id := range st.Hosts {
 		out.Hosts[id] = true
 	}
-	if err = readRowsContext(ctx, tx, "remote_grants", st.RemoteGrants, "WHERE user_id=? AND host_id IN (SELECT value FROM json_each(?))", c.UserID, keyJSON(out.Hosts)); err != nil {
+	pageIDs := keyJSON(out.Hosts)
+	if err = readRowsContext(ctx, tx, "remote_grants", st.RemoteGrants, "WHERE user_id=? AND host_id IN (SELECT value FROM json_each(?))", c.UserID, pageIDs); err != nil {
 		return out, err
 	}
 	// Page sessions determine host availability; the caller's live sessions
 	// determine its quota, including sessions on other pages/devices.
-	if err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state IN ('issued','active') AND (user_id=? OR host_id IN (SELECT value FROM json_each(?)))", c.UserID, keyJSON(out.Hosts)); err != nil {
+	if err = readRowsContext(ctx, tx, "remote_sessions", st.RemoteSessions, "WHERE state IN ('issued','active') AND (user_id=? OR host_id IN (SELECT value FROM json_each(?)))", c.UserID, pageIDs); err != nil {
 		return out, err
 	}
 	err = remoteDependencies(ctx, tx, &out.State, c)

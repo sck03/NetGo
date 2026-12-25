@@ -27,6 +27,11 @@ func readIDs[T any](ctx context.Context, tx *sql.Tx, table string, dst map[strin
 		if id == "" || seen[id] {
 			continue
 		}
+		// A page may already contain the complete row from this transaction.
+		// Secondary lookups (e.g. device_id) can still match other rows.
+		if _, loaded := dst[id]; column == "id" && loaded {
+			continue
+		}
 		seen[id] = true
 		args = append(args, id)
 		if len(args) == cap(args) {

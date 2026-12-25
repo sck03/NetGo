@@ -12,6 +12,20 @@ import (
 	"time"
 )
 
+func TestVPNRenewMissingLeasePreservesErrorOrder(t *testing.T) {
+	s, c := renewalFixture(t)
+	for _, want := range []error{model.ErrForbidden, model.ErrUnauthorized} {
+		err := s.VPNRenew(context.Background(), c, "missing", time.Now, func(*model.State, time.Time) error {
+			t.Fatal("renew callback should not run")
+			return nil
+		}, RenewalGate{})
+		if !errors.Is(err, want) {
+			t.Fatalf("got %v, want %v", err, want)
+		}
+		c.TokenHash = "missing"
+	}
+}
+
 func TestVPNRenewReadsClockAfterWriterWait(t *testing.T) {
 	s, c := renewalFixture(t)
 	before := time.Now().UTC()

@@ -1,5 +1,16 @@
 # 按实际成本优化
 
+## 2026-12-25 续租读取对照
+
+Windows amd64，Core i5-9400F，SQLite 内存库。以本轮修改存储层前的实现为基线，续租将凭据、租约、账号和设备合为一次查询，按资源 ID 分批读取，缩小临时状态。每组各运行两次，下表给出两次结果的范围。
+
+| 场景 | 每次耗时（改前 → 改后） | 每次分配字节（改前 → 改后） | 分配次数（改前 → 改后） |
+| --- | ---: | ---: | ---: |
+| 定向读取 `Targeted` | 181.7–197.9 → 151.1–151.9 µs | 10,651–10,721 → 9,643–9,692 | 146 → 119–120 |
+| 128 份活动租约 | 193.2–196.2 → 161.7–162.9 µs | 11,392–11,400 → 10,331–10,332 | 151 → 124 |
+
+复测命令为 `go test ./internal/store -run '^$' -bench 'BenchmarkVPNRenewSnapshot/Targeted|BenchmarkVPNRenewActive/128' -benchmem -benchtime=300ms -count=2`。这组短测只覆盖存储层，未计入真实网关、网络往返和磁盘同步开销，不能推算生产吞吐或尾延时。
+
 ## 2026-12-25 会话清理与资源编辑的事务读取成本
 
 Windows amd64，Core i5-9400F。使用同一个 SQLite 内存库，200 组账号、设备、资源、凭据和操作记录，2 份租约和 1 个活动远控会话。每组执行 15 次空回调，比较存储层加载和事务开销。复测命令为 `go test -run '^$' -bench '^BenchmarkVPNMutationScopes$/(FullReplaySet|Sweep|ResourceEdit)$' -benchmem -benchtime=15x -count=1 ./internal/store`。

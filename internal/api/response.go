@@ -14,6 +14,9 @@ import (
 	"netgo/internal/site"
 )
 
+// MaxRequestBytes applies to the UTF-8 wire body, including JSON escaping.
+const MaxRequestBytes = 64 << 10
+
 func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -23,7 +26,10 @@ func reply(w http.ResponseWriter, status int, v any) {
 func failure(w http.ResponseWriter, e error) {
 	status := 400
 	var code string
+	var oversized *http.MaxBytesError
 	switch {
+	case errors.As(e, &oversized):
+		status, code = http.StatusRequestEntityTooLarge, "request_too_large"
 	case errors.Is(e, io.EOF):
 		code = "invalid_request"
 	case errors.Is(e, accounts.ErrCreationUncertain):
@@ -95,9 +101,10 @@ func errorCode(message string) string {
 }
 
 func body(w http.ResponseWriter, r *http.Request, v any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBytes)
 	err := site.Decode(r.Body, v)
-	if err != nil && !errors.Is(err, io.EOF) {
+	var oversized *http.MaxBytesError
+	if err != nil && !errors.Is(err, io.EOF) && !errors.As(err, &oversized) {
 		return errors.New("invalid_request")
 	}
 	return err

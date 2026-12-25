@@ -11,7 +11,7 @@ func TestGrantPaginationSeeksHostIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	rows, err := s.db.Query("EXPLAIN QUERY PLAN SELECT data FROM remote_grants WHERE host_id=? AND id>? ORDER BY id LIMIT ?", "host", "cursor", 51)
+	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+grantRowsSQL+grantSeek, "host", "cursor", 51)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,10 @@ func TestGrantPaginationSeeksHostIndex(t *testing.T) {
 		if err := rows.Scan(&id, &parent, &unused, &plan); err != nil {
 			t.Fatal(err)
 		}
-		found = found || strings.Contains(plan, "SEARCH remote_grants USING INDEX remote_grants_host (host_id=? AND id>?)")
+		found = found || strings.Contains(plan, "SEARCH g USING INDEX remote_grants_host (host_id=? AND id>?)")
+		if strings.Contains(plan, "TEMP B-TREE") {
+			t.Fatal("unexpected page sort", plan)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)

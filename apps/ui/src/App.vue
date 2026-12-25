@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { AdminSession } from '../../../packages/ui/auth'
-import { LatestQuery } from '../../../packages/ui/query'
-import { visiblePoll } from '../../../packages/ui/poll'
+import { useAdminPage } from './useAdminPage'
 import { RequestError } from '../../../packages/ui/errors'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import RemotePanel from './RemotePanel.vue'
@@ -12,74 +11,38 @@ import UserPanel from './UserPanel.vue'
 import AccountCreations from './AccountCreations.vue'
 import SessionPanel from './SessionPanel.vue'
 import ListPager from './ListPager.vue'
-import type { User, AdminState, AuditPage, AdminRequest } from '../../../packages/ui/contracts'
-import { emptyState } from '../../../packages/ui/contracts'
+import type { User, AdminRequest } from '../../../packages/ui/contracts'
 import type { Resource } from '../../../packages/ui/resources'
 const page = ref('overview'), alias = ref(''), password = ref(''), error = ref(''), notice = ref(''), busy = ref(false), logged = ref(false)
-const readError = ref(''), readLoading = ref(false)
-let lastStateRefresh = 0
-const state = ref<AdminState>(emptyState())
-const pageReady = ref(false)
-const serverVersion = ref('')
-const independentPage = computed(() => ['sessions', 'remote'].includes(page.value))
 const initialPassword = ref(''), createdAlias = ref(''), revealed = ref(false)
 let sessionEpoch = 0
 const showPassword = computed(() => logged.value && page.value === 'users' && revealed.value && !!initialPassword.value)
 function dismissPassword() {
   initialPassword.value = ''; createdAlias.value = ''; revealed.value = false
 }
-const audit = ref<AuditPage>({events:[],next_before:0}), auditBefore = ref(0)
 const admin = new AdminSession((active, reason) => {
   logged.value = active
   if (!active) clearSession()
   if (reason) error.value = reason.message
 })
-let stopPoll: (() => void) | undefined, refreshRevision = 0
 const request: AdminRequest = (path, method, body, signal) => admin.request(path, method, body, signal)
 const api = adminAPI(request)
-const auditQuery = LatestQuery.page(auditBefore, api.audit, value => { audit.value = value })
-function auditPage(before = 0) { return auditQuery.run(before) }
+const {
+  independentPage, state, readError, readLoading, pageReady, serverVersion, audit, auditBefore, listAfter,
+  auditPage, listPage, invalidateReads, refresh, resetPage, startPolling,
+} = useAdminPage(api, page, logged, busy)
 async function exportDiagnostics() {
   const summary = await api.summary()
   download(summary.runtime, 'netgo-diagnostics.json')
 }
-const listAfter = ref('')
-const stateQuery = LatestQuery.page<string, Partial<AdminState>>(listAfter, (cursor, signal) => page.value === 'users' || page.value === 'resources'
-  ? api.state(page.value, cursor, signal) : api.summary(signal), value => {
-    state.value = { ...emptyState(), ...value }; pageReady.value = true
-    lastStateRefresh = Date.now()
-    if (value.runtime) serverVersion.value = value.runtime.version
-  })
-function listPage(after = '') { return refresh(true, after) }
 const users = computed(() => Object.values(state.value.users))
 const resourceLabels = computed(() => Object.entries(state.value.resource_names).map(([id, name]) => ({ id, name })))
 const resources = computed(() => Object.values(state.value.resources))
 async function action(fn: () => Promise<void>) {
   if (busy.value) return false
-  stateQuery.invalidate()
-  ++refreshRevision
-  readLoading.value = false
+  invalidateReads()
   busy.value = true; error.value = ''; notice.value = ''
   try { await fn(); return true } catch (e) { error.value = e instanceof Error ? e.message : String(e); if (logged.value && !admin.active) logout(); return false } finally { busy.value = false }
-}
-async function refresh(fresh = false, cursor?: string) {
-  if (!logged.value || independentPage.value) return
-  const version = ++refreshRevision
-  readLoading.value = true
-  if (fresh) { stateQuery.invalidate(); auditQuery.invalidate() }
-  try {
-    await Promise.all([stateQuery.run(cursor), ...(page.value === 'diagnostics' ? [auditQuery.run()] : [])])
-    if (version === refreshRevision) readError.value = ''
-  } catch (e) {
-    if (!admin.active && logged.value) logout()
-    else if (version === refreshRevision) readError.value = e instanceof Error ? e.message : String(e)
-  } finally { if (version === refreshRevision) readLoading.value = false }
-}
-function refreshVisible() {
-  if (!document.hidden && !busy.value) void refresh()
-}
-function pollState() {
-  if (['overview', 'diagnostics'].includes(page.value) || Date.now() - lastStateRefresh >= 30000) refreshVisible()
 }
 async function login() {
   await action(async () => {
@@ -88,14 +51,9 @@ async function login() {
     } finally { password.value = '' }
   })
 }
-function resetPage() {
-  ++refreshRevision; readError.value = ''; readLoading.value = false; pageReady.value = false
-  stateQuery.invalidate(); auditQuery.invalidate()
-  state.value = emptyState(); listAfter.value = ''; audit.value = { events: [], next_before: 0 }; auditBefore.value = 0
-}
 function clearSession() {
   ++sessionEpoch
-  resetPage(); lastStateRefresh = 0; serverVersion.value = ''
+  resetPage(); serverVersion.value = ''
   dismissPassword(); notice.value = ''; password.value = ''; error.value = ''; page.value = 'overview'
 }
 function logout() { admin.logout() }
@@ -108,7 +66,6 @@ async function checkedEdit<T>(write: Promise<T>): Promise<T> {
 async function saveUser(u: User) {
   return action(async () => {
     const saved = await checkedEdit(api.saveUser(u))
-    stateQuery.invalidate()
     if (page.value === 'users') state.value.users[saved.id] = saved
     await refresh(true); notice.value = '账号设置已保存；权限变更需重新连接，仅修改显示名称不影响已有连接。'
   })
@@ -119,7 +76,6 @@ async function createUser(account: { Alias: string; Email: string; Name: string 
   return action(async () => {
     const result = await api.createUser(account)
     if (!logged.value || epoch !== sessionEpoch) return
-    stateQuery.invalidate()
     if (page.value === 'users') state.value.users[result.user.id] = result.user
     if (result.initial_password) {
       createdAlias.value = result.user?.alias || account.Alias
@@ -132,7 +88,6 @@ async function deleteUser(user: User) {
   if (!window.confirm('删除账号 ' + user.alias + ' 及其设备登记？所有连接将被撤销。')) return false
   return action(async () => {
     const result = await checkedEdit(api.deleteUser(user))
-    stateQuery.invalidate()
     if (page.value === 'users') {
       if (result.cleanup_pending) state.value.users[user.id] = { ...user, status: 'deleting', disabled: true, delete_pending: true, cleanup_blocked: result.cleanup_blocked }
       else delete state.value.users[user.id]
@@ -143,7 +98,6 @@ async function deleteUser(user: User) {
 async function saveResource(resource: Resource) {
   return action(async () => {
     const saved = await checkedEdit(api.saveResource(resource))
-    stateQuery.invalidate()
     if (page.value === 'resources') state.value.resources[saved.id] = saved
     await refresh(true); notice.value = '资源已保存，服务会自动应用策略；请到账号与权限中勾选此资源。'
   })
@@ -151,8 +105,7 @@ async function saveResource(resource: Resource) {
 async function deleteResource(resource: Resource) {
   return action(async () => {
     await checkedEdit(api.deleteResource(resource))
-    stateQuery.invalidate()
-    delete state.value.resources[resource.id]
+    if (page.value === 'resources') delete state.value.resources[resource.id]
     await refresh(true); notice.value = '资源已删除，服务会自动更新策略。'
   })
 }
@@ -168,16 +121,9 @@ function download(value: unknown, name: string) {
   const a = document.createElement('a'), url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }))
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
-watch(page, () => { revealed.value = false; resetPage(); if (logged.value) void refresh() })
-onMounted(() => {
-  stopPoll = visiblePoll(pollState, 5000, refreshVisible)
-  window.addEventListener('focus', refreshVisible)
-})
-onUnmounted(() => {
-  stopPoll?.()
-  window.removeEventListener('focus', refreshVisible)
-  stateQuery.invalidate(); auditQuery.invalidate(); admin.logout()
-})
+watch(page, () => { revealed.value = false })
+onMounted(() => { startPolling() })
+onUnmounted(() => admin.logout())
 </script>
 <template>
   <div class="shell">

@@ -21,7 +21,8 @@ Json Controller::remoteCall(const Json& request,const std::function<bool()>& act
  if(active&&!active())throw Error("cancelled");
  auto job=std::make_shared<RemoteJob>();job->request=request;auto future=job->result.get_future();
  {std::lock_guard lock(mutex_);if(!remoteReady_||cancel_||request.value("site","")!=remoteContext_.value("site_id",""))throw Error("remote_site_disconnected");
-  if(request.contains("host_owner") && request.at("host_owner") != remoteContext_.at("host_owner"))throw Error("remote_site_disconnected");
+  if(request.contains("host_owner") && (request.at("host_owner") != remoteContext_.at("host_owner") ||
+     request.value("generation",uint64_t{}) != generation_))throw Error("remote_site_disconnected");
   if(request.at("action")=="remote-context")return remoteContext_;
   if(remoteJobs_.size()>=8)throw Error("remote_busy");
   remoteJobs_.push_back(job);}
@@ -209,12 +210,25 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
    atomicFile(root_/wide(id+".json"),next.dump(2));p=std::move(next);transport=std::move(updated);
    state(gen,"authenticating","",{{"control",transport->kind()},{"control_candidate",transport->candidate()}});
   }
-  engine("login",{{"id_token",jwt}});engine("up");
-  state(gen,"negotiating");
-  auto timeout=Clock::now()+std::chrono::seconds(45);
-  bool connected=false;
-  while(Clock::now()<timeout){check();auto d=engine("status");if(d.value("state","")=="Connected"||d.value("state","")=="connected"){connected=true;break;}Sleep(200);}
-  if(!connected)throw Error("engine_connect_timeout");
+  auto connected = [](const Json& status) {
+   const auto name = status.value("state","");
+   return name=="Connected" || name=="connected";
+  };
+  auto connectEngine = [&] {
+   engine("login",{{"id_token",jwt}});
+   engine("up");
+   const bool initial = !lease.contains("expires_at");
+   if(initial)state(gen,"negotiating");
+   const auto timeout=Clock::now()+std::chrono::seconds(45);
+   while(Clock::now()<timeout){
+    check();
+    if(!initial && transport->now()>=parseTime(lease.at("expires_at")))throw Error("lease_expired");
+    if(connected(engine("status")))return;
+    Sleep(200);
+   }
+   throw Error("engine_connect_timeout");
+  };
+  connectEngine();
   check();auto peer=transport->call("GET","/netgo/v2/peer",nullptr,seed,token);
   lease = transport->acquireLease({{"peer_id",peer.at("ID")},{"generation",gen},{"replace",replace}}, seed, token);
   if(internet&&p.value("InternetDNS",Json::array()).empty())throw Error("internet_not_configured");
@@ -266,6 +280,12 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
   auto renewed=Clock::now();int failed=0;
   std::chrono::system_clock::time_point refreshAt{};
   bool refreshFailed=false;
+  EngineRestore restore;
+  auto restoreEngine = [&] {
+   state(gen,"recovering","engine_recovering");
+   connectEngine();
+   engine("routes",{{"resources",lease.at("resources")}});
+  };
   while(!cancel_) {
    for(int i=0;i<25&&!cancel_;++i)Sleep(200);
    check();
@@ -309,14 +329,15 @@ void Controller::run(uint64_t gen,Json p,std::string alias,std::string password,
      refreshPending = false;
      refreshFailed = false;
      authLock.unlock();
-     if(tokenChanged){engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",lease.at("resources")}});}
+     if(tokenChanged)restore.require();
     }
+    restore.retry(restoreEngine);
     // Recover an offline peer before renewal; the authority correctly refuses
     // leases for disconnected peers. A new tick must observe it connected.
     auto data=engine("status");
-    auto engineState=data.value("state","");
-    if(engineState!="Connected"&&engineState!="connected"){
-     engine("login",{{"id_token",jwt}});engine("up");engine("routes",{{"resources",lease.at("resources")}});
+    if(!connected(data)){
+     restore.require();
+     restore.retry(restoreEngine);
      throw Error("engine_recovering");
     }
     if(transport->now()>=parseTime(lease.at("expires_at")))throw Error("lease_expired");

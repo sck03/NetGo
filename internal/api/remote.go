@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+type GrantInput struct {
+	UserID       string    `json:"user_id"`
+	HostID       string    `json:"host_id"`
+	Capabilities uint32    `json:"capabilities"`
+	EditToken    string    `json:"edit_token"`
+	ExpiresAt    time.Time `json:"expires_at,omitempty"`
+}
+
 func (s *Server) remoteRoutes(secured registerSecured) {
 	register := func(pattern string, admin bool, handle http.HandlerFunc) {
 		secured(pattern, admin, func(w http.ResponseWriter, r *http.Request) {
@@ -94,12 +102,15 @@ func (s *Server) remoteRoutes(secured registerSecured) {
 		reply(w, 200, v)
 	})
 	register("PUT /netgo/v2/admin/remote/grants", true, func(w http.ResponseWriter, r *http.Request) {
-		var b model.RemoteGrant
+		var b GrantInput
 		if e := body(w, r, &b); e != nil {
 			failure(w, e)
 			return
 		}
-		v, e := s.Remote.Grant(r.Context(), credential(r), b)
+		v, e := s.Remote.Grant(r.Context(), credential(r), model.RemoteGrant{
+			UserID: b.UserID, HostID: b.HostID, Capabilities: b.Capabilities,
+			EditToken: b.EditToken, ExpiresAt: b.ExpiresAt,
+		})
 		if e != nil {
 			failure(w, e)
 			return

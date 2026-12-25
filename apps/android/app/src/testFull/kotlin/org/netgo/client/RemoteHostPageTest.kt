@@ -8,6 +8,14 @@ import org.junit.Test
 import org.json.JSONObject
 
 class RemoteHostPageTest {
+    @Test fun siteStatusExplainsRecoveryAndHidesInternalErrors() {
+        assertEquals("已连接", siteStatus("connected", "old error"))
+        assertTrue(siteStatus("recovering", "authentication_refresh_failed").contains("重试身份验证"))
+        assertTrue(siteStatus("failed", "session_conflict").contains("替换"))
+        assertFalse(siteStatus("failed", "driver detail").contains("driver"))
+        assertEquals("连接状态未知", siteStatus("future"))
+    }
+
     @Test fun remoteActionsRequireActiveSelectedSite() {
         val status = JSONObject().put("site_id", "alpha").put("remote_active", true).put("remote_ready", true)
         assertTrue(status.remoteReadyFor("alpha"))

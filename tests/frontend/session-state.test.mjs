@@ -4,27 +4,24 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { AdminSession } from '../../packages/ui/auth.ts'
-import { LatestQuery } from '../../packages/ui/query.ts'
+import { useAdminPage } from '../../apps/ui/src/useAdminPage.ts'
 import { adminAPI } from '../../packages/ui/admin-api.ts'
-import { emptyState } from '../../packages/ui/contracts.ts'
 import { RequestError } from '../../packages/ui/errors.ts'
 import { ref, computed, watch, nextTick } from 'vue'
 
 function app() {
   const source = fs.readFileSync(new URL('../../apps/ui/src/App.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,showPassword,createdAlias,revealed,dismissPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion,pollState,refreshVisible,listPage,listAfter,auditPage,auditBefore};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const clock = {now: Date.now()}, document = {hidden:false}
-  const context = { exports: {}, console, Error, Date: class extends Date { static now() { return clock.now } }, setInterval, clearInterval, setTimeout, document, window: {confirm:()=>true}, require(name) {
+  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,showPassword,createdAlias,revealed,dismissPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion,startPolling,listPage,listAfter,auditPage,auditBefore};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const context = { exports: {}, console, Error, setTimeout, window: {confirm:()=>true}, require(name) {
     if (name==='vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:()=>{}}
     if(name.endsWith('/auth'))return {AdminSession}
-    if(name.endsWith('/query'))return {LatestQuery}
+    if(name.endsWith('/useAdminPage'))return {useAdminPage}
     if(name.endsWith('/admin-api'))return {adminAPI}
     if(name.endsWith('/errors'))return {RequestError}
-    if(name.endsWith('/contracts'))return {emptyState}
-    return {}
+    throw Error('Unmapped app import ' + name)
   }}
   vm.runInNewContext(code,context)
-  return {...context.exports.test, clock, document}
+  return context.exports.test
 }
 
 test('failed navigation keeps committed rows and refresh cursor, diagnostics reopens at latest', async () => {
@@ -41,31 +38,65 @@ test('failed navigation keeps committed rows and refresh cursor, diagnostics reo
   await ui.refresh(); assert.match(calls.at(-1), /after=good$/)
   ui.page.value = 'diagnostics'; await nextTick(); await ui.refresh(); await ui.auditPage(42)
   assert.equal(ui.auditBefore.value,42)
+  calls.length = 0
+  await ui.refresh()
+  assert.deepEqual(calls, ['/netgo/v2/admin/summary'])
+  assert.equal(ui.auditBefore.value, 42)
   ui.page.value = 'overview'; await nextTick(); ui.page.value = 'diagnostics'; await nextTick(); await ui.refresh()
   assert.equal(ui.auditBefore.value,0); assert.equal(calls.at(-1),'/netgo/v2/admin/audit')
 })
 
-test('account polling refreshes aged state, pauses in the background, and refreshes on focus', async () => {
+test('account polling pauses when hidden, resumes on focus and waits for completed reads', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  globalThis.document = Object.assign(new EventTarget(), { hidden: false })
+  globalThis.window = new EventTarget()
   const ui = app()
   ui.admin.onActiveChange(true)
   let revision = 1, reads = 0
   ui.admin.request = async () => { reads++; return {users:{u:{id:'u',status:revision === 1 ? 'active' : 'expired',edit_revision:revision}}} }
   ui.page.value = 'users'; await nextTick(); await ui.refresh()
+  const stop = ui.startPolling()
+  t.after(() => { stop(); delete globalThis.document; delete globalThis.window })
+  await ui.refresh()
   const initialReads = reads
-  ui.pollState(); await Promise.resolve()
+  t.mock.timers.tick(29999); await Promise.resolve()
   assert.equal(reads, initialReads)
-  revision = 2; ui.clock.now += 31000; ui.document.hidden = true
-  ui.pollState(); await Promise.resolve()
+  revision = 2
+  document.hidden = true; document.dispatchEvent(new Event('visibilitychange'))
+  t.mock.timers.tick(31000); await Promise.resolve()
   assert.equal(reads, initialReads)
-  ui.document.hidden = false
-  ui.pollState(); await ui.refresh()
+  document.hidden = false; document.dispatchEvent(new Event('visibilitychange'))
+  await ui.refresh()
   assert.equal(reads, initialReads + 1)
   assert.equal(ui.state.value.users.u.status, 'expired')
-  ui.refreshVisible(); await ui.refresh()
+  window.dispatchEvent(new Event('focus')); await ui.refresh()
   assert.equal(reads, initialReads + 2)
-  ui.busy.value = true; ui.refreshVisible(); await Promise.resolve()
+  ui.busy.value = true; window.dispatchEvent(new Event('focus')); await Promise.resolve()
   assert.equal(reads, initialReads + 2)
+  ui.busy.value = false
+  const pending = Promise.withResolvers()
+  ui.admin.request = () => { reads++; return pending.promise }
+  t.mock.timers.tick(30000); await Promise.resolve()
+  assert.equal(reads, initialReads + 3)
+  t.mock.timers.tick(60000); await Promise.resolve()
+  assert.equal(reads, initialReads + 3)
+  pending.resolve({})
+  await ui.refresh()
+  ui.page.value = 'sessions'; await nextTick()
+  t.mock.timers.tick(60000); await Promise.resolve()
+  assert.equal(reads, initialReads + 3)
   ui.logout()
+})
+
+test('expiry clears the session while retaining the login prompt', async () => {
+  const ui = app()
+  ui.admin.onActiveChange(true)
+  ui.admin.token = 'expired-test-session'
+  ui.admin.expiresAt = 0
+  await ui.refresh()
+  assert.equal(ui.logged.value, false)
+  assert.equal(ui.error.value, '管理登录已到期，请重新登录。')
+  assert.equal(ui.readError.value, '')
 })
 
 test('logout clears the one-time password and every page observes session invalidation', async () => {

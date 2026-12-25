@@ -114,6 +114,25 @@ func (g *renewalGate) Renew(_ context.Context, lease model.Lease) (bool, error) 
 	g.leases = []model.Lease{lease}
 	return true, nil
 }
+func TestRenewalRejectsInvalidLifetimeBeforeApply(t *testing.T) {
+	m, gate, c, _ := fixture(t)
+	ctx := context.Background()
+	lease, err := m.Acquire(ctx, c, "p1", 1, false, "acquire")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ttl := range []time.Duration{0, 121 * time.Second} {
+		m.TTL = ttl
+		if _, err = m.Renew(ctx, c, lease.ID, 1); err == nil || gate.calls != 1 {
+			t.Fatal("invalid TTL reached gateway", ttl, err)
+		}
+	}
+	stored, err := m.Store.Lease(ctx, lease.ID)
+	if err != nil || !stored.Equal(lease) {
+		t.Fatal("invalid renewal changed lease", err)
+	}
+}
+
 func TestRenewalDeltaAndFailureFence(t *testing.T) {
 	m, _, credential, _ := fixture(t)
 	g := &renewalGate{}

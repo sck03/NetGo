@@ -9,6 +9,8 @@ on:
       - 'packages/ui/**'
       - 'internal/**'
       - 'tests/browser/**'
+      - 'tests/frontend/**'
+      - 'tests/contracts/**'
       - 'go.mod'
       - 'go.sum'
       - 'package*.json'
@@ -40,6 +42,7 @@ jobs:
       - name: Build the production UI before embedding it in Go
         run: |
           npm ci --no-audit --no-fund
+          npm test
           npm run build
       - name: Test the embedded console over loopback HTTPS
         run: |

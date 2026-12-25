@@ -29,22 +29,19 @@ func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, clo
 	}
 	var lr, ur, dr, cr []byte
 	// Authentication takes precedence even when revocation removed the lease too.
-	err = tx.QueryRowContext(ctx, "SELECT data FROM credentials WHERE id=?", c.TokenHash).Scan(&cr)
+	err = tx.QueryRowContext(ctx, `SELECT c.data,l.data,u.data,d.data FROM credentials c
+		LEFT JOIN vpn_leases l ON l.id=?
+		LEFT JOIN users u ON u.id=l.user_id
+		LEFT JOIN devices d ON d.id=l.device_id
+		WHERE c.id=?`, id, c.TokenHash).Scan(&cr, &lr, &ur, &dr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.ErrUnauthorized
 	}
 	if err != nil {
 		return err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT l.data,u.data,d.data FROM vpn_leases l
-		JOIN users u ON u.id=json_extract(l.data,'$.user_id')
-		JOIN devices d ON d.id=json_extract(l.data,'$.device_id')
-		WHERE l.id=?`, id).Scan(&lr, &ur, &dr)
-	if errors.Is(err, sql.ErrNoRows) {
+	if lr == nil || ur == nil || dr == nil {
 		return model.ErrForbidden
-	}
-	if err != nil {
-		return err
 	}
 	var lease model.Lease
 	var user model.User
@@ -58,13 +55,13 @@ func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, clo
 			return err
 		}
 	}
-	st := model.NewState()
-	st.Leases[id], st.Users[user.ID], st.Devices[device.ID], st.Credentials[c.TokenHash] = lease, user, device, credential
-	resources, err := json.Marshal(user.Resources)
-	if err != nil {
-		return err
+	st := model.State{
+		Schema: model.Schema, Leases: map[string]model.Lease{id: lease},
+		Users: map[string]model.User{user.ID: user}, Devices: map[string]model.Device{device.ID: device},
+		Credentials: map[string]model.Credential{c.TokenHash: credential},
+		Resources:   make(map[string]model.Resource, len(user.Resources)),
 	}
-	if err = readRowsContext(ctx, tx, "resources", st.Resources, "WHERE id IN (SELECT value FROM json_each(?))", string(resources)); err != nil {
+	if err = readIDs(ctx, tx, "resources", st.Resources, "id", user.Resources); err != nil {
 		return err
 	}
 	// Read time after acquiring the writer and loading the current identity.
@@ -107,8 +104,8 @@ func (s *Store) VPNRenew(ctx context.Context, c model.Credential, id string, clo
 // and route reconciliation. Do not decode/clone every device, user or session.
 func gateMembership(ctx context.Context, tx *sql.Tx, now time.Time) ([]model.Lease, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT l.data,json_extract(u.data,'$.expires_at') FROM vpn_leases l
-		JOIN users u ON u.id=json_extract(l.data,'$.user_id')
-		JOIN devices d ON d.id=json_extract(l.data,'$.device_id')
+		JOIN users u ON u.id=l.user_id
+		JOIN devices d ON d.id=l.device_id
 		WHERE json_extract(u.data,'$.disabled')=0 AND json_extract(u.data,'$.delete_pending')=0
 		AND json_extract(d.data,'$.delete_pending')=0 AND json_extract(d.data,'$.user_id')=u.id`)
 	if err != nil {

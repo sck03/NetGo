@@ -31,6 +31,17 @@ test('grant edits retain view and remove unsupported capabilities', () => {
   assert.equal(remoteCapabilities(1, 2), 0)
   assert.equal(remoteCapabilities(NaN, 7), 0)
 })
+test('a daylight-saving gap cannot silently extend an expiry', () => {
+  const prior = process.env.TZ
+  try {
+    process.env.TZ = 'America/New_York'
+    assert.throws(() => expiryPayload('2026-03-08T02:30'), /时区/)
+    assert.equal(expiryPayload('2026-03-08T03:30'), '2026-03-08T07:30:00.000Z')
+  } finally {
+    if (prior === undefined) delete process.env.TZ
+    else process.env.TZ = prior
+  }
+})
 test('editing a grant preserves its expiration instead of silently extending it', () => {
   const expiry = '2026-12-01T10:30:00.000Z'
   assert.equal(expiryPayload(expiryInput(expiry)), expiry)

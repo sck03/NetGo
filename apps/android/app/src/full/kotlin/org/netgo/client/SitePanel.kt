@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.dp
             Button(onClick = { connect(site, alias, password, internet, replace); password = "" }, enabled = site.isNotEmpty() && alias.isNotEmpty() && password.isNotEmpty()) { Text("连接网络") }
             OutlinedButton(onClick = { model.pending = null; model.closeSiteRemote(); NetGoRuntime.disconnect() }) { Text("断开") }
         }
-        Text(status.optString("state", "disconnected") + "  " + status.optString("error"))
+        Text(siteStatus(status.optString("state", "disconnected"), status.optString("error")))
         if (status.optString("state") == "connected") status.optJSONObject("data")?.let { data ->
             val candidate = status.optString("control_candidate")
             if (candidate.isNotEmpty()) Text("控制入口 $candidate")

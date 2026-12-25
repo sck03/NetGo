@@ -21,6 +21,6 @@
   "deleteUser":     { "route": "DELETE /netgo/v2/admin/users/{id}", "args": [{"id":"a+b", "edit_revision":1}] },
   "saveResource":   { "route": "PUT /netgo/v2/admin/resources/{id}", "args": [{"id":"a+b"}] },
   "deleteResource": { "route": "DELETE /netgo/v2/admin/resources/{id}", "args": [{"id":"a+b", "edit_token":"version"}] },
-  "saveGrant":      { "route": "PUT /netgo/v2/admin/remote/grants", "args": [{"user_id":"user", "host_id":"host"}] },
+  "saveGrant":      { "route": "PUT /netgo/v2/admin/remote/grants", "args": [{"user_id":"user", "host_id":"host", "capabilities":1, "edit_token":""}] },
   "deleteGrant":    { "route": "DELETE /netgo/v2/admin/remote/grants/{id}", "args": [{"id":"a+b", "edit_token":"version"}] }
 }

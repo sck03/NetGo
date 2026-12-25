@@ -8,8 +8,30 @@ import (
 	"netgo/internal/model"
 	"netgo/internal/remote"
 	"os"
+	"strings"
 	"testing"
 )
+
+func TestRequestByteLimit(t *testing.T) {
+	for _, size := range []int{MaxRequestBytes, MaxRequestBytes + 1} {
+		req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader("{}"+strings.Repeat(" ", size-2)))
+		w := httptest.NewRecorder()
+		err := body(w, req, &struct{}{})
+		if size == MaxRequestBytes {
+			if err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatal("oversized body accepted")
+		}
+		failure(w, err)
+		if w.Code != http.StatusRequestEntityTooLarge || strings.TrimSpace(w.Body.String()) != `{"error":"request_too_large"}` {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+}
 
 func TestConflictResponsePreservesDomain(t *testing.T) {
 	data, err := os.ReadFile("../../tests/contracts/errors.json")

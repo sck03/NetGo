@@ -27,26 +27,29 @@ int agentMain(const std::filesystem::path& root,bool test) {
    const auto prefs=netgo::UiPreferences::load(root);
    if(!prefs.unattendedSite.empty())
     try{controller.connect({{"site",prefs.unattendedSite},{"remember",true}});}catch(...){}
-   host=std::make_unique<netgo::HostSupervisor>([&]{
+   using Supervisor = netgo::HostSupervisor;
+   host=std::make_unique<Supervisor>([&]() -> Supervisor::Policy {
     const auto prefs=netgo::UiPreferences::load(root);
-    if(prefs.unattendedSite.empty())return std::string();
+    if(prefs.unattendedSite.empty() || prefs.unattendedOwner.empty())return {};
     const auto state=controller.status();
-    return state.value("remote_ready",false)&&state.value("site_id","")==prefs.unattendedSite &&
-      state.value("host_owner","")==prefs.unattendedOwner && netgo::desktop::desktopAvailable()
-      ? prefs.unattendedSite : std::string();
-   },[&](const std::string& site,auto active,auto report){
+    if(!state.value("remote_active",false) || state.value("site_id","")!=prefs.unattendedSite ||
+       state.value("host_owner","")!=prefs.unattendedOwner || !netgo::desktop::desktopAvailable())return {};
+    return {{prefs.unattendedSite,prefs.unattendedOwner,state.at("generation").get<uint64_t>()},
+            state.value("remote_ready",false)};
+   },[&](const Supervisor::Target& target,auto active,auto report){
     const auto prefs=netgo::UiPreferences::load(root);
-    if(prefs.unattendedSite!=site || !netgo::desktop::desktopAvailable())return;
+    if(prefs.unattendedSite!=target.site || prefs.unattendedOwner!=target.owner || !netgo::desktop::desktopAvailable())return;
     netgo::desktop::HostCallbacks callbacks{};
     callbacks.running=std::move(active);callbacks.status=std::move(report);
     callbacks.consent=[](const std::string&,uint32_t,int64_t*) -> uint32_t {return 0;};
     callbacks.unattended=true;
     // Cleanup must not depend on free workers in our own bounded IPC pool.
-    callbacks.control=[&controller,owner=prefs.unattendedOwner](netgo::Json request,const auto& active){
-     request["host_owner"]=owner;
+    callbacks.control=[&controller,target](netgo::Json request,const auto& active){
+     request["host_owner"]=target.owner;
+     request["generation"]=target.generation;
      return controller.dispatch(request,active);
     };
-    netgo::desktop::host(media,site,std::move(callbacks));
+    netgo::desktop::host(media,target.site,std::move(callbacks));
    });
   }
   netgo::servePipe(stop,[&](const netgo::Json& r){

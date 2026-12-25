@@ -8,6 +8,16 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 import { renderToString } from '@vue/server-renderer'
 import { adminAPI } from '../../packages/ui/admin-api.ts'
 import * as editor from '../../packages/ui/editor.ts'
+import { maxRequestBytes } from '../../packages/ui/models.generated.ts'
+
+test('account size guard counts escaped UTF-8 bytes of the exact PUT body', () => {
+  const user = { name: '汉"字', alias: 'ignored', resources: [''] }
+  const room = maxRequestBytes - Buffer.byteLength(JSON.stringify(editor.userUpdate(user)))
+  user.resources[0] = 'x'.repeat(room)
+  assert.equal(editor.userUpdateTooLarge(user), false)
+  user.resources[0] += 'x'
+  assert.equal(editor.userUpdateTooLarge(user), true)
+})
 
 test('account requests cannot overwrite later edits or send invalid aliases', async () => {
   const user = {id:'u', name:'old', resources:['nas'], edit_revision:1}
@@ -15,7 +25,7 @@ test('account requests cannot overwrite later edits or send invalid aliases', as
   let sent, created
   const props = {users:[user], save: value => { sent = value; return gate.promise }, create: async a => { created = a; return true }}
   const {descriptor} = parse(fs.readFileSync(new URL('../../apps/ui/src/UserPanel.vue', import.meta.url),'utf8'))
-  const script = descriptor.scriptSetup.content + '\nObject.assign(exports,{draft,edit,save,account,create,validationError});'
+  const script = descriptor.scriptSetup.content + '\nObject.assign(exports,{draft,edit,save,account,create,validationError,expiry});'
   const context = {Blob, exports:{}, defineProps:()=>props, require:name=>name==='vue' ? vue : editor}
   vm.runInNewContext(ts.transpileModule(script,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,context)
   const p = context.exports
@@ -26,6 +36,13 @@ test('account requests cannot overwrite later edits or send invalid aliases', as
   await pending
   assert.deepEqual([...sent.resources],['nas'])
   assert.deepEqual([...p.draft.value.resources],['nas','printer'])
+  const second = p.save()
+  p.expiry.value = '2031-01-01T12:00'
+  await second
+  assert.ok(p.draft.value, 'editing only the expiry must keep the draft open')
+  await p.save()
+  assert.equal(sent.expires_at, new Date('2031-01-01T12:00').toISOString())
+  assert.equal(p.draft.value, null)
   for (const Alias of ['', '-invalid', 'a b', '中', 'x'.repeat(64)]) {
     p.account.value.Alias = Alias
     await p.create()

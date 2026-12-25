@@ -114,8 +114,9 @@ export class AdminSession {
   async request<T = unknown>(path: string, method = 'GET', input?: unknown, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted()
     if (this.token && this.now() >= this.expiresAt) {
-      this.logout()
-      throw Error('管理登录已到期，请重新登录')
+      const reason = new RequestError('login_expired', 401)
+      this.logout(reason)
+      throw reason
     }
     const generation = this.generation
     if (this.refreshing) {

@@ -22,6 +22,20 @@ int main(int argc, char** argv) {
             !netgo::sameRecoveryAccount("alice", "alice")) throw std::runtime_error("recovery changed account");
         std::ifstream input(argv[1]);
         auto fixture = nlohmann::json::parse(input);
+        for (int failedStep : {0, 1, 2}) {
+            netgo::EngineRestore restore;
+            restore.require();
+            int attempts = 0;
+            auto apply = [&] {
+                ++attempts;
+                for (int step = 0; step < 3; ++step)
+                    if (attempts == 1 && step == failedStep) throw std::runtime_error("interrupted");
+            };
+            try { restore.retry(apply); } catch (const std::runtime_error&) {}
+            restore.retry(apply);
+            restore.retry(apply);
+            if (attempts != 2) throw std::runtime_error("partial restore was lost or repeated");
+        }
         auto instant = [](int64_t seconds) { return std::chrono::system_clock::time_point(std::chrono::seconds(seconds)); };
         for (const auto& c : fixture.at("refresh")) {
             auto got = netgo::nextAuthRefresh(instant(c.at("now")),instant(c.at("previous")),instant(c.at("expires")));

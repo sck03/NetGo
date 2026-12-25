@@ -39,29 +39,32 @@ func TestAdminInventoryAndGrantPagesAreBounded(t *testing.T) {
 	seen := map[string]bool{}
 	after := ""
 	for {
-		st, next, err := db.AdminGrantPage(context.Background(), c, "host", "", after)
+		page, err := db.AdminGrantPage(context.Background(), c, "host", "", after)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(st.RemoteGrants) > 50 || len(st.Users) > 51 {
+		if len(page.Grants) > 50 || len(page.Users) != len(page.Grants) || len(page.Caller.Users) != 1 || len(page.Caller.Devices) != 1 {
 			t.Fatal("unbounded page")
 		}
-		for id := range st.RemoteGrants {
-			if seen[id] {
-				t.Fatal("duplicate")
+		for _, grant := range page.Grants {
+			if seen[grant.ID] || grant.ID <= after || page.Users[grant.UserID] != grant.UserID {
+				t.Fatal("duplicate, unordered or mismatched grant", grant.ID)
 			}
-			seen[id] = true
+			seen[grant.ID] = true
+			after = grant.ID
 		}
-		if next == "" {
+		if page.NextAfter == "" {
 			break
 		}
-		after = next
+		if page.NextAfter != after {
+			t.Fatal("cursor does not match final row")
+		}
 	}
 	if len(seen) != 1000 {
 		t.Fatal("missing grants", len(seen))
 	}
-	st, _, err = db.AdminGrantPage(context.Background(), c, "host", "u0999", "")
-	if err != nil || len(st.RemoteGrants) != 1 || st.RemoteGrants[model.Hash("u0999:host")].EditToken != "u0999" {
+	selected, err := db.AdminGrantPage(context.Background(), c, "host", "u0999", "")
+	if err != nil || len(selected.Grants) != 1 || selected.Grants[0].EditToken != "u0999" {
 		t.Fatal("off-page edit token missing", err)
 	}
 }

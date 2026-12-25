@@ -9,8 +9,6 @@ import (
 	"netgo/internal/gateway"
 	"netgo/internal/model"
 	"netgo/internal/store"
-	"slices"
-	"sort"
 	"time"
 )
 
@@ -41,7 +39,7 @@ func (m *Manager) now() time.Time {
 	return time.Now().UTC()
 }
 func active(st *model.State, now time.Time) []model.Lease {
-	out := []model.Lease{}
+	out := make([]model.Lease, 0, len(st.Leases))
 	for id, l := range st.Leases {
 		u, ok := st.Users[l.UserID]
 		if !ok || !u.Active(now) || !now.Before(l.ExpiresAt) {
@@ -81,20 +79,9 @@ func (m *Manager) commitWith(ctx context.Context, fn func(*model.State) error, w
 		if e := fn(st); e != nil {
 			return e
 		}
-		leases := active(st, m.now())
-		if e := gateway.ValidateCapacity(leases); e != nil {
-			return e
-		}
-		sort.Slice(leases, func(i, j int) bool { return leases[i].ID < leases[j].ID })
-		if !m.lastApply.IsZero() && m.now().Sub(m.lastApply) < time.Minute && slices.EqualFunc(m.applied, leases, model.Lease.Equal) {
-			return nil
-		}
-		touched = true
-		if e := m.Gate.Apply(ctx, leases); e != nil {
-			return e
-		}
-		m.rememberApplied(leases)
-		return nil
+		var err error
+		touched, err = m.applyPolicy(ctx, active(st, m.now()), false)
+		return err
 	})
 	if e != nil && touched {
 		e = errors.Join(e, m.failClosed())
@@ -169,25 +156,10 @@ func (m *Manager) Acquire(ctx context.Context, c model.Credential, peer string, 
 				}
 			}
 		}
-		resources := []model.Resource{}
-		for _, id := range u.Resources {
-			if r, ok := st.Resources[id]; ok && r.Enabled {
-				resources = append(resources, r)
-			}
+		result = model.Lease{ID: model.ID(), UserID: u.ID, DeviceID: d.ID, PeerID: peer, IP: p.IP, Generation: generation}
+		if err := m.configureLease(&result, st, c, now); err != nil {
+			return err
 		}
-		// Overlay admission is independent of LAN access. An empty resource set
-		// installs no gateway allowance; remote sessions still require a grant.
-		if m.TTL <= 0 || m.TTL > 120*time.Second {
-			return errors.New("invalid lease TTL")
-		}
-		expiry := now.Add(m.TTL)
-		if !u.ExpiresAt.IsZero() && u.ExpiresAt.Before(expiry) {
-			expiry = u.ExpiresAt
-		}
-		if c.ExpiresAt.Before(expiry) {
-			expiry = c.ExpiresAt
-		}
-		result = model.Lease{ID: model.ID(), UserID: u.ID, DeviceID: d.ID, PeerID: peer, IP: p.IP, Generation: generation, ExpiresAt: expiry, Resources: resources}
 		st.Leases[result.ID] = result
 		d.PeerID = peer
 		d.IP = p.IP
@@ -233,18 +205,8 @@ func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, gene
 		if l.PeerID != prior.PeerID || p.ID != l.PeerID || p.UserID != l.UserID || p.IP != l.IP || p.PublicKey != st.Devices[c.DeviceID].WireGuardKey || p.Expired || !p.Connected {
 			return model.ErrForbidden
 		}
-		l.ExpiresAt = now.Add(m.TTL)
-		if !u.ExpiresAt.IsZero() && u.ExpiresAt.Before(l.ExpiresAt) {
-			l.ExpiresAt = u.ExpiresAt
-		}
-		if c.ExpiresAt.Before(l.ExpiresAt) {
-			l.ExpiresAt = c.ExpiresAt
-		}
-		l.Resources = []model.Resource{}
-		for _, rid := range u.Resources {
-			if r, ok := st.Resources[rid]; ok && r.Enabled {
-				l.Resources = append(l.Resources, r)
-			}
+		if err := m.configureLease(&l, st, c, now); err != nil {
+			return err
 		}
 		st.Leases[id] = l
 		result = l
@@ -255,16 +217,9 @@ func (m *Manager) Renew(ctx context.Context, c model.Credential, id string, gene
 		touched = handled || (err != nil && !errors.Is(err, gateway.ErrCapacity))
 		return handled, err
 	}, Apply: func(leases []model.Lease) error {
-		if err := gateway.ValidateCapacity(leases); err != nil {
-			return err
-		}
-		sort.Slice(leases, func(i, j int) bool { return leases[i].ID < leases[j].ID })
-		touched = true
-		if err := m.Gate.Apply(ctx, leases); err != nil {
-			return err
-		}
-		m.rememberApplied(leases)
-		return nil
+		var err error
+		touched, err = m.applyPolicy(ctx, leases, true)
+		return err
 	}})
 	if e != nil && touched {
 		e = errors.Join(e, m.failClosed())

@@ -25,6 +25,16 @@ def exercise(page, url, width):
     def button(name):
         return page.get_by_role('button', name=name, exact=True)
 
+    def search_without_submit(label, query):
+        field = page.get_by_label(label)
+        field.evaluate("""input => {
+            window.unexpectedSubmit = false
+            input.form.addEventListener('submit', () => { window.unexpectedSubmit = true }, {once: true})
+        }""")
+        field.fill(query)
+        field.press('Enter')
+        assert not page.evaluate('window.unexpectedSubmit'), label
+
     page.goto(url)
     page.locator('[autocomplete=username]').fill('u000')
     page.locator('[autocomplete=current-password]').fill('fixture')
@@ -48,6 +58,7 @@ def exercise(page, url, width):
     for _ in range(2):  # A rename followed by a no-op save.
         button('修改权限').click()
         expect(page.locator('fieldset.permission-list')).to_contain_text('resource' * 8)
+        search_without_submit('查找资源', 'resource')
         check_layout(page)
         page.get_by_label('显示名称', exact=True).fill(f'  {target}  ')
         with page.expect_response(lambda r: r.url.endswith('/admin/users/u050') and r.request.method == 'PUT'):
@@ -76,7 +87,15 @@ def exercise(page, url, width):
         expect(sessions.locator('.resource')).to_have_count(ns)
 
     tab('远程桌面')
-    expect(page.locator('.remote-stats strong').first).to_have_text('0')
+    expect(page.locator('.remote-stats strong').first).to_have_text('1')
+    button('设置授权').click()
+    account = page.locator('select').filter(has=page.locator('option[value="u001"]'))
+    account.select_option('u001')
+    expect(button('保存桌面授权')).to_be_enabled()
+    search_without_submit('查找账号', 'u002')
+    expect(page.get_by_text('当前授权对象为', exact=False)).to_contain_text('u001')
+    expect(account).to_have_value('u001')
+    check_layout(page)
     button('查看记录').click()
     expect(page.get_by_text('主控设备：' + 'c' * 64, exact=True)).to_be_visible()
     expect(page.get_by_text('被控端结束', exact=True)).to_be_visible()
