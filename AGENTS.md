@@ -14,6 +14,9 @@
   These directories are ignored by Git; keep reusable test source in `tests/`.
 - Change only process-local environment variables. Do not redirect the user's
   global TEMP, profile, installed runtimes or shared system toolchains.
-- For requested manual cleanup, move reviewed unused artifacts to a directory
-  under `.cache/manual-cleanup/` and provide its exact path. Leave final deletion
-  to the user; do not run `clean-workspace.ps1 -Apply` for this workflow.
+- For requested cleanup, review candidates and then remove unused artifacts
+  automatically. Before deleting, verify that every resolved path stays inside
+  this checkout, is generated or untracked, is not in use, and is not a business
+  database or user data. Keep any audit manifest or deletion log under
+  `.cache/cleanup/<task>/`. Do not leave final deletion to the user. Run
+  `clean-workspace.ps1 -Apply` only after its dry-run scope has been reviewed.
