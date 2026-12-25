@@ -1,7 +1,7 @@
 # Only reproducible outputs are eligible. Credentials, signing keys, installed
 # engines, site data and Git history are deliberately outside this allowlist.
 [CmdletBinding()]
-param([switch]$Apply, [switch]$IncludeSDK, [switch]$IncludeTestData, [switch]$IncludeToolchains, [switch]$SkipLinked)
+param([switch]$Apply, [switch]$IncludeSDK, [switch]$IncludeTestData, [switch]$IncludeToolchains, [switch]$GoCachesOnly, [switch]$ReviewedOutputsOnly, [switch]$SkipLinked)
 
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
@@ -11,19 +11,38 @@ if ((Get-Item -LiteralPath $taskRoot -Force).Attributes -band [IO.FileAttributes
 $taskPrefix = $taskRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 $tracked = @(& git -C $taskRoot ls-files)
 if ($LASTEXITCODE -ne 0) { throw 'Cannot verify tracked project files' }
-$taskTargets = @(
-    'node_modules', 'dist', '.cache/native-build', '.cache/review',
-    '.cache/optimization-tools', '.cache/optimization-build',
-    '.cache/toolchain/go-build', '.cache/toolchain/go', '.cache/toolchain/npm-cache',
-    '.cache/toolchain/tmp', '.cache/toolchain/gradle', '.cache/toolchain/android-local',
-    '.cache/refactor-native', '.cache/refactor-linux', '.cache/refactor-server', '.cache/apple-tests',
-    '.cache/refactor-check', '.cache/refactor-native-build', '.cache/audit-linux-build', '.cache/audit-remote-core', '.cache/audit-web-dist',
-    'apps/android/.gradle', 'apps/android/.kotlin', 'apps/android/.cxx',
-    'apps/android/build', 'apps/android/app/build', 'apps/android/app/.cxx',
-    'apps/android/app/libs/netgo-mobile.aar', 'apps/android/app/libs/netgo-mobile-sources.jar',
-    'scripts/__pycache__', 'tests/tools/__pycache__', 'tests/__pycache__',
-    'apps/windows/tests/__pycache__', 'apps/ui/.cache'
-)
+if (($GoCachesOnly -and $ReviewedOutputsOnly) -or (($GoCachesOnly -or $ReviewedOutputsOnly) -and ($IncludeSDK -or $IncludeTestData -or $IncludeToolchains))) {
+    throw 'Scoped cleanup modes cannot be combined with each other or with include switches'
+}
+if ($GoCachesOnly) {
+    $taskTargets = @('.cache/toolchain/go-build', '.cache/toolchain/go')
+} elseif ($ReviewedOutputsOnly) {
+    $taskTargets = @(
+        '.cache/native-build', '.cache/toolchain/npm-cache',
+        '.cache/toolchain/tmp', '.cache/toolchain/python-cache'
+    )
+    $cacheRoot = Join-Path $taskRoot '.cache'
+    if (Test-Path -LiteralPath $cacheRoot) {
+        Get-ChildItem -LiteralPath $cacheRoot -Directory -Force | Where-Object {
+            $_.Name -match '^verification-[0-9]{8}-[0-9]{6}$' -or
+            $_.Name -match '^upstream-verified-[a-f0-9]{16}$'
+        } | ForEach-Object { $taskTargets += '.cache/' + $_.Name }
+    }
+} else {
+    $taskTargets = @(
+        'node_modules', 'dist', '.cache/native-build', '.cache/review',
+        '.cache/optimization-tools', '.cache/optimization-build',
+        '.cache/toolchain/go-build', '.cache/toolchain/go', '.cache/toolchain/npm-cache',
+        '.cache/toolchain/tmp', '.cache/toolchain/gradle', '.cache/toolchain/android-local',
+        '.cache/refactor-native', '.cache/refactor-linux', '.cache/refactor-server', '.cache/apple-tests',
+        '.cache/refactor-check', '.cache/refactor-native-build', '.cache/audit-linux-build', '.cache/audit-remote-core', '.cache/audit-web-dist',
+        'apps/android/.gradle', 'apps/android/.kotlin', 'apps/android/.cxx',
+        'apps/android/build', 'apps/android/app/build', 'apps/android/app/.cxx',
+        'apps/android/app/libs/netgo-mobile.aar', 'apps/android/app/libs/netgo-mobile-sources.jar',
+        'scripts/__pycache__', 'tests/tools/__pycache__', 'tests/__pycache__',
+        'apps/windows/tests/__pycache__', 'apps/ui/.cache'
+    )
+}
 if ($IncludeTestData) {
     # Generated installer fixtures; these are not installed station data.
     $taskTargets += @('.cache/installer-lab', '.cache/cleanup-before.json', '.cache/cleanup-after.json',

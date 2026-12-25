@@ -8,9 +8,9 @@
 
 ### 本轮验证和本地清理
 
-通过相关 Go 定向测试、65 项前端测试、Vue 类型检查、内嵌管理端构建、Windows 增量构建和 4 项原生测试。网络测试脚本仅检查 Python 语法。未运行全量回归、跨设备或长稳测试，未编译 Android、Apple 和 Linux 客户端。
+本轮复测 `internal/accounts`、`internal/api`、`internal/client`、`internal/session`、`internal/store`、`internal/site`、`internal/remote`、`internal/devices` 和 `internal/engine/netbird`，均通过。前端 85 项测试、Vue 类型检查和生产构建通过。此前 Windows 增量构建与 4 项原生测试通过，本轮未重跑完整平台矩阵。未运行全量回归、跨设备或长稳测试，未编译 Android、Apple 和 Linux 客户端。
 
-旧发行包、旧测试构建、日志和可再生成的缓存已移到 `.cache/manual-cleanup/20261225-refactor/`，原路径见目录内的 `inventory.csv`。本轮重建了内嵌管理端，未重新打包客户端。未发现待清理的业务数据库。保留了中断的长稳采样记录。隔离目录经 NTFS 无损压缩实测减少约 820 MiB，剩余约 865 MiB 待人工确认后删除。
+旧发行包、测试构建、日志和上游依赖副本先经过清单与源码校验，再删除归档中的 35,560 个文件，共 1,716,040,586 字节。Go 编译与模块缓存另清理 3,787,032,072 字节。合计清出 5,503,071,906 逻辑字节，约 5.12 GiB；审计副本保存在 `.cache/cleanup/20261225-refactor-closeout/`。清理前数据库清单的 28 条路径记录均对应 NetBird 或 modernc SQLite 依赖测试样本，含重复副本，没有业务数据库。随后清除一次性原生构建、两份验证输出、已核验的上游源码副本及语言缓存，共 5,842 个文件、449,520,789 字节（约 428.6 MiB）。当前 `dist`、`.tools`、验收采样记录和未完成矩阵的测试夹具均保留。本轮重建了内嵌管理端，未重新打包客户端。
 
 ## 2026-12-25 Windows 远控画面、全屏和设备授权（此前记录）
 

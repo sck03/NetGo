@@ -65,9 +65,9 @@ npm run dev
 
 共享原生的 OwnedWorker、CommandWorker 和 inventory 测试使用不受 `NDEBUG` 影响的检查，Release 构建也实际执行任务提交、退出和容量恢复；这三个 CTest 目标设置十秒超时。不要把带副作用的测试操作放入标准 `assert`。
 
-清理允许清单包含 `.cache/review`、当前 audit/refactor 构建产物及 refactor-YYYYMMDD 目录；`-IncludeTestData` 还包含审查探针和文本日志，`-IncludeToolchains` 包含审查使用的 Go/Node 及已下载 OpenSSL 源码，但 OpenSSL 存在未提交工作时拒绝删除。源码、可恢复用户配置和当前嵌入式 Web 页面不随构建缓存删除。`upstream-verified-*` 源码须先将变更保存到补丁并通过 `prepare-upstream.py` 完整核验，再单独清理，避免丢失未归档的补丁修改。
+清理允许清单包含 `.cache/review`、当前 audit/refactor 构建产物及 refactor-YYYYMMDD 目录；`-IncludeTestData` 还包含审查探针和文本日志，`-IncludeToolchains` 包含审查使用的 Go/Node 及已下载 OpenSSL 源码，但 OpenSSL 存在未提交工作时拒绝删除。源码、可恢复用户配置和当前嵌入式 Web 页面不随构建缓存删除。清理上游源码副本前，先用 `prepare-upstream.py` 完整核对锁定提交、补丁、replacement 和额外文件。
 
-本地体积清理：在 Windows 项目根运行 `scripts/clean-workspace.ps1` 预览，追加 `-Apply` 执行。默认清除可重建的依赖与构建缓存；`-IncludeTestData` 增加安装器实验样例和旧清理统计；`-IncludeSDK` 增加 Android NDK、平台和构建工具，保留命令行管理器和许可。`-IncludeToolchains` 进一步移除项目内 Go、版本化 Node、完整 Android SDK，以及可重新下载的原生 JSON/OpenSSL/Wintun 依赖。各选项仅影响脚本允许清单，父子目录会去重，并检查路径归属、目录联接和使用中的构建进程。
+Windows 项目根目录可运行 `scripts/clean-workspace.ps1` 预览，追加 `-Apply` 执行。默认清除可重建的依赖与构建缓存；`-GoCachesOnly` 只清 Go 编译和模块缓存；`-ReviewedOutputsOnly` 清本次审查过的一次性原生构建、带时间戳的验证目录、锁定上游源码副本和 npm/Node/Python 缓存。精确范围模式会保留当前 `dist`、`.tools` 和验收采样记录，且不能与其他清理选项组合。`-IncludeTestData` 增加安装器实验样例和旧清理统计；`-IncludeSDK` 增加 Android NDK、平台和构建工具，保留命令行管理器和许可。`-IncludeToolchains` 进一步移除项目内 Go、版本化 Node、完整 Android SDK，以及可重新下载的原生 JSON/OpenSSL/Wintun 依赖。脚本会检查路径归属、目录联接、受 Git 跟踪文件和使用中的构建进程。
 
 手动清理时按 `AGENTS.md` 约定，先预览，再将核对过的文件移到 `.cache/manual-cleanup/`，不执行 `-Apply`。明确要求自动清理时，单独核对本次生成的可再生文件。保留正在使用的工具链、运行引擎、身份、站点配置、业务数据库、签名文件和嵌入服务器的当前 Web 页面。不要把安装目录或运行数据放入工具链目录。
 
