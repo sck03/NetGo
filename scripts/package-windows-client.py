@@ -13,6 +13,11 @@ from verification import sha256, verify_archive
 
 ROOT = Path(__file__).resolve().parents[1]
 
+def openssl_license():
+    installed = ROOT / '.tools/openssl-native/LICENSE.txt'
+    # Allow repackaging previously prepared workspaces without rebuilding.
+    return installed if installed.is_file() else ROOT / '.tools/openssl-source/LICENSE.txt'
+
 def sums(folder):
     files = [p for p in sorted(folder.rglob('*')) if p.is_file() and p != folder / 'SHA256SUMS']
     (folder / 'SHA256SUMS').write_text(''.join(sha256(p) + '  ' + p.relative_to(folder).as_posix() + '\n' for p in files), encoding='utf-8')
@@ -37,7 +42,7 @@ def package_remote(version, arch):
         payload.mkdir()
         shutil.copy2(exe, payload / exe.name)
         shutil.copy2(ROOT/'THIRD_PARTY_NOTICES.md', payload)
-        shutil.copy2(ROOT/'.tools/openssl-source/LICENSE.txt', payload / 'OpenSSL-LICENSE.txt')
+        shutil.copy2(openssl_license(), payload / 'OpenSSL-LICENSE.txt')
         shutil.copy2(ROOT/'docs/DIRECT.zh-CN.md', payload / 'README.md')
         staged = Path(temp) / output.name
         archive(payload, staged)
@@ -75,7 +80,7 @@ def main():
         (payload / 'licenses').mkdir()
         prepared = Path(subprocess.check_output([shutil.which('python') or 'python', '-B', str(ROOT / 'scripts/prepare-upstream.py'), '--path-only'], text=True).strip())
         goroot=Path(subprocess.check_output(['go','env','GOROOT'],text=True).strip())
-        for file, name in [(prepared / 'LICENSE', 'netbird.txt'), (ROOT / '.tools/openssl-source/LICENSE.txt', 'openssl.txt'), (ROOT / '.tools/wintun-package/wintun/LICENSE.txt', 'wintun.txt'),(goroot/'LICENSE','go.txt')]:
+        for file, name in [(prepared / 'LICENSE', 'netbird.txt'), (openssl_license(), 'openssl.txt'), (ROOT / '.tools/wintun-package/wintun/LICENSE.txt', 'wintun.txt'),(goroot/'LICENSE','go.txt')]:
             if not file.is_file(): raise ValueError('license material missing: ' + str(file))
             shutil.copy2(file, payload / 'licenses' / name)
         setup = args.output / f'NetGo-{args.version}-windows-{args.arch}-Setup.exe'

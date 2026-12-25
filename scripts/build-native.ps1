@@ -16,9 +16,9 @@ Check-Exit
 cmake -S apps/windows -B .cache/native-build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DNETGO_VERSION=$nativeVersion" "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG" "-DJSON_INCLUDE=$root/.tools/native-json" "-DNETGO_OPENSSL_ROOT=$ssl"
 Check-Exit
 if($RemoteOnly){
- cmake --build .cache/native-build -j 4 --target netgo-direct remote-direct-tests direct-device-tests remote-device-tests
+ cmake --build .cache/native-build -j 4 --target netgo-direct remote-direct-tests direct-device-tests remote-device-tests remote-window-tests
  Check-Exit
- ctest --test-dir .cache/native-build --output-on-failure --no-tests=error -R '^(remote-direct|direct-device|remote-device)$'
+ ctest --test-dir .cache/native-build --output-on-failure --no-tests=error -R '^(remote-direct|direct-device|remote-device|remote-window)$'
  Check-Exit
 }else{
  cmake --build .cache/native-build -j 4

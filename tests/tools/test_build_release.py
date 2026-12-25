@@ -147,6 +147,8 @@ class ReleaseTests(unittest.TestCase):
             (remote/'wintun.dll').write_bytes(b'stale')
             meta = dict(product='remote', platform='windows', version='0.3.1', arch='amd64')
             with mock.patch.object(pack, 'ROOT', root), mock.patch.object(pack.subprocess, 'check_output', return_value=json.dumps(meta)):
+                self.assertEqual(pack.openssl_license(), root/'.tools/openssl-source/LICENSE.txt')
+                (root/'.tools/openssl-source').rename(root/'.tools/openssl-native')
                 pack.package_remote('0.3.1', 'amd64')
                 with self.assertRaises(ValueError): pack.package_remote('0.3.2', 'amd64')
             name = 'NetGoRemote-0.3.1-windows-amd64.zip'
@@ -155,6 +157,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue({name, name+'.sha256'} <= assets)
             self.assertNotIn('NetGoRemote.exe', assets)
             with zipfile.ZipFile(remote/name) as z:
+                self.assertEqual(z.read('OpenSSL-LICENSE.txt'), b'notice')
                 self.assertEqual(set(z.namelist()), {'NetGoRemote.exe', 'README.md', 'OpenSSL-LICENSE.txt', 'THIRD_PARTY_NOTICES.md', 'SHA256SUMS'})
             exe.write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'differs'): stage.assets(data, root)

@@ -13,7 +13,8 @@ struct Frame {
 struct HostCallbacks {
     std::function<bool()> running;
     std::function<void(std::string)> status;
-    std::function<bool(const std::string &, uint32_t, int64_t *)> consent;
+    // Zero denies. Direct hosts may grant a subset, sites require the exact ticket.
+    std::function<uint32_t(const std::string &, uint32_t, int64_t *)> consent;
     bool unattended = false;
     const ng_direct_identity *direct = nullptr; // owned by window until both workers join
     std::string bindAddress;
@@ -30,6 +31,7 @@ struct ViewerCallbacks {
     std::function<std::vector<Json>()> commands;
     std::function<void(Json)> event;
     std::function<bool()> displayActive;
+    std::function<bool()> muted;
 };
 std::string clipboardText(const std::optional<std::string> &value = std::nullopt);
 void host(video::MediaRuntime &media, const std::string &site, HostCallbacks callbacks);

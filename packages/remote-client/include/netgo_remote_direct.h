@@ -33,6 +33,15 @@ void ng_direct_identity_destroy(ng_direct_identity *identity);
  * a prompt. The site's global unattended flag is rejected. Cancel on revoke. */
 int32_t ng_direct_host_create(const ng_remote_host_options *, const ng_direct_identity *,
                               const char *address, uint16_t port, ng_remote_host **out);
+/* Alternative to options.consent for hosts with per-device permissions.
+ * Return zero to deny, or a VIEW-containing subset of offered. Only an
+ * explicit local grant for this authenticated peer may skip the prompt.
+ * For saved grants write their original Unix expiry, never a new lifetime. */
+typedef uint32_t (*ng_direct_select_access)(void *context, const char *peer,
+                                            uint32_t offered, int64_t *expires_unix);
+int32_t ng_direct_host_create_selective(const ng_remote_host_options *, const ng_direct_identity *,
+                                        const char *address, uint16_t port, ng_direct_select_access,
+                                        ng_remote_host **out);
 int32_t ng_direct_client_create(const ng_remote_client_options *, const ng_direct_identity *,
                                 const char *invitation, ng_remote_client **out);
 #ifdef __cplusplus

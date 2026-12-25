@@ -23,7 +23,7 @@
 #include "netgo_remote_client.h"
 #include <imm.h>
 #include <uxtheme.h>
-#include <commdlg.h>
+#include "remote_session_menu.hpp"
 #include "remote_files.hpp"
 #include "protocol_text.hpp"
 #include <utility>
@@ -46,7 +46,9 @@ HWND unattendedOption = nullptr, exchangeButton = nullptr;
 HWND qualityOption = nullptr, sharingNotice = nullptr;
 desktop::SharingWorker sharing;
 std::unique_ptr<desktop::DirectDevice> directDevice;
-HWND bindAddress = nullptr, deviceCode = nullptr;
+HWND bindAddress = nullptr, deviceCode = nullptr, copyCode = nullptr, sessionOptions = nullptr;
+bool pauseInput = false;
+std::atomic_bool muteAudio = false;
 std::string field(HWND control) {
     wchar_t value[160]{};
     GetWindowTextW(control, value, 160);
@@ -69,15 +71,16 @@ void updateFont() {
     for (auto child : {list, connectButton, hostButton, refreshButton, stopButton, permissions,
                        fullButton, notice, sharingNotice, unattendedOption, exchangeButton, qualityOption, moreButton})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
-    if (directDevice) for (auto child : {bindAddress, deviceCode, mapping})
+    if (directDevice) for (auto child : {bindAddress, deviceCode, mapping, copyCode, sessionOptions})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
-    if (directDevice) SendMessageW(deviceCode, WM_SETFONT, reinterpret_cast<WPARAM>(theme.small()), TRUE);
 }
 std::atomic_bool busy = false, closing = false, receiving = false;
 remote::ViewerSession viewing;
 std::thread worker;
 std::mutex mutex;
 std::shared_ptr<const desktop::Frame> frame;
+enum class Repaint { none, image, viewport };
+Repaint pendingPaint = Repaint::none; // protected by mutex, coalesced with the latest frame
 std::atomic_bool updatePending = false;
 void postUpdate() {
     if (!updatePending.exchange(true) && !PostMessageW(window, update, 0, 0)) updatePending = false;
@@ -102,48 +105,49 @@ void postStatus(std::string value) {
 desktop::remote_ui::Layout windowLayout() {
     RECT r{};
     GetClientRect(window, &r);
-    return {dpi, r};
+    return {dpi, r, fullscreen};
 }
-RECT displayRect() { return windowLayout().viewport(); }
 void layout() {
+    InvalidateRect(window, nullptr, FALSE);
+    if (fullscreen) return;
     const auto dimensions = windowLayout();
     const auto width = dimensions.width(), height = dimensions.height();
     auto move = [](HWND control, int x, int y, int w, int h) {
         MoveWindow(control, scale(x), scale(y), scale(w), scale(h), TRUE);
     };
     move(list, 32, 160, 268, directDevice ? 34 : 220);
-    move(permissions, 32, 204, 268, 34);
-    move(connectButton, 32, 248, 268, 38);
     move(exchangeButton, width - 368, 104, 128, 34);
     move(fullButton, width - 232, 104, 96, 34);
     move(stopButton, width - 128, 104, 96, 34);
     move(qualityOption, 32, 398, 268, 220);
     move(hostButton, 32, 438, 268, 38);
     if (directDevice) {
+        move(connectButton, 32, 204, 144, 38);
+        move(permissions, 184, 204, 116, 38);
+        move(sessionOptions, 32, 250, 268, 34);
         move(bindAddress, 32, 356, 184, 240);
         move(refreshButton, 224, 356, 76, 32);
         move(moreButton, 32, 484, 268, 34);
         move(mapping, 32, 526, 268, 30);
         move(unattendedOption, 32, 568, 268, 32);
-        move(deviceCode, 348, 48, width - 380, 22);
+        move(deviceCode, 348, 32, width - 530, 24);
+        move(copyCode, width - 174, 26, 142, 34);
     } else {
+        move(permissions, 32, 204, 268, 34);
+        move(connectButton, 32, 248, 268, 38);
         move(refreshButton, 32, 356, 128, 32);
         move(moreButton, 168, 356, 132, 32);
         move(unattendedOption, 32, 488, 268, 32);
     }
     move(notice, 348, height - 84, width - 380, 22);
     move(sharingNotice, 348, height - 56, width - 380, 22);
-    InvalidateRect(window, nullptr, TRUE);
-}
-desktop::layout::Rect imageRectLocked() {
-    auto r = displayRect();
-    return desktop::layout::fit({r.left, r.top, r.right, r.bottom}, frame ? frame->width : 0, frame ? frame->height : 0);
 }
 desktop::layout::Rect imageRect() {
+    const auto dimensions = windowLayout();
     std::lock_guard lock(mutex);
-    return imageRectLocked();
+    return frame ? dimensions.image(frame->width, frame->height) : desktop::layout::Rect{};
 }
-bool inputEnabled() { return receiving && (viewing.capabilities() & NG_REMOTE_INPUT); }
+bool inputEnabled() { return receiving && !pauseInput && (viewing.capabilities() & NG_REMOTE_INPUT); }
 Json selectedHost() {
     auto index = SendMessageW(list, CB_GETCURSEL, 0, 0);
     std::lock_guard lock(mutex);
@@ -155,7 +159,6 @@ void showPermissions(uint32_t mask) {
     SetWindowTextW(permissions, count ? (L"本次权限 · 观看及 " + std::to_wstring(count) + L" 项…").c_str() : L"本次权限 · 仅观看…");
 }
 void selectionChanged(bool explain) {
-    showPermissions(NG_REMOTE_VIEW);
     if (directDevice) {
         const auto invitation = field(list);
         char address[NG_DIRECT_INVITATION_SIZE]{};
@@ -164,11 +167,12 @@ void selectionChanged(bool explain) {
         EnableWindow(connectButton, !busy && valid);
         EnableWindow(permissions, !busy && valid);
         if (explain) {
-            if (valid) postStatus(std::string("目标地址：") + address + "；默认仅观看，可另选本次权限。");
+            if (valid) postStatus(std::string("目标地址：") + address + "。连接后可使用对方允许的功能。");
             else postStatus(invitation.empty() ? "请粘贴对方的直连邀请。" : "邀请无效，请粘贴另一台设备的完整邀请。");
         }
         return;
     }
+    showPermissions(NG_REMOTE_VIEW);
     auto host = selectedHost();
     auto caps = host.is_null() ? 0 : host.value("available_capabilities", 0u);
     EnableWindow(connectButton,
@@ -176,6 +180,28 @@ void selectionChanged(bool explain) {
     EnableWindow(permissions, !busy && (caps & NG_REMOTE_VIEW));
     if (explain && !host.is_null())
         postStatus(remote::hostLabel(host) + (remote::connectableHost(host) ? "；默认仅观看，可另选本次权限。" : ""));
+}
+void showWindowControls(bool show) {
+    for (auto child = GetWindow(window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
+        ShowWindow(child, show ? SW_SHOWNA : SW_HIDE);
+}
+bool fitMonitor() {
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor))
+        return false;
+    const auto &r = monitor.rcMonitor;
+    return SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                        SWP_FRAMECHANGED | SWP_NOACTIVATE);
+}
+void restoreWindow() {
+    fullscreen = false;
+    // SetWindowPlacement restores the previous maximized state, if any.
+    SetWindowLongPtrW(window, GWL_STYLE, windowStyle & ~WS_MAXIMIZE);
+    SetWindowPlacement(window, &placement);
+    SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    layout();
+    showWindowControls(true);
 }
 void toggleFullscreen() {
     if (!fullscreen && (!viewing.active || !receiving))
@@ -189,22 +215,15 @@ void toggleFullscreen() {
         if (!GetWindowPlacement(window, &placement))
             return;
         windowStyle = GetWindowLongPtrW(window, GWL_STYLE);
-        MONITORINFO monitor{};
-        monitor.cbSize = sizeof(monitor);
-        if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor))
-            return;
-        SetWindowLongPtrW(window, GWL_STYLE, windowStyle & ~WS_OVERLAPPEDWINDOW);
         fullscreen = true;
-        SetWindowPos(window, HWND_TOP, monitor.rcMonitor.left, monitor.rcMonitor.top,
-                     monitor.rcMonitor.right - monitor.rcMonitor.left,
-                     monitor.rcMonitor.bottom - monitor.rcMonitor.top, SWP_FRAMECHANGED);
+        SetFocus(window);
+        showWindowControls(false);
+        SetWindowLongPtrW(window, GWL_STYLE, (windowStyle & ~(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE)) | WS_POPUP);
+        if (!fitMonitor()) restoreWindow();
+        InvalidateRect(window, nullptr, FALSE);
     } else {
-        fullscreen = false;
-        SetWindowLongPtrW(window, GWL_STYLE, windowStyle);
-        SetWindowPlacement(window, &placement);
-        SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        restoreWindow();
     }
-    SetWindowTextW(fullButton, fullscreen ? L"退出全屏 (F11)" : L"全屏 (F11)");
 }
 void enableUnattended() {
     const auto context = pipeCall({{"action", "remote-context"}, {"site", site}}, [] { return sharing.active(); });
@@ -225,6 +244,7 @@ void stop() {
         std::lock_guard lock(mutex);
         receiving = false;
         frame = {};
+        pendingPaint = Repaint::viewport;
         inputs.clear();
         commands.clear();
     }
@@ -240,23 +260,23 @@ void sharingStatus(std::string value) {
     auto message = std::make_unique<std::wstring>(wide(value));
     if (PostMessageW(window, sharingUpdate, 0, reinterpret_cast<LPARAM>(message.get()))) message.release();
 }
-bool requestConsent(const std::string &user, uint32_t caps, int64_t *expires) {
+uint32_t requestConsent(const std::string &user, uint32_t caps, int64_t *expires) {
     auto request = std::make_shared<Consent>();
     request->user = user;
     request->caps = caps;
     auto future = request->result.get_future();
     auto p = std::make_unique<std::shared_ptr<Consent>>(request);
-    if (!PostMessageW(window, ask, 0, reinterpret_cast<LPARAM>(p.get()))) return false;
+    if (!PostMessageW(window, ask, 0, reinterpret_cast<LPARAM>(p.get()))) return 0;
     p.release();
     auto until = Clock::now() + std::chrono::seconds(15);
     while (sharing.active() && Clock::now() < until) {
         if (future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) continue;
-        if (!future.get() || !sharing.active()) return false;
+        if (!future.get() || !sharing.active()) return 0;
         if (expires) *expires = request->expires;
-        return true;
+        return request->caps;
     }
     request->expired = true;
-    return false;
+    return 0;
 }
 void syncSharing(bool resetChoice = false) {
     if (directDevice) {
@@ -268,8 +288,7 @@ void syncSharing(bool resetChoice = false) {
         const bool idle = !sharing.pending();
         EnableWindow(bindAddress, idle);
         EnableWindow(hostButton, !idle || (watchesDesktop && GetWindowTextLengthW(bindAddress) > 0));
-        EnableWindow(unattendedOption, !directDevice->trusted().empty());
-        SetWindowTextW(unattendedOption, directDevice->resumeAddress().empty() ? L"管理免确认授权…" : L"登录恢复已开启…");
+        SetWindowTextW(unattendedOption, directDevice->resumeAddress().empty() ? L"无人值守授权…" : L"无人值守授权 · 登录恢复已开启…");
         SetWindowTextW(hostButton, idle ? L"共享此电脑…" : L"停止本机共享");
         SendMessageW(qualityOption, CB_SETCURSEL, desktop::DirectDevice::quality(), 0);
         return;
@@ -334,6 +353,10 @@ desktop::ViewerCallbacks viewerCallbacks(uint64_t version) {
                 {
                     std::lock_guard lock(mutex);
                     if (!viewing.active || closing) return;
+                    if (!frame || frame->width != value->width || frame->height != value->height)
+                        pendingPaint = Repaint::viewport;
+                    else if (pendingPaint == Repaint::none)
+                        pendingPaint = Repaint::image;
                     frame = std::move(value);
                     receiving = true;
                 }
@@ -351,16 +374,18 @@ desktop::ViewerCallbacks viewerCallbacks(uint64_t version) {
                 if (!PostMessageW(window, eventMessage, version, reinterpret_cast<LPARAM>(p)))
                     delete p;
             },
-            [target] { return IsWindowVisible(target) && !IsIconic(target); }};
+            [target] { return IsWindowVisible(target) && !IsIconic(target); },
+            [] { return muteAudio.load(); }};
 }
-void startViewer(video::MediaRuntime &media, const std::string &id) {
+void startViewer(video::MediaRuntime &media, const std::string &id, uint32_t caps) {
     if (busy || closing) return;
     const auto started = viewing.begin();
     if (!started) return;
     busy = true;
     if (worker.joinable())
         worker.join();
-    const auto caps = requested;
+    pauseInput = false;
+    muteAudio = false;
     {
         std::lock_guard lock(mutex);
         commands.clear();
@@ -430,29 +455,9 @@ void submit(uint64_t token, Json command) {
     }
     if (!accepted) postStatus("操作尚未提交，任务队列已满，请稍后重试");
 }
-std::string chooseFile(bool save, const std::string &name = {}) {
-    wchar_t path[32768]{};
-    auto initial = wide(name);
-    if (initial.size() < 32768)
-        std::copy(initial.begin(), initial.end(), path);
-    OPENFILENAMEW o{};
-    o.lStructSize = sizeof(o);
-    o.hwndOwner = window;
-    o.lpstrFile = path;
-    o.nMaxFile = 32768;
-    o.lpstrFilter = L"所有文件\0*.*\0\0";
-    o.lpstrTitle = save ? L"保存下载（请使用新的文件名）" : L"上传文件";
-    o.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | (save ? 0 : OFN_FILEMUSTEXIST);
-    if (!(save ? GetSaveFileNameW(&o) : GetOpenFileNameW(&o)))
-        return {};
-    if (save && std::filesystem::exists(path)) {
-        postStatus("目标文件已存在，请选择其他文件名；下载不会覆盖原文件");
-        return {};
-    }
-    return utf8(path);
-}
-void exchangeMenu() {
+void exchangeMenu(bool options = false) {
     if (!viewing.active || !receiving) {
+        if (options) return;
         auto folder = dataRoot() / (directDevice ? L"DirectExchange" : L"Exchange");
         secureDirectory(folder);
         ShellExecuteW(window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -461,43 +466,54 @@ void exchangeMenu() {
     // Both native dialogs pump messages. A completed connection or a fresh
     // file list must not change the destination or file behind this menu.
     const auto token = viewing.transfer();
-    auto menu = CreatePopupMenu();
     const auto caps = viewing.capabilities();
-    const auto names = (caps & NG_REMOTE_DOWNLOAD) ? remoteFiles : std::vector<std::string>{};
-    AppendMenuW(menu, MF_STRING | ((caps & NG_REMOTE_CLIPBOARD) ? 0 : MF_GRAYED), 101, L"发送本机剪贴板");
-    AppendMenuW(menu, MF_STRING | ((caps & NG_REMOTE_CLIPBOARD) ? 0 : MF_GRAYED), 102, L"获取远端剪贴板");
-    AppendMenuW(menu, MF_STRING | ((caps & NG_REMOTE_UPLOAD) ? 0 : MF_GRAYED), 103, L"上传文件…");
-    AppendMenuW(menu, MF_STRING | ((caps & NG_REMOTE_DOWNLOAD) ? 0 : MF_GRAYED), 104, L"刷新远端文件列表");
-    AppendMenuW(menu, MF_STRING, 105, L"取消文件传输");
-    for (size_t i = 0; i < names.size(); ++i) {
-        auto label = L"下载：" + wide(names[i]);
-        AppendMenuW(menu, MF_STRING, 200 + i, label.c_str());
-    }
-    POINT point{};
-    GetCursorPos(&point);
-    auto selected =
-        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
-    DestroyMenu(menu);
-    if (!viewing.acceptsTransfer(token)) return;
     try {
-        if (selected == 101)
+        using desktop::SessionAction;
+        const auto choice = desktop::sessionMenu(window, options ? sessionOptions : exchangeButton,
+            options, bool(directDevice), caps, pauseInput, muteAudio, remoteFiles);
+        if (!viewing.acceptsTransfer(token) || caps != viewing.capabilities() || closing) return;
+        switch (choice.action) {
+        case SessionAction::sendText:
             submit(token, {{"action", "clipboard.set"}, {"text", desktop::clipboardText()}});
-        else if (selected == 102)
+            break;
+        case SessionAction::receiveText:
             submit(token, {{"action", "clipboard.get"}});
-        else if (selected == 103) {
-            auto p = chooseFile(false);
-            if (!p.empty())
-                submit(token, {{"action", "upload"}, {"path", p},
-                               {"name", remote::path_text(remote::utf8_path(p).filename())}});
-        } else if (selected == 104)
+            break;
+        case SessionAction::upload: {
+            const auto path = desktop::chooseFile(window, false);
+            if (!path.empty())
+                submit(token, {{"action", "upload"}, {"path", path},
+                               {"name", remote::path_text(remote::utf8_path(path).filename())}});
+            break;
+        }
+        case SessionAction::download: {
+            const auto path = desktop::chooseFile(window, true, choice.name);
+            if (!path.empty())
+                submit(token, {{"action", "download"}, {"name", choice.name}, {"path", path}});
+            break;
+        }
+        case SessionAction::refreshFiles:
             submit(token, {{"action", "file.list"}});
-        else if (selected == 105)
+            break;
+        case SessionAction::cancelTransfer:
             submit(token, {{"action", "cancel"}});
-        else if (selected >= 200 && size_t(selected - 200) < names.size()) {
-            const auto &name = names[size_t(selected - 200)];
-            auto p = chooseFile(true, name);
-            if (!p.empty())
-                submit(token, {{"action", "download"}, {"name", name}, {"path", p}});
+            break;
+        case SessionAction::toggleInput:
+            if (!pauseInput) queue({{"type", "release"}});
+            pauseInput = !pauseInput;
+            postStatus(pauseInput ? "已暂停键鼠操作，可在会话选项中恢复。" : "已恢复键鼠操作。");
+            break;
+        case SessionAction::toggleSound:
+            muteAudio = !muteAudio;
+            postStatus(muteAudio ? "已静音。" : "已恢复声音。");
+            break;
+        case SessionAction::showAccess: {
+            const auto text = L"本次允许：" + desktop::accessSummary(caps) +
+                L"。\n\n灰色功能未获授权或设备不支持。需要其他权限时，请在被控端更新授权后重新连接。";
+            MessageBoxW(window, text.c_str(), L"本次授权", MB_ICONINFORMATION);
+            break;
+        }
+        case SessionAction::none: break;
         }
     } catch (const std::exception &e) {
         postStatus(e.what());
@@ -505,12 +521,21 @@ void exchangeMenu() {
 }
 void manageDirectGrant(HWND owner) {
     const auto grants = directDevice->trusted();
-    if (grants.empty()) return;
     const auto saved = directDevice->resumeAddress();
     const auto address = field(bindAddress);
-    const auto choice = desktop::directGrantDialog(owner, grants, saved, address);
-    if (closing || grants != directDevice->trusted() || saved != directDevice->resumeAddress()) return;
-    if (choice.action == desktop::GrantAction::revoke) {
+    const auto current = [&] {
+        return !closing && grants == directDevice->trusted() && saved == directDevice->resumeAddress() &&
+            address == field(bindAddress);
+    };
+    const auto choice = desktop::directGrantDialog(owner, grants, saved, address, sharing.pending());
+    if (!current()) return;
+    if (choice.action == desktop::GrantAction::add && !sharing.pending()) {
+        const auto grant = desktop::chooseGrant(owner, directDevice->code(), grants);
+        if (!grant || !current() || sharing.pending() || !desktop::desktopAvailable()) return;
+        directDevice->remember(grant->peer, grant->caps, grant->days);
+        sharingStatus("已授权 " + utf8(desktop::deviceNumber(grant->peer)) + " 免确认 " +
+                      std::to_string(grant->days) + " 天。请开启共享，登录恢复需另行设置。");
+    } else if (choice.action == desktop::GrantAction::revoke) {
         sharing.cancel();
         directDevice->forget(choice.peer);
     } else if (choice.action == desktop::GrantAction::toggleResume) {
@@ -567,9 +592,13 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             SendMessageW(list, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴对方的直连邀请"));
             bindAddress = CreateWindowW(WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
                                          0, 0, 0, 0, h, reinterpret_cast<HMENU>(13), nullptr, nullptr);
-            auto label = wide("本机设备码：" + directDevice->code());
+            auto label = L"本机短号   " + desktop::deviceNumber(directDevice->code());
             deviceCode = CreateWindowW(L"EDIT", label.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_READONLY | ES_AUTOHSCROLL,
                                        0, 0, 0, 0, h, nullptr, nullptr, nullptr);
+            copyCode = CreateWindowW(L"BUTTON", L"复制完整设备码", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                     0, 0, 0, 0, h, reinterpret_cast<HMENU>(14), nullptr, nullptr);
+            sessionOptions = CreateWindowW(L"BUTTON", L"会话选项与剪贴板…", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW | WS_DISABLED,
+                                           0, 0, 0, 0, h, reinterpret_cast<HMENU>(15), nullptr, nullptr);
         } else list = CreateWindowW(WC_COMBOBOXW, L"",
                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 12, 12, 280,
                              200, h, reinterpret_cast<HMENU>(1), nullptr, nullptr);
@@ -596,7 +625,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         fullButton = CreateWindowW(L"BUTTON", L"全屏 (F11)", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 554, 48, 150,
                                    28, h, reinterpret_cast<HMENU>(8), nullptr, nullptr);
         EnableWindow(fullButton, FALSE);
-        unattendedOption = CreateWindowW(L"BUTTON", directDevice ? L"管理免确认授权…" : L"无人值守并在登录后恢复",
+        unattendedOption = CreateWindowW(L"BUTTON", directDevice ? L"无人值守授权…" : L"无人值守并在登录后恢复",
                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | (directDevice ? BS_PUSHBUTTON : BS_AUTOCHECKBOX), 12, 80, 270,
                                          28, h, reinterpret_cast<HMENU>(9), nullptr, nullptr);
         exchangeButton = CreateWindowW(L"BUTTON", L"剪贴板与文件…", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 300,
@@ -610,7 +639,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         sharingNotice = CreateWindowW(L"STATIC", L"本机共享尚未开启", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS,
                                       12, 138, 790, 24, h, nullptr, nullptr, nullptr);
         if (directDevice) {
-            SetWindowTextW(connectButton, L"直连");
+            SetWindowTextW(connectButton, L"远程控制");
+            SetWindowTextW(permissions, L"仅观看");
+            SetWindowTextW(exchangeButton, L"本机交换目录");
+            SetWindowTextW(stopButton, L"断开连接");
             SetWindowTextW(refreshButton, L"刷新 IP");
             SetWindowTextW(moreButton, L"复制邀请");
         }
@@ -650,11 +682,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_COMMAND: {
         auto *media = reinterpret_cast<video::MediaRuntime *>(GetWindowLongPtrW(h, GWLP_USERDATA));
         if (closing || !media) return 0;
-        if (LOWORD(w) == 6 && !busy) {
-            const auto host = directDevice ? Json() : selectedHost();
-            const uint32_t available = directDevice ? uint32_t(NG_REMOTE_ALL_CAPABILITIES) :
-                host.is_object() ? host.value("available_capabilities", 0u) : 0u;
-            const auto mask = desktop::choosePermissions(h, permissions, requested, available);
+        if (!directDevice && LOWORD(w) == 6 && !busy) {
+            const auto host = selectedHost();
+            const uint32_t available = host.is_object() ? host.value("available_capabilities", 0u) : 0u;
+            const auto mask = desktop::choosePermissions(h, requested, available);
             if (!closing && !busy) { showPermissions(mask); postStatus("本次请求：" + utf8(desktop::accessSummary(mask))); }
             return 0;
         }
@@ -667,7 +698,18 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             try {
                 switch (LOWORD(w)) {
                 case 1: if (HIWORD(w) == EN_CHANGE && !busy) selectionChanged(true); return 0;
-                case 2: if (IsWindowEnabled(connectButton)) startViewer(*media, field(list)); return 0;
+                case 2:
+                case 6:
+                    if (IsWindowEnabled(connectButton))
+                        startViewer(*media, field(list), LOWORD(w) == 6 ? NG_REMOTE_VIEW : NG_REMOTE_ALL_CAPABILITIES);
+                    return 0;
+                case 14:
+                    desktop::clipboardText(directDevice->code());
+                    postStatus("完整设备码已复制。请通过可信渠道提供给被控端核对或授权。");
+                    return 0;
+                case 15:
+                    exchangeMenu(true);
+                    return 0;
                 case 3:
                     if (sharing.pending()) {
                         sharing.cancel();
@@ -703,7 +745,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (LOWORD(w) == 2 && !busy) {
             auto host = selectedHost();
             if (remote::connectableHost(host))
-                startViewer(*media, host.at("id"));
+                startViewer(*media, host.at("id"), requested);
         } else if (LOWORD(w) == 3) {
             if (sharing.pending()) {
                 sharing.cancel();
@@ -787,16 +829,29 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         updatePending = false;
         std::string text;
         bool changed;
+        const auto dimensions = windowLayout();
+        auto dirty = dimensions.viewport();
+        bool redraw;
         {
             std::lock_guard lock(mutex);
             changed = std::exchange(statusChanged, false);
             if (changed) text = status;
+            const auto paint = std::exchange(pendingPaint, Repaint::none);
+            redraw = !frame || paint != Repaint::none;
+            if (frame && paint == Repaint::image) {
+                const auto r = dimensions.image(frame->width, frame->height);
+                dirty = {r.left, r.top, r.right, r.bottom};
+            }
         }
         if (changed) SetWindowTextW(notice, wide(text).c_str());
         const bool canExpand = fullscreen || (viewing.active && receiving);
         if (bool(IsWindowEnabled(fullButton)) != canExpand) EnableWindow(fullButton, canExpand);
-        auto rect = displayRect();
-        InvalidateRect(h, &rect, FALSE);
+        const bool connected = viewing.active && receiving;
+        if (directDevice && bool(IsWindowEnabled(sessionOptions)) != connected) {
+            EnableWindow(sessionOptions, connected);
+            SetWindowTextW(exchangeButton, connected ? L"文件传输…" : L"本机交换目录");
+        }
+        if (redraw) InvalidateRect(h, &dirty, FALSE);
         return 0;
     }
     case sharingUpdate: {
@@ -851,6 +906,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         } else {
             std::lock_guard lock(mutex);
             frame = {};
+            pendingPaint = Repaint::none;
             inputs.clear();
             commands.clear();
             remoteFiles.clear();
@@ -858,6 +914,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetWindowTextW(h, windowTitle());
         busy = false;
         EnableWindow(fullButton, FALSE);
+        if (directDevice) {
+            EnableWindow(sessionOptions, FALSE);
+            SetWindowTextW(exchangeButton, L"本机交换目录");
+        }
         for (auto control : {list, refreshButton})
             EnableWindow(control, TRUE);
         EnableWindow(moreButton, directDevice ? GetWindowTextLengthW(bindAddress) > 0 : !nextAfter.empty());
@@ -866,6 +926,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_GETMINMAXINFO: {
+        if (fullscreen) break;
         RECT r{0, 0, scale(840), scale(630)};
         AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
         auto limits = reinterpret_cast<MINMAXINFO *>(l);
@@ -873,7 +934,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_SIZE:
-        layout();
+        if (w != SIZE_MINIMIZED) layout();
         return 0;
     case WM_THEMECHANGED:
     case WM_SETTINGCHANGE:
@@ -897,24 +958,37 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         break;
     }
+    case WM_DISPLAYCHANGE:
+        if (fullscreen && !IsIconic(h) && !fitMonitor()) restoreWindow();
+        return 0;
     case WM_DPICHANGED: {
         dpi = HIWORD(w);
         updateFont();
+        if (fullscreen) {
+            if (!fitMonitor()) restoreWindow();
+            return 0;
+        }
         auto r = reinterpret_cast<RECT *>(l);
         SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
         layout();
         return 0;
     }
+    case WM_ERASEBKGND:
+        return TRUE; // WM_PAINT owns the entire client, including the letterbox bars.
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         auto dc = BeginPaint(h, &paint);
-        theme.paint(dc, windowLayout(), bool(directDevice));
-        auto area = displayRect();
+        const auto dimensions = windowLayout();
         std::shared_ptr<const desktop::Frame> visible;
         { std::lock_guard lock(mutex); visible = frame; }
-        auto r = desktop::layout::fit({area.left,area.top,area.right,area.bottom},visible ? visible->width : 0,visible ? visible->height : 0);
-        if (visible && !visible->bgra.empty()) {
+        const auto r = visible && !visible->bgra.empty() ? dimensions.image(visible->width, visible->height)
+                                                       : desktop::layout::Rect{};
+        theme.paintBackground(dc, dimensions, paint.rcPaint, bool(directDevice), r);
+        const RECT video{r.left, r.top, r.right, r.bottom};
+        const bool hasImage = r.right > r.left && r.bottom > r.top;
+        if (hasImage && RectVisible(dc, &video)) {
+            // The shared frame pins the decoder's BGRA buffer through this single presentation.
             BITMAPINFO info{};
             info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             info.bmiHeader.biWidth = LONG(visible->width);
@@ -925,8 +999,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             SetStretchBltMode(dc, COLORONCOLOR);
             StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, int(visible->width),
                           int(visible->height), visible->bgra.data(), &info, DIB_RGB_COLORS, SRCCOPY);
-        } else {
-            theme.empty(dc, area, listing, viewing.active);
+        } else if (!hasImage && !fullscreen) {
+            theme.empty(dc, dimensions.viewport(), listing, viewing.active);
         }
         EndPaint(h, &paint);
         return 0;

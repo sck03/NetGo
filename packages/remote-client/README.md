@@ -9,12 +9,17 @@ other. Cancel, join the caller's worker, then destroy the handle.
 [`netgo_remote_direct.h`](include/netgo_remote_direct.h) creates an independent
 identity from system randomness or a dedicated OS-protected 32-byte seed. It
 never exports that seed. `ng_direct_client_create` pins the host using an NGD1
-invitation; `ng_direct_host_create` listens on one numeric address and requires
-local consent for the authenticated peer and negotiated permissions. The
-invitation alone grants nothing. No site tokens, tickets, control callbacks,
-VPN or sign-in are needed. The site unattended flag is not valid in this mode.
-Windows can remember an explicit per-device grant; other desktop hosts prompt
-for each connection. A 15-second monotonic heartbeat deadline bounds liveness.
+invitation. The invitation alone grants nothing. Both host factories listen on
+one numeric address and require a local authorization decision after peer
+authentication. Direct mode rejects the site unattended flag.
+
+`ng_direct_host_create` takes a yes/no decision on the intersection of requested
+and available permissions. Windows uses `ng_direct_host_create_selective` to
+allow a subset of that intersection. The host rejects decisions that omit VIEW
+or add any other permission. Media, input and file commands share the resulting
+grant. Windows, Linux and macOS can remember explicit per-device grants. Saved
+grants retain their original expiration on reconnect. A 15-second monotonic
+heartbeat deadline bounds liveness.
 See the [operator guide](../../docs/DIRECT.zh-CN.md).
 
 ## Site mode

@@ -52,6 +52,17 @@ int main() {
     DirectDevice loaded;
     check(device.code() == loaded.code() && loaded.permits(a, control) && loaded.permits(a, view), "restore grant");
     check(!loaded.permits(b, view) && !loaded.permits(a, control | NG_REMOTE_AUDIO) && !loaded.permits(a, 0), "grant scope");
+    const auto limited = loaded.savedAccess(a, NG_REMOTE_ALL_CAPABILITIES);
+    check(limited && limited->caps == control && limited->expires == loaded.nextExpiry() &&
+          !loaded.savedAccess(b, NG_REMOTE_ALL_CAPABILITIES) && !loaded.savedAccess(a, NG_REMOTE_UPLOAD),
+          "unattended negotiation must retain peer, scope and expiry");
+    loaded.remember(a, control | NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD | NG_REMOTE_CLIPBOARD, 1);
+    const auto files = DirectDevice().savedAccess(a, NG_REMOTE_ALL_CAPABILITIES);
+    const auto passive = loaded.savedAccess(a, view);
+    check(files && files->caps == (control | NG_REMOTE_UPLOAD | NG_REMOTE_DOWNLOAD | NG_REMOTE_CLIPBOARD) &&
+          passive && passive->caps == view && !loaded.savedAccess(a, NG_REMOTE_ALL_CAPABILITIES, files->expires),
+          "remembered file access, viewer restriction or expiry");
+    loaded.remember(a, control, 1);
     check(!loginItem && loaded.resumeAddress().empty(), "login opt-in required");
     mustFail([&] { loaded.setResume("0.0.0.0"); });
     failWrite = true;
@@ -76,7 +87,8 @@ int main() {
     failWrite = false;
     check(loaded.permits(a, view) && loginItem, "failed revoke changed consent");
     loaded.forget(a);
-    check(!loginItem && loaded.permits(b, view) && !DirectDevice().permits(a, view), "per-device revoke");
+    check(!loginItem && loaded.permits(b, view) && !DirectDevice().permits(a, view) &&
+          !loaded.savedAccess(a, NG_REMOTE_ALL_CAPABILITIES), "per-device revoke");
     loaded.setResume(ip);
     failLogin = true;
     mustFail([&] { loaded.setResume({}); });

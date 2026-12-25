@@ -77,6 +77,13 @@ std::vector<std::string> DirectDevice::addresses() {
 bool DirectDevice::permits(const std::string &peer, uint32_t caps, int64_t now) const {
     return ng_direct_device_permits_at(device.get(),peer.c_str(),caps,now,nullptr)==1;
 }
+std::optional<DirectGrant> DirectDevice::savedAccess(const std::string &peer, uint32_t offered, int64_t now) const {
+    const auto it = grants.find(peer);
+    if (it == grants.end()) return std::nullopt;
+    const auto allowed = offered & it->second.caps;
+    if (!permits(peer, allowed, now)) return std::nullopt;
+    return DirectGrant{allowed, it->second.expires};
+}
 int64_t DirectDevice::nextExpiry() const {
     int64_t next = 0;
     for (const auto &[_, grant] : grants) if (!next || grant.expires < next) next = grant.expires;

@@ -129,6 +129,7 @@ struct Gate {
 struct ng_remote_host {
     ng_remote_host_options o{};
     DirectEndpoint direct;
+    ng_direct_select_access selectAccess = nullptr;
     std::string site, name, platform, directory;
     std::atomic_bool cancelled = false, started = false;
     std::mutex control;
@@ -477,10 +478,12 @@ void runDirect(ng_remote_host &h) {
             const auto &requested = hello.at("capabilities");
             require(requested.is_number_unsigned() && requested <= NG_REMOTE_ALL_CAPABILITIES,
                     "remote_capabilities_mismatch");
-            const auto caps = requested.get<uint32_t>() & h.o.capabilities;
-            require((caps & NG_REMOTE_VIEW) && live(), "remote_capabilities_mismatch");
+            const auto offered = requested.get<uint32_t>() & h.o.capabilities;
+            require((offered & NG_REMOTE_VIEW) && live(), "remote_capabilities_mismatch");
             int64_t expires = 0;
-            if (h.o.consent(h.o.context, code.c_str(), caps, &expires) != 1) {
+            const auto caps = h.selectAccess ? h.selectAccess(h.o.context, code.c_str(), offered, &expires)
+                : h.o.consent(h.o.context, code.c_str(), offered, &expires) == 1 ? offered : 0u;
+            if (!(caps & NG_REMOTE_VIEW) || (caps & ~offered)) {
                 if (live()) connection->send({Kind::close, {}});
                 throw std::runtime_error("remote_consent_denied");
             }
@@ -614,14 +617,15 @@ void run(ng_remote_host &h) {
     h.status("remote_host_stopped");
 }
 } // namespace
-static int32_t createHost(const ng_remote_host_options *o, DirectEndpoint direct, ng_remote_host **out) {
+static int32_t createHost(const ng_remote_host_options *o, DirectEndpoint direct, ng_remote_host **out,
+                          ng_direct_select_access selectAccess = nullptr) {
     if (!out)
         return -1;
     *out = nullptr;
     if (!o || o->struct_size != sizeof(*o) || o->abi_version != NG_REMOTE_HOST_ABI ||
         (!direct.local && (!o->site_id || !o->control)) ||
         !o->name || !o->platform || !o->active || !o->open || !o->poll || !o->close ||
-        !o->consent || o->unattended > 1 || !(o->capabilities & NG_REMOTE_VIEW) ||
+        (!o->consent && !selectAccess) || o->unattended > 1 || !(o->capabilities & NG_REMOTE_VIEW) ||
         (o->capabilities & ~uint32_t(NG_REMOTE_ALL_CAPABILITIES)) ||
         ((o->capabilities & NG_REMOTE_INPUT) && !o->input) ||
         ((o->capabilities & NG_REMOTE_CLIPBOARD) && !o->clipboard) ||
@@ -632,6 +636,7 @@ static int32_t createHost(const ng_remote_host_options *o, DirectEndpoint direct
         auto h = std::make_unique<ng_remote_host>();
         h->o = *o;
         h->direct = std::move(direct);
+        h->selectAccess = selectAccess;
         if (!h->direct.local) h->site = o->site_id;
         h->name = o->name;
         h->platform = o->platform;
@@ -651,11 +656,16 @@ extern "C" int32_t ng_remote_host_create(const ng_remote_host_options *o, ng_rem
 }
 extern "C" int32_t ng_direct_host_create(const ng_remote_host_options *o, const ng_direct_identity *identity,
                                          const char *address, uint16_t port, ng_remote_host **out) {
+    return ng_direct_host_create_selective(o, identity, address, port, nullptr, out);
+}
+extern "C" int32_t ng_direct_host_create_selective(const ng_remote_host_options *o, const ng_direct_identity *identity,
+                                                   const char *address, uint16_t port, ng_direct_select_access selectAccess,
+                                                   ng_remote_host **out) {
     if (out) *out = nullptr;
     if (!identity || !address || !*address || !port || !o || o->unattended) return -1;
     try {
         if (!netgo::remote::validEndpoint(address, port)) return -1;
-        return createHost(o, {identity->key, address, port, {}}, out);
+        return createHost(o, {identity->key, address, port, {}}, out, selectAccess);
     } catch (...) { return -2; }
 }
 extern "C" int32_t ng_remote_host_run(ng_remote_host *h) {

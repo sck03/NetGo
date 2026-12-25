@@ -29,7 +29,13 @@ void label(HDC dc, RECT r, const wchar_t *value, HFONT font, COLORREF color, UIN
 RECT Layout::rect(int x, int y, int w, int h) const { return {px(x), px(y), px(x + w), px(y + h)}; }
 RECT Layout::sidebar() const { return rect(16, 88, 300, height() - 104); }
 RECT Layout::session() const { return rect(332, 88, width() - 348, height() - 104); }
-RECT Layout::viewport() const { return rect(348, 156, width() - 380, height() - 254); }
+RECT Layout::viewport() const {
+    return fullscreen ? client : rect(348, 156, width() - 380, height() - 254);
+}
+layout::Rect Layout::image(unsigned width, unsigned height) const {
+    const auto area = viewport();
+    return layout::fit({area.left, area.top, area.right, area.bottom}, width, height);
+}
 void Theme::reset() {
     for (auto font : {body_, small_, heading_, brand_}) if (font) DeleteObject(font);
     for (auto brush : {canvas_, surface_}) if (brush) DeleteObject(brush);
@@ -53,7 +59,24 @@ void Theme::refresh(UINT dpi) {
     surface_ = CreateSolidBrush(contrast_ ? GetSysColor(COLOR_WINDOW) : paperColor);
 }
 COLORREF Theme::text() const { return contrast_ ? GetSysColor(COLOR_WINDOWTEXT) : ink; }
-void Theme::paint(HDC dc, const Layout &l, bool direct) const {
+void Theme::paintBackground(HDC dc, const Layout &l, const RECT &dirty, bool direct,
+                            layout::Rect image) const {
+    // Keep the previous frame visible until the decoded replacement is blitted.
+    // This also applies when Windows invalidates the entire window during a resize.
+    if (dirty.left >= image.left && dirty.top >= image.top &&
+        dirty.right <= image.right && dirty.bottom <= image.bottom) return;
+    const auto area = l.viewport();
+    const int saved = SaveDC(dc);
+    if (!saved) return;
+    if (image.right > image.left && image.bottom > image.top)
+        ExcludeClipRect(dc, image.left, image.top, image.right, image.bottom);
+    if (!l.fullscreen && (dirty.left < area.left || dirty.top < area.top ||
+                          dirty.right > area.right || dirty.bottom > area.bottom))
+        paintChrome(dc, l, direct);
+    fill(dc, area, l.fullscreen ? RGB(0, 0, 0) : contrast_ ? GetSysColor(COLOR_WINDOW) : stage);
+    RestoreDC(dc, saved);
+}
+void Theme::paintChrome(HDC dc, const Layout &l, bool direct) const {
     const auto foreground = text(), subtle = contrast_ ? foreground : muted;
     FillRect(dc, &l.client, canvas_);
     const auto paper = contrast_ ? GetSysColor(COLOR_WINDOW) : paperColor;
@@ -70,7 +93,6 @@ void Theme::paint(HDC dc, const Layout &l, bool direct) const {
     label(dc, l.rect(32, 334, 268, 20), direct ? L"本机监听地址" : L"仅共享当前已登录的用户桌面", small_, subtle);
     label(dc, l.rect(348, 104, 104, 32), L"远程会话", heading_, foreground);
     fill(dc, l.rect(348, 146, l.width() - 380, 1), edge);
-    fill(dc, l.viewport(), contrast_ ? GetSysColor(COLOR_WINDOW) : stage);
 }
 void Theme::empty(HDC dc, RECT area, bool listing, bool connecting) const {
     const int center = (area.left + area.right) / 2, middle = (area.top + area.bottom) / 2;

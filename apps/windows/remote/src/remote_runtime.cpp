@@ -275,7 +275,7 @@ void host(video::MediaRuntime &media, const std::string &site, HostCallbacks cb)
         }
     };
     o.consent = [](void *p, const char *user, uint32_t caps, int64_t *expires) -> int32_t {
-        return static_cast<Host *>(p)->cb.consent(user, caps, expires);
+        return static_cast<Host *>(p)->cb.consent(user, caps, expires) == caps;
     };
     o.open = [](void *p, uint32_t caps, uint32_t *w, uint32_t *height, uint32_t *rate) -> int32_t {
         try {
@@ -437,8 +437,11 @@ void host(video::MediaRuntime &media, const std::string &site, HostCallbacks cb)
         h.cb.status(netgo::remote::accessMessage(text));
     };
     ng_remote_host *raw = nullptr;
+    const auto selectAccess = [](void *p, const char *peer, uint32_t offered, int64_t *expires) -> uint32_t {
+        return static_cast<Host *>(p)->cb.consent(peer, offered, expires);
+    };
     const auto result = h.cb.direct
-        ? ng_direct_host_create(&o, h.cb.direct, h.cb.bindAddress.c_str(), NG_DIRECT_PORT, &raw)
+        ? ng_direct_host_create_selective(&o, h.cb.direct, h.cb.bindAddress.c_str(), NG_DIRECT_PORT, selectAccess, &raw)
         : ng_remote_host_create(&o, &raw);
     if (result != 0)
         throw Error(netgo::remote::accessMessage("remote_host_failed"));
@@ -559,7 +562,7 @@ void view(video::MediaRuntime &media, const std::string &site, const std::string
     options.audio = [](void *p, const uint8_t *bytes, size_t size) -> int32_t {
         try {
             auto& b = *static_cast<Bridge *>(p);
-            if (b.sound) b.sound->play(bytes, size);
+            if (b.sound && (!b.cb.muted || !b.cb.muted())) b.sound->play(bytes, size);
             return 0;
         } catch (...) {
             auto& b = *static_cast<Bridge *>(p);
@@ -598,7 +601,7 @@ void view(video::MediaRuntime &media, const std::string &site, const std::string
             auto text = netgo::remote::accessMessage(code);
             if (std::string_view(code) == "remote_connected")
                 text += (b.capabilities & NG_REMOTE_AUDIO) && !b.sound
-                    ? "（声音不可用）" : "，点击“停止”结束远程桌面";
+                    ? "（声音不可用）" : "，按 F11 切换全屏";
             b.cb.status(text);
         } catch (...) {
         }

@@ -4,6 +4,7 @@
 #include "netgo_remote_device.h"
 #include <ctime>
 #include <map>
+#include <optional>
 
 namespace netgo::desktop {
 struct DirectGrant {
@@ -31,6 +32,8 @@ class DirectDevice {
     static constexpr size_t maxGrants = NG_DIRECT_DEVICE_MAX_GRANTS;
     const DirectGrants &trusted() const { return grants; }
     bool permits(const std::string &peer, uint32_t caps, int64_t now = std::time(nullptr)) const;
+    std::optional<DirectGrant> savedAccess(const std::string &peer, uint32_t offered,
+                                           int64_t now = std::time(nullptr)) const;
     void remember(const std::string &peer, uint32_t caps, unsigned days);
     int64_t nextExpiry() const;
     bool expire(int64_t now = std::time(nullptr));

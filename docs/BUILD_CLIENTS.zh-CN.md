@@ -9,7 +9,9 @@
 ./scripts/build-native.ps1 -RemoteOnly -Toolchain 'D:\msys64\ucrt64' -Python (Get-Command python).Source
 ```
 
-只构建 `netgo-direct` 和直连、设备授权、公共持久身份三项测试，准备依赖时跳过 Wintun，不下载或构建 NetBird。使用同一套 OpenSSL、JSON、原生媒体库及 UI，不链接 VPN 连接目标 `netgo-connection`。产物在 `dist/remote-windows-amd64`：`NetGoRemote.exe`、版本化 ZIP、`SHA256SUMS`。重新打包已有 EXE 用 `python -B scripts/package-windows-client.py --remote-only`，不能代替重新编译和测试。
+只构建 `netgo-direct` 和直连、设备授权、公共持久身份、窗口绘制四项测试，准备依赖时跳过 Wintun，不下载或构建 NetBird。使用同一套 OpenSSL、JSON、原生媒体库及 UI，不链接 VPN 连接目标 `netgo-connection`。产物在 `dist/remote-windows-amd64`，包含 `NetGoRemote.exe`、版本化 ZIP、`SHA256SUMS`。重新打包已有 EXE 用 `python -B scripts/package-windows-client.py --remote-only`，不能代替重新编译和测试。
+
+`prepare-native.ps1` 将 OpenSSL 许可证与静态库一起保存在 `.tools/openssl-native`。固定版本、头文件、静态库及许可证齐全时，重新构建独立包无需保留 OpenSSL 源码检出。完整客户端仍需校验 NetBird 和 Dex 的固定源码及补丁，清理对应缓存后首次打包可能需要联网。
 
 完整 Windows 工作流额外构建安装版与绿色版，发布暂存要求三种包齐全。直连 ZIP 只含独立 EXE、操作说明、第三方通知、OpenSSL 许可及包内摘要；暂存还要核对内部摘要和 EXE 与构建结果一致。独立 EXE 预算 8 MiB，完整 EXE 预算 10 MiB；均检查 PE 依赖，预算不包含 VPN 引擎或安装器。
 
