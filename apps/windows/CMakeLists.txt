@@ -30,7 +30,8 @@ add_subdirectory(../../packages/remote-ticket remote-ticket)
 add_subdirectory(../../packages/remote-transport remote-transport)
 add_subdirectory(../../packages/remote-client remote-client)
 add_library(netgo-remote-window STATIC src/remote_process.cpp remote/src/remote_runtime.cpp
-    remote/src/host_input.cpp remote/src/remote_window.cpp remote/src/remote_window_ui.cpp remote/src/remote_dialogs.cpp
+    remote/src/host_input.cpp remote/src/host_capture.cpp remote/src/remote_window.cpp
+    remote/src/remote_window_sharing.cpp remote/src/remote_window_viewer.cpp remote/src/remote_window_ui.cpp remote/src/remote_dialogs.cpp
     remote/src/remote_consent.cpp remote/src/remote_session_menu.cpp remote/src/direct_device.cpp)
 target_include_directories(netgo-remote-window PUBLIC remote/include)
 target_link_libraries(netgo-remote-window PUBLIC netgo-keys netgo-capture netgo-video netgo-audio
@@ -72,6 +73,10 @@ if(BUILD_TESTING)
   add_executable(remote-window-tests remote/tests/window_ui_tests.cpp remote/src/remote_access.rc app.rc)
   target_link_libraries(remote-window-tests PRIVATE netgo-remote-window)
   add_test(NAME remote-window COMMAND remote-window-tests)
+  add_executable(remote-host-capture-tests remote/tests/host_capture_tests.cpp)
+  target_link_libraries(remote-host-capture-tests PRIVATE netgo-remote-window)
+  add_test(NAME remote-host-capture COMMAND remote-host-capture-tests)
+  set_tests_properties(remote-host-capture PROPERTIES TIMEOUT 10)
   add_executable(ui-status-tests tests/ui_status_tests.cpp src/ui_status.cpp)
   target_link_libraries(ui-status-tests PRIVATE netgo-platform)
   add_test(NAME ui-status COMMAND ui-status-tests)

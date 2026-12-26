@@ -9,6 +9,7 @@
 #include "netgo_remote_session_fence.hpp"
 #include "remote_transport.hpp"
 #include "remote_input.hpp"
+#include "remote_input_clock.hpp"
 #include "remote_input_dispatch.hpp"
 #include "remote_file_commands.hpp"
 #include "remote_commands.hpp"
@@ -336,7 +337,7 @@ void serve(ng_remote_host &h, Connection &channel, uint32_t caps, const Access &
         ~Revoke() { access.revoke(); }
     } revoke{access};
     channel.send(message(Kind::accepted, {{"width", format.width}, {"height", format.height},
-                                          {"fps", format.fps}, {"capabilities", caps}}));
+                                          {"fps", format.fps}, {"capabilities", caps}, {"input_clock_ms", monotonic_time_ms()}}));
     h.status("remote_host_connected");
     uint64_t commandWindow = monotonic_time_ms(), lastCommand = commandWindow;
     uint64_t lastKeyframeRequest = 0;
@@ -344,6 +345,7 @@ void serve(ng_remote_host &h, Connection &channel, uint32_t caps, const Access &
     uint32_t idleWait = 0;
     uint64_t nextEcho = 0;
     InputDispatch input;
+    InputBatchFence inputFence;
     auto applyInput = [&](const Json& event, std::function<bool()>& active) {
         require(h.o.input, "remote_input_unavailable");
         auto text = event.dump();
@@ -393,7 +395,7 @@ void serve(ng_remote_host &h, Connection &channel, uint32_t caps, const Access &
                 if (access.direct) access.direct->heartbeat();
                 const auto now = monotonic_time_ms();
                 if (now >= nextEcho) {
-                    channel.enqueue(std::move(m));
+                    channel.enqueue({Kind::ping, InputClock::echo(m.body.front(), now)});
                     nextEcho = now + 500;
                 }
             } else if (m.kind == Kind::keyframe_request) {
@@ -415,7 +417,8 @@ void serve(ng_remote_host &h, Connection &channel, uint32_t caps, const Access &
                 require(applyInput(Json{{"type", "release"}}, release) == 0, "remote_input_unavailable");
             } else if (m.kind == Kind::input) {
                 require(access.check(NG_REMOTE_INPUT), "remote_command_forbidden");
-                input.submit(json(m));
+                auto batch = inputFence.accept(json(m), monotonic_time_ms());
+                input.submit(std::move(batch["events"]), batch["deadline_ms"].get<uint64_t>());
             } else if (m.kind == Kind::command) {
                 lastCommand = monotonic_time_ms();
                 if (lastCommand - commandWindow >= 1000) {
@@ -432,7 +435,7 @@ void serve(ng_remote_host &h, Connection &channel, uint32_t caps, const Access &
             } else
                 throw std::runtime_error("remote_unexpected_message");
         }
-        if (!channel.outputPending()) {
+        {
             auto result = input.step(applyInput, [&] { return h.active() && access.check(NG_REMOTE_INPUT); });
             if (!result.is_null()) {
                 channel.enqueue(message(Kind::input_result, result));

@@ -14,6 +14,7 @@ import (
 	"netgo/internal/vault"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,6 +29,51 @@ func TestRemoteInventoryCursorWhitelist(t *testing.T) {
 		if remoteAllowed("GET", path) {
 			t.Fatalf("invalid page accepted: %s", path)
 		}
+	}
+}
+
+type blockedSigningVault struct {
+	seed             []byte
+	entered, release chan struct{}
+}
+
+func (v blockedSigningVault) Read(string) ([]byte, error) {
+	close(v.entered)
+	<-v.release
+	return append([]byte(nil), v.seed...), nil
+}
+func (v blockedSigningVault) Write(string, []byte) error { return nil }
+
+func TestPossessionStorageDoesNotBlockStateOrSignAfterReplacement(t *testing.T) {
+	public, private, _ := ed25519.GenerateKey(rand.Reader)
+	v := blockedSigningVault{private.Seed(), make(chan struct{}), make(chan struct{})}
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(v.release) }) }
+	defer unblock()
+	c := &Controller{Vault: v, remote: &remoteConnection{ctx: context.Background(), site: "s", scope: "scope", public: base64.RawURLEncoding.EncodeToString(public)}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.SignPossession("s", "NetGo remote possession v1\x00"+strings.Repeat("x", 96))
+		done <- err
+	}()
+	select {
+	case <-v.entered:
+	case <-time.After(time.Second):
+		t.Fatal("signing did not reach storage")
+	}
+	if !c.mu.TryLock() {
+		t.Fatal("system storage retained the state lock")
+	}
+	c.remote = nil
+	c.mu.Unlock()
+	unblock()
+	select {
+	case err := <-done:
+		if err == nil || err.Error() != "remote_site_disconnected" {
+			t.Fatalf("stale signer: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("signing did not finish")
 	}
 }
 
@@ -171,7 +217,7 @@ func TestPossessionSignerRetainsDeviceKeyAndRejectsOtherDomains(t *testing.T) {
 		t.Fatal(e)
 	}
 	scope := site.AccountScope("s", "alice")
-	c := &Controller{Vault: vault.Vault{Root: t.TempDir()}, remote: &remoteConnection{ctx: context.Background(), site: "s", scope: scope}}
+	c := &Controller{Vault: vault.Vault{Root: t.TempDir()}, remote: &remoteConnection{ctx: context.Background(), site: "s", scope: scope, public: base64.RawURLEncoding.EncodeToString(pub)}}
 	if e = c.Vault.Write(scope, private.Seed()); e != nil {
 		t.Fatal(e)
 	}
@@ -198,6 +244,7 @@ func TestPossessionSignerRetainsDeviceKeyAndRejectsOtherDomains(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.remote.scope = otherScope
+	c.remote.public = base64.RawURLEncoding.EncodeToString(otherPublic)
 	signed, e = c.SignPossession("s", message)
 	if e != nil {
 		t.Fatal(e)

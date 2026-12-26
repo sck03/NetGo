@@ -101,8 +101,8 @@ func (c *Controller) SignPossession(site, message string) (string, error) {
 		return "", errors.New("remote_invalid_proof")
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	connection := c.remote
+	c.mu.Unlock()
 	if connection == nil || connection.site != site || connection.ctx.Err() != nil {
 		return "", errors.New("remote_site_disconnected")
 	}
@@ -124,6 +124,17 @@ func (c *Controller) SignPossession(site, message string) (string, error) {
 			private[i] = 0
 		}
 	}()
+	if base64.RawURLEncoding.EncodeToString(private.Public().(ed25519.PublicKey)) != connection.public {
+		return "", errors.New("remote_device_key_changed")
+	}
+	// Storage may enter the system keychain. Recheck the connection after IO,
+	// without blocking status, cancellation or a replacement login on its lock.
+	c.mu.Lock()
+	current := c.remote == connection && connection.ctx.Err() == nil
+	c.mu.Unlock()
+	if !current {
+		return "", errors.New("remote_site_disconnected")
+	}
 	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(private, []byte(message))), nil
 }
 func (c *Controller) attachRemote(ctx context.Context, site, scope string, auth identity.Result, pk ed25519.PrivateKey, transport *Remote) *remoteConnection {

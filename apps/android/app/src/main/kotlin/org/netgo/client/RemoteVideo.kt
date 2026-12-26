@@ -24,6 +24,9 @@ internal class RemoteVideo(
     @Volatile private var closed = false
     @Volatile private var broken = false
     private var codec: MediaCodec? = null
+    // Keep one output owned by MediaCodec while detached. New output replaces
+    // it; reattachment presents the final static frame without another packet.
+    private var retainedOutput: Int? = null
 
     init {
         try {
@@ -37,7 +40,12 @@ internal class RemoteVideo(
                 }
                 override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                     if (closed || broken) return
-                    try { codec.releaseOutputBuffer(index, presenting()) } catch (_: Exception) { fail() }
+                    try {
+                        retainedOutput?.let { codec.releaseOutputBuffer(it, false) }
+                        retainedOutput = null
+                        if (presenting()) codec.releaseOutputBuffer(index, true)
+                        else retainedOutput = index
+                    } catch (_: Exception) { fail() }
                 }
                 override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
                 override fun onError(codec: MediaCodec, error: MediaCodec.CodecException) { fail() }
@@ -53,6 +61,15 @@ internal class RemoteVideo(
     }
     fun readiness(): Int = lock.withLock {
         if (closed || broken) -1 else if (packets.size >= 2) 1 else 0
+    }
+    fun resumePresentation() {
+        handler.post {
+            if (closed || broken || !presenting()) return@post
+            try {
+                retainedOutput?.let { codec?.releaseOutputBuffer(it, true) }
+                retainedOutput = null
+            } catch (_: Exception) { fail() }
+        }
     }
     fun write(bytes: ByteArray, stamp: Long): Int {
         if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return -1
@@ -92,6 +109,7 @@ internal class RemoteVideo(
         }
         handler.post {
             val decoder = codec; codec = null
+            retainedOutput = null
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             thread.quitSafely()

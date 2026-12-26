@@ -25,7 +25,7 @@ struct ViewerCallbacks {
     std::function<bool()> running;
     std::function<void(std::string)> status;
     std::function<void(std::shared_ptr<const Frame>)> present;
-    int32_t (*inputs)(char *, size_t, size_t *);
+    std::function<int32_t(char *, size_t, size_t *)> inputs;
     std::function<void(uint32_t)> permissions;
     const ng_direct_identity *direct = nullptr;
     std::function<std::vector<Json>()> commands;

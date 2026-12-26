@@ -1,7 +1,7 @@
 # Only reproducible outputs are eligible. Credentials, signing keys, installed
 # engines, site data and Git history are deliberately outside this allowlist.
 [CmdletBinding()]
-param([switch]$Apply, [switch]$IncludeSDK, [switch]$IncludeTestData, [switch]$IncludeToolchains, [switch]$GoCachesOnly, [switch]$ReviewedOutputsOnly, [switch]$SkipLinked)
+param([switch]$Apply, [switch]$IncludeSDK, [switch]$IncludeTestData, [switch]$IncludeToolchains, [switch]$GoCachesOnly, [switch]$ReviewedOutputsOnly, [switch]$SkipLinked, [string[]]$ReviewedPaths = @())
 
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
@@ -14,7 +14,20 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot verify tracked project files' }
 if (($GoCachesOnly -and $ReviewedOutputsOnly) -or (($GoCachesOnly -or $ReviewedOutputsOnly) -and ($IncludeSDK -or $IncludeTestData -or $IncludeToolchains))) {
     throw 'Scoped cleanup modes cannot be combined with each other or with include switches'
 }
-if ($GoCachesOnly) {
+if ($ReviewedPaths.Count) {
+    if ($GoCachesOnly -or $ReviewedOutputsOnly -or $IncludeSDK -or $IncludeTestData -or $IncludeToolchains) {
+        throw 'Reviewed paths must use their own dry-run scope'
+    }
+    $taskTargets = @($ReviewedPaths | ForEach-Object {
+        $relative = [IO.Path]::GetRelativePath($taskRoot, [IO.Path]::GetFullPath((Join-Path $taskRoot $_))).Replace('\', '/')
+        if ($relative -ne 'node_modules' -and $relative -ne '.cache/tests' -and
+            -not $relative.StartsWith('.cache/tests/') -and -not $relative.StartsWith('.cache/toolchain/') -and
+            $relative -ne '.cache/artifact-previous') {
+            throw "Reviewed path is not a generated development cache: $relative"
+        }
+        $relative
+    })
+} elseif ($GoCachesOnly) {
     $taskTargets = @('.cache/toolchain/go-build', '.cache/toolchain/go')
 } elseif ($ReviewedOutputsOnly) {
     $taskTargets = @(
@@ -115,8 +128,8 @@ function Get-TaskTarget([string]$Relative, [bool]$CheckRepository = $true) {
             if (-not $_.PSIsContainer) { $bytes += $_.Length }
         }
     } else { $bytes = $item.Length }
-    # Empty directory remnants reclaim no file bytes; leave them alone.
-    if ($item.PSIsContainer -and $bytes -eq 0) { return }
+    # Remove empty remnants too. Go treats an existing module directory as
+    # extracted; leaving its skeleton behind can break the next clean build.
     if ($CheckRepository -and $Relative.Replace('\', '/') -in @('.tools/openssl-source','.tools/openssl-validation') -and (Test-Path -LiteralPath (Join-Path $target '.git'))) {
         $changed = @(git -C $target status --porcelain --untracked-files=normal)
         if ($LASTEXITCODE -ne 0 -or $changed.Count) { throw "OpenSSL source contains uncommitted work: $target" }
@@ -152,7 +165,7 @@ namespace NetGoCleanup {
     }
     # Java and Node may live outside the workspace while holding build outputs.
     $taskProcesses = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.ProcessId -ne $PID -and $_.Name -match '^(go|compile|link|gofmt|gcc|g[+][+]|clang.*|java|node|ninja|cmake|NetGo|netbird)[.]exe$'
+        $_.ProcessId -ne $PID -and $_.Name -match '^(go|compile|link|gofmt|gcc|g[+][+]|clang.*|java|node|ninja|cmake|NetGo(?:Remote)?|netbird|netgo-.*)[.]exe$'
     } | ForEach-Object {
         $image = $_.ExecutablePath
         if (-not $image) { $image = [NetGoCleanup.ProcessImage]::Read($_.ProcessId) }
@@ -161,7 +174,10 @@ namespace NetGoCleanup {
     foreach ($item in $taskPlan) {
         foreach ($process in $taskProcesses) {
             $command = (($process.ExecutablePath + ' ' + $process.CommandLine) -replace '/', '\')
-            if ($command.IndexOf(($item.Path -replace '/', '\'), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $taskWorkspaceBuild = $item.Path.StartsWith((Join-Path $taskRoot '.cache\toolchain'), [StringComparison]::OrdinalIgnoreCase) -and
+                $process.Name -match '^(go|compile|link|gofmt|gcc|g[+][+]|clang.*|java|node|ninja|cmake)[.]exe$' -and
+                $command.IndexOf($taskPrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0
+            if ($taskWorkspaceBuild -or $command.IndexOf(($item.Path -replace '/', '\'), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
                 throw "Cleanup target in use by $($process.Name) (PID $($process.ProcessId)): $($item.Path)"
             }
         }

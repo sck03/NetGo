@@ -13,7 +13,8 @@ public:
  EngineRPC() {
  wchar_t programFiles[32768]{};DWORD size=GetEnvironmentVariableW(L"ProgramFiles",programFiles,32768);
  auto installed=size&&size<32768?std::filesystem::path(programFiles)/L"NetGoNative"/L"engine"/L"netbird.exe":std::filesystem::path();
- auto binary=!installed.empty()&&std::filesystem::exists(installed)?installed:executableDir()/L"netbird.exe";
+ auto binary=executableDir()/L"netbird.exe";
+ if(!std::filesystem::exists(binary) && !installed.empty()) binary=installed;
  if(!std::filesystem::exists(binary))throw Error("engine_missing");
  SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
  Handle null(CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr));

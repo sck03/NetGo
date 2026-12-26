@@ -223,12 +223,26 @@ struct Connection::Impl {
     Message incoming{};
     bool headerReady = false, reading = false;
     Clock::time_point readDeadline;
+    std::vector<std::uint8_t> picture;
+    std::size_t pictureBytes = 0;
+    Clock::time_point pictureDeadline;
     struct Output {
         bool interactive = false;
-        std::array<std::uint8_t, 12> header{'N', 'G', 'R', '2'};
+        std::array<std::uint8_t, 12> header{'N', 'G', 'R', '3'};
+        std::array<std::uint8_t, 8> fragment{};
+        bool fragmented = false;
+        std::size_t fragmentOffset = 0;
         std::vector<uint8_t> bytes;
         std::size_t mediaSize = 0;
         std::size_t size() const { return mediaSize ? mediaSize : bytes.size(); }
+        std::size_t bodySize() const { return fragmented ? 8 + std::min(media_fragment_bytes, mediaSize - fragmentOffset) : size(); }
+        void nextFragment() {
+            put(header.data() + 4, static_cast<std::uint32_t>(Kind::video_fragment));
+            put(header.data() + 8, static_cast<std::uint32_t>(bodySize()));
+            put(fragment.data(), static_cast<std::uint32_t>(mediaSize));
+            put(fragment.data() + 4, static_cast<std::uint32_t>(fragmentOffset));
+            offset = 0;
+        }
         std::size_t offset = 0;
         Clock::time_point deadline;
     };
@@ -239,10 +253,7 @@ struct Connection::Impl {
     bool outputWantsWrite = true;
     void checkOutput(Kind type, std::size_t size) const {
         permission(allowed);
-        auto kind = static_cast<std::uint32_t>(type);
-        require(kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::keyframe_request) && size <= max_message, "remote_invalid_message");
-        require(type == Kind::video || size <= 65536, "remote_invalid_message");
-        require(type != Kind::keyframe_request || size == 0, "remote_invalid_message");
+        require(validMessage(type, size), "remote_invalid_message");
         require(output.size() < 64 && outputBytes + size + 12 <= 2 * max_message,
                 "remote_output_backpressure");
     }
@@ -355,11 +366,9 @@ void Connection::authorize(Continue allowed) {
 void Connection::send(const Message &message) {
     require(impl_->output.empty(), "remote_output_pending");
     auto kind = static_cast<std::uint32_t>(message.kind);
-    require(kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::keyframe_request) && message.body.size() <= max_message, "remote_invalid_message");
-    require(message.kind == Kind::video || message.body.size() <= 65536, "remote_invalid_message");
-    require(message.kind != Kind::keyframe_request || message.body.empty(), "remote_invalid_message");
+    require(validMessage(message.kind, message.body.size()), "remote_invalid_message");
     auto deadline = Clock::now() + std::chrono::seconds(3);
-    std::array<std::uint8_t, 12> header{'N', 'G', 'R', '2'};
+    std::array<std::uint8_t, 12> header{'N', 'G', 'R', '3'};
     put(header.data() + 4, kind);
     put(header.data() + 8, std::uint32_t(message.body.size()));
     impl_->transfer(header.data(), header.size(), true, deadline);
@@ -383,6 +392,10 @@ void Connection::queue(Message message, std::size_t mediaSize) {
     put(item.header.data() + 8, std::uint32_t(size));
     item.bytes = std::move(message.body);
     item.mediaSize = mediaSize;
+    if (message.kind == Kind::video && mediaSize) {
+        item.fragmented = true;
+        item.nextFragment();
+    }
     item.deadline = Clock::now() + std::chrono::seconds(3);
     p.outputBytes += size + item.header.size();
     // Never move the front: OpenSSL may require an exact retry even before its
@@ -420,8 +433,10 @@ bool Connection::flush() {
         require(Clock::now() < item.deadline, "remote_transport_timeout");
         auto header = item.offset < item.header.size();
         auto offset = header ? item.offset : item.offset - item.header.size();
-        auto data = header ? item.header.data() : item.mediaSize ? p.media.get() : item.bytes.data();
-        auto size = header ? item.header.size() : item.size();
+        const bool prefix = !header && item.fragmented && offset < item.fragment.size();
+        auto data = header ? item.header.data() : prefix ? item.fragment.data() : item.mediaSize ? p.media.get() : item.bytes.data();
+        auto size = header ? item.header.size() : prefix ? item.fragment.size() : item.bodySize();
+        if (!header && item.fragmented && !prefix) { data += item.fragmentOffset; offset -= item.fragment.size(); size -= item.fragment.size(); }
         auto count = std::min<std::size_t>(16384, size - offset);
         std::size_t n = 0;
         int result = SSL_write_ex(p.tls.get(), data + offset, count, &n);
@@ -435,7 +450,17 @@ bool Connection::flush() {
         require(n > 0 && n <= count, "remote_connection_failed");
         p.outputWantsWrite = true;
         item.offset += n;
-        if (item.offset == item.header.size() + item.size()) {
+        if (item.offset == item.header.size() + item.bodySize()) {
+            if (item.fragmented) {
+                item.fragmentOffset += item.bodySize() - item.fragment.size();
+                if (item.fragmentOffset < item.mediaSize) {
+                    item.nextFragment();
+                    auto position = std::next(p.output.begin());
+                    while (position != p.output.end() && position->interactive) ++position;
+                    p.output.splice(position, p.output, p.output.begin());
+                    continue;
+                }
+            }
             p.outputBytes -= item.header.size() + item.size();
             p.output.pop_front();
         }
@@ -449,6 +474,7 @@ bool Connection::receive(Message &message, std::uint32_t idle_ms) {
     auto until = Clock::now() + std::chrono::milliseconds(idle_ms);
     for (;;) {
         permission(p.allowed);
+        if (!p.picture.empty()) require(Clock::now() < p.pictureDeadline, "remote_transport_timeout");
         if (p.reading)
             require(Clock::now() < p.readDeadline, "remote_transport_timeout");
         auto *dest = p.headerReady ? p.incoming.body.data() + p.bodyBytes : p.header.data() + p.headerBytes;
@@ -479,13 +505,7 @@ bool Connection::receive(Message &message, std::uint32_t idle_ms) {
             p.headerBytes += n;
             if (p.headerBytes == p.header.size()) {
                 auto kind = get(p.header.data() + 4), size = get(p.header.data() + 8);
-                require(std::memcmp(p.header.data(), "NGR2", 4) == 0 && kind >= 1 && kind <= static_cast<std::uint32_t>(Kind::keyframe_request) &&
-                            size <= max_message,
-                        "remote_invalid_message");
-                require(kind == static_cast<std::uint32_t>(Kind::video) || size <= 65536,
-                        "remote_invalid_message");
-                require(kind != static_cast<std::uint32_t>(Kind::keyframe_request) || size == 0,
-                        "remote_invalid_message");
+                require(std::memcmp(p.header.data(), "NGR3", 4) == 0 && validMessage(static_cast<Kind>(kind), size), "remote_invalid_message");
                 p.incoming.kind = static_cast<Kind>(kind);
                 p.incoming.body.resize(size);
                 p.headerReady = true;
@@ -493,11 +513,28 @@ bool Connection::receive(Message &message, std::uint32_t idle_ms) {
         }
         if (p.headerReady && p.bodyBytes == p.incoming.body.size()) {
             permission(p.allowed);
+            p.headerBytes = p.bodyBytes = 0;
+            p.headerReady = p.reading = false;
+            if (p.incoming.kind == Kind::video_fragment) {
+                const auto &body = p.incoming.body;
+                require(body.size() > 8 && body.size() <= media_fragment_bytes + 8, "remote_invalid_message");
+                const auto total = get(body.data()), at = get(body.data() + 4);
+                require(total && total <= max_message && at == p.pictureBytes && at < total && body.size() - 8 <= total - at, "remote_invalid_message");
+                if (p.picture.empty()) { p.picture.resize(total); p.pictureDeadline = Clock::now() + std::chrono::seconds(3); }
+                require(p.picture.size() == total, "remote_invalid_message");
+                std::copy(body.begin() + 8, body.end(), p.picture.begin() + at);
+                p.pictureBytes += body.size() - 8;
+                p.incoming.body.clear();
+                if (p.pictureBytes != total) continue;
+                message.kind = Kind::video;
+                message.body.swap(p.picture);
+                p.picture.clear(); p.pictureBytes = 0;
+                return true;
+            }
+            require(p.incoming.kind != Kind::video || p.picture.empty(), "remote_invalid_message");
             message.kind = p.incoming.kind;
             message.body.swap(p.incoming.body);
             p.incoming.body.clear();
-            p.headerBytes = p.bodyBytes = 0;
-            p.headerReady = p.reading = false;
             return true;
         }
     }

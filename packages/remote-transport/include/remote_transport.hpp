@@ -25,13 +25,21 @@ enum class Kind : std::uint32_t {
     response,
     input_result,
     input_release,
-    keyframe_request
+    keyframe_request,
+    video_fragment
 };
 struct Message {
     Kind kind{};
     std::vector<std::uint8_t> body;
 };
 inline constexpr std::size_t max_message = 4 * 1024 * 1024;
+inline constexpr std::size_t media_fragment_bytes = 32 * 1024;
+inline bool validMessage(Kind kind, std::size_t size) {
+    const auto value = static_cast<std::uint32_t>(kind);
+    return value >= 1 && value <= static_cast<std::uint32_t>(Kind::video_fragment) && size <= max_message &&
+        (kind == Kind::video || size <= 65536) && (kind != Kind::keyframe_request || size == 0) &&
+        (kind != Kind::video_fragment || (size > 8 && size <= media_fragment_bytes + 8));
+}
 
 // Private C++ transport adapter, separate from the public C authorization ABI.
 // The caller supplies an authoritative numeric address and pinned device key.

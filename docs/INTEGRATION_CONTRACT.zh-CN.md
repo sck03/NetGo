@@ -1,6 +1,10 @@
 # VPN 与远程桌面的统一集成契约
 
-## 两种显式的会话入口（2026-12-25 更新）
+## 两种显式的会话入口（2026-12-26 更新）
+
+当前原生传输使用 NGR3；查看端 ABI 4、主机 ABI 5 和 API v2 保持不变。所有原生客户端与主机须配套更新，不接受 NGR1/NGR2。`accepted` 增加 `input_clock_ms`（主机单调毫秒），仅用于输入有效期。输入消息为 `{sequence,deadline_ms,events}`，序号递增，预算最多一秒；过期后返回中断回执并释放按键，不执行迟到点击。权限和会话期限仍由原有授权门禁决定。
+
+视频 kind 16 以 32 KiB 分片传输，前八字节为大端总长度和偏移；接收端校验连续性与整帧三秒期限。分片之间允许发送输入、回执、续租和心跳。文件继续使用有序确认窗口与校验发布，TCP 弱网阻塞仍需实测。Windows 可主动重编码静止画面并从运行中的 GPU 错误退回软件编码；Android 恢复显示时呈现保留的最后一帧。实现与定向验证见[本轮修订](REFACTOR_20261226.zh-CN.md)。
 
 | 边界 | 站点远控 | [独立直连](DIRECT.zh-CN.md) |
 | --- | --- | --- |
@@ -9,7 +13,7 @@
 | 设备与权限 | 站点持钥证明、票据消费和续租 | 独立 Ed25519 身份，TLS 双向持钥。实际权限受本次请求、主机能力和本机授权共同限制，必须包含观看。桌面被控端最多保存 12 台设备，逐台限定权限和 1/7/30 天期限 |
 | 终止与审计 | 站点撤权、租约到期、用户停止；站点记录历史 | 停止共享、撤销或 15 秒未收到有效心跳时结束。独立授权和历史不进入站点管理端 |
 
-`ng_direct_client_create` / `ng_direct_host_create` 由[直连接口](../packages/remote-client/include/netgo_remote_direct.h)提供；复用查看端 ABI 4、主机 ABI 5、NGR2 媒体和取消/销毁接口。直连不能由站点失败自动触发。收到邀请不自动发起连接，开启监听不等于同意分享画面。直连主机拒绝站点 `unattended` 参数，始终要求平台确认回调；已保存设备的权限不可自动扩大。授权弹窗的 15 秒确认限时与传输层的 15 秒存活检查互相独立。身份、公钥核对和平台覆盖见[本轮验证](REFACTOR_CURRENT.zh-CN.md)。
+`ng_direct_client_create` / `ng_direct_host_create` 由[直连接口](../packages/remote-client/include/netgo_remote_direct.h)提供；复用查看端 ABI 4、主机 ABI 5、NGR3 媒体和取消/销毁接口。直连不能由站点失败自动触发。收到邀请不自动发起连接，开启监听不等于同意分享画面。直连主机拒绝站点 `unattended` 参数，始终要求平台确认回调；已保存设备的权限不可自动扩大。授权弹窗的 15 秒确认限时与传输层的 15 秒存活检查互相独立。身份、公钥核对和平台覆盖见[本轮验证](REFACTOR_CURRENT.zh-CN.md)。
 
 Windows 被控端采用可选的 `ng_direct_host_create_selective`。回调收到经认证的完整设备码及请求与主机能力的交集。返回 0、缺少观看或超出交集均拒绝。有效预授权只允许进一步收窄权限，保留原到期时间。媒体和命令使用同一组实际权限，传输文件无需另建连接。原有工厂继续接受整体同意或拒绝。此变更不修改 NGD1 格式、主机结构体或站点票据的权限匹配。
 
@@ -57,7 +61,7 @@ Windows 被控端采用可选的 `ng_direct_host_create_selective`。回调收�
 
 ## 2026-12-14 关键帧恢复补充
 
-当前查看端 C ABI 为 4，主机 C ABI 为 5。NGR2 kind 15 `keyframe_request` 是查看端发往主机的空载荷消息，按交互控制消息优先发送。主机新增可选的 `request_keyframe` 回调，只负责排入请求。Windows 在采集线程向 Media Foundation 请求关键帧，macOS 在 ScreenCaptureKit 回调中向 VideoToolbox 请求，Linux 在媒体轮询中向 GStreamer 上游发送 force-key-unit 事件。平台不支持强制关键帧时继续等待自然 IDR。
+当前查看端 C ABI 为 4，主机 C ABI 为 5。NGR3 kind 15 `keyframe_request` 是查看端发往主机的空载荷消息，按交互控制消息优先发送。主机新增可选的 `request_keyframe` 回调，只负责排入请求。Windows 在采集线程向 Media Foundation 请求关键帧，macOS 在 ScreenCaptureKit 回调中向 VideoToolbox 请求，Linux 在媒体轮询中向 GStreamer 上游发送 force-key-unit 事件。Windows 在 500 ms 内没有完整恢复 IDR 时切换软件编码；其他平台不支持强制关键帧时继续等待自然 IDR。
 
 1. `RETRY` 可以表示异步显示仍在等待确认。核心保留原包和时间戳，至少间隔 5 ms 再试。只有在连续等待达到 100 ms、队列达到 4 包或已出现参考帧缺口时，才触发关键帧请求。首个请求立即发出，同一恢复期间的两次请求至少间隔 750 ms。主机两次平台回调至少间隔 250 ms。
 2. 队列最多保留 16 包、8 MiB。达到请求阈值后仍按序保留数据。拥塞时收到同包按序包含 SPS、PPS 和 IDR 的 Annex B 恢复帧，可以直接替换积压。只有溢出丢包造成缺口后，才跳过后续依赖帧。缺口等待上限为 2 秒，连续解码拥塞上限为 2.2 秒，替换帧不延长后者。

@@ -1,71 +1,18 @@
-#include "remote_runtime.hpp"
-#include "direct_device.hpp"
-#include "remote_dialogs.hpp"
-#include "remote_window_ui.hpp"
-#include "remote_consent.hpp"
-#include "desktop_session.hpp"
-#include "sharing_worker.hpp"
-#include "remote_input_feedback.hpp"
-#include "ui_preferences.hpp"
-#include "remote_process.hpp"
-#include "display_layout.hpp"
-#include <shellapi.h>
-#include <commctrl.h>
-#include <windowsx.h>
-#include "remote_input.hpp"
-#include "remote_inventory.hpp"
-#include "remote_video_profile.hpp"
-#include "remote_viewer_session.hpp"
-#include <mutex>
-#include <bit>
-#include <future>
-#include "netgo_remote.h"
-#include "netgo_remote_client.h"
-#include <imm.h>
-#include <uxtheme.h>
-#include "remote_session_menu.hpp"
-#include "remote_files.hpp"
-#include "protocol_text.hpp"
-#include <utility>
-#include <vector>
+#include "remote_window.hpp"
 
 using namespace netgo;
-namespace {
-constexpr UINT update = WM_APP + 51, ask = WM_APP + 52, done = WM_APP + 53, eventMessage = WM_APP + 54;
-constexpr UINT sharingDone = WM_APP + 55, sharingUpdate = WM_APP + 56;
-HWND window = nullptr, list = nullptr, connectButton = nullptr, hostButton = nullptr, stopButton = nullptr,
-     notice = nullptr;
-HWND refreshButton = nullptr, moreButton = nullptr, permissions = nullptr, mapping = nullptr, fullButton = nullptr;
-uint32_t requested = NG_REMOTE_VIEW;
-constexpr UINT_PTR retryTimer = 31, expiryTimer = 32;
-std::chrono::steady_clock::time_point retryUntil{};
-bool watchesDesktop = false;
-std::string windowOwner;
-uint64_t windowGeneration{};
-HWND unattendedOption = nullptr, exchangeButton = nullptr;
-HWND qualityOption = nullptr, sharingNotice = nullptr;
-desktop::SharingWorker sharing;
-std::unique_ptr<desktop::DirectDevice> directDevice;
-HWND bindAddress = nullptr, deviceCode = nullptr, copyCode = nullptr, sessionOptions = nullptr;
-bool pauseInput = false;
-std::atomic_bool muteAudio = false;
-std::string field(HWND control) {
+namespace netgo::desktop {
+std::string RemoteWindow::field(HWND control) {
     wchar_t value[160]{};
     GetWindowTextW(control, value, 160);
     return utf8(value);
 }
-const wchar_t *windowTitle() { return directDevice ? L"NetGo · 独立直连" : L"NetGo · 远程桌面"; }
-bool background = false;
-std::vector<Json> commands;
-std::vector<std::string> remoteFiles;
-bool fullscreen = false;
-WINDOWPLACEMENT placement{};
-LONG_PTR windowStyle = 0;
-UINT dpi = 96;
-desktop::remote_ui::Theme theme;
-std::string selectedID, nextAfter;
-int scale(int value) { return MulDiv(value, int(dpi), 96); }
-void updateFont() {
+
+const wchar_t *RemoteWindow::windowTitle() { return directDevice ? L"NetGo · 独立直连" : L"NetGo · 远程桌面"; }
+
+int RemoteWindow::scale(int value) { return MulDiv(value, int(dpi), 96); }
+
+void RemoteWindow::updateFont() {
     theme.refresh(dpi);
     auto next = theme.body();
     for (auto child : {list, connectButton, hostButton, refreshButton, stopButton, permissions,
@@ -74,45 +21,23 @@ void updateFont() {
     if (directDevice) for (auto child : {bindAddress, deviceCode, mapping, copyCode, sessionOptions})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
 }
-std::atomic_bool busy = false, closing = false, receiving = false;
-remote::ViewerSession viewing;
-std::thread worker;
-std::mutex mutex;
-std::shared_ptr<const desktop::Frame> frame;
-enum class Repaint { none, image, viewport };
-Repaint pendingPaint = Repaint::none; // protected by mutex, coalesced with the latest frame
-std::atomic_bool updatePending = false;
-void postUpdate() {
+
+void RemoteWindow::postUpdate() {
     if (!updatePending.exchange(true) && !PostMessageW(window, update, 0, 0)) updatePending = false;
 }
-std::string status, site;
-bool statusChanged = false; // protected by mutex, independent of frame notifications
-Json hosts = Json::array();
-netgo::remote::InputQueue inputs;
-bool listing = false, composing = false, releasingCapture = false;
-using Consent = desktop::ConsentRequest;
-void postStatus(std::string value) {
-    if (viewing.active && ng_remote_capabilities_view_only(viewing.capabilities()))
-        value += "（仅观看）";
-    {
-        std::lock_guard lock(mutex);
-        if (status == value) return;
-        status = std::move(value);
-        statusChanged = true;
-    }
-    postUpdate();
-}
-desktop::remote_ui::Layout windowLayout() {
+
+desktop::remote_ui::Layout RemoteWindow::windowLayout() {
     RECT r{};
     GetClientRect(window, &r);
     return {dpi, r, fullscreen};
 }
-void layout() {
+
+void RemoteWindow::layout() {
     InvalidateRect(window, nullptr, FALSE);
     if (fullscreen) return;
     const auto dimensions = windowLayout();
     const auto width = dimensions.width(), height = dimensions.height();
-    auto move = [](HWND control, int x, int y, int w, int h) {
+    auto move = [this](HWND control, int x, int y, int w, int h) {
         MoveWindow(control, scale(x), scale(y), scale(w), scale(h), TRUE);
     };
     move(list, 32, 160, 268, directDevice ? 34 : 220);
@@ -142,23 +67,28 @@ void layout() {
     move(notice, 348, height - 84, width - 380, 22);
     move(sharingNotice, 348, height - 56, width - 380, 22);
 }
-desktop::layout::Rect imageRect() {
+
+desktop::layout::Rect RemoteWindow::imageRect() {
     const auto dimensions = windowLayout();
     std::lock_guard lock(mutex);
     return frame ? dimensions.image(frame->width, frame->height) : desktop::layout::Rect{};
 }
-bool inputEnabled() { return receiving && !pauseInput && (viewing.capabilities() & NG_REMOTE_INPUT); }
-Json selectedHost() {
+
+bool RemoteWindow::inputEnabled() { return receiving && !pauseInput && (viewing.capabilities() & NG_REMOTE_INPUT); }
+
+Json RemoteWindow::selectedHost() {
     auto index = SendMessageW(list, CB_GETCURSEL, 0, 0);
     std::lock_guard lock(mutex);
     return index >= 0 && std::size_t(index) < hosts.size() ? hosts[std::size_t(index)] : Json();
 }
-void showPermissions(uint32_t mask) {
+
+void RemoteWindow::showPermissions(uint32_t mask) {
     requested = mask;
     const auto count = std::popcount(mask) - 1;
     SetWindowTextW(permissions, count ? (L"本次权限 · 观看及 " + std::to_wstring(count) + L" 项…").c_str() : L"本次权限 · 仅观看…");
 }
-void selectionChanged(bool explain) {
+
+void RemoteWindow::selectionChanged(bool explain) {
     if (directDevice) {
         const auto invitation = field(list);
         char address[NG_DIRECT_INVITATION_SIZE]{};
@@ -181,11 +111,13 @@ void selectionChanged(bool explain) {
     if (explain && !host.is_null())
         postStatus(remote::hostLabel(host) + (remote::connectableHost(host) ? "；默认仅观看，可另选本次权限。" : ""));
 }
-void showWindowControls(bool show) {
+
+void RemoteWindow::showWindowControls(bool show) {
     for (auto child = GetWindow(window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
         ShowWindow(child, show ? SW_SHOWNA : SW_HIDE);
 }
-bool fitMonitor() {
+
+bool RemoteWindow::fitMonitor() {
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
     if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor))
@@ -194,7 +126,8 @@ bool fitMonitor() {
     return SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
                         SWP_FRAMECHANGED | SWP_NOACTIVATE);
 }
-void restoreWindow() {
+
+void RemoteWindow::restoreWindow() {
     fullscreen = false;
     // SetWindowPlacement restores the previous maximized state, if any.
     SetWindowLongPtrW(window, GWL_STYLE, windowStyle & ~WS_MAXIMIZE);
@@ -203,18 +136,20 @@ void restoreWindow() {
     layout();
     showWindowControls(true);
 }
-// Capture belongs to the UI thread even after the session loses input rights.
-void releaseLocalCapture() {
+
+void RemoteWindow::releaseLocalCapture() {
     if (GetCapture() != window) return;
     releasingCapture = true;
     ReleaseCapture();
     releasingCapture = false;
 }
-void resetInput() {
+
+void RemoteWindow::resetInput() {
     if (inputEnabled()) inputs.push({{"type", "release"}});
     releaseLocalCapture();
 }
-void toggleFullscreen() {
+
+void RemoteWindow::toggleFullscreen() {
     if (!fullscreen && (!viewing.active || !receiving))
         return;
     resetInput();
@@ -233,353 +168,17 @@ void toggleFullscreen() {
         restoreWindow();
     }
 }
-void enableUnattended() {
-    const auto context = pipeCall({{"action", "remote-context"}, {"site", site}}, [] { return sharing.active(); });
-    if (windowOwner.size() != 64 || context.at("host_owner") != windowOwner || context.at("generation") != windowGeneration)
-        throw Error("连接已变化，请重新打开远程桌面确认共享");
-    if (!context.value("remembered", false))
-        throw Error("请先在主界面勾选记住密码并成功连接，再开启登录恢复");
-    UiPreferences::update([&](auto& next) {
-        if (!sharing.active() || closing || !desktop::desktopAvailable()) throw Error("cancelled");
-        next.startup = next.autoConnect = true;
-        next.autoConnectSite = next.unattendedSite = site;
-        next.unattendedOwner = windowOwner;
-    });
-}
-void stop() {
-    resetInput();
-    viewing.stop();
-    {
-        std::lock_guard lock(mutex);
-        receiving = false;
-        frame = {};
-        pendingPaint = Repaint::viewport;
-        inputs.clear();
-        commands.clear();
+
+LRESULT CALLBACK RemoteWindow::dispatch(HWND h, UINT m, WPARAM w, LPARAM l) {
+    auto owner = reinterpret_cast<RemoteWindow *>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_NCCREATE) {
+        owner = static_cast<RemoteWindow *>(reinterpret_cast<CREATESTRUCTW *>(l)->lpCreateParams);
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(owner));
     }
-    EnableWindow(stopButton, FALSE);
-    postStatus("正在停止观看…");
+    return owner ? owner->proc(h, m, w, l) : DefWindowProcW(h, m, w, l);
 }
-void queue(Json value) {
-    if (!inputEnabled())
-        return;
-    if (!inputs.push(std::move(value))) postStatus("输入队列繁忙或内容超限，请重试");
-}
-void sharingStatus(std::string value) {
-    auto message = std::make_unique<std::wstring>(wide(value));
-    if (PostMessageW(window, sharingUpdate, 0, reinterpret_cast<LPARAM>(message.get()))) message.release();
-}
-uint32_t requestConsent(const std::string &user, uint32_t caps, int64_t *expires) {
-    auto request = std::make_shared<Consent>();
-    request->user = user;
-    request->caps = caps;
-    auto future = request->result.get_future();
-    auto p = std::make_unique<std::shared_ptr<Consent>>(request);
-    if (!PostMessageW(window, ask, 0, reinterpret_cast<LPARAM>(p.get()))) return 0;
-    p.release();
-    auto until = Clock::now() + std::chrono::seconds(15);
-    while (sharing.active() && Clock::now() < until) {
-        if (future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) continue;
-        if (!future.get() || !sharing.active()) return 0;
-        if (expires) *expires = request->expires;
-        return request->caps;
-    }
-    request->expired = true;
-    return 0;
-}
-void syncSharing(bool resetChoice = false) {
-    if (directDevice) {
-        KillTimer(window, expiryTimer);
-        if (auto expires = directDevice->nextExpiry()) {
-            auto seconds = std::clamp<int64_t>(expires - std::time(nullptr), 1, 86400);
-            SetTimer(window, expiryTimer, UINT(seconds * 1000), nullptr);
-        }
-        const bool idle = !sharing.pending();
-        EnableWindow(bindAddress, idle);
-        EnableWindow(hostButton, !idle || (watchesDesktop && GetWindowTextLengthW(bindAddress) > 0));
-        SetWindowTextW(unattendedOption, directDevice->resumeAddress().empty() ? L"无人值守授权…" : L"无人值守授权 · 登录恢复已开启…");
-        SetWindowTextW(hostButton, idle ? L"共享此电脑…" : L"停止本机共享");
-        SendMessageW(qualityOption, CB_SETCURSEL, desktop::DirectDevice::quality(), 0);
-        return;
-    }
-    const auto prefs = UiPreferences::load();
-    const bool wasBackground = background;
-    background = prefs.unattendedSite == site;
-    if (background != wasBackground || resetChoice)
-        SendMessageW(unattendedOption, BM_SETCHECK, background ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(qualityOption, CB_SETCURSEL, remote::qualityIndex(prefs.remoteQuality), 0);
-    if (!sharing.pending()) {
-        EnableWindow(unattendedOption, background || watchesDesktop);
-        EnableWindow(hostButton, background || watchesDesktop);
-        SetWindowTextW(hostButton, background ? L"停止后台共享" : L"共享此电脑…");
-    }
-    if (background != wasBackground)
-        SetWindowTextW(sharingNotice, background ? L"已配置登录恢复，后台共享状态见主窗口" : L"后台共享已关闭");
-}
-void changeSharing(video::MediaRuntime &media, bool disable) {
-    if (closing || sharing.pending()) return;
-    if (!disable && (!watchesDesktop || !desktop::desktopAvailable())) {
-        sharingStatus("未开启共享：当前用户桌面已锁定、已断开或暂不可用。");
-        return;
-    }
-    auto address = directDevice ? field(bindAddress) : std::string();
-    if (directDevice) EnableWindow(bindAddress, FALSE);
-    const bool unattended = !directDevice && !disable && SendMessageW(unattendedOption, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    if (!directDevice) EnableWindow(unattendedOption, FALSE);
-    EnableWindow(hostButton, !disable && !unattended);
-    SetWindowTextW(hostButton, L"停止本机共享");
-    SetWindowTextW(sharingNotice, disable ? L"正在停止后台共享…" : L"正在开启本机共享…");
-    try {
-        sharing.start([&media, disable, unattended, address] {
-            try {
-                if (unattended) {
-                    enableUnattended();
-                    return;
-                }
-                if (disable) {
-                    pipeCall({{"action", "remote-host-stop"}, {"site", site}});
-                    sharingStatus("后台共享已停止");
-                    return;
-                }
-                if (!directDevice && UiPreferences::load().unattendedSite == site) throw Error("请先停止后台共享");
-                desktop::HostCallbacks cb{};
-                cb.running = [] { return sharing.active(); };
-                cb.status = sharingStatus;
-                cb.consent = requestConsent;
-                if (directDevice) {
-                    cb.direct = directDevice->key();
-                    cb.bindAddress = address;
-                }
-                if (sharing.active()) desktop::host(media, site, std::move(cb));
-            } catch (const std::exception &e) { sharingStatus(std::string("本机共享：") + e.what()); }
-        }, [] { PostMessageW(window, sharingDone, 0, 0); });
-    } catch (const std::exception &e) { syncSharing(true); SetWindowTextW(sharingNotice, wide(e.what()).c_str()); }
-}
-desktop::ViewerCallbacks viewerCallbacks(uint64_t version) {
-    const auto target = window;
-    return {[] { return viewing.active.load(); }, postStatus,
-            [](std::shared_ptr<const desktop::Frame> value) {
-                {
-                    std::lock_guard lock(mutex);
-                    if (!viewing.active || closing) return;
-                    if (!frame || frame->width != value->width || frame->height != value->height)
-                        pendingPaint = Repaint::viewport;
-                    else if (pendingPaint == Repaint::none)
-                        pendingPaint = Repaint::image;
-                    frame = std::move(value);
-                    receiving = true;
-                }
-                postUpdate();
-            },
-            [](char *out, size_t capacity, size_t *length) -> int32_t { return inputs.read(out, capacity, length); },
-            [](uint32_t caps) { viewing.permissions(caps); },
-            directDevice ? directDevice->key() : nullptr,
-            [] {
-                std::lock_guard lock(mutex);
-                return std::exchange(commands, {});
-            },
-            [version](Json value) {
-                auto p = new Json(std::move(value));
-                if (!PostMessageW(window, eventMessage, version, reinterpret_cast<LPARAM>(p)))
-                    delete p;
-            },
-            [target] { return IsWindowVisible(target) && !IsIconic(target); },
-            [] { return muteAudio.load(); }};
-}
-void startViewer(video::MediaRuntime &media, const std::string &id, uint32_t caps) {
-    if (busy || closing) return;
-    const auto started = viewing.begin();
-    if (!started) return;
-    busy = true;
-    if (worker.joinable())
-        worker.join();
-    pauseInput = false;
-    muteAudio = false;
-    {
-        std::lock_guard lock(mutex);
-        commands.clear();
-        remoteFiles.clear();
-    }
-    receiving = false;
-    composing = false;
-    for (auto control : {connectButton, list, refreshButton, moreButton, permissions})
-        EnableWindow(control, FALSE);
-    EnableWindow(stopButton, TRUE);
-    postStatus("正在连接远程主机…");
-    worker = std::thread([&media, id, caps, version = *started] {
-        try {
-            desktop::view(media, site, id, caps, viewerCallbacks(version));
-        } catch (const std::exception &e) {
-            postStatus(std::string("远程桌面已停止：") + e.what());
-        }
-        viewing.stop();
-        PostMessageW(window, done, version, 0);
-    });
-}
-void refresh(bool more = false) {
-    if (more && nextAfter.empty()) return;
-    if (busy.exchange(true))
-        return;
-    if (worker.joinable())
-        worker.join();
-    auto previous = selectedHost();
-    selectedID = previous.is_null() ? "" : previous.value("id", "");
-    listing = true;
-    for (auto control : {connectButton, list, refreshButton, moreButton, permissions})
-        EnableWindow(control, FALSE);
-    postStatus("正在刷新主机状态…");
-    worker = std::thread([after = more ? nextAfter : std::string(), more] {
-        try {
-            auto inventory = desktop::inventory(site, after, [] { return !closing; });
-            if (closing) throw Error("cancelled");
-            {
-                std::lock_guard lock(mutex);
-                netgo::remote::mergeInventoryHosts(hosts, inventory, more);
-                nextAfter = inventory.value("next_after", "");
-                std::stable_sort(hosts.begin(), hosts.end(), [](const auto &a, const auto &b) {
-                    return (a.value("status", "") == "ready") > (b.value("status", "") == "ready");
-                });
-            }
-            postStatus(hosts.empty() ? (nextAfter.empty() ? "暂无已授权主机；请让对方开启共享，并由管理员授予桌面权限。" : "本页没有可连接主机，可继续加载更多。")
-                                     : "选择主机开始远程协助；灰色连接按钮表示该主机暂不可连接。");
-        } catch (const std::exception &e) {
-            postStatus("无法刷新主机。" + netgo::remote::accessMessage(e.what()));
-        }
-        PostMessageW(window, done, 0, 0);
-    });
-}
-void submit(uint64_t token, Json command) {
-    if (!viewing.acceptsTransfer(token) || closing) return;
-    bool accepted = false;
-    {
-        std::lock_guard lock(mutex);
-        if (command.value("action", "") == "cancel") {
-            viewing.cancelTransfers();
-            commands.clear();
-        }
-        if (commands.size() < 4) {
-            commands.push_back(std::move(command));
-            accepted = true;
-        }
-    }
-    if (!accepted) postStatus("操作尚未提交，任务队列已满，请稍后重试");
-}
-void exchangeMenu(bool options = false) {
-    if (!viewing.active || !receiving) {
-        if (options) return;
-        auto folder = dataRoot() / (directDevice ? L"DirectExchange" : L"Exchange");
-        secureDirectory(folder);
-        ShellExecuteW(window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        return;
-    }
-    // Both native dialogs pump messages. A completed connection or a fresh
-    // file list must not change the destination or file behind this menu.
-    const auto token = viewing.transfer();
-    const auto caps = viewing.capabilities();
-    try {
-        using desktop::SessionAction;
-        const auto choice = desktop::sessionMenu(window, options ? sessionOptions : exchangeButton,
-            options, bool(directDevice), caps, pauseInput, muteAudio, remoteFiles);
-        if (!viewing.acceptsTransfer(token) || caps != viewing.capabilities() || closing) return;
-        switch (choice.action) {
-        case SessionAction::sendText:
-            submit(token, {{"action", "clipboard.set"}, {"text", desktop::clipboardText()}});
-            break;
-        case SessionAction::receiveText:
-            submit(token, {{"action", "clipboard.get"}});
-            break;
-        case SessionAction::upload: {
-            const auto path = desktop::chooseFile(window, false);
-            if (!path.empty())
-                submit(token, {{"action", "upload"}, {"path", path},
-                               {"name", remote::path_text(remote::utf8_path(path).filename())}});
-            break;
-        }
-        case SessionAction::download: {
-            const auto path = desktop::chooseFile(window, true, choice.name);
-            if (!path.empty())
-                submit(token, {{"action", "download"}, {"name", choice.name}, {"path", path}});
-            break;
-        }
-        case SessionAction::refreshFiles:
-            submit(token, {{"action", "file.list"}});
-            break;
-        case SessionAction::cancelTransfer:
-            submit(token, {{"action", "cancel"}});
-            break;
-        case SessionAction::toggleInput:
-            if (!pauseInput) resetInput();
-            pauseInput = !pauseInput;
-            postStatus(pauseInput ? "已暂停键鼠操作，可在会话选项中恢复。" : "已恢复键鼠操作。");
-            break;
-        case SessionAction::toggleSound:
-            muteAudio = !muteAudio;
-            postStatus(muteAudio ? "已静音。" : "已恢复声音。");
-            break;
-        case SessionAction::showAccess: {
-            const auto text = L"本次允许：" + desktop::accessSummary(caps) +
-                L"。\n\n灰色功能未获授权或设备不支持。需要其他权限时，请在被控端更新授权后重新连接。";
-            MessageBoxW(window, text.c_str(), L"本次授权", MB_ICONINFORMATION);
-            break;
-        }
-        case SessionAction::none: break;
-        }
-    } catch (const std::exception &e) {
-        postStatus(e.what());
-    }
-}
-void manageDirectGrant(HWND owner) {
-    const auto grants = directDevice->trusted();
-    const auto saved = directDevice->resumeAddress();
-    const auto address = field(bindAddress);
-    const auto current = [&] {
-        return !closing && grants == directDevice->trusted() && saved == directDevice->resumeAddress() &&
-            address == field(bindAddress);
-    };
-    const auto choice = desktop::directGrantDialog(owner, grants, saved, address, sharing.pending());
-    if (!current()) return;
-    if (choice.action == desktop::GrantAction::add && !sharing.pending()) {
-        const auto grant = desktop::chooseGrant(owner, directDevice->code(), grants);
-        if (!grant || !current() || sharing.pending() || !desktop::desktopAvailable()) return;
-        directDevice->remember(grant->peer, grant->caps, grant->days);
-        sharingStatus("已授权 " + utf8(desktop::deviceNumber(grant->peer)) + " 免确认 " +
-                      std::to_string(grant->days) + " 天。请开启共享，登录恢复需另行设置。");
-    } else if (choice.action == desktop::GrantAction::revoke) {
-        sharing.cancel();
-        directDevice->forget(choice.peer);
-    } else if (choice.action == desktop::GrantAction::toggleResume) {
-        directDevice->setResume(saved.empty() ? address : "");
-    }
-    syncSharing();
-}
-void refreshAddresses() {
-    SendMessageW(bindAddress, CB_RESETCONTENT, 0, 0);
-    for (auto &ip : desktop::DirectDevice::addresses())
-        SendMessageW(bindAddress, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(ip).c_str()));
-    SendMessageW(bindAddress, CB_SETCURSEL, 0, 0);
-    syncSharing();
-    EnableWindow(moreButton, !busy && GetWindowTextLengthW(bindAddress) > 0);
-}
-void cancelResumeWait() {
-    KillTimer(window, retryTimer);
-    retryUntil = {};
-}
-void tryResume(video::MediaRuntime &media) {
-    if (closing || sharing.pending() || retryUntil == Clock::time_point{}) return;
-    refreshAddresses();
-    auto saved = wide(directDevice->resumeAddress());
-    if (saved.empty() || directDevice->nextExpiry() <= std::time(nullptr)) { cancelResumeWait(); return; }
-    auto index = SendMessageW(bindAddress, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(saved.c_str()));
-    if (index != CB_ERR) {
-        cancelResumeWait();
-        SendMessageW(bindAddress, CB_SETCURSEL, index, 0);
-        changeSharing(media, false);
-    } else if (Clock::now() >= retryUntil || !SetTimer(window, retryTimer, 2000, nullptr)) {
-        cancelResumeWait();
-        sharingStatus("未恢复共享：上次授权的本机 IP 不可用。请手动检查网络。");
-    } else sharingStatus("正在等待上次授权的本机 IP（最多 60 秒）；刷新 IP 可取消等待。");
-}
-LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+
+LRESULT RemoteWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == remoteShutdownMessage()) {
         // Application exit preserves the user's next-login preference.
         PostMessageW(h, WM_CLOSE, 0, 0);
@@ -591,8 +190,6 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     switch (m) {
     case WM_CREATE: {
-        const auto data = reinterpret_cast<CREATESTRUCTW *>(l)->lpCreateParams;
-        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(data));
         window = h;
         if (directDevice) {
             list = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
@@ -677,7 +274,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return m == WM_POWERBROADCAST ? TRUE : 0;
     case WM_TIMER: {
         if (!directDevice || closing) return 0;
-        if (w == retryTimer) tryResume(*reinterpret_cast<video::MediaRuntime *>(GetWindowLongPtrW(h, GWLP_USERDATA)));
+        if (w == retryTimer) tryResume(media);
         if (w == expiryTimer) {
             try {
                 if (directDevice->expire()) {
@@ -689,7 +286,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_COMMAND: {
-        auto *media = reinterpret_cast<video::MediaRuntime *>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        auto *media = &this->media;
         if (closing || !media) return 0;
         if (!directDevice && LOWORD(w) == 6 && !busy) {
             const auto host = selectedHost();
@@ -879,7 +476,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         auto &request = **p;
         std::string error;
         const bool allowed = desktop::confirmConsent(h, directDevice.get(), request,
-            [] { return sharing.active() && !closing; }, error);
+            [this] { return sharing.active() && !closing; }, error);
         if (!error.empty()) sharingStatus(std::move(error));
         if (directDevice) syncSharing();
         request.result.set_value(allowed && sharing.active() && !closing && !request.expired);
@@ -1147,10 +744,9 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
-// Workers borrow the window's runtime. Stop them before MF shutdown, including on exceptions.
-struct WindowSession {
-    video::MediaRuntime media;
-    ~WindowSession() {
+
+RemoteWindow::~RemoteWindow() { finish(); }
+void RemoteWindow::finish() {
         closing = true;
         releaseLocalCapture();
         viewing.stop();
@@ -1159,9 +755,8 @@ struct WindowSession {
         if (worker.joinable()) worker.join();
         if (IsWindow(window)) DestroyWindow(window);
     }
-};
-} // namespace
-int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue, bool directMode, bool resume) {
+
+int RemoteWindow::run(HINSTANCE instance, int show, const std::wstring &siteValue, bool directMode, bool resume) {
     try {
         site = utf8(siteValue);
         if (directMode ? !site.empty() : !validSiteID(site))
@@ -1186,11 +781,12 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue, bool
         if (WSAStartup(MAKEWORD(2, 2), &ws))
             return 1;
         struct SocketCleanup { ~SocketCleanup() { WSACleanup(); } } sockets;
+        struct WindowCleanup { RemoteWindow &owner; ~WindowCleanup() { owner.finish(); } } cleanup{*this};
         INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES};
         InitCommonControlsEx(&common);
         WNDCLASSW cls{};
         cls.hInstance = instance;
-        cls.lpfnWndProc = proc;
+        cls.lpfnWndProc = dispatch;
         auto className = remoteWindowClass(site);
         cls.lpszClassName = className.c_str();
         cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -1201,12 +797,11 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue, bool
         AdjustWindowRectExForDpi(&initial, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
         RECT workArea{};
         const bool positioned = SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
-        WindowSession session;
         window = CreateWindowExW(0, cls.lpszClassName, windowTitle(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                  positioned ? workArea.left + std::max(0L, (workArea.right - workArea.left - initial.right + initial.left) / 2) : CW_USEDEFAULT,
                                  positioned ? workArea.top + std::max(0L, (workArea.bottom - workArea.top - initial.bottom + initial.top) / 2) : CW_USEDEFAULT,
                                  initial.right - initial.left,
-                                 initial.bottom - initial.top, nullptr, nullptr, instance, &session.media);
+                                 initial.bottom - initial.top, nullptr, nullptr, instance, this);
         if (!window)
             throw Error("remote_window_failed");
         watchesDesktop = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) != FALSE;
@@ -1216,7 +811,7 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue, bool
             selectionChanged(false);
             if (resume && watchesDesktop) {
                 retryUntil = Clock::now() + std::chrono::seconds(60);
-                tryResume(session.media);
+                tryResume(media);
             } else {
                 refreshAddresses();
                 postStatus("无需账号或 VPN。先选择本机地址再共享，邀请不等于授权。");
@@ -1240,4 +835,9 @@ int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue, bool
         MessageBoxW(nullptr, wide(e.what()).c_str(), L"NetGo 远程桌面", MB_ICONERROR);
         return 1;
     }
+}
+}
+
+int remoteMain(HINSTANCE instance, int show, const std::wstring &siteValue, bool directMode, bool resume) {
+    return netgo::desktop::RemoteWindow{}.run(instance, show, siteValue, directMode, resume);
 }

@@ -29,8 +29,10 @@ public:
         start_ = now; frames_ = bytes_ = 0; rtt_ = -1;
         return ++sequence_;
     }
-    void echo(std::uint8_t sequence, std::uint64_t now) {
-        if (sequence == sequence_ && rtt_ < 0 && !due(now)) rtt_ = static_cast<int>(now - start_);
+    bool echo(std::uint8_t sequence, std::uint64_t now) {
+        if (sequence != sequence_ || rtt_ >= 0 || due(now)) return false;
+        rtt_ = static_cast<int>(now - start_);
+        return true;
     }
 };
 

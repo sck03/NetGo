@@ -14,11 +14,12 @@ class NativeRemote internal constructor(private val site: String, private val ho
     private val closed = AtomicBoolean(false)
 	val isActive: Boolean get() = active
 	@Volatile var presenting = true
+        set(value) { field = value; if (value) decoder?.resumePresentation() }
     var capabilitiesChanged: ((Int) -> Unit)? = null
     var videoSizeChanged: ((Float) -> Unit)? = null
     @Volatile var videoAspectRatio = 16f / 9f; private set
     @Volatile var capabilities = 0; private set
-    private var decoder: RemoteVideo? = null
+    @Volatile private var decoder: RemoteVideo? = null
     private var sound: RemoteAudio? = null
     @Volatile private var audioUnavailable = false
     private val main = android.os.Handler(android.os.Looper.getMainLooper())

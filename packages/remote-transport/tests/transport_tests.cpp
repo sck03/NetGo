@@ -38,7 +38,7 @@ struct RawTLS {
  ~RawTLS(){tls.reset();if(socket!=invalid)closeSocket(socket);}
  void write(const std::uint8_t* bytes,size_t size){size_t n=0;require(SSL_write_ex(tls.get(),bytes,size,&n)==1&&n==size,"raw write");}
 };
-std::array<std::uint8_t,12> header(Kind kind,unsigned size){return {'N','G','R','2',0,0,0,uint8_t(kind),uint8_t(size>>24),uint8_t(size>>16),uint8_t(size>>8),uint8_t(size)};}
+std::array<std::uint8_t,12> header(Kind kind,unsigned size){return {'N','G','R','3',0,0,0,uint8_t(kind),uint8_t(size>>24),uint8_t(size>>16),uint8_t(size>>8),uint8_t(size)};}
 void partialFrames(const Key& seed){
  unsigned checks=0;
  auto live=[&]{++checks;return true;};Listener listener("127.0.0.1",0,seed,live);
@@ -65,11 +65,22 @@ void partialFrames(const Key& seed){
  require(expired,"slow sender reset the total message deadline");
 }
 void rejectOldFrames(const Key& seed){
+ for (const char version : {'1','2'}) {
  auto allowed=[]{return true;};Listener listener("127.0.0.1",0,seed,allowed);
  auto peer=std::async(std::launch::async,[&]{return listener.accept(5000);});RawTLS raw(listener.port());auto connection=peer.get();require(bool(connection),"old-frame accept");
- auto old=header(Kind::ping,0);old[3]='1';raw.write(old.data(),old.size());Message message{Kind::ping,{99}};bool rejected=false;
+ auto old=header(Kind::ping,0);old[3]=version;raw.write(old.data(),old.size());Message message{Kind::ping,{99}};bool rejected=false;
  try{connection->receive(message,1000);}catch(const std::exception& e){rejected=std::string(e.what())=="remote_invalid_message";}
  require(rejected&&message.body==std::vector<uint8_t>{99},"old protocol was accepted or changed caller data");
+ }
+}
+void rejectFragmentGap(const Key& seed){
+ auto allowed=[]{return true;};Listener listener("127.0.0.1",0,seed,allowed);
+ auto peer=std::async(std::launch::async,[&]{return listener.accept(5000);});RawTLS raw(listener.port());auto connection=peer.get();
+ auto h=header(Kind::video_fragment,9);raw.write(h.data(),h.size());
+ const std::array<uint8_t,9> body{0,0,0,2,0,0,0,1,42};raw.write(body.data(),body.size());
+ Message unchanged{Kind::ping,{99}};bool rejected=false;
+ try{connection->receive(unchanged,1000);}catch(...){rejected=true;}
+ require(rejected&&unchanged.body==std::vector<uint8_t>{99},"fragment gap changed caller state");
 }
 void brokenPeer(const Key& seed,const Key& publicKey){
  auto allowed=[]{return true;};Listener listener("127.0.0.1",0,seed,allowed);
@@ -146,7 +157,11 @@ int main(){
    queued.enqueueMedia(Kind::video,size);
    bool blocked=false;try{queued.mediaBuffer();}catch(...){blocked=true;}
    require(blocked,"overwrite before flush");
-   auto received=std::async(std::launch::async,[&]{Message m;while(!receiver->receive(m,100)){};return m;});
+   queued.flush();
+   queued.enqueue({Kind::ping,{9}});
+   auto received=std::async(std::launch::async,[&]{Message m;while(!receiver->receive(m,100)){};
+       require(m.kind==Kind::ping && m.body==std::vector<uint8_t>{9},"interactive message waited for the complete video frame");
+       while(!receiver->receive(m,100)){};return m;});
    while(!queued.flush())queued.waitOutput(8);
    auto message=received.get();require(message.kind==Kind::video && message.body==std::vector<uint8_t>(size,42),"media slot corrupted");
    require(queued.mediaBuffer()==slot,"capture slot not reused");
@@ -166,6 +181,7 @@ int main(){
   }
   partialFrames(seed);
  rejectOldFrames(seed);
+ rejectFragmentGap(seed);
  brokenPeer(seed,pub);
  listenerLifecycle(seed,pub);
  highDescriptors(seed,pub);

@@ -56,7 +56,7 @@ eight ordered chunks, cancellation, integrity checks and publication without
 overwriting an existing destination; platform UI owns file selection and storage.
 
 The viewer's `AsyncExchange` owns `Exchange` and local filesystem operations on
-one joined worker. Media only exchanges bounded messages; progress is coalesced,
+one resource-owning worker. Media only exchanges bounded messages; progress is coalesced,
 completion events remain on the run caller, and handles close before completion.
 Command deadlines retire old IDs and cancel the transfer without ending valid
 media; late replies cannot corrupt a subsequent command. The host reserves one
@@ -65,7 +65,9 @@ out, new commands remain paused until its late acknowledgement confirms cleanup.
 Windows requests IO
 cancellation for a stalled operation and on shutdown. Publication rechecks
 cancellation and download authority after flush. A noncooperating filesystem
-driver can still delay join; workers are never detached from their owners.
+driver may outlive the 250 ms session teardown budget. Only its isolated owned
+state can remain; no borrowed media or UI callback survives. See the lifetime
+and process-wide worker limit below.
 
 The TLS test fixture exercises real sockets, key pinning and possession; its
 six-byte video marker tests protocol dispatch and is not a media benchmark.
@@ -92,14 +94,16 @@ for a pending packet receives a new timestamp so an old acknowledgement
 cannot accept it. Replacement never extends the 2.2 s continuous stall limit.
 
 The viewer emits local `video.stats` events every 2 s. FPS counts decoder
-acceptances. Only the host echoes the viewer's one-byte ping sequence.
+acceptances. Only the host echoes the viewer's one-byte ping sequence, followed
+by its eight-byte monotonic clock; a matching current reply refreshes InputClock.
 RTT includes scheduling and transport delays. It never renews authorization.
 
 The host C ABI is 5 and the viewer C ABI is 4. On sustained pressure or a
-reference gap the viewer sends an empty NGR2 kind-15 `keyframe_request` with
+reference gap the viewer sends an empty NGR3 kind-15 `keyframe_request` with
 interactive priority. The first request is immediate. Repeats are limited to
 one per 750 ms and platform callbacks to one per 250 ms. Windows Media
 Foundation, macOS VideoToolbox and Linux GStreamer may ignore a request.
+Windows HostCapture falls back to software if no complete IDR arrives within 500 ms.
 Only decoder acceptance of a queued recovery frame increments `recoveries`
 and resets the request timer. `remote_h264.hpp` checks the Annex B headers
 and lets each Windows encoder retain its own bounded SPS/PPS pair.
@@ -113,7 +117,7 @@ recovery. Resume requires valid grants and the exact saved local endpoint;
 platform adapters enforce the current user desktop and OS permissions. Each
 accepted trusted session is fenced by its own wall-clock and monotonic deadline.
 
-Input uses the shared thread-safe C/C++ queue (also used by Swift). It bounds both serialized bytes and event count, coalesces pointer movement, and discards pending actions on focus release, overload or a 1-second local backlog. Each NGR2 input message contains one validated event array; the host checks authorization before every event. Local expiry does not measure time already spent on the network. NGR1 is rejected; update hosts and viewers together. Cancellation closes its server session and reports normal disconnection.
+Input uses the shared thread-safe C/C++ queue (also used by Swift). It bounds bytes and event count, coalesces pointer movement, and releases held input on focus loss, overload or a one-second local backlog. NGR3 carries a strictly increasing sequence, a deadline in the host's monotonic clock and a validated event array. The host's accepted response supplies input_clock_ms; anchoring it on receipt conservatively includes transit delay in expiry. This clock never renews authorization. Expired batches are acknowledged as interrupted and release held keys. Input dispatch runs even while video/file output is pending. NGR1 and NGR2 are rejected; update all native peers together.
 
 
 File I/O cancellation uses an isolated, resource-owning worker state. Session teardown waits up to approximately 250 ms, then releases the UI/session while a blocked kernel call retains only its own state. Workers are capped at 16 process-wide; completion frees the reservation. No borrowed UI callback or media object outlives its owner. This does not forcibly interrupt an uninterruptible filesystem syscall. `remote-owned-worker-tests` covers lifetime and capacity recovery; `remote-async-exchange-tests` covers ordered transfer and cancellation cleanup.

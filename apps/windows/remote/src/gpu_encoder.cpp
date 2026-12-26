@@ -49,10 +49,13 @@ struct GpuEncoder::Impl {
     ComPtr<IMFMediaEventGenerator> events;
     ComPtr<IMFVideoSampleAllocatorEx> samples;
     ComPtr<IMFSample> reserved;
+    ComPtr<ID3D11Texture2D> latest;
+    ComPtr<ID3D11DeviceContext> copy;
     remote::EncoderHeaders headers;
     Impl(MediaRuntime &runtime, const capture::Surface &s, uint32_t w, uint32_t h, uint32_t rate, uint32_t bitrate)
         : width(w), height(h), fps(rate), sourceWidth(s.width), sourceHeight(s.height), worker(runtime), device(s.device) {
         try {
+            copy = s.context;
             ComPtr<ID3D10Multithread> multithread;
             check(s.context->QueryInterface(IID_PPV_ARGS(&multithread)), "gpu multithread protection");
             multithread->SetMultithreadProtected(TRUE);
@@ -237,9 +240,10 @@ struct GpuEncoder::Impl {
         check(allocated, "gpu pooled sample");
         return true;
     }
-    bool submit(const capture::Surface &s, int64_t stamp) {
-        if (s.device != device.Get() || s.width != sourceWidth || s.height != sourceHeight)
+    bool submit(const capture::Surface *surfaceInput, int64_t stamp) {
+        if (surfaceInput && (surfaceInput->device != device.Get() || surfaceInput->width != sourceWidth || surfaceInput->height != sourceHeight))
             throw std::runtime_error("gpu_display_changed");
+        if (!surfaceInput && !latest) return false;
         if (!reserveInput()) return false;
         auto sample = std::move(reserved);
         ComPtr<IMFMediaBuffer> buffer;
@@ -252,6 +256,8 @@ struct GpuEncoder::Impl {
         check(surface->GetSubresourceIndex(&subresource), "gpu sample subresource");
         D3D11_TEXTURE2D_DESC description{};
         target->GetDesc(&description);
+        if (surfaceInput) {
+        const auto &s = *surfaceInput;
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC id{};
         id.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
         ComPtr<ID3D11VideoProcessorInputView> input;
@@ -279,11 +285,36 @@ struct GpuEncoder::Impl {
         stream.pInputSurface = input.Get();
         check(context->VideoProcessorBlt(processor.Get(), output.Get(), 0, 1, &stream),
               "gpu color conversion");
+        if (!latest) {
+            description.ArraySize = description.MipLevels = 1;
+            description.BindFlags = description.MiscFlags = description.CPUAccessFlags = 0;
+            description.Usage = D3D11_USAGE_DEFAULT;
+            check(device->CreateTexture2D(&description, nullptr, &latest), "gpu retained frame");
+        }
+        copy->CopySubresourceRegion(latest.Get(), 0, 0, 0, 0, target.Get(), subresource, nullptr);
+        } else copy->CopySubresourceRegion(target.Get(), subresource, 0, 0, 0, latest.Get(), 0, nullptr);
         check(sample->SetSampleTime(stamp), "gpu sample timestamp");
         check(sample->SetSampleDuration(10000000 / fps), "gpu sample duration");
         check(encoder->ProcessInput(0, sample.Get(), 0), "gpu encode");
         --need;
         ++outstanding;
+        return true;
+    }
+    bool snapshot(Frame &frame) {
+        if (!latest) return false;
+        D3D11_TEXTURE2D_DESC d{}; latest->GetDesc(&d);
+        d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        check(device->CreateTexture2D(&d, nullptr, &staging), "gpu recovery staging");
+        copy->CopyResource(staging.Get(), latest.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(copy->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "gpu recovery map");
+        try {
+            const auto *data = static_cast<const uint8_t *>(mapped.pData);
+            copy_nv12({width, height, mapped.RowPitch, {data, size_t(mapped.RowPitch) * height},
+                {data + size_t(mapped.RowPitch) * d.Height, size_t(mapped.RowPitch) * (height / 2)}}, frame);
+        } catch (...) { copy->Unmap(staging.Get(), 0); throw; }
+        copy->Unmap(staging.Get(), 0);
         return true;
     }
 };
@@ -294,7 +325,10 @@ GpuEncoder::GpuEncoder(MediaRuntime &runtime, const capture::Surface &s, uint32_
 GpuEncoder::~GpuEncoder() = default;
 bool GpuEncoder::reserveInput() { return impl_->reserveInput(); }
 bool GpuEncoder::submit(const capture::Surface &s, int64_t stamp) {
-    return impl_->submit(s, stamp);
+    return impl_->submit(&s, stamp);
 }
+bool GpuEncoder::pending() const { return impl_->outstanding != 0; }
+bool GpuEncoder::repeat(int64_t stamp) { return impl_->submit(nullptr, stamp); }
+bool GpuEncoder::snapshot(Frame &frame) { return impl_->snapshot(frame); }
 std::vector<Packet> GpuEncoder::drain() { return impl_->drain(); }
 } // namespace netgo::video

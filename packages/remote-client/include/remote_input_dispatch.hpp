@@ -2,6 +2,8 @@
 #include "netgo_remote_host.h"
 #include "remote_input.hpp"
 #include <functional>
+#include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -16,12 +18,12 @@ class InputDispatch {
 public:
     bool pending() const { return events_.is_array(); }
     void interrupt() { aborted_ = true; }
-    void submit(InputEvent events) {
+    void submit(InputEvent events, std::uint64_t deadline = std::numeric_limits<std::uint64_t>::max()) {
         if (pending() || !valid_input_batch(events)) throw std::runtime_error("remote_invalid_input");
         events_ = std::move(events);
         results_ = InputEvent::array();
         index_ = 0;
-        deadline_ = monotonic_time_ms() + input_apply_ms;
+        deadline_ = std::min(deadline, monotonic_time_ms() + input_apply_ms);
         aborted_ = false;
     }
     template<class Apply, class Allowed>

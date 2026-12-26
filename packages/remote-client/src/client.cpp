@@ -12,6 +12,7 @@
 #include "netgo_remote_clock.hpp"
 #include "netgo_remote_watchdog.hpp"
 #include "remote_input.hpp"
+#include "remote_input_clock.hpp"
 #include "remote_async_exchange.hpp"
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
@@ -302,6 +303,8 @@ void stream(ng_remote_client &c, netgo::remote::Connection &connection, uint32_t
     const auto [width, height, fps] = video;
     require(c.options.format(c.options.context, width, height, fps, caps) == 0,
             "remote_decoder_unavailable");
+    require(format.contains("input_clock_ms") && format["input_clock_ms"].is_number_unsigned(), "remote_format_unsupported");
+    netgo::remote::InputClock inputClock(format["input_clock_ms"].get<uint64_t>(), netgo::remote::monotonic_time_ms());
     c.status("remote_connected");
     int64_t stamp = 0;
     netgo::remote::CommandPacer commandPacer;
@@ -357,10 +360,10 @@ void stream(ng_remote_client &c, netgo::remote::Connection &connection, uint32_t
             }
             const auto now = netgo::remote::monotonic_time_ms();
             for (const auto &result : stagedInput.receipts(now)) c.event(result);
-            if (!inputPending && !connection.outputPending()) {
+            if (!inputPending) {
                 auto events = stagedInput.take(now);
                 if (!events.empty()) {
-                    connection.enqueue(message(Kind::input, events));
+                    connection.enqueue(message(Kind::input, inputClock.batch(std::move(events), now)));
                     inputPending = true;
                     inputStarted = netgo::remote::monotonic_time_ms();
                 }
@@ -410,9 +413,10 @@ void stream(ng_remote_client &c, netgo::remote::Connection &connection, uint32_t
             if (videoInbox.push(std::move(m.body), receivedAt, videoFlow.stalled(receivedAt)) && videoFlow.waiting())
                 stamp += 10000000 / fps;
         } else if (m.kind == Kind::ping) {
-            require(m.body.size() == 1, "remote_unexpected_message");
+            const auto peerClock = netgo::remote::InputClock::echoClock(m.body);
             if (lease) lease->heartbeat();
-            stats.echo(m.body.front(), netgo::remote::monotonic_time_ms());
+            const auto now = netgo::remote::monotonic_time_ms();
+            if (stats.echo(m.body.front(), now)) inputClock.observe(peerClock, now);
         } else if (m.kind == Kind::audio) {
             require((currentCaps & NG_REMOTE_AUDIO) && c.options.audio &&
                         c.options.audio(c.options.context, m.body.data(), m.body.size()) == 0,

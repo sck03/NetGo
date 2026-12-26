@@ -11,6 +11,9 @@ class GpuEncoder {
     // update. A busy encoder must not consume the last update of a static screen.
     [[nodiscard]] bool reserveInput();
     [[nodiscard]] bool submit(const capture::Surface &, int64_t timestamp);
+    bool pending() const;
+    bool repeat(int64_t timestamp);
+    bool snapshot(Frame &);
     bool requestKeyframe() noexcept;
     std::vector<Packet> drain();
     bool setBitrate(uint32_t bitrate);
