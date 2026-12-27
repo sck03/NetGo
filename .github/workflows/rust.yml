@@ -172,7 +172,7 @@ jobs:
           path: dist/android-client/*
   ios:
     if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'ios'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7.0.1
       - run: |

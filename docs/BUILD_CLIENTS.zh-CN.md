@@ -19,7 +19,7 @@ python3 -B scripts/build-rust.py --target vps --arch arm64
 python3 -B scripts/build-rust.py --target linux-client
 ```
 
-macOS 在 macOS 14 以上、Xcode 环境编译，支持 arm64 / x86_64。Android 使用 NDK 30、SDK 37.2、Java 17 和 arm64 Rust SDK，Gradle 版本由仓库固定。iOS 使用 Xcode、iOS 17 SDK 下限和 iphoneos / iphonesimulator Rust target；脚本生成 app 与 PacketTunnel 扩展工程。iOS 本机模拟器构建不替代真机签名、NetworkExtension 权限与系统弹窗验收。
+macOS 在 macOS 14 以上、Xcode 环境编译，支持 arm64 / x86_64。Android 使用 NDK 30、SDK 37.2、Java 17 和 arm64 Rust SDK，Gradle 版本由仓库固定。iOS 使用 Xcode、iOS 17 SDK 下限和 iphoneos / iphonesimulator Rust target；脚本生成 app 与 PacketTunnel 扩展工程，并将 Xcode ARCHS 固定为 Rust 静态库的架构。CI 使用 Intel macOS 编译 arm64 iOS 目标，避免 ARM runner 容量不足；只进行编译，不在 Intel 主机运行 arm64 模拟器。iOS 模拟器构建不替代真机签名、NetworkExtension 权限与系统弹窗验收。Apple ZIP 保留完整的 .app 根目录。
 
 ```sh
 python3 -B scripts/build-rust.py --target macos --arch arm64
