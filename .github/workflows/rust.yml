@@ -18,6 +18,8 @@ env:
   RUSTUP_TOOLCHAIN: '1.101.0'
   TMPDIR: ${{ github.workspace }}/.cache/toolchain/tmp
   npm_config_cache: ${{ github.workspace }}/.cache/toolchain/npm-cache
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
 jobs:
   checks:
     runs-on: ubuntu-24.04
@@ -129,7 +131,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - run: mkdir -p .cache/toolchain/tmp && brew install cmake ninja
+      - run: |
+          mkdir -p .cache/toolchain/tmp
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
@@ -170,7 +175,10 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7.0.1
-      - run: mkdir -p .cache/toolchain/tmp && brew install cmake ninja
+      - run: |
+          mkdir -p .cache/toolchain/tmp
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
