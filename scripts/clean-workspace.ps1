@@ -14,7 +14,8 @@ if($IncludeToolchains){$taskTargets+=@('.cache/toolchain/cargo-target','.cache/t
 $taskPlan=@()
 foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     $taskNormalized=$taskRelative.Replace('\','/').TrimEnd('/')
-    if($taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
+    $taskLegacyOutputs=@('dist/windows-amd64','internal/webui/dist')
+    if($taskNormalized -notin $taskLegacyOutputs -and $taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
     $taskPath=[IO.Path]::GetFullPath((Join-Path $taskRoot $taskRelative))
     if(-not $taskPath.StartsWith($taskPrefix,[StringComparison]::OrdinalIgnoreCase)){throw "Outside checkout: $taskPath"}
     if(-not(Test-Path -LiteralPath $taskPath)){continue}
@@ -31,7 +32,18 @@ if($Apply){
     $taskProcesses=@(Get-CimInstance Win32_Process|Where-Object {$_.ProcessId -ne $PID -and $_.Name -match '^(cargo|rustc|rustup|gcc|g[+][+]|clang.*|cmake|ninja|java|node|NetGo(?:Remote)?|netgo-.*|netbird|frp.*|caddy)[.]exe$'})
     foreach($taskItem in $taskPlan){foreach($taskProcess in $taskProcesses){$taskCommand=($taskProcess.ExecutablePath+' '+$taskProcess.CommandLine).Replace('/','\');if($taskCommand.IndexOf($taskItem.Path.Replace('/','\'),[StringComparison]::OrdinalIgnoreCase) -ge 0){throw "In use: $($taskItem.Path), PID $($taskProcess.ProcessId)"}}}
     $taskPlan|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $taskAudit 'deletion-log.json') -Encoding utf8
-    foreach($taskItem in $taskPlan){$taskResolved=[IO.Path]::GetFullPath($taskItem.Path);if(-not $taskResolved.StartsWith($taskPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Cleanup path changed'};Remove-Item -LiteralPath $taskResolved -Force -Recurse}
+    foreach($taskItem in $taskPlan){
+        $taskResolved=[IO.Path]::GetFullPath($taskItem.Path)
+        if(-not $taskResolved.StartsWith($taskPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Cleanup path changed'}
+        # Delete leaves first: Windows can leave empty CMake directories behind
+        # when Remove-Item recursively deletes the entire tree in one call.
+        $taskRemaining=@(Get-ChildItem -LiteralPath $taskResolved -Force -Recurse -ErrorAction Stop | Sort-Object { $_.FullName.Length } -Descending)
+        foreach($taskEntry in $taskRemaining){
+            if(-not $taskEntry.FullName.StartsWith($taskResolved+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or ($taskEntry.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Cleanup content changed'}
+            Remove-Item -LiteralPath $taskEntry.FullName -Force -ErrorAction Stop
+        }
+        Remove-Item -LiteralPath $taskResolved -Force -ErrorAction Stop
+    }
 }else{$taskPlan|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $taskAudit 'cleanup-plan.json') -Encoding utf8}
 $taskPlan|Format-Table Relative,Bytes -AutoSize
 [PSCustomObject]@{Applied=[bool]$Apply;Targets=$taskPlan.Count;LogicalBytes=[long](($taskPlan|Measure-Object Bytes -Sum).Sum)}
