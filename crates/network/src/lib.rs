@@ -36,6 +36,7 @@ pub trait TunFactory: Send + Sync {
     }
 }
 pub struct NativeTun;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn run(command: &str, args: &[String]) -> Result<()> {
     let output = std::process::Command::new(command).args(args).output()?;
     if !output.status.success() {
@@ -46,6 +47,7 @@ fn run(command: &str, args: &[String]) -> Result<()> {
     Ok(())
 }
 #[async_trait]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 impl TunFactory for NativeTun {
     async fn open(&self, settings: &TunSettings) -> Result<Arc<AsyncDevice>> {
         let settings = settings.clone();
@@ -137,6 +139,16 @@ impl TunFactory for NativeTun {
                 );
             }
         }
+        Ok(())
+    }
+}
+#[async_trait]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+impl TunFactory for NativeTun {
+    async fn open(&self, _settings: &TunSettings) -> Result<Arc<AsyncDevice>> {
+        Err(Error::Invalid("platform_vpn_descriptor_required"))
+    }
+    async fn close(&self, _settings: &TunSettings, _device: &AsyncDevice) -> Result<()> {
         Ok(())
     }
 }

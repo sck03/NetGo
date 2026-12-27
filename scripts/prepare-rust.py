@@ -9,6 +9,18 @@ def download(url,target):
     target.parent.mkdir(parents=True,exist_ok=True)
     if not target.exists():urllib.request.urlretrieve(url,target)
     return target
+def extract_windows_sdk(archive, destination):
+    destination=Path(destination)
+    with zipfile.ZipFile(archive) as payload:
+        compilers=[entry for entry in payload.infolist() if '/bin/' in entry.filename.lower() and entry.filename.lower().endswith('/x64/fxc.exe')]
+        if len(compilers)!=1:raise ValueError('Unexpected Windows SDK layout: fxc.exe')
+        compiler=compilers[0]
+        directory=compiler.filename.rsplit('/',1)[0].lower()
+        libraries=[entry for entry in payload.infolist() if entry.filename.lower()==directory+'/d3dcompiler_47.dll']
+        if len(libraries)!=1:raise ValueError('Unexpected Windows SDK layout: d3dcompiler_47.dll beside fxc.exe')
+        destination.mkdir(parents=True,exist_ok=True)
+        for name,entry in (('fxc.exe',compiler),('d3dcompiler_47.dll',libraries[0])):
+            (destination/name).write_bytes(payload.read(entry))
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--native',action='store_true');args=parser.parse_args()
     if args.native:
@@ -18,13 +30,9 @@ def main():
         import platform
         if platform.system()=='Windows':
             fxc=ROOT/'.tools/windows-sdk/fxc.exe'
-            if not fxc.is_file():
+            if not fxc.is_file() or not (fxc.parent/'d3dcompiler_47.dll').is_file():
                 sdk=download('https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/10.0.28000.3231/microsoft.windows.sdk.cpp.10.0.28000.3231.nupkg',ROOT/'.cache/toolchain/downloads/windows-sdk.nupkg')
-                with zipfile.ZipFile(sdk) as payload:
-                    for name in ('fxc.exe','d3dcompiler_47.dll'):
-                        entries=[entry for entry in payload.infolist() if entry.filename.lower().endswith('/x64/'+name)]
-                        if len(entries)!=1:raise ValueError('Unexpected Windows SDK layout: '+name)
-                        target=fxc.parent/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(payload.read(entries[0]))
+                extract_windows_sdk(sdk,fxc.parent)
             archive=ROOT/'.tools/wintun-0.14.1.zip'
             if not archive.exists():archive=download('https://www.wintun.net/builds/wintun-0.14.1.zip',ROOT/'.cache/toolchain/wintun-0.14.1.zip')
             expected='07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'

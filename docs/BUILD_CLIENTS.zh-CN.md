@@ -9,7 +9,7 @@ Windows 先将 GCC、CMake、Ninja 加入当前进程 PATH，通过以下入口�
 .\scripts\run-local.ps1 python -B scripts/build-rust.py --target windows
 ```
 
-使用 GNU Rust target、官方 Wintun 0.14.1 签名 DLL、Microsoft SDK FXC。FXC 可通过 `GPUI_FXC_PATH` 指向项目内 `.tools/windows-sdk/fxc.exe`。准备脚本验证原生 JSON 与 Wintun 归档校验和。外部下载 TLS 验证失败时保留错误，使用已经校验的项目内官方归档，不关闭 TLS 验证。
+使用 GNU Rust 宿主工具链和 target、官方 Wintun 0.14.1 签名 DLL、Microsoft SDK FXC。仅向 MSVC 宿主安装 GNU target 会导致 GPUI 的资源编译格式不匹配；使用 `1.101.0-x86_64-pc-windows-gnu` 工具链。FXC 可通过 `GPUI_FXC_PATH` 指向项目内 `.tools/windows-sdk/fxc.exe`；其 DLL 从 SDK 同一 bin 目录提取。准备脚本验证原生 JSON 与 Wintun 归档校验和。外部下载 TLS 验证失败时保留错误，使用已经校验的项目内官方归档，不关闭 TLS 验证。
 
 Linux 服务端 / VPS：安装 musl-tools、C/C++ 编译器、CMake、Ninja、Python、Node；安装对应 Rust musl target。Linux GPUI 客户端需要 GTK4、GStreamer、FFmpeg、X11/XTest、fontconfig、Wayland、Vulkan 和 xkbcommon 开发包。
 

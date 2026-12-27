@@ -17,7 +17,9 @@ GPUI 页面按设备、站点、观看、传输和设置拆分；提供浅深色
 - 备份恢复与共享 443 VPS 配对 / 导入使用项目内临时配置验证，保留配置与身份密钥。
 - Python / JSON 源码检查、零 Go 构建依赖检查与 Git diff 检查。
 
-这些验证不代表完整测试矩阵或生产验收。Linux、macOS、Android、iOS 的原生构建交给新 GitHub Actions workflow，本机未运行这些平台的应用。真实 TUN / nftables / 策略路由、跨公网中继、真实桌面编解码性能、移动系统权限、ACME DNS 提供商与容器部署仍需在对应环境验收。TLS 测试的视频回调为合成传输夹具，不是编解码性能结论。诊断的真实网络验收保持 NOT-RUN。
+首次 GitHub Actions 构建（52131900237）中，Linux 客户端、amd64 / arm64 服务端与 VPS、基础检查通过。Android 缺少 SDK 命令入口；iOS 错误编译了桌面 TUN 创建接口；macOS 媒体库缺少 CoreMedia / CoreVideo 链接；Windows SDK 包存在两份同名 DLL，且 MSVC 宿主工具链为 GNU 目标生成了不兼容的 GPUI 资源。后续修复分别配置项目内 Android SDK、隔离移动 VPN 描述符与桌面 TUN、补齐系统框架、按 FXC 所在目录提取 DLL 并统一 Windows GNU 宿主工具链。SDK 提取的三项回归检查及 Windows workspace 检查通过；修复后的平台结果须以新 CI 为准。
+
+这些验证不代表完整测试矩阵或生产验收。本机未运行 Linux、macOS、Android、iOS 的应用。真实 TUN / nftables / 策略路由、跨公网中继、真实桌面编解码性能、移动系统权限、ACME DNS 提供商与容器部署仍需在对应环境验收。TLS 测试的视频回调为合成传输夹具，不是编解码性能结论。诊断的真实网络验收保持 NOT-RUN。
 
 依赖在本轮核对稳定版本并锁定；TypeScript 6.0.3 因 vue-tsc 和零 Go 工具链保留。rathole 最新稳定版本为 0.5.0。外部下载不关闭 TLS 验证，Windows 原生准备支持使用项目内已验证的官方 Wintun 归档。
 
