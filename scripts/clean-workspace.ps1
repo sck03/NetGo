@@ -14,7 +14,7 @@ if($IncludeToolchains){$taskTargets+=@('.cache/toolchain/cargo-target','.cache/t
 $taskPlan=@()
 foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     $taskNormalized=$taskRelative.Replace('\','/').TrimEnd('/')
-    $taskLegacyOutputs=@('dist/windows-amd64','internal/webui/dist')
+    $taskLegacyOutputs=@('dist/windows-amd64','internal/webui/dist','cmd','internal','upstream')
     if($taskNormalized -notin $taskLegacyOutputs -and $taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
     $taskPath=[IO.Path]::GetFullPath((Join-Path $taskRoot $taskRelative))
     if(-not $taskPath.StartsWith($taskPrefix,[StringComparison]::OrdinalIgnoreCase)){throw "Outside checkout: $taskPath"}
@@ -23,6 +23,7 @@ foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     $taskCurrent=Get-Item -LiteralPath $taskPath -Force
     while($taskCurrent -and $taskCurrent.FullName -ne $taskRoot){if($taskCurrent.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Linked path: $taskPath"};$taskCurrent=if($taskCurrent.PSIsContainer){$taskCurrent.Parent}else{$taskCurrent.Directory}}
     $taskFiles=@(Get-ChildItem -LiteralPath $taskPath -Force -Recurse -ErrorAction Stop)
+    if($taskNormalized -in @('cmd','internal','upstream') -and @($taskFiles | Where-Object {-not $_.PSIsContainer}).Count){throw "Legacy directory still contains files: $taskPath"}
     if($taskFiles|Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}){throw "Linked content: $taskPath"}
     $taskBytes=if((Get-Item -LiteralPath $taskPath).PSIsContainer){[long](($taskFiles|Where-Object {-not $_.PSIsContainer}|Measure-Object Length -Sum).Sum)}else{[long](Get-Item -LiteralPath $taskPath).Length}
     $taskPlan += [PSCustomObject]@{Path=$taskPath;Relative=$taskNormalized;Bytes=$taskBytes}

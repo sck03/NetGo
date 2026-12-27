@@ -17,10 +17,20 @@ GPUI 页面按设备、站点、观看、传输和设置拆分；提供浅深色
 - 备份恢复与共享 443 VPS 配对 / 导入使用项目内临时配置验证，保留配置与身份密钥。
 - Python / JSON 源码检查、零 Go 构建依赖检查与 Git diff 检查。
 
-首次 GitHub Actions 构建（52131900237）中，Linux 客户端、amd64 / arm64 服务端与 VPS、基础检查通过。Android 缺少 SDK 命令入口；iOS 错误编译了桌面 TUN 创建接口；macOS 媒体库缺少 CoreMedia / CoreVideo 链接；Windows SDK 包存在两份同名 DLL，且 MSVC 宿主工具链为 GNU 目标生成了不兼容的 GPUI 资源。后续修复分别配置项目内 Android SDK、隔离移动 VPN 描述符与桌面 TUN、补齐系统框架、按 FXC 所在目录提取 DLL 并统一 Windows GNU 宿主工具链。SDK 提取的三项回归检查及 Windows workspace 检查通过；修复后的平台结果须以新 CI 为准。
+后续原生构建修复覆盖项目内 Android SDK、Gradle 执行权限、旧移动桥接命名空间、VPN 权限调用上下文、移动 VPN 描述符与桌面 TUN 的隔离、Apple 系统媒体框架链接、Windows SDK 同目录 DLL 提取及 GNU 宿主工具链。C++ 输入适配调用 Rust 提供的休眠感知时钟，避免重复实现。SDK 提取的三项回归检查、Windows workspace 检查与网络定向测试通过。Apple runner 优先使用预装 CMake / Ninja，避免无关的 Homebrew 更新阻塞构建。
+
+| 构建 | 当前结果与记录 |
+| --- | --- |
+| Windows GNU | [CI 通过](https://github.com/sck03/NetGo/actions/runs/52185034752)，本机重新构建 c968b99，两个 ZIP 的 CRC 与 SHA256SUMS 通过，GPUI 在隔离桌面启动 |
+| Linux 客户端、amd64 / arm64 服务端与 VPS | [CI 通过](https://github.com/sck03/NetGo/actions/runs/52185034752) |
+| Android arm64，full / remote | [CI 通过](https://github.com/sck03/NetGo/actions/runs/52186465894)，基于 c968b99 |
+| macOS arm64 / x86_64 | arm64 首轮通过；[最新构建](https://github.com/sck03/NetGo/actions/runs/52186861937)基于 a7a6c7c，待完成 |
+| iOS 真机 / 模拟器 | [构建](https://github.com/sck03/NetGo/actions/runs/52186865565)基于 a7a6c7c，待完成；关闭签名仅用于编译验证 |
+
+首次构建失败及后续修复不计为通过。52185034752 中已通过的 Windows / Linux 产物保留；该整次运行因旧 Android 失败、Intel 工具更新阻塞及 Apple 单独重跑而未整体成功，按表中各 job 分别确认。
 
 这些验证不代表完整测试矩阵或生产验收。本机未运行 Linux、macOS、Android、iOS 的应用。真实 TUN / nftables / 策略路由、跨公网中继、真实桌面编解码性能、移动系统权限、ACME DNS 提供商与容器部署仍需在对应环境验收。TLS 测试的视频回调为合成传输夹具，不是编解码性能结论。诊断的真实网络验收保持 NOT-RUN。
 
 依赖在本轮核对稳定版本并锁定；TypeScript 6.0.3 因 vue-tsc 和零 Go 工具链保留。rathole 最新稳定版本为 0.5.0。外部下载不关闭 TLS 验证，Windows 原生准备支持使用项目内已验证的官方 Wintun 归档。
 
-清理只处理已审查的生成缓存、旧程序和临时测试数据，记录留在 `.cache/cleanup/rust-rewrite`。Git 历史不重写；本地与远端只保留 main。具体清理前后体积与提交信息见本次交付说明。
+清理已执行，包含旧 Go / Caddy / frp 工具与缓存、旧 Windows 程序、旧 Web 输出、临时测试数据库、日志及 Rust 编译中间文件。保留最新 Windows 包、当前 Node / 原生头文件 / FXC / Wintun 和审计清单。原会话记录的逻辑体积为 11,505,991,984 字节，清理后约 196 MB，减少约 98.3%。这些是目录文件长度合计，不是文件系统分配空间。记录留在 `.cache/cleanup/rust-rewrite`，Git 历史不重写；本地与远端只保留 main。
