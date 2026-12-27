@@ -53,10 +53,12 @@ def manifest(folder, target, arch):
     files=sorted(p for p in folder.rglob('*') if p.is_file() and p.name!='SHA256SUMS')
     (folder/'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(folder).as_posix()}\n' for p in files),encoding='utf-8')
 
-def zip_folder(folder, output):
+def zip_folder(folder, output, *, root_name=None):
     with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
         for file in sorted(Path(folder).rglob('*')):
-            if file.is_file(): archive.write(file,file.relative_to(folder))
+            if file.is_file():
+                relative=file.relative_to(folder)
+                archive.write(file,Path(root_name)/relative if root_name else relative)
 
 def media(build, extra=()):
     run(['cmake','-S',ROOT/'packages/platform-media','-B',build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',*extra])
@@ -140,7 +142,7 @@ def build_macos(args):
         if not remote: copy(binary/'netgo-agent',mac/'netgo-agent')
         (contents/'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable':name,'CFBundleIdentifier':'org.netgo.remote.mac' if remote else 'org.netgo.client.mac','CFBundleName':name,'CFBundlePackageType':'APPL','CFBundleShortVersionString':args.version.split('-',1)[0],'CFBundleVersion':args.build_number,'NSHighResolutionCapable':True,'NSLocalNetworkUsageDescription':'连接您授权的远程设备。','NSScreenCaptureUsageDescription':'在您开启共享后采集当前用户桌面。'}))
         manifest(app,'macos',args.arch)
-        zip_folder(app,folder/f'{name}-{args.version}-macos-{args.arch}.zip')
+        zip_folder(app,folder/f'{name}-{args.version}-macos-{args.arch}.zip',root_name=app.name)
 
 def build_android(args):
     sdk=Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or ROOT/'.tools/android')
@@ -167,10 +169,10 @@ def build_ios(args):
         run(['cmake','--build',build,'--parallel','4'])
         project=create('iOS',CACHE/f'ios-project-{kind}',build/'libnetgo-apple.a',binary/'libnetgo_sdk.a',selected_version=args.version,build_number=args.build_number)
         derived=CACHE/f'ios-derived-{kind}'
-        run(['xcodebuild','-project',project,'-scheme','NetGo','-configuration','Release','-sdk',kind,'-derivedDataPath',derived,'CODE_SIGNING_ALLOWED=NO','build'])
+        run(['xcodebuild','-project',project,'-scheme','NetGo','-configuration','Release','-sdk',kind,'-derivedDataPath',derived,'CODE_SIGNING_ALLOWED=NO','ARCHS='+('arm64' if target.startswith('aarch64') else 'x86_64'),'ONLY_ACTIVE_ARCH=YES','build'])
         folder=ROOT/'dist/ios-client';folder.mkdir(parents=True,exist_ok=True)
         app=next((derived/'Build/Products').glob('Release-*/NetGo.app'))
-        zip_folder(app,folder/f'NetGo-{args.version}-{kind}-{args.arch}.zip')
+        zip_folder(app,folder/f'NetGo-{args.version}-{kind}-{args.arch}.zip',root_name=app.name)
     manifest(ROOT/'dist/ios-client','ios',args.arch)
 
 def main():

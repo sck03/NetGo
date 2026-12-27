@@ -24,8 +24,8 @@ GPUI 页面按设备、站点、观看、传输和设置拆分；提供浅深色
 | Windows GNU | [CI 通过](https://github.com/sck03/NetGo/actions/runs/52185034752)，本机重新构建 c968b99，两个 ZIP 的 CRC 与 SHA256SUMS 通过，GPUI 在隔离桌面启动 |
 | Linux 客户端、amd64 / arm64 服务端与 VPS | [CI 通过](https://github.com/sck03/NetGo/actions/runs/52185034752) |
 | Android arm64，full / remote | [CI 通过](https://github.com/sck03/NetGo/actions/runs/52186465894)，基于 c968b99 |
-| macOS arm64 / x86_64 | arm64 首轮通过；[最新构建](https://github.com/sck03/NetGo/actions/runs/52186861937)基于 a7a6c7c，待完成 |
-| iOS 真机 / 模拟器 | [构建](https://github.com/sck03/NetGo/actions/runs/52186865565)基于 a7a6c7c，待完成；关闭签名仅用于编译验证 |
+| macOS arm64 / x86_64 | arm64 首轮通过；[后续构建](https://github.com/sck03/NetGo/actions/runs/52186861937)基于 a7a6c7c，待完成；新包保留 .app 根目录 |
+| iOS 真机 / 模拟器 | [首轮](https://github.com/sck03/NetGo/actions/runs/52186865565)真机编译通过，模拟器因 Xcode 默认构建双架构而链接失败；已按 Rust 静态库架构固定 ARCHS，待重跑；关闭签名仅用于编译验证 |
 
 首次构建失败及后续修复不计为通过。52185034752 中已通过的 Windows / Linux 产物保留；该整次运行因旧 Android 失败、Intel 工具更新阻塞及 Apple 单独重跑而未整体成功，按表中各 job 分别确认。
 
