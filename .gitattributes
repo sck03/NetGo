@@ -3,5 +3,3 @@
 *.jpg binary
 *.zip binary
 *.pdf binary
-# Patch context intentionally has a leading space before source indentation.
-upstream/patches/*.patch -whitespace

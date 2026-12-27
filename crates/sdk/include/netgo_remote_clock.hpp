@@ -6,7 +6,7 @@
 
 namespace netgo::remote {
 // Core platform clock, independent of transport/TLS; includes suspend duration.
-std::uint64_t monotonic_time_ms() noexcept;
+inline std::uint64_t monotonic_time_ms() noexcept { return ng_remote_monotonic_ms(); }
 // Anchor only to the authenticated control response, never a media peer or the
 // local wall clock. Charge the entire request duration, conservatively reducing
 // the remaining lease instead of granting extra time to a delayed response.

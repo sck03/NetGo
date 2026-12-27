@@ -102,6 +102,8 @@ typedef struct ng_remote_snapshot {
 typedef struct ng_remote_gate ng_remote_gate;
 
 uint32_t ng_remote_abi_version(void);
+/* Suspend-aware platform counter shared by Rust and native input adapters. */
+uint64_t ng_remote_monotonic_ms(void);
 int32_t ng_remote_gate_create(const ng_remote_options* options, ng_remote_gate** output);
 /* Destruction requires the caller to join all concurrent calls first. */
 void ng_remote_gate_destroy(ng_remote_gate* gate);

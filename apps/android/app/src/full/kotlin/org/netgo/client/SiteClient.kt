@@ -2,8 +2,8 @@ package org.netgo.client
 
 import android.content.Context
 import androidx.compose.runtime.*
-import org.netgo.runtime.mobile.Client
-import org.netgo.runtime.mobile.RemoteActivity
+import org.netgo.runtime.Client
+import org.netgo.runtime.RemoteActivity
 
 internal data class ConnectionRequest(val site: String, val alias: String, val password: String, val internet: Boolean, val replace: Boolean)
 

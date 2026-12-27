@@ -43,7 +43,7 @@ class MainActivity : ViewerActivity() {
         RemoteCard("站点连接", "使用管理员提供的站点和账号", Modifier.widthIn(max = 760.dp)) {
             SitePanel(model) { site, alias, password, internet, replace ->
                 val request = ConnectionRequest(site, alias, password, internet, replace)
-                val approval = VpnService.prepare(this)
+                val approval = VpnService.prepare(this@MainActivity)
                 if (approval == null) startConnection(request) else {
                     model.pending = request
                     permission.launch(approval)
