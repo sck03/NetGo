@@ -1,79 +1,90 @@
 #import "TunnelBridge.h"
-#import <NetGoMobile/Mobile.objc.h>
+#import "netgo_sdk.h"
 #import <Security/Security.h>
+#import <pthread.h>
+#import <unistd.h>
 
-@interface RemoteActivityProbe : NSObject <MobileRemoteActivity>
+@interface RemoteActivityProbe : NSObject
 @property(nonatomic,copy) BOOL (^active)(void);
 @end
 @implementation RemoteActivityProbe
-- (BOOL)controlActive { return self.active && self.active(); }
 @end
-
-@interface TunnelBridge () <MobilePlatform>
-@property(atomic,strong) MobileClient *client;
+static int32_t activity(void *pointer) { RemoteActivityProbe *probe=(__bridge RemoteActivityProbe *)pointer;return probe.active&&probe.active()?1:0; }
+@interface RustClientOwner : NSObject { @public ng_client *handle; pthread_rwlock_t lock; }
+- (BOOL)close;
+@end
+@implementation RustClientOwner
+- (instancetype)init {if((self=[super init]))pthread_rwlock_init(&lock,NULL);return self;}
+- (BOOL)close { @synchronized(self) {if(!handle)return YES;ng_client_cancel(handle);pthread_rwlock_wrlock(&lock);int32_t result=ng_client_destroy(handle);if(result==0)handle=NULL;pthread_rwlock_unlock(&lock);return result==0;} }
+- (void)dealloc { [self close];pthread_rwlock_destroy(&lock); }
+@end
+@interface TunnelBridge ()
+@property(atomic,strong) RustClientOwner *owner;
 @property(nonatomic) int fd;
-@property(nonatomic,copy) NSString *interface;
 @property(atomic) BOOL cancelled;
+- (NSData *)readKey:(NSString *)scope error:(NSError **)error;
+- (BOOL)writeKey:(NSString *)scope key:(NSData *)key error:(NSError **)error;
+- (int)configure:(NSString *)settings;
 @end
+static int32_t read_key(void *pointer,const char *scope,uint8_t *output,size_t capacity,size_t *length) { @autoreleasepool {
+    TunnelBridge *bridge=(__bridge TunnelBridge *)pointer;NSError *error=nil;NSData *data=[bridge readKey:[NSString stringWithUTF8String:scope] error:&error];*length=0;
+    if(error||!data||data.length>capacity)return -1;memcpy(output,data.bytes,data.length);*length=data.length;return 0;
+} }
+static int32_t write_key(void *pointer,const char *scope,const uint8_t *bytes,size_t length) { @autoreleasepool {
+    NSError *error=nil;return [(__bridge TunnelBridge *)pointer writeKey:[NSString stringWithUTF8String:scope] key:[NSData dataWithBytes:bytes length:length] error:&error]?0:-1;
+} }
+static int32_t configure(void *pointer,const char *settings) { @autoreleasepool { return [(__bridge TunnelBridge *)pointer configure:[NSString stringWithUTF8String:settings]]; } }
+static int32_t protect(void *pointer,int32_t fd) { (void)pointer;(void)fd;return 1; }
 @implementation TunnelBridge
+- (NSData *)execute:(NSDictionary *)request active:(BOOL (^)(void))active {
+    RustClientOwner *owner=self.owner;if(!owner)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"remote_site_disconnected"} options:0 error:nil];
+    NSData *input=[NSJSONSerialization dataWithJSONObject:request options:NSJSONWritingFragmentsAllowed error:nil];if(!input||input.length>65536)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"invalid_request"} options:0 error:nil];
+    NSMutableData *output=[NSMutableData dataWithLength:1024*1024];size_t length=0;RemoteActivityProbe *probe=[RemoteActivityProbe new];probe.active=active;
+    pthread_rwlock_rdlock(&owner->lock);if(owner->handle)ng_client_execute_with_active(owner->handle,input.bytes,input.length,active?activity:NULL,(__bridge void *)probe,output.mutableBytes,output.length,&length);pthread_rwlock_unlock(&owner->lock);
+    if(length==0||length>output.length)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"native_operation_failed"} options:0 error:nil];output.length=length;return output;
+}
 - (NSString *)startRoot:(NSString *)root profile:(NSString *)profile alias:(NSString *)alias password:(NSString *)password importProfile:(BOOL)importProfile importID:(NSString *)importID trusted:(BOOL)trusted replace:(BOOL)replace internet:(BOOL)internet tunnelFD:(int)fd interfaceName:(NSString *)name {
- self.fd=fd;self.interface=name;NSError *error=nil;
- self.client=MobileNewClient(root,self,17,[[NSProcessInfo processInfo] hostName],&error);
- if(error||!self.client)return error.localizedDescription?:@"客户端启动失败";
- // Only explicit file import can change trust; reconnect uses the canonical persisted profile.
- NSDictionary *site=[NSJSONSerialization JSONObjectWithData:[profile dataUsingEncoding:NSUTF8StringEncoding] options:0 error:&error];
- if(![site[@"ID"] isKindOfClass:[NSString class]])return @"无效站点";
- NSString *receipt=[@"netgo.import." stringByAppendingString:site[@"ID"]];
- if(importProfile && ![[[NSUserDefaults standardUserDefaults] stringForKey:receipt] isEqualToString:importID]){
-  if(importID.length==0)return @"缺少导入操作标识";
-  if(!(trusted ? [self.client importProfileTrusted:profile error:&error] : [self.client importProfile:profile error:&error]))return error.localizedDescription?:@"站点导入失败";
-  // Persist before login can synchronize to a newer server profile. A lost UI
-  // acknowledgement must not repeat an already accepted import on reconnect.
-  [[NSUserDefaults standardUserDefaults] setObject:importID forKey:receipt];
-  [[NSUserDefaults standardUserDefaults] synchronize];
- }
- if(self.cancelled)return @"VPN 已停止";
- if(!site||![self.client connectMode:site[@"ID"] alias:alias password:password replace:replace internet:internet error:&error])return error.localizedDescription?:@"VPN 连接失败";
- if(self.cancelled){[self.client cancel];return @"VPN 已停止";}
- return @"";
+    (void)name;self.fd=fd;self.cancelled=NO;RustClientOwner *owner=[RustClientOwner new];ng_platform_options options={sizeof(options),1,(__bridge void *)self,read_key,write_key,configure,protect};
+    if(ng_client_create(root.UTF8String,&options,&owner->handle)!=0)return @"客户端启动失败";self.owner=owner;
+    NSDictionary *site=[NSJSONSerialization JSONObjectWithData:[profile dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];if(![site[@"ID"] isKindOfClass:NSString.class])return @"无效站点";
+    NSString *receipt=[@"netgo.rust.import." stringByAppendingString:site[@"ID"]];
+    if(importProfile&&![[NSUserDefaults.standardUserDefaults stringForKey:receipt] isEqualToString:importID]) {
+        if(importID.length==0)return @"缺少导入操作标识";NSDictionary *result=[NSJSONSerialization JSONObjectWithData:[self execute:@{@"operation":@"import",@"profile":profile,@"trusted":@(trusted)} active:nil] options:0 error:nil];
+        if(result[@"error"])return result[@"error"];[NSUserDefaults.standardUserDefaults setObject:importID forKey:receipt];
+    }
+    if(self.cancelled)return @"VPN 已停止";
+    NSDictionary *result=[NSJSONSerialization JSONObjectWithData:[self execute:@{@"operation":@"connect",@"site":site[@"ID"],@"alias":alias,@"password":password,@"replace":@(replace),@"internet":@(internet)} active:nil] options:0 error:nil];
+    return result[@"error"]?:@"";
 }
-- (NSData *)readKey:(NSString *)site error:(NSError **)error {
- NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,(__bridge id)kSecAttrService:@"org.netgo.ios.device",(__bridge id)kSecAttrAccount:site,(__bridge id)kSecReturnData:@YES};
- CFTypeRef result=NULL;OSStatus status=SecItemCopyMatching((__bridge CFDictionaryRef)query,&result);
- if(status==errSecItemNotFound)return [NSData data];
- if(status!=errSecSuccess){if(error)*error=[NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];return nil;}
- return CFBridgingRelease(result);
+- (NSData *)readKey:(NSString *)scope error:(NSError **)error {
+    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,(__bridge id)kSecAttrService:@"org.netgo.ios.rust",(__bridge id)kSecAttrAccount:scope,(__bridge id)kSecReturnData:@YES};
+    CFTypeRef result=NULL;OSStatus status=SecItemCopyMatching((__bridge CFDictionaryRef)query,&result);if(status==errSecItemNotFound)return NSData.data;
+    if(status!=errSecSuccess){if(error)*error=[NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];return nil;}return CFBridgingRelease(result);
 }
-- (BOOL)writeKey:(NSString *)site key:(NSData *)key error:(NSError **)error {
- NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,(__bridge id)kSecAttrService:@"org.netgo.ios.device",(__bridge id)kSecAttrAccount:site};
- OSStatus status=SecItemUpdate((__bridge CFDictionaryRef)query,(__bridge CFDictionaryRef)@{(__bridge id)kSecValueData:key});
- if(status==errSecItemNotFound){NSMutableDictionary *insert=[query mutableCopy];insert[(__bridge id)kSecValueData]=key;insert[(__bridge id)kSecAttrAccessible]=(__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;status=SecItemAdd((__bridge CFDictionaryRef)insert,NULL);}
- if(status!=errSecSuccess&&error)*error=[NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];return status==errSecSuccess;
+- (BOOL)writeKey:(NSString *)scope key:(NSData *)key error:(NSError **)error {
+    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,(__bridge id)kSecAttrService:@"org.netgo.ios.rust",(__bridge id)kSecAttrAccount:scope};
+    OSStatus status=SecItemUpdate((__bridge CFDictionaryRef)query,(__bridge CFDictionaryRef)@{(__bridge id)kSecValueData:key});
+    if(status==errSecItemNotFound){NSMutableDictionary *insert=query.mutableCopy;insert[(__bridge id)kSecValueData]=key;insert[(__bridge id)kSecAttrAccessible]=(__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;status=SecItemAdd((__bridge CFDictionaryRef)insert,NULL);}
+    if(status!=errSecSuccess&&error)*error=[NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];return status==errSecSuccess;
 }
-- (long)tunnelFD{return self.fd;}
-- (NSString *)interfaceName{return self.interface;}
-- (BOOL)configureNetwork:(NSString *)address address6:(NSString *)address6 dns:(NSString *)dns routes:(NSString *)routes error:(NSError **)error {if(self.applyNetwork)self.applyNetwork(address,address6,dns,routes);return YES;}
+- (int)configure:(NSString *)settings {
+    NSDictionary *value=[NSJSONSerialization JSONObjectWithData:[settings dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];if(!value||self.cancelled||!self.applyNetwork)return -1;
+    NSString *address=[NSString stringWithFormat:@"%@/%@",value[@"address"],value[@"prefix"]];NSString *dns=[[NSString alloc]initWithData:[NSJSONSerialization dataWithJSONObject:@{@"Servers":value[@"dns"]?:@[]} options:0 error:nil] encoding:NSUTF8StringEncoding];
+    if(!self.applyNetwork(address,@"",dns,[value[@"routes"] componentsJoinedByString:@";"]))return -1;return dup(self.fd);
+}
 - (NSData *)message:(NSData *)data active:(BOOL (^)(void))active {
-	RemoteActivityProbe *probe=[RemoteActivityProbe new];probe.active=active;
-	if(!probe.controlActive)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"control_cancelled"} options:0 error:nil];
- MobileClient *client=self.client;
- NSError *error=nil;NSDictionary *request=[NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
- if(!client||!request)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"VPN 未连接"} options:0 error:nil];
- NSString *path=request[@"path"]?:@"", *body=request[@"body"]?:@"", *result=nil;
- if([path isEqualToString:@"/desktop/status"])result=[client status];
- else if([path isEqualToString:@"/desktop/profiles"])result=[client profiles:&error];
- else if([path hasPrefix:@"/desktop/remote/context"]){NSURLComponents *parts=[NSURLComponents componentsWithString:[@"http://localhost" stringByAppendingString:path]];NSString *site=@"";for(NSURLQueryItem *item in parts.queryItems)if([item.name isEqualToString:@"site"])site=item.value;result=[client remoteContext:site error:&error];}
- else {
-  NSDictionary *value=[NSJSONSerialization JSONObjectWithData:[body dataUsingEncoding:NSUTF8StringEncoding] options:0 error:&error];
-  if([path isEqualToString:@"/desktop/remote/call"]){NSString *json=@"";if(value[@"Body"]&&value[@"Body"]!=[NSNull null])json=[[NSString alloc]initWithData:[NSJSONSerialization dataWithJSONObject:value[@"Body"] options:NSJSONWritingFragmentsAllowed error:&error] encoding:NSUTF8StringEncoding];result=[client remoteCall:value[@"Site"] method:value[@"Method"] path:value[@"Path"] body:json key:value[@"Idempotency"]?:@"" active:probe error:&error];}
-  else if([path isEqualToString:@"/desktop/remote/sign"]){NSString *text=[value[@"Message"] stringByReplacingOccurrencesOfString:@"-" withString:@"+"];text=[text stringByReplacingOccurrencesOfString:@"_" withString:@"/"];while(text.length%4)text=[text stringByAppendingString:@"="];NSData *signature=[client signPossession:value[@"Site"] message:[[NSData alloc]initWithBase64EncodedString:text options:0] error:&error];if(signature)result=[[NSString alloc]initWithData:[NSJSONSerialization dataWithJSONObject:@{@"signature":[[[signature base64EncodedStringWithOptions:0] stringByReplacingOccurrencesOfString:@"+" withString:@"-"] stringByReplacingOccurrencesOfString:@"/" withString:@"_"]} options:0 error:&error] encoding:NSUTF8StringEncoding];}
-  else if([path isEqualToString:@"/desktop/disconnect"]){[client disconnect:&error];result=[client status];}
- }
- if(error||!result)return [NSJSONSerialization dataWithJSONObject:@{@"error":error.localizedDescription?:@"无效请求"} options:0 error:nil];
- return [result dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *request=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];if(!request)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"invalid_request"} options:0 error:nil];
+    NSString *path=request[@"path"]?:@"";NSDictionary *body=[NSJSONSerialization JSONObjectWithData:[(request[@"body"]?:@"{}") dataUsingEncoding:NSUTF8StringEncoding] options:NSJSONReadingFragmentsAllowed error:nil];
+    if([path isEqualToString:@"/desktop/status"])return [self execute:@{@"operation":@"status"} active:active];
+    if([path isEqualToString:@"/desktop/profiles"])return [self execute:@{@"operation":@"profiles"} active:active];
+    if([path hasPrefix:@"/desktop/remote/context"]){NSURLComponents *parts=[NSURLComponents componentsWithString:[@"http://localhost" stringByAppendingString:path]];NSString *site=@"";for(NSURLQueryItem *item in parts.queryItems)if([item.name isEqualToString:@"site"])site=item.value;return [self execute:@{@"operation":@"remote_context",@"site":site} active:active];}
+    if([path isEqualToString:@"/desktop/remote/call"])return [self execute:@{@"operation":@"remote_command",@"site":body[@"Site"]?:@"",@"method":body[@"Method"]?:@"GET",@"path":body[@"Path"]?:@"",@"body":body[@"Body"]?:NSNull.null,@"idempotency":body[@"Idempotency"]?:@""} active:active];
+    if([path isEqualToString:@"/desktop/remote/sign"])return [self execute:@{@"operation":@"sign_possession",@"site":body[@"Site"]?:@"",@"message":body[@"Message"]?:@""} active:active];
+    if([path isEqualToString:@"/desktop/disconnect"])return [self execute:@{@"operation":@"disconnect"} active:active];
+    return [NSJSONSerialization dataWithJSONObject:@{@"error":@"invalid_request"} options:0 error:nil];
 }
-- (NSString *)status { return [self.client status] ?: @"{\"state\":\"disconnected\"}"; }
-- (void)networkAvailable:(BOOL)available{[self.client networkChanged:available];}
-- (void)cancel{self.cancelled=YES;[self.client cancel];}
-- (void)stop{NSError *error=nil;MobileClient *client=self.client;self.client=nil;[client cancel];[client close:&error];}
+- (NSString *)status { return [[NSString alloc]initWithData:[self execute:@{@"operation":@"status"} active:nil] encoding:NSUTF8StringEncoding]?:@"{\"state\":\"disconnected\"}"; }
+- (void)networkAvailable:(BOOL)available { [self execute:@{@"operation":@"network_changed",@"available":@(available)} active:nil]; }
+- (void)cancel { self.cancelled=YES;RustClientOwner *owner=self.owner;if(owner){pthread_rwlock_rdlock(&owner->lock);if(owner->handle)ng_client_cancel(owner->handle);pthread_rwlock_unlock(&owner->lock);} }
+- (void)stop { [self cancel];RustClientOwner *owner=self.owner;if([owner close])self.owner=nil; }
 @end

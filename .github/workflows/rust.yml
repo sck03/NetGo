@@ -1,0 +1,170 @@
+name: Rust builds
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Build target
+        type: choice
+        default: all
+        options: [all, windows, linux-client, linux-server, vps, macos, android, ios]
+permissions:
+  contents: read
+env:
+  CARGO_HOME: ${{ github.workspace }}/.cache/toolchain/cargo
+  CARGO_TARGET_DIR: ${{ github.workspace }}/.cache/toolchain/cargo-target
+  RUSTUP_HOME: ${{ github.workspace }}/.tools/rustup
+  RUSTUP_TOOLCHAIN: '1.101.0'
+  TMPDIR: ${{ github.workspace }}/.cache/toolchain/tmp
+  npm_config_cache: ${{ github.workspace }}/.cache/toolchain/npm-cache
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: mkdir -p .cache/toolchain/tmp
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.101.0'
+          components: rustfmt
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.1'
+      - run: npm ci --ignore-scripts && npm run build
+      - run: cargo fmt --all --check
+      - run: cargo test --locked -p netgo-domain -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
+      - run: python3 -B scripts/check-rust.py
+  linux-server:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'linux-server' || inputs.target == 'vps'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: mkdir -p .cache/toolchain/tmp && sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.101.0'
+          targets: ${{ matrix.rust_target }}
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.1'
+      - run: python3 -B scripts/build-rust.py --target linux-server --arch '${{ matrix.arch }}'
+      - run: python3 -B scripts/build-rust.py --target vps --arch '${{ matrix.arch }}'
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-server-${{ matrix.arch }}
+          path: dist/*.zip
+  windows:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - shell: pwsh
+        run: New-Item -ItemType Directory -Force .cache/toolchain/tmp | Out-Null
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.101.0'
+          targets: x86_64-pc-windows-gnu
+      - shell: pwsh
+        run: '"CARGO_BUILD_TARGET=x86_64-pc-windows-gnu" | Out-File -FilePath $env:GITHUB_ENV -Append'
+      - uses: msys2/setup-msys2@v2.35.0
+        id: msys
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+      - shell: pwsh
+        run: |
+          $env:PATH='${{ steps.msys.outputs.msys2-location }}/ucrt64/bin;'+$env:PATH
+          python -B scripts/prepare-rust.py --native
+          python -B scripts/build-rust.py --target windows
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-client
+          path: dist/*.zip
+  linux-client:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'linux-client'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: |
+          mkdir -p .cache/toolchain/tmp
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build libgtk-4-dev libavcodec-dev libavutil-dev libswscale-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxtst-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig1-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.101.0'
+      - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target linux-client
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-client
+          path: dist/*.zip
+  macos:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
+    strategy:
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+            rust_target: aarch64-apple-darwin
+          - runner: macos-26-intel
+            arch: x86_64
+            rust_target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: mkdir -p .cache/toolchain/tmp && brew install cmake ninja
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.101.0'
+          targets: ${{ matrix.rust_target }}
+      - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target macos --arch '${{ matrix.arch }}'
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/macos-client/*.zip
+  android:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'android'
+    runs-on: ubuntu-24.04
+    env:
+      GRADLE_USER_HOME: ${{ github.workspace }}/.cache/toolchain/gradle
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: mkdir -p .cache/toolchain/tmp
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.101.0'
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: sdkmanager 'ndk;30.0.16248370' 'cmake;3.31.6' 'platforms;android-37.2' 'build-tools;37.0.0'
+      - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target android --arch arm64
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: android-client
+          path: dist/android-client/*
+  ios:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'ios'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: mkdir -p .cache/toolchain/tmp && brew install cmake ninja
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.101.0'
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target ios --arch arm64
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-client
+          path: dist/ios-client/*

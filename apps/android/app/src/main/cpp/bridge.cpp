@@ -10,7 +10,8 @@
 #include "remote_input.hpp"
 #include <cstring>
 #include <array>
-#include <openssl/crypto.h>
+#include "jni_utf.hpp"
+static void clear_seed(std::array<uint8_t,32> &seed){volatile uint8_t *p=seed.data();for(size_t i=0;i<seed.size();++i)p[i]=0;}
 
 extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_00024Companion_fileNameValidNative(
     JNIEnv *env, jobject, jbyteArray name) {
@@ -73,14 +74,7 @@ bool healthy(JNIEnv *env) {
     return true;
 }
 std::string text(JNIEnv *env, jstring value) {
-    if (!value)
-        return {};
-    auto bytes = env->GetStringUTFChars(value, nullptr);
-    if (!bytes)
-        return {};
-    std::string result(bytes);
-    env->ReleaseStringUTFChars(value, bytes);
-    return result;
+    return netgo_jni_utf8(env,value);
 }
 jmethodID method(JNIEnv *env, Session &s, const char *name, const char *signature) {
     auto type = env->GetObjectClass(s.object);
@@ -113,7 +107,7 @@ int32_t control(void *context, const char *action, const char *path, const char 
     if (!id || !healthy(env.value))
         return -1;
     auto a = env.value->NewStringUTF(action), p = env.value->NewStringUTF(path),
-         b = env.value->NewStringUTF(body), k = env.value->NewStringUTF(key);
+         b = *body ? netgo_jni_json(env.value,body) : env.value->NewStringUTF(""), k = env.value->NewStringUTF(key);
     auto result = static_cast<jbyteArray>(env.value->CallObjectMethod(s.object, id, a, p, b, k));
     for (auto value : {a, p, b, k})
         if (value)
@@ -262,10 +256,10 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_00024Co
     if (!bytes || env->GetArrayLength(bytes) != 32) return JNI_FALSE;
     std::array<uint8_t, 32> seed{};
     env->GetByteArrayRegion(bytes, 0, 32, reinterpret_cast<jbyte *>(seed.data()));
-    if (env->ExceptionCheck()) { OPENSSL_cleanse(seed.data(), seed.size()); return JNI_FALSE; }
+    if (env->ExceptionCheck()) { clear_seed(seed); return JNI_FALSE; }
     std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)> candidate(
         ng_direct_identity_create(seed.data(), seed.size()), ng_direct_identity_destroy);
-    OPENSSL_cleanse(seed.data(), seed.size());
+    clear_seed(seed);
     if (!candidate) return JNI_FALSE;
     std::lock_guard lock(identityMutex);
     if (identity) return std::strcmp(ng_direct_public_code(identity.get()), ng_direct_public_code(candidate.get())) == 0;

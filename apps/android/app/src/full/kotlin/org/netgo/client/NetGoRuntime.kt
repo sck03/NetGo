@@ -8,7 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
-import org.netgo.runtime.mobile.Client
+import org.netgo.runtime.Client
 import java.util.concurrent.atomic.AtomicLong
 
 object NetGoRuntime {
@@ -92,7 +92,7 @@ object NetGoRuntime {
         try {
             if (approved) value.importProfileTrusted(text) else value.importProfile(text)
         } catch (error: Exception) {
-            if (!approved && error.message == "site_trust_changed_use_new_id") return@withContext false
+            if (!approved && error.message == "site_trust_changed") return@withContext false
             throw error
         }
         refreshProfiles(value)
@@ -144,7 +144,7 @@ object NetGoRuntime {
         scope.launch {
             try {
                 if (version != epoch.get() || inventory.value.pending !== query) return@launch
-                val path = "/netgo/v2/remote" + if (query.after.isEmpty()) "" else "?after=${query.after}"
+                val path = "/netgo/v3/remote" + if (query.after.isEmpty()) "" else "?after=${query.after}"
                 val page = RemoteHostPage.parse(client.remoteCall(site, "GET", path, "", "", null), query.after)
                 synchronized(NetGoRuntime) {
                     if (version != epoch.get() || NetGoRuntime.client !== client || inventory.value.pending !== query ||

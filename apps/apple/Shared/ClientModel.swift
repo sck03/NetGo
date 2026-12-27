@@ -15,11 +15,11 @@ struct SiteItem: Identifiable, Equatable {
     var needsImport = false
     var trusted = false
 
-    // Offline imports must use the same authority as the Go profile validator.
+    // Offline imports use the same authority as the Rust profile validator.
     static func originHost(_ value: [String: Any]) -> String? {
         guard let origin = value["Origin"] as? String, origin.hasPrefix("https://"),
               let parts = URLComponents(string: origin), let host = parts.host, !host.isEmpty,
-              parts.user == nil, parts.password == nil, parts.path.isEmpty,
+              parts.user == nil, parts.password == nil, (parts.path.isEmpty || parts.path == "/"),
               parts.query == nil, parts.fragment == nil, !origin.hasSuffix(":"),
               (1...65535).contains(parts.port ?? 443) else { return nil }
         return host.lowercased()
@@ -342,7 +342,7 @@ struct SiteItem: Identifiable, Equatable {
     }
     func importSite(_ data: Data, approved: Bool = false) {
         do {
-            guard data.count <= 65536, let object = try JSONSerialization.jsonObject(with:data) as? [String:Any], let id = object["ID"] as? String, let name = object["Name"] as? String, object["Protocol"] as? Int == 2 else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"请选择有效的站点配置文件"]) }
+            guard data.count <= 65536, let object = try JSONSerialization.jsonObject(with:data) as? [String:Any], let id = object["ID"] as? String, let name = object["Name"] as? String, object["Protocol"] as? Int == 3 else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"请选择有效的站点配置文件"]) }
             let raw = String(decoding:data,as:UTF8.self)
             guard SiteItem.originHost(object) != nil else {
                 throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"站点地址无效"])

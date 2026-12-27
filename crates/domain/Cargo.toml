@@ -1,0 +1,20 @@
+[package]
+name = "netgo-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+rand.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
+base64.workspace = true
+hex.workspace = true
+ipnet.workspace = true
+url.workspace = true
+aes-gcm.workspace = true

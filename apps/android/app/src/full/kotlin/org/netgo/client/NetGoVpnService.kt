@@ -14,8 +14,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
-import org.netgo.runtime.mobile.Client
-import org.netgo.runtime.mobile.Mobile
+import org.netgo.runtime.Client
+import org.netgo.runtime.Mobile
 
 class NetGoVpnService : VpnService() {
     @Volatile private var engine: Client? = null

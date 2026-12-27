@@ -76,7 +76,7 @@ struct RemoteHostPage {
     static func load(site: String, after: String, request: (String, String, String) throws -> String) throws -> RemoteHostPage {
         let invalid = NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: remoteAccessMessage("remote_invalid_page")])
         guard after.isEmpty || validID(after) else { throw invalid }
-        let path = "/netgo/v2/remote" + (after.isEmpty ? "" : "?after=" + after)
+        let path = "/netgo/v3/remote" + (after.isEmpty ? "" : "?after=" + after)
         let data = try JSONSerialization.data(withJSONObject: ["Site": site, "Method": "GET", "Path": path, "Body": NSNull(), "Idempotency": ""])
         let raw = try request("POST", "/desktop/remote/call", String(decoding: data, as: UTF8.self))
         guard let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],

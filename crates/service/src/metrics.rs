@@ -1,0 +1,58 @@
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+#[derive(Default)]
+pub struct Metrics {
+    pub requests: AtomicU64,
+    pub errors: AtomicU64,
+    pub active: AtomicU64,
+    peak_rss: AtomicU64,
+    failures: Mutex<VecDeque<Instant>>,
+}
+impl Metrics {
+    pub fn failed_auth(&self) {
+        if let Ok(mut failures) = self.failures.lock() {
+            failures.push_back(Instant::now());
+            while failures.len() > 4096 {
+                failures.pop_front();
+            }
+        }
+    }
+    pub fn auth_failures(&self) -> usize {
+        let Ok(mut failures) = self.failures.lock() else {
+            return 0;
+        };
+        while failures
+            .front()
+            .is_some_and(|at| at.elapsed() > Duration::from_secs(60))
+        {
+            failures.pop_front();
+        }
+        failures.len()
+    }
+    pub fn sample(&self, database: &Path) -> Value {
+        let system = sysinfo::System::new_all().ok();
+        let process = sysinfo::get_current_pid()
+            .ok()
+            .and_then(|pid| system.as_ref().and_then(|system| system.process(pid)));
+        let rss = process.map(|p| p.memory()).unwrap_or(0);
+        self.peak_rss.fetch_max(rss, Ordering::Relaxed);
+        let cpu = process.map(|p| p.accumulated_cpu_time() as f64 / 1000.0);
+        let disks = sysinfo::Disks::new_with_refreshed_list().ok();
+        let disk = disks.as_ref().and_then(|disks| {
+            disks
+                .iter()
+                .filter(|d| database.starts_with(d.mount_point()))
+                .max_by_key(|d| d.mount_point().as_os_str().len())
+        });
+        json!({"process_cpu_seconds":cpu,"process_max_rss_bytes":self.peak_rss.load(Ordering::Relaxed),"process_rss_bytes":rss,
+            "database_disk_available_bytes":disk.map(|d|d.available_space()),"database_disk_total_bytes":disk.map(|d|d.total_space())})
+    }
+}

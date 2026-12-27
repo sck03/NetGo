@@ -26,14 +26,16 @@ final class TunnelNetworkUpdates {
     private var applying = false
     private var revision: UInt64 = 0
     private var closed = false
+    private var receipts: [(TunnelNetworkConfiguration, (Error?) -> Void)] = []
 
     init(apply: @escaping Apply, completed: @escaping (Error?) -> Void) {
         self.apply = apply
         self.completed = completed
     }
 
-    func request(_ value: TunnelNetworkConfiguration) {
-        guard !closed else { return }
+    func request(_ value: TunnelNetworkConfiguration, completion: ((Error?) -> Void)? = nil) {
+        guard !closed else { completion?(NSError(domain: "NetGo", code: 1)); return }
+        if let completion { if value == applied && !applying { completion(nil); return }; receipts.append((value, completion)) }
         desired = value
         drain()
     }
@@ -45,7 +47,7 @@ final class TunnelNetworkUpdates {
         drain()
     }
 
-    func close() { closed = true; desired = nil; applied = nil }
+    func close() { closed = true; desired = nil; applied = nil; let pending = receipts; receipts = []; for (_, completion) in pending { completion(NSError(domain: "NetGo", code: 1)) } }
 
     private func drain() {
         guard !closed, !applying, let value = desired, value != applied else { return }
@@ -56,7 +58,7 @@ final class TunnelNetworkUpdates {
             self.applying = false
             if let error = error { self.close(); self.completed(error); return }
             if started == self.revision { self.applied = value }
-            if self.desired == self.applied { self.completed(nil) }
+            if self.desired == self.applied { let pending = self.receipts; self.receipts = []; for (requested, completion) in pending { completion(requested == self.applied ? nil : NSError(domain: "NetGo", code: 2)) }; self.completed(nil) }
             else { self.drain() }
         }
     }

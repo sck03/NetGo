@@ -7,7 +7,7 @@ export default defineConfig(({ command }) => {
   return {
     plugins: [vue()],
     root: 'apps/ui',
-    build: { outDir: '../../internal/webui/dist', emptyOutDir: true },
+    build: { outDir: 'dist', emptyOutDir: true },
     server: {
       host: '127.0.0.1',
       proxy: {

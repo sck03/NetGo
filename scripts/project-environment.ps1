@@ -5,11 +5,6 @@ function Get-NetGoProjectEnvironment {
     $taskCache=Join-Path $taskRoot '.cache\toolchain'
     $taskTemporary=Join-Path $taskCache 'tmp'
     [ordered]@{
-        GOCACHE=Join-Path $taskCache 'go-build'
-        GOPATH=Join-Path $taskCache 'go'
-        GOMODCACHE=Join-Path $taskCache 'go\pkg\mod'
-        GOBIN=Join-Path $taskRoot '.tools\bin'
-        GOTMPDIR=$taskTemporary
         TEMP=$taskTemporary
         TMP=$taskTemporary
         TMPDIR=$taskTemporary
@@ -18,6 +13,8 @@ function Get-NetGoProjectEnvironment {
         PYTHONPYCACHEPREFIX=Join-Path $taskCache 'python-cache'
         GRADLE_USER_HOME=Join-Path $taskCache 'gradle'
         ANDROID_USER_HOME=Join-Path $taskCache 'android-user'
+        CARGO_HOME=Join-Path $taskCache 'cargo'
+        CARGO_TARGET_DIR=Join-Path $taskCache 'cargo-target'
     }
 }
 

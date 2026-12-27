@@ -37,7 +37,7 @@ def create(platform,output,native,framework=None,resources=(),selected_version=N
         for path in files:
             ref=add(str(path),{'isa':'PBXFileReference','path':str(path),'sourceTree':'<absolute>','lastKnownFileType':'sourcecode.swift' if path.suffix=='.swift' else 'sourcecode.c.objc'})
             refs.append(ref);sources.append(add(name+str(path)+'build',{'isa':'PBXBuildFile','fileRef':ref}))
-        for path in ([Path(native)]+([Path(framework)] if framework and extension=='appex' else [])):
+        for path in ([Path(native)]+([Path(framework)] if framework else [])):
             ref=add(name+str(path),{'isa':'PBXFileReference','path':str(path),'sourceTree':'<absolute>','lastKnownFileType':'wrapper.framework' if path.suffix=='.framework' else 'archive.ar'})
             refs.append(ref);libraries.append(add(name+str(path)+'lib',{'isa':'PBXBuildFile','fileRef':ref}))
         source_phase=add(name+'sources',{'isa':'PBXSourcesBuildPhase','buildActionMask':'2147483647','files':sources,'runOnlyForDeploymentPostprocessing':'0'})
@@ -52,7 +52,7 @@ def create(platform,output,native,framework=None,resources=(),selected_version=N
             phases.append(add(name+'resources',{'isa':'PBXResourcesBuildPhase','buildActionMask':'2147483647','files':payload,'runOnlyForDeploymentPostprocessing':'0'}))
         settings={'PRODUCT_NAME':name,'PRODUCT_BUNDLE_IDENTIFIER':'org.netgo.client.mac' if platform=='macOS' else ('org.netgo.client.ios' if extension=='app' else 'org.netgo.client.ios.tunnel'),
                   'GENERATE_INFOPLIST_FILE':'YES','CODE_SIGN_STYLE':'Automatic','CODE_SIGNING_ALLOWED':'NO','SWIFT_VERSION':'5.0',
-                  'SWIFT_INCLUDE_PATHS':str(ROOT/'apps/apple/Bridge'),'LIBRARY_SEARCH_PATHS':str(Path(native).parent),'HEADER_SEARCH_PATHS':[str(ROOT/'apps/apple/Bridge'),str(ROOT/'packages/remote-client/include')],
+                  'SWIFT_INCLUDE_PATHS':str(ROOT/'apps/apple/Bridge'),'LIBRARY_SEARCH_PATHS':[str(Path(native).parent),str(Path(framework).parent) if framework else str(Path(native).parent)],'HEADER_SEARCH_PATHS':[str(ROOT/'apps/apple/Bridge'),str(ROOT/'crates/sdk/include'),str(ROOT/'crates/sdk/include')],
                   'OTHER_LDFLAGS':['-lc++','-lresolv','-framework','Security','-framework','CoreFoundation'], 'ENABLE_HARDENED_RUNTIME':'YES'}
         settings.update(MARKETING_VERSION=marketing,CURRENT_PROJECT_VERSION=str(build_number),INFOPLIST_KEY_CFBundleShortVersionString=marketing,INFOPLIST_KEY_CFBundleVersion=str(build_number))
         if remote_only:settings.update(PRODUCT_BUNDLE_IDENTIFIER='org.netgo.remote.mac',SWIFT_ACTIVE_COMPILATION_CONDITIONS='NETGO_REMOTE_ONLY')

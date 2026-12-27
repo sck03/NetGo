@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from linux_arch import native_arch
+import platform
+def native_arch():
+    return 'arm64' if platform.machine().lower() in ('aarch64','arm64') else 'amd64'
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHITECTURES = {
@@ -14,19 +16,6 @@ ARCHITECTURES = {
     'android': ('arm64',), 'macos': ('arm64', 'x86_64'), 'ios': ('arm64',),
 }
 VERSION_PATTERN = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?\Z')
-
-def upstream_lock():
-    return json.loads((ROOT / 'upstream/versions.lock.json').read_text(encoding='utf-8'))
-
-
-def gomobile_version():
-    return upstream_lock()['toolchain']['gomobile']
-
-
-def netbird_ldflags():
-    # A source checkout otherwise reports 'development' to peers and operators.
-    return '-s -w -X github.com/netbirdio/netbird/version.version=' + version(upstream_lock()['netbird']['version'])
-
 
 def version(value=None):
     value = value or os.environ.get('NETGO_VERSION') or (ROOT / 'VERSION').read_text().strip()
@@ -47,14 +36,11 @@ def config(target, selected_version=None, arch=None):
         raise ValueError(f'{target} 当前支持架构：{", ".join(ARCHITECTURES[target])}')
     return {'target': target, 'version': version(selected_version), 'arch': arch}
 
-def project_ldflags(selected_version=None, extra='-s -w'):
-    return extra + ' -X netgo/internal/model.Version=' + version(selected_version)
-
 def model_contract(root=ROOT):
-    source = (root / 'internal/model/model.go').read_text(encoding='utf-8')
-    constants = re.findall(r'^const (Protocol|Schema) = ([0-9]+)$', source, re.MULTILINE)
-    if len(constants) != 2 or {name for name, _ in constants} != {'Protocol', 'Schema'}:
-        raise ValueError('Cannot resolve the protocol/schema from the Go model')
+    source = (root / 'crates/domain/src/lib.rs').read_text(encoding='utf-8')
+    constants = re.findall(r'pub const (PROTOCOL|SCHEMA): u32 = ([0-9]+);', source)
+    if len(constants) != 2:
+        raise ValueError('Cannot resolve the Rust protocol/schema')
     return {name.lower(): int(value) for name, value in constants}
 
 def source_commit(require_git=False):
@@ -75,15 +61,13 @@ def main():
     parser.add_argument('--target', choices=tuple(ARCHITECTURES), required=True)
     parser.add_argument('--version')
     parser.add_argument('--arch')
-    parser.add_argument('--field', choices=('version', 'arch', 'target', 'ldflags', 'netbird-ldflags'))
+    parser.add_argument('--field', choices=('version', 'arch', 'target'))
     parser.add_argument('--buildinfo', type=Path)
     args = parser.parse_args()
     try:
         data = config(args.target, args.version, args.arch)
         if args.buildinfo: write_buildinfo(args.buildinfo,args.target,data['version'],data['arch'])
-        if args.field == 'netbird-ldflags': print(netbird_ldflags())
-        elif args.field == 'ldflags': print(project_ldflags(data['version']))
-        else: print(data[args.field] if args.field else json.dumps(data))
+        print(data[args.field] if args.field else json.dumps(data))
     except ValueError as error: parser.error(str(error))
 
 if __name__ == '__main__': main()

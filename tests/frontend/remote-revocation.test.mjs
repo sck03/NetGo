@@ -73,7 +73,7 @@ test('inventory polls wait for debounce and do not restart a slow first page', a
     await Promise.resolve()
     pending.resolve({hosts:[{id:'found'}],users:{},sessions:[],next_after:''})
     await poll
-    assert.deepEqual(urls, ['/netgo/v2/admin/remote/inventory?after=old&q=', '/netgo/v2/admin/remote/inventory?after=&q=A%26B'])
+    assert.deepEqual(urls, ['/netgo/v3/admin/remote/inventory?after=old&q=', '/netgo/v3/admin/remote/inventory?after=&q=A%26B'])
     assert.equal(ui.inventory.value.hosts[0].id, 'found')
   } finally { stop() }
 })

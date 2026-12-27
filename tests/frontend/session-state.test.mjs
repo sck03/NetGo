@@ -40,10 +40,10 @@ test('failed navigation keeps committed rows and refresh cursor, diagnostics reo
   assert.equal(ui.auditBefore.value,42)
   calls.length = 0
   await ui.refresh()
-  assert.deepEqual(calls, ['/netgo/v2/admin/summary'])
+  assert.deepEqual(calls, ['/netgo/v3/admin/summary'])
   assert.equal(ui.auditBefore.value, 42)
   ui.page.value = 'overview'; await nextTick(); ui.page.value = 'diagnostics'; await nextTick(); await ui.refresh()
-  assert.equal(ui.auditBefore.value,0); assert.equal(calls.at(-1),'/netgo/v2/admin/audit')
+  assert.equal(ui.auditBefore.value,0); assert.equal(calls.at(-1),'/netgo/v3/admin/audit')
 })
 
 test('account polling pauses when hidden, resumes on focus and waits for completed reads', async t => {
@@ -102,7 +102,7 @@ test('expiry clears the session while retaining the login prompt', async () => {
 test('logout clears the one-time password and every page observes session invalidation', async () => {
   const ui=app()
   ui.admin.onActiveChange(true)
-  ui.admin.request=async path=>path==='/netgo/v2/admin/users'?{initial_password:'temporary-test-password'}:{}
+  ui.admin.request=async path=>path==='/netgo/v3/admin/users'?{initial_password:'temporary-test-password'}:{}
   assert(await ui.createUser({Alias:'alice',Email:'alice@example.test',Name:'Alice'}))
   assert.equal(ui.initialPassword.value,'temporary-test-password')
   assert(!ui.notice.value.includes('temporary-test-password'))
@@ -184,7 +184,7 @@ test('a completed mutation supersedes a page query started while saving', async 
   ui.admin.onActiveChange(true)
   let finishCreate, finishOldRead, reads=0
   ui.admin.request=path=>{
-    if(path==='/netgo/v2/admin/users') return new Promise(resolve=>{finishCreate=resolve})
+    if(path==='/netgo/v3/admin/users') return new Promise(resolve=>{finishCreate=resolve})
     if(++reads===1) return new Promise(resolve=>{finishOldRead=resolve})
     return Promise.resolve({users:{new:{id:'new'}}})
   }
@@ -207,7 +207,7 @@ test('overview polling recovers without erasing action failures or repeating suc
   Object.defineProperty(ui.admin, 'active', {get: () => true})
   let offline = true, writes = 0
   ui.admin.request = async path => {
-    if (path === '/netgo/v2/admin/users') { writes++; return {initial_password:'one-time'} }
+    if (path === '/netgo/v3/admin/users') { writes++; return {initial_password:'one-time'} }
     if (offline) throw 'offline'
     return {}
   }

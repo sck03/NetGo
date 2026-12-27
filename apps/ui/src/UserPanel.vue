@@ -2,13 +2,12 @@
 import { computed, ref } from 'vue'
 import { expiryInput, expiryPayload, idPattern, validID, submitDraft, userUpdateTooLarge } from '../../../packages/ui/editor'
 import type { User, AdminRequest } from '../../../packages/ui/contracts'
-import CleanupStatus from './CleanupStatus.vue'
 import ResourcePicker from './ResourcePicker.vue'
 type Account = { Alias: string; Email: string; Name: string }
 const props = defineProps<{ users: User[]; resources: { id: string; name: string }[]; request: AdminRequest; busy: boolean; create: (account: Account) => Promise<boolean>; save: (user: User) => Promise<boolean>; remove: (user: User) => Promise<boolean> }>()
 const draft = ref<User | null>(null), creating = ref(false)
 const validationError = ref('')
-const statusLabels: Record<string, string> = { active: '正常', disabled: '已停用', expired: '已到期', deleting: '等待上游清理' }
+const statusLabels: Record<string, string> = { active: '正常', disabled: '已停用', expired: '已到期' }
 function validateName(name: string) {
   const bytes = new Blob([name.trim()]).size
   validationError.value = bytes > 256 ? '显示名称过长，请缩短后重试（最多 256 字节，约 85 个汉字）。' : ''
@@ -62,7 +61,7 @@ async function remove(user: User) { if (await props.remove(user) && draft.value?
       </fieldset>
       <small id="alias-rule" class="muted">{{ aliasHint }}</small>
     </form>
-    <div v-for="user in users" :key="user.id" class="resource"><div><strong>{{ user.name || user.alias }}</strong><small>{{ user.email }}</small><CleanupStatus v-if="user.delete_pending" :retry="user" /></div><span>{{ user.role === 'admin' ? '管理员' : '用户' }} · {{ statusLabels[user.status] || '状态未知' }} · {{ user.resources?.length || 0 }} 项资源</span><button class="secondary" :disabled="busy || user.delete_pending" @click="edit(user)">修改权限</button><button class="secondary" :disabled="busy" @click="remove(user)">{{ user.delete_pending ? '重试清理' : '删除' }}</button></div>
+    <div v-for="user in users" :key="user.id" class="resource"><div><strong>{{ user.name || user.alias }}</strong><small>{{ user.email }}</small></div><span>{{ user.role === 'admin' ? '管理员' : '用户' }} · {{ statusLabels[user.status] || '状态未知' }} · {{ user.resources?.length || 0 }} 项资源</span><button class="secondary" :disabled="busy" @click="edit(user)">修改权限</button><button class="secondary" :disabled="busy" @click="remove(user)">删除</button></div>
   </section>
   <section v-if="draft" class="card">
     <h3>{{ draft.alias }} 的访问权限</h3>

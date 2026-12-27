@@ -14,8 +14,7 @@ $taskExitCode=1
 Push-Location -LiteralPath $taskRoot
 try {
     Set-NetGoProjectEnvironment
-    $taskLock=Get-Content -LiteralPath (Join-Path $taskRoot 'upstream/versions.lock.json') -Raw | ConvertFrom-Json
-    $taskTools=@('.tools/bin','.tools/go/bin',('.tools/node-v'+$taskLock.toolchain.node+'-win-x64')) |
+    $taskTools=@('.tools/bin','.tools/node-v26.15.1-win-x64') |
         ForEach-Object { Join-Path $taskRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
     $env:PATH=(@($taskTools)+@($env:PATH)) -join [IO.Path]::PathSeparator
     $global:LASTEXITCODE=0

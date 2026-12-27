@@ -11,7 +11,7 @@ struct RemoteHostPageTests {
         let page = try RemoteHostPage.load(site: "test", after: "a") { method, path, body in
             precondition(method == "POST" && path == "/desktop/remote/call")
             let envelope = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
-            precondition(envelope?["Path"] as? String == "/netgo/v2/remote?after=a")
+            precondition(envelope?["Path"] as? String == "/netgo/v3/remote?after=a")
             return contract
         }
         var list = RemoteHostInventory()

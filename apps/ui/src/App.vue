@@ -8,7 +8,6 @@ import RemotePanel from './RemotePanel.vue'
 import DiagnosticsPanel from './DiagnosticsPanel.vue'
 import ResourcePanel from './ResourcePanel.vue'
 import UserPanel from './UserPanel.vue'
-import AccountCreations from './AccountCreations.vue'
 import SessionPanel from './SessionPanel.vue'
 import ListPager from './ListPager.vue'
 import type { User, AdminRequest } from '../../../packages/ui/contracts'
@@ -80,19 +79,16 @@ async function createUser(account: { Alias: string; Email: string; Name: string 
     if (result.initial_password) {
       createdAlias.value = result.user?.alias || account.Alias
       initialPassword.value = result.initial_password
-    } else notice.value = '账号已创建，请通过身份服务激活并设置密码。'
+    } else notice.value = '账号已创建。'
     await refresh(true)
   })
 }
 async function deleteUser(user: User) {
   if (!window.confirm('删除账号 ' + user.alias + ' 及其设备登记？所有连接将被撤销。')) return false
   return action(async () => {
-    const result = await checkedEdit(api.deleteUser(user))
-    if (page.value === 'users') {
-      if (result.cleanup_pending) state.value.users[user.id] = { ...user, status: 'deleting', disabled: true, delete_pending: true, cleanup_blocked: result.cleanup_blocked }
-      else delete state.value.users[user.id]
-    }
-    await refresh(true); notice.value = result.cleanup_blocked ? '账号访问已撤销，上游拒绝清理。请检查管理身份与权限后手动重试。' : result.cleanup_pending ? '账号访问已撤销，等待上游清理，后台将自动重试。' : '账号及其设备已删除。'
+    await checkedEdit(api.deleteUser(user))
+    if (page.value === 'users') delete state.value.users[user.id]
+    await refresh(true); notice.value = '账号及其设备已删除。'
   })
 }
 async function saveResource(resource: Resource) {
@@ -168,7 +164,6 @@ onUnmounted(() => admin.logout())
         <button v-if="error || readError" class="secondary" @click="action(() => refresh(true))">重新加载</button>
       </section>
       <template v-else-if="page === 'overview'">
-        <p v-if="state.counts?.account_cleanups" class="alert" role="status">有 {{ state.counts.account_cleanups }} 项账号创建正在核对或清理，后台会自动重试。请勿重复创建同一用户名或邮箱。</p>
         <div class="stats overview-stats">
           <section class="card"><span>账号</span><strong>{{ state.counts?.users ?? '—' }}</strong></section>
           <section class="card"><span>设备</span><strong>{{ state.counts?.devices ?? '—' }}</strong></section>
@@ -187,14 +182,13 @@ onUnmounted(() => admin.logout())
           <p class="muted">新增账号默认无访问权限。修改权限会撤销相关连接，用户重新连接后获取新权限。</p>
         </section>
         <section class="card" aria-live="polite"><h3>服务检查与告警</h3>
-          <p>{{ state.runtime?.status === 'ok' ? '最近服务检查通过，外部网络可达性需单独验证。' : '有待处理或尚未完成的检查，请查看诊断。' }}</p>
+          <p>{{ state.runtime?.status === 'healthy' ? '最近服务检查通过，外部网络可达性需单独验证。' : '有待处理或尚未完成的检查，请查看诊断。' }}</p>
           <p v-for="alert in (state.runtime?.alerts || [])" :key="alert.code" class="alert" :class="{ error: alert.severity === 'critical' }">{{ alert.message }}</p>
           <button class="secondary" @click="page = 'diagnostics'">查看运行诊断</button>
         </section>
       </template>
       <template v-else-if="page === 'users'">
       <UserPanel :request="request" :users="users" :resources="resourceLabels" :busy="busy" :create="createUser" :save="saveUser" :remove="deleteUser" />
-        <AccountCreations :request="request" />
       </template>
       <ResourcePanel v-else-if="page === 'resources' && state.network" :resources="resources" :network="state.network" :busy="busy" :save="saveResource" :remove="deleteResource" />
       <SessionPanel v-else-if="page === 'sessions'" :request="request" />

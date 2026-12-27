@@ -1,39 +1,26 @@
 # syntax=docker/dockerfile:1
-FROM debian:13-slim AS build
-ARG TARGETARCH
-ARG NETGO_VERSION
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 build-essential pkg-config libssl-dev xz-utils \
-    && rm -rf /var/lib/apt/lists/*
+FROM node:26.15.1-bookworm-slim AS web
 WORKDIR /src
-COPY upstream/versions.lock.json upstream/versions.lock.json
-COPY scripts/container-toolchain.py scripts/container-toolchain.py
-RUN python3 scripts/container-toolchain.py "$TARGETARCH" /opt/toolchain
-ENV PATH="/opt/toolchain/go/bin:/opt/toolchain/node/bin:${PATH}"
+ENV npm_config_cache=/src/.cache/npm
+COPY package.json package-lock.json tsconfig.json vite.config.ts ./
+COPY apps/ui apps/ui
+COPY packages/ui packages/ui
+RUN npm ci --ignore-scripts && npm run build
+
+FROM rust:1.101.0-slim-trixie AS build
+WORKDIR /src
+ENV CARGO_HOME=/src/.cache/cargo CARGO_TARGET_DIR=/src/.cache/target TMPDIR=/src/.cache/tmp
+RUN mkdir -p .cache/tmp && apt-get update && apt-get install -y --no-install-recommends python3 cmake ninja-build build-essential ca-certificates git && rm -rf /var/lib/apt/lists/*
 COPY . .
-RUN --mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/root/.npm \
-    npm ci --no-fund && npm test && npm run build \
-    && go test ./internal/model ./internal/store ./internal/accounts ./internal/api \
-        ./internal/node ./internal/operations ./internal/engine/netbird \
-        ./internal/backup ./internal/deployment ./internal/diagnostics ./internal/ipc \
-    && bash scripts/build.sh --skip-frontend --skip-checks \
-    && bash scripts/build-upstream.sh \
-    && python3 scripts/container-stage.py "$TARGETARCH" /out
+COPY --from=web /src/apps/ui/dist apps/ui/dist
+RUN cargo build --locked --release -p netgo-service
+RUN python3 -B -c 'import runpy,platform; m=runpy.run_path("scripts/build-rust.py"); m["rathole"]("arm64" if platform.machine()=="aarch64" else "amd64")'
+RUN mkdir /out && cp .cache/target/release/netgo-server .cache/target/release/netgo-helper .cache/target/release/netgoctl .cache/target/release/netgo-ddns .cache/target/release/netgo-dns-hook .cache/target/release/netgo-relay /out/ && cp .tools/rathole/*/rathole /out/ && cp THIRD_PARTY_NOTICES.md /out/
 
 FROM debian:13-slim
-ARG NETGO_VERSION
-ARG SOURCE_REVISION
-LABEL org.opencontainers.image.title="NetGo server" \
-      org.opencontainers.image.source="https://github.com/sck03/NetGo" \
-      org.opencontainers.image.version="$NETGO_VERSION" \
-      org.opencontainers.image.revision="$SOURCE_REVISION"
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates nftables conntrack iproute2 haproxy openssl libsqlite3-0 util-linux \
-    && groupadd --system --gid 991 netgo \
-    && useradd --system --uid 991 --gid netgo --home-dir /var/lib/netgo --shell /usr/sbin/nologin netgo \
-    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates nftables iproute2 util-linux && groupadd --system --gid 991 netgo && useradd --system --uid 991 --gid 991 --home-dir /var/lib/netgo --shell /usr/sbin/nologin netgo && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /opt/netgo/
 COPY --chmod=0755 deploy/container/entrypoint.sh /usr/local/bin/netgo-entrypoint
-ENV NETGO_RUNTIME=compose PATH="/opt/netgo/current:/opt/netgo/upstream:${PATH}"
+ENV PATH=/opt/netgo:$PATH
 ENTRYPOINT ["/usr/local/bin/netgo-entrypoint"]
 CMD ["server"]

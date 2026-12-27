@@ -2,6 +2,14 @@ import NetworkExtension
 import Network
 import NetGoApple
 
+private final class NetworkApplyReceipt: @unchecked Sendable {
+    private let signal = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var succeeded = false
+    func finish(_ error: Error?) { lock.lock(); succeeded = error == nil; lock.unlock(); signal.signal() }
+    func wait() -> Bool { guard signal.wait(timeout: .now() + 5) == .success else { return false }; lock.lock(); defer { lock.unlock() }; return succeeded }
+}
+
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let bridge = TunnelBridge()
     private let queue = DispatchQueue(label:"org.netgo.tunnel")
@@ -67,10 +75,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             try location.setResourceValues(values)
         } catch { lifecycle?.fail(error); return }
         bridge.applyNetwork = { [weak self] ip, _, dns, routes in
-            self?.queue.async { [weak self] in
-                guard let self = self, !self.requests.isClosed else { return }
-                self.networkUpdates.request(TunnelNetworkConfiguration(address: ip, dns: dns, routes: routes))
+            guard let self else { return false }
+            let receipt = NetworkApplyReceipt()
+            self.queue.async { [weak self] in
+                guard let self = self, !self.requests.isClosed else { receipt.finish(TunnelLifecycle.error("VPN 已停止")); return }
+                self.networkUpdates.request(TunnelNetworkConfiguration(address: ip, dns: dns, routes: routes), completion: receipt.finish)
             }
+            return receipt.wait()
         }
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self = self, !self.requests.isClosed else { return }

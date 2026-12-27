@@ -1,0 +1,369 @@
+use crate::{Principal, Service};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use chrono::{DateTime, Duration, Utc};
+use netgo_domain::{crypto, *};
+use netgo_store::{Kind, get, list, put, transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Begin {
+    #[serde(default)]
+    pub client_type: String,
+    pub site_id: String,
+    pub public_key: String,
+    pub wireguard_key: String,
+    pub challenge: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Authentication {
+    id: String,
+    nonce: String,
+    expires_at: DateTime<Utc>,
+    begin: Begin,
+    completed: bool,
+    user_id: String,
+    auth_revision: u64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct Complete {
+    pub alias: String,
+    pub password: String,
+    pub signature: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct Exchange {
+    pub verifier: String,
+    pub signature: String,
+}
+
+pub fn password_hash(password: &str) -> Result<String> {
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .map(|hash: PasswordHash| hash.to_string())
+        .map_err(|_| Error::Invalid("invalid_password"))
+}
+fn proof(auth: &Authentication) -> String {
+    format!(
+        "netgo-native-v1\n{}\n{}\n{}",
+        auth.begin.site_id, auth.id, auth.nonce
+    )
+}
+impl Service {
+    pub fn begin(&self, begin: Begin) -> Result<Value> {
+        if begin.site_id != self.config.site.id
+            || !["", "admin"].contains(&begin.client_type.as_str())
+        {
+            return Err(Error::Forbidden);
+        }
+        crypto::fixed::<32>(&begin.public_key)?;
+        crypto::fixed::<32>(&begin.challenge)?;
+        netgo_network::wireguard_key(&begin.wireguard_key)?;
+        transaction(self.repository.as_ref(), true, |unit| {
+            let active: Vec<Value> = list(unit, Kind::Operation, Some("authentication"), "", 2049)?;
+            let mut live = 0usize;
+            for auth in &active {
+                if auth["expires_at"]
+                    .as_str()
+                    .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
+                    .is_some_and(|v| v <= now())
+                {
+                    if let Some(id) = auth["id"].as_str() {
+                        unit.delete(Kind::Operation, &format!("auth:{id}"))?;
+                    }
+                } else {
+                    live += 1;
+                }
+            }
+            if live >= 2048 {
+                return Err(Error::Capacity("authentication_capacity_exceeded"));
+            }
+            let auth = Authentication {
+                id: crypto::id(),
+                nonce: format!(
+                    "netgo:{}:{}:{}",
+                    begin.public_key,
+                    begin.wireguard_key,
+                    crypto::id()
+                ),
+                expires_at: now() + Duration::minutes(1),
+                begin,
+                completed: false,
+                user_id: String::new(),
+                auth_revision: 0,
+            };
+            let mut saved = serde_json::to_value(&auth)?;
+            saved["user_id"] = "authentication".into();
+            unit.put(Kind::Operation, &format!("auth:{}", auth.id), &saved)?;
+            Ok(json!({"id":auth.id,"nonce":auth.nonce,"expires_at":auth.expires_at}))
+        })
+    }
+    pub fn complete(&self, id: &str, request: Complete) -> Result<Value> {
+        if request.password.len() > 1024 || request.alias.len() > 64 {
+            return Err(Error::Unauthorized);
+        }
+        let (auth, user, password) = transaction(self.repository.as_ref(), true, |unit| {
+            let mut auth: Authentication = get(unit, Kind::Operation, &format!("auth:{id}"))?;
+            if auth.completed || now() >= auth.expires_at {
+                return Err(Error::Unauthorized);
+            }
+            crypto::verify(
+                &auth.begin.public_key,
+                proof(&auth).as_bytes(),
+                &request.signature,
+            )?;
+            auth.completed = true;
+            let mut value = serde_json::to_value(&auth)?;
+            value["user_id"] = "authentication".into();
+            unit.put(Kind::Operation, &format!("auth:{id}"), &value)?;
+            let alias = request.alias.trim().to_ascii_lowercase();
+            let limit_id = format!("login-limit:{alias}");
+            let mut attempts: Vec<i64> = unit
+                .secret(&limit_id)?
+                .map(|v| serde_json::from_slice(&v))
+                .transpose()?
+                .unwrap_or_default();
+            attempts.retain(|stamp| *stamp > now().timestamp() - 60);
+            if attempts.len() >= 5 {
+                return Ok((auth, None, None));
+            }
+            attempts.push(now().timestamp());
+            unit.save_secret(&limit_id, &serde_json::to_vec(&attempts)?)?;
+            let users: Vec<User> = list(unit, Kind::User, None, "", 100_000)?;
+            let user = users
+                .into_iter()
+                .find(|user| user.alias.eq_ignore_ascii_case(&alias) && user.active(now()));
+            let password = user
+                .as_ref()
+                .map(|user| unit.secret(&format!("password:{}", user.id)))
+                .transpose()?
+                .flatten();
+            Ok((auth, user, password))
+        })?;
+        let user = user.ok_or(Error::Unauthorized)?;
+        let password = password.ok_or(Error::Unauthorized)?;
+        let password = std::str::from_utf8(&password).map_err(|_| Error::Unauthorized)?;
+        let parsed = PasswordHash::new(password).map_err(|_| Error::Unauthorized)?;
+        Argon2::default()
+            .verify_password(request.password.as_bytes(), &parsed)
+            .map_err(|_| Error::Unauthorized)?;
+        transaction(self.repository.as_ref(), true, |unit| {
+            let current: User = get(unit, Kind::User, &user.id)?;
+            if !current.active(now())
+                || current.auth_revision != user.auth_revision
+                || now() >= auth.expires_at
+            {
+                return Err(Error::Unauthorized);
+            }
+            let mut auth = auth;
+            auth.user_id = user.id.clone();
+            auth.auth_revision = user.auth_revision;
+            let mut saved = serde_json::to_value(&auth)?;
+            saved["user_id"] = "authentication".into();
+            saved["account_id"] = user.id.clone().into();
+            unit.put(Kind::Operation, &format!("auth:{id}"), &saved)?;
+            unit.remove_secret(&format!("login-limit:{}", user.alias.to_ascii_lowercase()))?;
+            Ok(json!({"authorized":true}))
+        })
+    }
+    pub fn exchange(&self, id: &str, request: Exchange) -> Result<Value> {
+        transaction(self.repository.as_ref(), true, |unit| {
+            let raw = unit
+                .get(Kind::Operation, &format!("auth:{id}"))?
+                .ok_or(Error::Unauthorized)?;
+            let mut auth: Authentication = serde_json::from_value(raw.clone())?;
+            auth.user_id = raw["account_id"].as_str().unwrap_or("").into();
+            if !auth.completed
+                || auth.user_id.is_empty()
+                || now() >= auth.expires_at
+                || !(43..=128).contains(&request.verifier.len())
+                || crypto::challenge(&request.verifier) != auth.begin.challenge
+            {
+                return Err(Error::Unauthorized);
+            }
+            crypto::verify(
+                &auth.begin.public_key,
+                format!("{}\nexchange\n{}", proof(&auth), request.verifier).as_bytes(),
+                &request.signature,
+            )?;
+            let user: User = get(unit, Kind::User, &auth.user_id)?;
+            if !user.active(now())
+                || user.auth_revision != auth.auth_revision
+                || (auth.begin.client_type == "admin" && user.role != "admin")
+            {
+                return Err(Error::Unauthorized);
+            }
+            let device_id = crypto::hash(format!(
+                "{}:{}:{}",
+                self.config.site.id, user.id, auth.begin.public_key
+            ));
+            let device = match unit.get(Kind::Device, &device_id)? {
+                Some(value) => {
+                    let device: Device = serde_json::from_value(value)?;
+                    if device.wireguard_key != auth.begin.wireguard_key
+                        || device.client_type != auth.begin.client_type
+                    {
+                        return Err(Error::Forbidden);
+                    }
+                    device
+                }
+                None => {
+                    let devices: Vec<Device> = list(unit, Kind::Device, Some(&user.id), "", 101)?;
+                    if auth.begin.client_type != "admin"
+                        && devices.iter().filter(|v| v.client_type != "admin").count()
+                            >= user.max_devices as usize
+                    {
+                        return Err(Error::Invalid("device_limit"));
+                    }
+                    Device {
+                        id: device_id.clone(),
+                        user_id: user.id.clone(),
+                        public_key: auth.begin.public_key,
+                        wireguard_key: auth.begin.wireguard_key,
+                        client_type: auth.begin.client_type,
+                        peer_id: String::new(),
+                        ip: String::new(),
+                        created_at: now(),
+                    }
+                }
+            };
+            put(unit, Kind::Device, &device.id, &device)?;
+            let token = crypto::id();
+            let refresh_token = crypto::id();
+            let expires = if never(user.expires_at) {
+                now() + Duration::hours(8)
+            } else {
+                user.expires_at.min(now() + Duration::hours(8))
+            };
+            let credential = Credential {
+                user_id: user.id.clone(),
+                device_id: device.id.clone(),
+                expires_at: expires,
+                auth_revision: user.auth_revision,
+            };
+            put(unit, Kind::Credential, &crypto::hash(&token), &credential)?;
+            unit.save_secret(
+                &format!("refresh:{}", device.id),
+                crypto::hash(&refresh_token).as_bytes(),
+            )?;
+            unit.delete(Kind::Operation, &format!("auth:{id}"))?;
+            Self::audit(unit, &user.id, "auth.success", &device.id)?;
+            Ok(
+                json!({"token":token,"id_token":token,"refresh_token":refresh_token,"expires_at":expires,"user":user,"device_id":device.id}),
+            )
+        })
+    }
+    pub fn authenticate(
+        &self,
+        method: &str,
+        uri: &str,
+        token: &str,
+        stamp: &str,
+        nonce: &str,
+        signature: &str,
+        bytes: &[u8],
+        admin: bool,
+    ) -> Result<Principal> {
+        let ts: i64 = stamp.parse().map_err(|_| Error::Unauthorized)?;
+        if now().timestamp().abs_diff(ts) > 30 || !(32..=128).contains(&nonce.len()) {
+            return Err(Error::Unauthorized);
+        }
+        transaction(self.repository.as_ref(), true, |unit| {
+            let hash = crypto::hash(token);
+            let principal = match Self::principal(unit, &hash, admin) {
+                Ok(principal) => principal,
+                Err(error) if method == "POST" && uri == "/netgo/v3/auth/refresh" => {
+                    let recovery = unit
+                        .get(Kind::Operation, &format!("refresh:{hash}"))?
+                        .ok_or(error)?;
+                    let expires: DateTime<Utc> =
+                        serde_json::from_value(recovery["expires_at"].clone())?;
+                    if expires <= now() {
+                        return Err(Error::Unauthorized);
+                    }
+                    let mut principal = Self::principal(
+                        unit,
+                        recovery["new_hash"].as_str().ok_or(Error::Unauthorized)?,
+                        false,
+                    )?;
+                    principal.token_hash = hash;
+                    principal
+                }
+                Err(error) => return Err(error),
+            };
+            crypto::verify(
+                &principal.device.public_key,
+                crypto::request_message(method, uri, stamp, nonce, bytes, token).as_bytes(),
+                signature,
+            )?;
+            unit.consume_nonce(
+                &crypto::hash(format!("api:{}:{nonce}", principal.device.id)),
+                now().timestamp_millis() + 61_000,
+                now().timestamp_millis(),
+            )?;
+            Ok(principal)
+        })
+    }
+    pub fn refresh(&self, principal: &Principal, refresh_token: &str) -> Result<Value> {
+        transaction(self.repository.as_ref(), true, |unit| {
+            if let Some(recovery) = unit.get(
+                Kind::Operation,
+                &format!("refresh:{}", principal.token_hash),
+            )? {
+                let expires: DateTime<Utc> =
+                    serde_json::from_value(recovery["expires_at"].clone())?;
+                if expires <= now() {
+                    return Err(Error::Unauthorized);
+                }
+                Self::principal(
+                    unit,
+                    recovery["new_hash"].as_str().ok_or(Error::Unauthorized)?,
+                    false,
+                )?;
+                let sealed: crypto::Sealed = serde_json::from_value(recovery["receipt"].clone())?;
+                return Ok(serde_json::from_slice(&crypto::unseal(
+                    refresh_token.as_bytes(),
+                    &sealed,
+                )?)?);
+            }
+            let current = Self::principal(unit, &principal.token_hash, false)?;
+            if unit
+                .secret(&format!("refresh:{}", current.device.id))?
+                .as_deref()
+                != Some(crypto::hash(refresh_token).as_bytes())
+            {
+                return Err(Error::Unauthorized);
+            }
+            let token = crypto::id();
+            let refresh = crypto::id();
+            let expires = if never(current.user.expires_at) {
+                now() + Duration::hours(8)
+            } else {
+                current.user.expires_at.min(now() + Duration::hours(8))
+            };
+            let credential = Credential {
+                expires_at: expires,
+                ..current.credential
+            };
+            put(unit, Kind::Credential, &crypto::hash(&token), &credential)?;
+            for mut remote in list::<RemoteSession>(unit, Kind::Remote, None, "", 100_000)? {
+                if remote.state != "closed" && remote.controller_auth == principal.token_hash {
+                    remote.controller_auth = crypto::hash(&token);
+                    put(unit, Kind::Remote, &remote.id, &remote)?;
+                }
+            }
+            unit.delete(Kind::Credential, &principal.token_hash)?;
+            unit.save_secret(
+                &format!("refresh:{}", current.device.id),
+                crypto::hash(&refresh).as_bytes(),
+            )?;
+            let response = json!({"token":token,"id_token":token,"refresh_token":refresh,"expires_at":expires,"user":current.user,"device_id":current.device.id});
+            let receipt = crypto::seal(refresh_token.as_bytes(), &serde_json::to_vec(&response)?)?;
+            unit.put(Kind::Operation,&format!("refresh:{}",principal.token_hash),&json!({"user_id":current.user.id,"new_hash":crypto::hash(&token),"receipt":receipt,"expires_at":(now()+Duration::seconds(60)).min(principal.credential.expires_at)}))?;
+            Ok(response)
+        })
+    }
+}

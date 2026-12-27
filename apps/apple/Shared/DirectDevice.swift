@@ -30,9 +30,9 @@ struct DirectGrantItem: Identifiable, Equatable {
 }
 
 private enum DirectKeychain {
-    static var service: String {Bundle.main.bundleIdentifier == "org.netgo.remote.mac" ? "org.netgo.remote.device.v1" : "org.netgo.direct.device.v1"}
+    static var service: String {Bundle.main.bundleIdentifier == "org.netgo.remote.mac" ? "org.netgo.remote.device.v1" : "org.netgo.direct.device.rust.v1"}
     static func query(_ name: String) throws -> [String: Any] {
-        guard ["direct-v1/identity", "direct-v3/approved-devices"].contains(name) else {
+        guard ["identity", "devices"].contains(name) else {
             throw NSError(domain: "NetGo.Direct", code: -1)
         }
         return [kSecClass as String: kSecClassGenericPassword,
@@ -63,7 +63,7 @@ private enum DirectKeychain {
         let attributes: [String: Any] = [kSecValueData as String: value,
                                        kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         // Never overwrite an identity another initializer has just published.
-        var status = name == "direct-v1/identity" ? errSecItemNotFound : SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        var status = name == "identity" ? errSecItemNotFound : SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             query.merge(attributes) { _, new in new }
             status = SecItemAdd(query as CFDictionary, nil)

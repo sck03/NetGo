@@ -10,7 +10,9 @@ node_modules/
 *.key
 coverage.out
 apps/*/dist/
-runtime/
+/runtime/
+*.sqlite
+*.sqlite-*
 __pycache__/
 *.pyc
 *.pyo

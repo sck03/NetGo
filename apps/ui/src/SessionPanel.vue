@@ -4,7 +4,6 @@ import { pollDelay, visiblePoll } from '../../../packages/ui/poll'
 import { LatestQuery } from '../../../packages/ui/query'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import type { AdminSessionPage, AdminDevicePage, AdminRequest, DeleteResult } from '../../../packages/ui/contracts'
-import CleanupStatus from './CleanupStatus.vue'
 import ListPager from './ListPager.vue'
 
 const props = defineProps<{ request: AdminRequest }>()
@@ -42,14 +41,8 @@ async function revoke(kind: 'sessions' | 'devices', id: string) {
     else await api.revokeSession(id)
     if (!mounted) return
     sessions.value.sessions = sessions.value.sessions.filter(row => (kind === 'sessions' ? row.id : row.device_id) !== id)
-    if (result) {
-      const device = inventory.value.devices.find(row => row.id === id)
-      if (result.cleanup_pending && device) {
-        device.delete_pending = true
-        device.cleanup_blocked = result.cleanup_blocked
-      } else inventory.value.devices = inventory.value.devices.filter(row => row.id !== id)
-    }
-    notice.value = result?.cleanup_blocked ? '访问已撤销，上游拒绝清理。请检查管理身份与权限后手动重试。' : result?.cleanup_pending ? '访问已撤销，上游暂不可用，后台将自动重试清理。' : '访问已撤销。'
+    if (result) inventory.value.devices = inventory.value.devices.filter(row => row.id !== id)
+    notice.value = '访问已撤销。'
   } catch (e) { if (mounted) actionError.value = e instanceof Error ? e.message : String(e) }
   finally { if (mounted) { await refresh(); busy.value = false } }
 }
@@ -83,10 +76,9 @@ onUnmounted(() => { mounted = false; stopPoll?.(); sessionQuery.invalidate(); de
       <template v-if="deviceLoaded">
       <div v-for="device in inventory.devices" :key="device.id" class="resource">
         <strong>{{ device.owner }}</strong><code :title="device.id">{{ device.id.slice(0, 12) }}</code>
-        <span>{{ device.delete_pending ? '访问已撤销，等待上游清理' : (device.ip || '待连接') }}</span>
-        <CleanupStatus v-if="device.delete_pending" :retry="device" />
+        <span>{{ device.ip || '待连接' }}</span>
         <small>{{ new Date(device.created_at).toLocaleString() }}</small>
-        <button class="secondary" :disabled="busy" @click="revoke('devices', device.id)">{{ device.delete_pending ? '重试清理' : '撤销设备' }}</button>
+        <button class="secondary" :disabled="busy" @click="revoke('devices', device.id)">撤销设备</button>
       </div>
       <div v-if="!inventory.devices.length" class="empty">{{ deviceAfter ? '本页已无设备，请返回第一页查看。' : '当前没有已登记设备。' }}</div>
       <ListPager :after="deviceAfter" :next="inventory.next_after || ''" :busy="busy" @navigate="navigate('devices', $event)" />

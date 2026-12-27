@@ -6,7 +6,7 @@ import android.net.NetworkCapabilities
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
-import org.netgo.runtime.mobile.Platform
+import org.netgo.runtime.Platform
 import java.io.File
 import java.net.NetworkInterface
 import java.security.KeyStore
@@ -30,12 +30,12 @@ class VpnPlatform(private val service: NetGoVpnService) : Platform {
     private fun file(site: String): AtomicFile { require(site.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,62}"))); return AtomicFile(File(folder, "$site.gcm")) }
     override fun readKey(site: String): ByteArray {
         val target = file(site); if (!target.baseFile.exists()) return ByteArray(0)
-        val bytes = target.readFully(); require(bytes.size in 28..2048)
+        val bytes = target.readFully(); require(bytes.size in 28..65564)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-        return cipher.doFinal(bytes, 12, bytes.size - 12).also { require(it.size == 32) }
+        return cipher.doFinal(bytes, 12, bytes.size - 12).also { require(it.size in 1..65536) }
     }
     override fun writeKey(site: String, bytes: ByteArray) {
-        require(bytes.size == 32)
+        require(bytes.size in 1..65536)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key())
         val target = file(site); val output = target.startWrite()
         try { output.write(cipher.iv); output.write(cipher.doFinal(bytes)); target.finishWrite(output) }

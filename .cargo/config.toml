@@ -1,0 +1,5 @@
+[build]
+target-dir = ".cache/toolchain/cargo-target"
+
+[target.x86_64-pc-windows-gnu]
+linker = "gcc"

@@ -20,10 +20,11 @@ android {
 
   flavorDimensions += "edition"
   productFlavors {
-    create("full") { dimension = "edition" }
+    create("full") { dimension = "edition"; externalNativeBuild { cmake { arguments += "-DNETGO_FULL=ON" } } }
     create("remote") {
       dimension = "edition"
       applicationId = "org.netgo.remote"
+      externalNativeBuild { cmake { arguments += "-DNETGO_FULL=OFF" } }
     }
   }
 
@@ -58,7 +59,6 @@ kotlin {
 dependencies {
   testImplementation("junit:junit:4.13.2")
   testImplementation("org.json:json:20261213")
-  add("fullImplementation", files("libs/netgo-mobile.aar"))
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
 

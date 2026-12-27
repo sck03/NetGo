@@ -1,0 +1,338 @@
+use super::{
+    callbacks::{ClientOptions, HostOptions},
+    device::Identity,
+    engine::{Host, HostMode, Viewer, ViewerMode},
+    input::InputQueue,
+};
+use serde_json::{Value, json};
+use std::{
+    ffi::{CStr, c_char, c_void},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
+    time::Duration,
+};
+struct Context {
+    alive: AtomicBool,
+    ready: AtomicBool,
+    frames: AtomicU32,
+    opened: AtomicU32,
+    closed: AtomicU32,
+    last_frame: std::sync::atomic::AtomicU64,
+    input: InputQueue,
+    applied: Mutex<Vec<Value>>,
+    events: Mutex<Vec<Value>>,
+}
+impl Context {
+    fn new() -> Box<Self> {
+        Box::new(Self {
+            alive: AtomicBool::new(true),
+            ready: AtomicBool::new(false),
+            frames: AtomicU32::new(0),
+            opened: AtomicU32::new(0),
+            closed: AtomicU32::new(0),
+            last_frame: std::sync::atomic::AtomicU64::new(0),
+            input: InputQueue::default(),
+            applied: Mutex::new(vec![]),
+            events: Mutex::new(vec![]),
+        })
+    }
+}
+unsafe fn context<'a>(pointer: *mut c_void) -> &'a Context {
+    unsafe { &*pointer.cast::<Context>() }
+}
+unsafe extern "C" fn active(pointer: *mut c_void) -> i32 {
+    i32::from(unsafe { context(pointer) }.alive.load(Ordering::SeqCst))
+}
+unsafe extern "C" fn consent(_: *mut c_void, _: *const c_char, _: u32, expires: *mut i64) -> i32 {
+    if !expires.is_null() {
+        unsafe { *expires = 0 };
+    }
+    1
+}
+unsafe extern "C" fn open(
+    pointer: *mut c_void,
+    _: u32,
+    width: *mut u32,
+    height: *mut u32,
+    fps: *mut u32,
+) -> i32 {
+    unsafe {
+        *width = 640;
+        *height = 360;
+        *fps = 30;
+    }
+    unsafe { context(pointer) }
+        .opened
+        .fetch_add(1, Ordering::SeqCst);
+    0
+}
+unsafe extern "C" fn poll(
+    pointer: *mut c_void,
+    kind: *mut u32,
+    out: *mut u8,
+    _: usize,
+    length: *mut usize,
+) -> i32 {
+    let context = unsafe { context(pointer) };
+    let now = crate::clock::millis();
+    let before = context.last_frame.load(Ordering::SeqCst);
+    unsafe {
+        *length = 0;
+    }
+    if now.saturating_sub(before) < 34 {
+        return 0;
+    }
+    context.last_frame.store(now, Ordering::SeqCst);
+    let packet = [0, 0, 0, 1, 0x65, 1, 2, 3];
+    unsafe {
+        *kind = 5;
+        *length = packet.len();
+        std::ptr::copy_nonoverlapping(packet.as_ptr(), out, packet.len());
+    }
+    0
+}
+unsafe extern "C" fn apply(
+    pointer: *mut c_void,
+    json: *const c_char,
+    length: usize,
+    _: Option<super::callbacks::Active>,
+    _: *mut c_void,
+) -> i32 {
+    let bytes = unsafe { std::slice::from_raw_parts(json.cast::<u8>(), length) };
+    let value: Value = serde_json::from_slice(bytes).unwrap();
+    unsafe { context(pointer) }
+        .applied
+        .lock()
+        .unwrap()
+        .push(value);
+    0
+}
+unsafe extern "C" fn close(pointer: *mut c_void) {
+    unsafe { context(pointer) }
+        .closed
+        .fetch_add(1, Ordering::SeqCst);
+}
+unsafe extern "C" fn status(pointer: *mut c_void, code: *const c_char) {
+    let code = unsafe { CStr::from_ptr(code) }.to_str().unwrap();
+    if code == "remote_host_ready" || code == "remote_connected" {
+        unsafe { context(pointer) }
+            .ready
+            .store(true, Ordering::SeqCst);
+    }
+}
+unsafe extern "C" fn format(_: *mut c_void, _: u32, _: u32, _: u32, _: u32) -> i32 {
+    0
+}
+unsafe extern "C" fn video(pointer: *mut c_void, _: *const u8, _: usize, _: i64) -> i32 {
+    unsafe { context(pointer) }
+        .frames
+        .fetch_add(1, Ordering::SeqCst);
+    0
+}
+unsafe extern "C" fn input(
+    pointer: *mut c_void,
+    out: *mut c_char,
+    capacity: usize,
+    length: *mut usize,
+) -> i32 {
+    unsafe {
+        *length = 0;
+    }
+    let Some(value) = unsafe { context(pointer) }.input.take().unwrap() else {
+        return 0;
+    };
+    let bytes = value.to_string().into_bytes();
+    if bytes.len() > capacity {
+        return -1;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast(), bytes.len());
+        *length = bytes.len();
+    }
+    0
+}
+unsafe extern "C" fn event(pointer: *mut c_void, json: *const c_char) {
+    let value = serde_json::from_str(unsafe { CStr::from_ptr(json) }.to_str().unwrap()).unwrap();
+    unsafe { context(pointer) }
+        .events
+        .lock()
+        .unwrap()
+        .push(value);
+}
+fn host_options(context: &Context, caps: u32) -> HostOptions {
+    HostOptions {
+        struct_size: std::mem::size_of::<HostOptions>() as u32,
+        abi_version: 5,
+        site_id: std::ptr::null(),
+        name: std::ptr::null(),
+        platform: std::ptr::null(),
+        exchange_directory: std::ptr::null(),
+        capabilities: caps,
+        unattended: 0,
+        context: (context as *const Context).cast_mut().cast(),
+        active: Some(active),
+        control: None,
+        consent: Some(consent),
+        open: Some(open),
+        poll: Some(poll),
+        input: Some(apply),
+        close: Some(close),
+        clipboard: None,
+        status: Some(status),
+        request_keyframe: None,
+    }
+}
+fn client_options(context: &Context, caps: u32) -> ClientOptions {
+    ClientOptions {
+        struct_size: std::mem::size_of::<ClientOptions>() as u32,
+        abi_version: 4,
+        site_id: std::ptr::null(),
+        host_id: std::ptr::null(),
+        capabilities: caps,
+        context: (context as *const Context).cast_mut().cast(),
+        active: Some(active),
+        control: None,
+        sign: None,
+        input: Some(input),
+        format: Some(format),
+        video: Some(video),
+        audio: None,
+        status: Some(status),
+        event: Some(event),
+        tick: None,
+    }
+}
+async fn wait(mut condition: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+fn directory() -> std::path::PathBuf {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.cache/tests/rust-rewrite/remote")
+        .join(netgo_domain::crypto::id());
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_tls_input_and_file_exchange() {
+    // Synthetic Annex B marker tests transport/callback scheduling, not codec performance.
+    let server_context = Context::new();
+    let viewer_context = Context::new();
+    let root = directory();
+    let host_directory = root.join("exchange");
+    std::fs::create_dir_all(&host_directory).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let identity = Identity::new([1; 32]);
+    let host = Host::new(
+        host_options(&server_context, 51),
+        HostMode::Direct {
+            identity: identity.clone(),
+            endpoint: address,
+            select: None,
+        },
+        host_directory.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let worker = host.clone();
+    let host_task = crate::runtime().spawn(async move { worker.run().await });
+    wait(|| server_context.ready.load(Ordering::SeqCst)).await;
+    let viewer = Viewer::new(
+        client_options(&viewer_context, 51),
+        ViewerMode::Direct {
+            identity: Identity::new([2; 32]),
+            endpoint: address,
+            key: identity.key.verifying_key().to_bytes(),
+        },
+    )
+    .unwrap();
+    let worker = viewer.clone();
+    let viewer_task = crate::runtime().spawn(async move { worker.run().await });
+    wait(|| viewer_context.frames.load(Ordering::SeqCst) >= 3).await;
+    viewer_context
+        .input
+        .push(json!({"type":"text","text":"rust","id":42}))
+        .unwrap();
+    wait(|| {
+        viewer_context
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "input" && e["id"] == 42 && e["done"] == true)
+    })
+    .await;
+    let source = root.join("source.bin");
+    let bytes: Vec<_> = (0..327697).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&source, &bytes).unwrap();
+    viewer
+        .command(json!({"action":"upload","name":"shared.bin","path":source}))
+        .unwrap();
+    wait(|| {
+        viewer_context
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "upload" && e["done"] == true)
+    })
+    .await;
+    assert_eq!(
+        std::fs::read(host_directory.join("shared.bin")).unwrap(),
+        bytes
+    );
+    let target = root.join("received.bin");
+    viewer
+        .command(json!({"action":"download","name":"shared.bin","path":target}))
+        .unwrap();
+    wait(|| {
+        viewer_context
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "download" && e["done"] == true)
+    })
+    .await;
+    assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    viewer.stop.cancel();
+    viewer_task.await.unwrap().unwrap();
+    wait(|| server_context.closed.load(Ordering::SeqCst) > 0).await;
+    assert!(
+        server_context
+            .applied
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "release")
+    );
+    host.stop.cancel();
+    host_task.await.unwrap().unwrap();
+}
+#[test]
+fn input_validation_and_focus_release() {
+    let queue = InputQueue::default();
+    assert!(
+        queue
+            .push(json!({"type":"key","code":0,"down":true}))
+            .is_err()
+    );
+    queue
+        .push(json!({"type":"text","text":"draft","id":1}))
+        .unwrap();
+    queue.push(json!({"type":"release"})).unwrap();
+    let receipts = queue.take().unwrap().unwrap();
+    assert_eq!(receipts[0]["error"], "remote_input_interrupted");
+    assert_eq!(queue.take().unwrap().unwrap()[0]["type"], "release");
+}

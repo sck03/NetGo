@@ -1,0 +1,26 @@
+//! Product rules and wire contracts. No UI, database, network engine or OS imports.
+pub mod config;
+pub mod crypto;
+pub mod error;
+pub mod model;
+pub mod ticket;
+
+pub use config::*;
+pub use error::{Error, Result};
+pub use model::*;
+
+pub const PROTOCOL: u32 = 3;
+pub const SCHEMA: u32 = 11;
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const MAX_REQUEST_BYTES: usize = 65_536;
+pub const CAP_VIEW: u32 = 1;
+pub const CAP_INPUT: u32 = 2;
+pub const CAP_AUDIO: u32 = 4;
+pub const CAP_CLIPBOARD: u32 = 8;
+pub const CAP_UPLOAD: u32 = 16;
+pub const CAP_DOWNLOAD: u32 = 32;
+pub const CAP_ALL: u32 = 63;
+
+pub fn capabilities_valid(value: u32) -> bool {
+    value & CAP_VIEW != 0 && value & !CAP_ALL == 0
+}
