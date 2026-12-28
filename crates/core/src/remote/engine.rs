@@ -21,7 +21,9 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
+mod monitor;
 mod transfers;
+use monitor::Monitor;
 use transfers::{Rpc, host_commands, viewer_files};
 
 #[derive(Clone)]
@@ -91,51 +93,6 @@ struct ActiveContext {
     gate: Arc<Gate>,
     cap: u32,
     epoch: u64,
-}
-// Each monitor owns its callback context until join; media never waits on HTTPS.
-struct Monitor {
-    stop: Arc<AtomicBool>,
-    worker: Option<std::thread::JoinHandle<()>>,
-}
-impl Monitor {
-    fn start<T: Send + 'static>(
-        mut poll: impl FnMut() -> Result<T> + Send + 'static,
-    ) -> (Self, mpsc::UnboundedReceiver<Result<T>>) {
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let (tx, rx) = mpsc::unbounded_channel();
-        let worker = std::thread::spawn(move || {
-            while !flag.load(Ordering::Acquire) {
-                if tx.send(poll()).is_err() {
-                    break;
-                }
-                for _ in 0..30 {
-                    if flag.load(Ordering::Acquire) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        });
-        (
-            Self {
-                stop,
-                worker: Some(worker),
-            },
-            rx,
-        )
-    }
-    fn join(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = tokio::task::block_in_place(|| worker.join());
-        }
-    }
-}
-impl Drop for Monitor {
-    fn drop(&mut self) {
-        self.join();
-    }
 }
 unsafe extern "C" fn active(context: *mut c_void) -> i32 {
     if context.is_null() {
@@ -380,11 +337,10 @@ impl Viewer {
         let file_rpc = rpc.clone();
         let worker = std::thread::spawn(move || viewer_files(file_rpc, commands_rx, events_tx));
         let mut monitor = None;
-        let (_idle, mut renewals) = mpsc::unbounded_channel();
         if let Some(initial) = authorization.clone() {
             let options = self.options.clone();
             let mut old = initial;
-            let (owner, rx) = Monitor::start(move || {
+            monitor = Some(Monitor::start(move || {
                 let fresh: Authorization = serde_json::from_value(control(
                     options.control,
                     options.context,
@@ -399,10 +355,8 @@ impl Viewer {
                     return Err(Error::Forbidden);
                 }
                 old = fresh.clone();
-                Ok(fresh)
-            });
-            monitor = Some(owner);
-            renewals = rx;
+                Ok(Some(fresh))
+            }));
         }
         let mut ticker = tokio::time::interval(Duration::from_millis(20));
         let mut heartbeat = crate::clock::millis();
@@ -425,8 +379,18 @@ impl Viewer {
         let mut input_buffer = vec![0; input::BATCH_LIMIT];
         let result=async {loop {tokio::select! {
             _=self.stop.cancelled()=>break Ok(()),
-            update=renewals.recv(),if monitor.is_some()=>if let Some(update)=update {match update {Ok(fresh)=>{self.gate.renew(fresh.session.capabilities,deadline(&fresh)?)?;let _=channels.urgent.try_send(Message::json(wire::RENEW,&json!({"ticket":fresh.ticket,"sequence":fresh.session.sequence}))?);authorization=Some(fresh);},Err(Error::Unauthorized|Error::Forbidden)=>break Err(Error::Forbidden),Err(_)=>{}}},
-            event=events_rx.recv()=>if let Some(event)=event{self.options.event(&event);},
+            update = Monitor::next(&mut monitor) => match update.ok_or(Error::Cancelled)? {
+                Ok(fresh) => {
+                    self.gate.renew(fresh.session.capabilities, deadline(&fresh)?)?;
+                    let _ = channels.urgent.try_send(Message::json(wire::RENEW, &json!({
+                        "ticket": fresh.ticket, "sequence": fresh.session.sequence
+                    }))?);
+                    authorization = Some(fresh);
+                }
+                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => break Err(Error::Forbidden),
+                Err(_) => {}
+            },
+            event = events_rx.recv() => self.options.event(&event.ok_or(Error::Cancelled)?),
             incoming=channels.incoming.recv()=>{
                 let message=match incoming {Some(Ok(message))=>message,Some(Err(error))=>break Err(error),None=>break Err(Error::Cancelled)};last_rx=crate::clock::millis();
                 match message.kind {
@@ -591,11 +555,10 @@ impl Host {
             )?;
         }
         let mut monitor = None;
-        let (_idle, mut heartbeats) = mpsc::unbounded_channel();
         if matches!(self.mode, HostMode::Site { .. }) {
             let options = self.options.clone();
             let boot = boot.clone();
-            let (owner, rx) = Monitor::start(move || {
+            monitor = Some(Monitor::<()>::start(move || {
                 let context = control(options.control, options.context, "CONTEXT", "", None, "")?;
                 control(
                     options.control,
@@ -605,16 +568,14 @@ impl Host {
                     Some(json!({"id":context["device_id"],"boot":boot})),
                     "",
                 )
-                .map(|_| ())
-            });
-            monitor = Some(owner);
-            heartbeats = rx;
+                .map(|_| None)
+            }));
         }
         self.options.status("remote_host_ready");
         let mut ticker = tokio::time::interval(Duration::from_millis(100));
         let result=async {loop {tokio::select! {
             _=self.stop.cancelled()=>break,
-            update=heartbeats.recv(),if monitor.is_some()=>if let Some(Err(error))=update{return Err(error);},
+            update = Monitor::next(&mut monitor) => update.ok_or(Error::Cancelled)??,
             _=ticker.tick()=>{if !self.options.active(){break;}},
             accepted=listener.accept()=>if let Ok(connection)=accepted{let result=self.session(connection,&boot).await;if let Err(error)=result {self.options.status(&error.to_string());}self.options.status("remote_host_ready");}
         }}Ok(())}.await;
@@ -864,10 +825,9 @@ impl Host {
             host_commands(options, worker_gate, directory, requests, high, bulk)
         });
         let mut monitor = None;
-        let (_idle, mut inspections) = mpsc::unbounded_channel();
         if let Some(initial) = auth.clone() {
             let options = self.options.clone();
-            let (owner, rx) = Monitor::start(move || {
+            monitor = Some(Monitor::<Authorization>::start(move || {
                 serde_json::from_value(control(
                     options.control,
                     options.context,
@@ -876,10 +836,9 @@ impl Host {
                     None,
                     "",
                 )?)
+                .map(Some)
                 .map_err(Into::into)
-            });
-            monitor = Some(owner);
-            inspections = rx;
+            }));
         }
         let mut ticker = tokio::time::interval(Duration::from_millis(5));
         let mut packet = vec![0; wire::MAX_PICTURE];
@@ -888,10 +847,27 @@ impl Host {
         let mut picture_task: Option<tokio::task::JoinHandle<Result<()>>> = None;
         let result=async {loop {tokio::select! {
             _=gate.stop.cancelled()=>break Ok(()),
-            update=inspections.recv(),if monitor.is_some()=>if let Some(update)=update{match update {Ok(fresh)=>{let fresh:Authorization=fresh;let previous = auth.as_ref().ok_or(Error::Protocol)?;
-                    if fresh.session.host_boot!=boot || fresh.session.id!=previous.session.id || fresh.session.binding!=previous.session.binding || fresh.session.capabilities & !previous.session.capabilities != 0 {break Err(Error::Forbidden);}
-                    let changed=gate.renew(fresh.session.capabilities,deadline(&fresh)?)?;
-                    auth=Some(fresh);if changed {release_input(&self.options,&gate);let _=channels.urgent.try_send(Message::json(wire::ACCEPTED,&json!({"width":width,"height":height,"fps":fps,"capabilities":gate.caps.load(Ordering::Acquire)}))?);}},Err(Error::Unauthorized|Error::Forbidden|Error::NotFound)=>break Err(Error::Forbidden),Err(_)=>{}}},
+            update = Monitor::next(&mut monitor) => match update.ok_or(Error::Cancelled)? {
+                Ok(fresh) => {
+                    let previous = auth.as_ref().ok_or(Error::Protocol)?;
+                    if fresh.session.host_boot != boot || fresh.session.id != previous.session.id
+                        || fresh.session.binding != previous.session.binding
+                        || fresh.session.capabilities & !previous.session.capabilities != 0 {
+                        break Err(Error::Forbidden);
+                    }
+                    let changed = gate.renew(fresh.session.capabilities, deadline(&fresh)?)?;
+                    auth = Some(fresh);
+                    if changed {
+                        release_input(&self.options, &gate);
+                        channels.urgent.try_send(Message::json(wire::ACCEPTED, &json!({
+                            "width": width, "height": height, "fps": fps,
+                            "capabilities": gate.caps.load(Ordering::Acquire)
+                        }))?).map_err(|_| Error::Cancelled)?;
+                    }
+                }
+                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => break Err(Error::Forbidden),
+                Err(_) => {}
+            },
             incoming=channels.incoming.recv()=>{
                 let message=match incoming{Some(Ok(message))=>message,Some(Err(error))=>break Err(error),None=>break Err(Error::Cancelled)};last_rx=crate::clock::millis();
                 match message.kind {

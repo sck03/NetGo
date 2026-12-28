@@ -42,13 +42,15 @@ import org.json.JSONObject
             return@Column
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val toolHeight = minOf(260.dp, maxHeight * 0.5f)
             if (maxWidth >= 700.dp || maxWidth > maxHeight * 1.6f) {
+                val toolWidth = minOf(320.dp, maxWidth * 0.48f)
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     RemoteStage(state, Modifier.weight(1f).fillMaxHeight())
-                    if (toolsOpen) RemoteTools(state, picker, Modifier.width(minOf(320.dp, maxWidth * 0.48f)).fillMaxHeight().verticalScroll(rememberScrollState()))
+                    if (toolsOpen) RemoteTools(state, picker, Modifier.width(toolWidth)
+                        .fillMaxHeight().verticalScroll(rememberScrollState()))
                 }
             } else {
+                val toolHeight = minOf(260.dp, maxHeight * 0.5f)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     RemoteStage(state, Modifier.weight(1f).fillMaxWidth())
                     if (toolsOpen) RemoteTools(state, picker, Modifier.fillMaxWidth().heightIn(max = toolHeight)

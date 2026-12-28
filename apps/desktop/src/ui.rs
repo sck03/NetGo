@@ -242,12 +242,17 @@ pub fn set_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
         window,
         cx,
     );
-    let theme = Theme::global_mut(cx);
-    theme.primary = rgb(if dark { 0x62dec3 } else { 0x00695c }).into();
-    theme.primary_foreground = rgb(if dark { 0x102b25 } else { 0xffffff }).into();
-    theme.primary_hover = rgb(if dark { 0x84ead3 } else { 0x005b50 }).into();
-    theme.primary_active = rgb(if dark { 0x4bc6ac } else { 0x00493f }).into();
-    theme.ring = theme.primary;
+    Theme::update(cx, |theme| {
+        theme.primary = rgb(if dark { 0x62dec3 } else { 0x00695c }).into();
+        theme.primary_foreground = rgb(if dark { 0x102b25 } else { 0xffffff }).into();
+        theme.primary_hover = rgb(if dark { 0x84ead3 } else { 0x005b50 }).into();
+        theme.primary_active = rgb(if dark { 0x4bc6ac } else { 0x00493f }).into();
+        theme.ring = theme.primary;
+        theme.button_primary = theme.primary;
+        theme.button_primary_foreground = theme.primary_foreground;
+        theme.button_primary_hover = theme.primary_hover;
+        theme.button_primary_active = theme.primary_active;
+    });
 }
 fn keycode(key: &str) -> Option<u32> {
     if let Some(number) = key
