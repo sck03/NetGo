@@ -10,7 +10,9 @@ sudo ng export --output /path/to/netgo-site.json
 sudo ng doctor
 ```
 
-端口：HTTPS 10443；WireGuard UDP 18500；站点远程 29990；直接远程 29991。VPS 使用 Noise 反向隧道 27000、Rust TLS 中继 28443 或共享 443、STUN 3478。内部控制转发与 UDP 转发仅供 rathole / relay 使用。防火墙按实际选用路径开放。
+站点使用 HTTPS 10443、WireGuard UDP 18500、站点远控 TCP 29990。VPS 使用 Noise 反向隧道 27000、Rust TLS 中继 28443 或共享 443、STUN 3478。内部控制转发与 UDP 转发仅供 rathole / relay 使用。防火墙按实际选用路径开放。
+
+独立直连使用共享电脑的 TCP 29991。两端先确认路由可达，入站规则仅允许需要连接的来源。多网卡时在「共享本机」填写对方可达的本机 IP 并重新复制邀请。邀请和本机授权分开处理，授权前核对设备。通过「偏好设置」撤销已记住的直连授权。站点授权用户的免确认选项仅影响站点共享。关闭主窗口会结束当前共享，需要继续共享时请最小化。
 
 LAN 通过 `ng pair --host <VPS IP> --output <配对包>` 生成配对资料；可选 `--shared443`。VPS 安装新 VPS 包后使用 `ngv import-vps --input <配对包>`，再启动服务。LAN rathole-client 和 DDNS unit 在相应配置存在时启动。配对包含私钥，按密钥材料保存。
 
@@ -30,4 +32,4 @@ sudo ng restore --input /path/to/backup.zip --root /path/to/fresh-directory
 
 容器使用新的 Rust Dockerfile 构建，Compose 只包含 server、helper、可选 rathole 和 DDNS。预先初始化配置、设置 netgo UID 991 对数据的写权限和配置的读权限，创建 `/run/netgo`；在宿主机设置 `net.ipv4.ip_forward=1`。设置 NETGO_IMAGE 为镜像摘要后启动。容器、特权网络和各原生平台的真实环境验收需分别执行。
 
-诊断显示存储状态、helper 实际策略版本、RSS 与请求计数；外部网络验收状态保持 NOT-RUN，直到真实端点验证完成。日志建议由 systemd / Docker 轮转管理，不保留无限增长的调试截图与日志。
+诊断显示存储、helper 策略、进程驻留内存、峰值和请求计数。已移除固定的网络验收占位值。外部可达性需从实际客户端验证并记录路径。排查远控连接时，先核对站点租约、主机在线状态、观看授权和并发配额，再检查本机确认。管理台中的活动会话与当前主机页对应。建议由 systemd 或 Docker 轮转日志，避免在日志和截图中保留完整邀请、站点配置或密钥。

@@ -19,7 +19,11 @@ python3 -B scripts/build-rust.py --target vps --arch arm64
 python3 -B scripts/build-rust.py --target linux-client
 ```
 
-macOS 在 macOS 14 以上、Xcode 环境编译，支持 arm64 / x86_64。Android 使用 NDK 30、SDK 37.2、Java 17 和 arm64 Rust SDK，Gradle 版本由仓库固定。iOS 使用 Xcode、iOS 17 SDK 下限和 iphoneos / iphonesimulator Rust target；脚本生成 app 与 PacketTunnel 扩展工程，并将 Xcode ARCHS 固定为 Rust 静态库的架构。CI 使用 Intel macOS 编译 arm64 iOS 目标，避免 ARM runner 容量不足；只进行编译，不在 Intel 主机运行 arm64 模拟器。iOS 模拟器构建不替代真机签名、NetworkExtension 权限与系统弹窗验收。Apple ZIP 保留完整的 .app 根目录。
+macOS 在 macOS 14 以上的 Xcode 环境编译，支持 arm64 和 x86_64。Android 使用 NDK 30、SDK 37.2、Java 17 和 arm64 Rust SDK，Gradle 版本由仓库固定。
+
+iOS 最低部署版本为 17。构建脚本分别生成 iphoneos 与 iphonesimulator 工程，把 ARCHS 固定为对应的 Rust 架构。主应用和 PacketTunnel 扩展都使用静态归档的完整路径链接原生桥和 Rust SDK，避免 Xcode 在 Cargo 输出目录选中同名动态库。打包前对两个可执行文件分别执行 `xcrun otool -L`，发现系统库和 Swift 运行库以外的动态依赖即停止打包。
+
+CI 使用 Intel macOS 交叉编译 arm64 iOS 目标。Apple ZIP 保留完整的 .app 根目录。CI 关闭签名，未启动 arm64 模拟器。真机运行还需签名、配置 NetworkExtension 权限并验证系统授权流程。
 
 ```sh
 python3 -B scripts/build-rust.py --target macos --arch arm64
@@ -27,6 +31,39 @@ python3 -B scripts/build-rust.py --target android --arch arm64
 python3 -B scripts/build-rust.py --target ios --arch arm64
 ```
 
-所有缓存、临时文件和工具下载放在 `.cache/toolchain`、`.cache/tests` 和 `.tools`。发布输出在 dist，含 BUILDINFO.json 和 SHA256SUMS。重构删除了旧构建入口；统一入口的 `--plan` 可只显示目标配置。
+## 客户端产物
 
-GitHub Actions 的 Rust workflow 覆盖必要 Rust 检查和各平台构建。macOS 使用 ARM runner 编译两种架构，限制 Cargo 并行度；手动构建可通过 macos_arch 单独选择 arm64 / x86_64。不同平台的构建结果必须单独确认；Windows 本机通过不能标记其他平台已通过。
+所有缓存、临时文件和下载工具放在 `.cache/toolchain`、`.cache/tests` 和 `.tools`。构建输出在 `dist`。使用 `--plan` 查看目标配置。Windows、Linux 客户端、macOS 可用 `--remote-only` 只打包独立版。桌面两版共用二进制实现，按发行文件名选择功能和数据目录，请保留原文件名及同目录媒体库。
+
+| 平台 | 完整版和独立版 | 资源及注意事项 |
+| --- | --- | --- |
+| Windows | `windows-client/NetGo.exe`、`remote-windows-amd64/NetGoRemote.exe` | 桌面入口嵌入 ICO，两个入口和后台程序使用 GUI 子系统。独立版只随附媒体 DLL 和说明、校验文件 |
+| Linux | `netgo-desktop`、`netgo-remote` | 分发 `libnetgo_media.so`、桌面启动文件和 SVG。安装菜单时把 `share` 内容放入对应 XDG 数据目录，确保入口命令在 PATH |
+| macOS | `NetGo.app`、`NetGoRemote.app` | ZIP 保留 .app 根目录，Info.plist 引用 Resources/NetGo.icns |
+| Android | full、remote 两种 Release APK | 使用自适应图标和单色图层。仓库构建未配置发行签名，安装前须使用自己的签名 |
+| iOS | iphoneos、iphonesimulator 各一个 NetGo.app | 单一应用内提供直连与站点，含 AppIcon 资源目录和 NetGoTunnel 扩展。真机安装需签名与授权 |
+| Web | `apps/ui/dist` | Vite 生产输出，站点导航与浏览器图标使用 NetGo 标识 |
+
+Linux 桌面预编译包基于 Ubuntu 24.04。媒体库动态链接 `libavcodec.so.60`、`libavutil.so.58`、`libswscale.so.7`，还需要 GTK4、GStreamer 和 X11/XTest。桌面程序需要 XCB 和 xkbcommon。其他发行版若提供不同的 FFmpeg 主版本，建议在目标环境重新编译媒体库。Android 两种 APK 均包含 arm64 JNI 和对应的 C++ 运行库。
+
+`BUILDINFO.json` 记录源提交、版本、架构、后端及协议版本。`SHA256SUMS` 覆盖同目录发布内容。两者位于桌面压缩包内，移动版与 APK 或应用压缩包同级。构建任务的产物可在 [GitHub Actions](https://github.com/sck03/NetGo/actions/workflows/rust.yml) 里按提交下载。
+
+## 定向验证与清理
+
+GitHub Actions 的 Rust workflow 检查格式、核心库、Rust 依赖边界、构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test` 并检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行同一契约的解析测试。macOS 的 arm64 和 x86_64 分别在 ARM 和 Intel 机器构建，Cargo 并行度限制为 2。手动构建可通过 `macos_arch` 选择单一架构。
+
+本地 Windows 可按变更范围选择命令。在同一个 PowerShell 进程加载项目环境。
+
+```powershell
+. ./scripts/project-environment.ps1
+cargo fmt --all --check
+cargo check --workspace --locked --all-targets
+cargo test --locked -p netgo-domain -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
+python -B scripts/check-rust.py
+python -B -m unittest discover -s tests/build
+npm.cmd ci --ignore-scripts
+npm.cmd test
+npm.cmd run build
+```
+
+停止客户端和构建任务后，先运行 `./scripts/clean-workspace.ps1 -AuditName local-build -IncludeTestData -IncludeToolchains` 查看范围。核对 `.cache/cleanup/local-build/cleanup-plan.json`，确认目录内仅有可重建文件，使用相同参数加 `-Apply` 执行。可用 `-ReviewedPaths` 指定更小的范围。删除依赖缓存后首次构建需要重新下载并编译。
