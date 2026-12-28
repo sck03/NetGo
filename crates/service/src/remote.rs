@@ -4,7 +4,7 @@ mod inventory_tests;
 use crate::{Principal, Service};
 use chrono::Duration;
 use netgo_domain::{crypto, ticket, *};
-use netgo_store::{Kind, Selection, UnitOfWork, get, list, put, select, transaction};
+use netgo_store::{Kind, Selection, UnitOfWork, get, put, select, transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -33,11 +33,12 @@ pub struct GrantInput {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 impl Service {
-    fn active_lease(unit: &dyn UnitOfWork, device: &Device) -> Result<Lease> {
-        list::<Lease>(unit, Kind::Lease, Some(&device.user_id), "", 101)?
+    pub(crate) fn active_lease(unit: &dyn UnitOfWork, device: &Device) -> Result<Lease> {
+        select::<Lease>(unit, Selection::DeviceLeases { device: &device.id })?
             .into_iter()
             .find(|l| {
-                l.device_id == device.id
+                l.user_id == device.user_id
+                    && l.device_id == device.id
                     && l.expires_at > now()
                     && l.peer_id == device.peer_id
                     && l.ip == device.ip
@@ -490,6 +491,11 @@ impl Service {
                 || !self.remote_valid(unit, &remote)?
             {
                 return Err(Error::Forbidden);
+            }
+            // A lost response may cause the controller to repeat the last renewal.
+            // Return the existing authorization without extending it a second time.
+            if sequence > 0 && sequence.checked_add(1) == Some(remote.sequence) {
+                return self.authorization(unit, remote);
             }
             if sequence != remote.sequence {
                 return Err(Error::Conflict);

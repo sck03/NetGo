@@ -120,14 +120,7 @@ impl Workspace {
                 }
                 "input" if value["type"] == "text" => self.message = "文字已送达".into(),
                 "video.stats" => {
-                    let rtt = value["rtt_ms"]
-                        .as_i64()
-                        .filter(|&v| v >= 0)
-                        .map_or_else(|| "—".into(), |v| format!("{v} ms"));
-                    self.stats = format!(
-                        "{} FPS  ·  {}  ·  {} kb/s",
-                        value["fps"], rtt, value["kbps"]
-                    );
+                    self.stats = value["summary"].as_str().unwrap_or_default().to_owned();
                 }
                 "file.list" if caps & CAP_DOWNLOAD != 0 => {
                     self.files = value["files"].as_array().cloned().unwrap_or_default()
@@ -233,10 +226,12 @@ impl Workspace {
         let capture_bounds = self.viewport.clone();
         v_flex().size_full().gap_2()
         .child(h_flex().gap_2().flex_wrap()
-            .child(Button::new("return").label("工作区").on_click(cx.listener(|this,_,_,cx|this.navigate(Page::Transfers,cx))))
-            .child(v_flex().flex_1().child(human(&self.viewer_state.status)).child(div().text_xs().child(self.stats.clone())))
+            .child(Button::new("return").label("文件与工作区").on_click(cx.listener(|this,_,_,cx|this.navigate(Page::Transfers,cx))))
+            .child(v_flex().flex_1().child(if self.viewer_state.capabilities & CAP_VIEW != 0 {
+                format!("{}  ·  {}",human(&self.viewer_state.status),devices::access_label(self.viewer_state.capabilities))
+            } else { human(&self.viewer_state.status) }).child(div().text_xs().child(self.stats.clone())))
             .child(Button::new("fullscreen").label("全屏 F11").on_click(|_,window,_|window.toggle_fullscreen()))
-            .child(Button::new("release-keys").label("释放按键").on_click(cx.listener(|this,_,_,_|this.send_input(json!({"type":"release"})))))
+            .child(Button::new("release-keys").label("释放按键").disabled(self.viewer_state.capabilities & CAP_INPUT == 0).on_click(cx.listener(|this,_,_,_|this.send_input(json!({"type":"release"})))))
             .child(Button::new("end-view").danger().label("结束会话").on_click(cx.listener(|this,_,_,cx|{if let Some(job)=&this.viewer{job.stop();}cx.notify();}))))
         .child(div().id("viewport").relative().flex_1().min_h_0().bg(rgb(0x0d1117)).rounded_lg().overflow_hidden().track_focus(&self.focus)
             .when_some(self.image.clone(),|view,image|view.child(img(image).size_full().object_fit(ObjectFit::Contain)))
@@ -251,13 +246,13 @@ impl Workspace {
             .on_scroll(cx.listener(|this,event:&ScrollEvent,_,cx|{if this.coordinates(event.position).is_some(){let delta=event.delta.pixel_delta(px(40.));let y:f32=delta.y.into();let x:f32=delta.x.into();if y!=0.{this.send_input(json!({"type":"wheel","delta":(-y*3.).round().clamp(-1200.,1200.) as i32}));}if x!=0.{this.send_input(json!({"type":"wheel","delta":(-x*3.).round().clamp(-1200.,1200.) as i32,"horizontal":true}));}cx.stop_propagation();}}))
             .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{if event.keystroke.key!="f11"{this.key(&event.keystroke,true);cx.stop_propagation();}}))
             .on_key_up(cx.listener(|this,event:&KeyUpEvent,_,cx|{if event.keystroke.key!="f11"{this.key(&event.keystroke,false);cx.stop_propagation();}})))
-        .child(h_flex().gap_2().child(Input::new(&self.text).flex_1()).child(Button::new("send-text").label("发送文字").disabled(self.viewer_state.capabilities&CAP_INPUT==0).on_click(cx.listener(|this,_,_,cx|{
+        .when(self.viewer_state.capabilities & (CAP_INPUT | CAP_CLIPBOARD) != 0, |view| view.child(h_flex().gap_2().when(self.viewer_state.capabilities & CAP_INPUT != 0, |row| row.child(Input::new(&self.text).flex_1()).child(Button::new("send-text").label("发送文字").disabled(self.viewer_state.capabilities&CAP_INPUT==0).on_click(cx.listener(|this,_,_,cx|{
             let text=this.value(&this.text,cx);
             if text.is_empty()||text.len()>netgo_core::remote::input::TEXT_LIMIT{this.message="文字不能为空，且不能超过 8192 字节".into();cx.notify();return;}
             this.send_input(json!({"type":"text","text":text,"id":netgo_core::clock::millis().max(1)}));cx.notify();
-        })))
+        }))))
         .when(self.viewer_state.capabilities&CAP_CLIPBOARD!=0,|v|v.child(Button::new("clipboard-send").label("发送剪贴板").on_click(cx.listener(|this,_,_,cx|{
             if let Some(text)=cx.read_from_clipboard().and_then(|item|item.text()){this.command(json!({"action":"clipboard.set","text":text}),cx);}
-        }))).child(Button::new("clipboard-receive").label("获取剪贴板").on_click(cx.listener(|this,_,_,cx|this.command(json!({"action":"clipboard.get"}),cx))))))
+        }))).child(Button::new("clipboard-receive").label("获取剪贴板").on_click(cx.listener(|this,_,_,cx|this.command(json!({"action":"clipboard.get"}),cx)))))))
     }
 }

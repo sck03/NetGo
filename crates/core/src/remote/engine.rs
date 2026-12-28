@@ -433,7 +433,16 @@ impl Viewer {
                     }
                 }}
                 if now.saturating_sub(heartbeat)>=3000{ping=ping.wrapping_add(1);sent_pings.insert(ping,now);if sent_pings.len()>16{sent_pings.clear();}let _=channels.urgent.try_send(Message {kind:wire::PING,body:vec![ping]});heartbeat=now;}
-                if now.saturating_sub(stats_at)>=2000{let elapsed=now.saturating_sub(stats_at).max(1);self.options.event(&json!({"action":"video.stats","fps":frames*1000/elapsed,"kbps":received_bytes*8/elapsed,"rtt_ms":rtt,"recoveries":recoveries,"summary":format!("{} FPS · {} ms",frames*1000/elapsed,rtt)}));frames=0;received_bytes=0;stats_at=now;}
+if now.saturating_sub(stats_at)>=2000 {
+    let elapsed=now.saturating_sub(stats_at).max(1);
+    let fps=frames*1000/elapsed;
+    let kbps=received_bytes*8/elapsed;
+    let delay=if rtt<0 {"测量中".into()} else {format!("{rtt} ms")};
+    self.options.event(&json!({"action":"video.stats","fps":fps,"kbps":kbps,"rtt_ms":rtt,"recoveries":recoveries,"summary":format!("{fps} FPS · {delay} · {kbps} kbps")}));
+    frames=0;
+    received_bytes=0;
+    stats_at=now;
+}
                 let commands:Vec<_>=self.commands.lock().map(|mut queue|queue.drain(..).collect()).unwrap_or_default();for command in commands{if let Err(error)=commands_tx.try_send(command){if let std::sync::mpsc::TrySendError::Full(command)=error{self.options.event(&json!({"action":command["action"],"done":true,"error":"remote_command_busy","path":command["path"]}));}}}
             }
         }}}.await;

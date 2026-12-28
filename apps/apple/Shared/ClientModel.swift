@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UIKit
 import SwiftUI
 import NetGoApple
@@ -7,25 +8,12 @@ struct SiteItem: Identifiable, Equatable {
     let id: String
     let name: String
     let raw: String
-    var importID = ""
-    var needsImport = false
+    let importID: String
     var trusted = false
 
-    // Offline imports use the same authority as the Rust profile validator.
-    static func originHost(_ value: [String: Any]) -> String? {
-        guard let origin = value["Origin"] as? String, origin.hasPrefix("https://"),
-              let parts = URLComponents(string: origin), let host = parts.host, !host.isEmpty,
-              parts.user == nil, parts.password == nil, (parts.path.isEmpty || parts.path == "/"),
-              parts.query == nil, parts.fragment == nil, !origin.hasSuffix(":"),
-              (1...65535).contains(parts.port ?? 443) else { return nil }
-        return host.lowercased()
-    }
-
     static func sameAuthority(_ old: [String: Any], _ next: [String: Any]) -> Bool {
-        guard let host = originHost(old), host == originHost(next) else { return false }
-        return old["ID"] as? String == next["ID"] as? String &&
-            old["Protocol"] as? Int == next["Protocol"] as? Int &&
-            (old["CA"] as? String ?? "") == (next["CA"] as? String ?? "")
+        old["Origin"] as? String == next["Origin"] as? String &&
+        old["CA"] as? String == next["CA"] as? String
     }
 }
 @MainActor final class ClientModel: ObservableObject {
@@ -39,6 +27,9 @@ struct SiteItem: Identifiable, Equatable {
         didSet {
             guard selected != oldValue else { return }
             siteRequest = 1
+            replaceSessions = false
+            internet = false
+            alias = ""
             password = ""
             if oldValue.isEmpty { invalidate() } else { disconnect() }
         }
@@ -49,7 +40,6 @@ struct SiteItem: Identifiable, Equatable {
     private var refreshEpoch: UInt64?
     var systemPhase: (() -> SystemTunnelPhase)?
     private var lastSystemPhase: SystemTunnelPhase?
-    private var profilesRevision: UInt64?
     private var connectionSummary = ""
     private var remoteActive = false
     private func invalidate() {
@@ -112,7 +102,9 @@ struct SiteItem: Identifiable, Equatable {
     @Published var remoteReady = false
     @Published var internet = false
     @Published var confirmTrust = false
-    private var pendingImport: Data?
+    @Published private(set) var importSummary = ""
+    @Published private(set) var trustChanged = false
+    private var pendingImport: SiteItem?
     let viewer = RemoteViewer()
     let textInput = RemoteTextInput()
     @Published var transferFiles:[String] = []
@@ -132,11 +124,12 @@ struct SiteItem: Identifiable, Equatable {
     private static func trafficSummary(_ status: [String:Any]) -> String {
         guard let data = status["data"] as? [String:Any] else { return "" }
         let candidate = status["control_candidate"] as? String ?? ""
-        let entrance = candidate.isEmpty ? "" : "控制入口 \(candidate) · "
+        let ip = data["ip"] as? String ?? ""
+        let entrance = candidate.isEmpty ? ip : "\(ip) · 控制入口 \(candidate)"
         let route = ["direct": "直连", "relay": "中继"][data["path"] as? String ?? ""] ?? "等待连接"
         func kib(_ key: String) -> Int64 { ((data[key] as? NSNumber)?.int64Value ?? 0) / 1024 }
         let freshness = data["stats_stale"] as? Bool == true ? "（上次统计）" : ""
-        return "\(entrance)\(route) · 接收 / 发送（KiB）\(freshness)\n本周期 \(kib("rx")) / \(kib("tx")) · 累计 \(kib("total_rx")) / \(kib("total_tx"))"
+        return "\(entrance) · \(route) · 接收 / 发送（KiB）\(freshness)\n本周期 \(kib("rx")) / \(kib("tx")) · 累计 \(kib("total_rx")) / \(kib("total_tx"))"
     }
 
     func setVisible(_ value: Bool) {
@@ -156,13 +149,12 @@ struct SiteItem: Identifiable, Equatable {
     init() {
         let defaults = UserDefaults.standard
         let ids = defaults.dictionary(forKey: "siteImportIDs") ?? [:]
-        let pending = Set(defaults.stringArray(forKey: "pendingSites") ?? [])
         let trusted = Set(defaults.stringArray(forKey: "trustedSites") ?? [])
         sites = (defaults.stringArray(forKey: "sites") ?? []).compactMap { raw in
             guard let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String:Any],
                   let id = object["ID"] as? String else { return nil }
             return SiteItem(id: id, name: object["Name"] as? String ?? id, raw: raw,
-                            importID: ids[id] as? String ?? "", needsImport: pending.contains(id), trusted: trusted.contains(id))
+                            importID: ids[id] as? String ?? UUID().uuidString, trusted: trusted.contains(id))
         }
         let saved = defaults.string(forKey: "remoteSite")
         selected = sites.first { $0.id == saved }?.id ?? sites.first?.id ?? ""
@@ -184,10 +176,10 @@ struct SiteItem: Identifiable, Equatable {
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
                 var data = Data()
-                while let chunk = try file.read(upToCount: min(8192, 65537 - data.count)), !chunk.isEmpty {
+                while let chunk = try file.read(upToCount: min(8192, 1_048_577 - data.count)), !chunk.isEmpty {
                     data.append(chunk)
-                    guard data.count <= 65536 else {
-                        throw NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "站点文件不能超过 64 KiB"])
+                    guard data.count <= 1_048_576 else {
+                        throw NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "站点配置不能超过 1 MiB"])
                     }
                 }
                 return data
@@ -201,64 +193,77 @@ struct SiteItem: Identifiable, Equatable {
             }
         }
     }
-    func importSite(_ data: Data, approved: Bool = false) {
-        do {
-            guard data.count <= 65536, let object = try JSONSerialization.jsonObject(with:data) as? [String:Any], let id = object["ID"] as? String, let name = object["Name"] as? String, object["Protocol"] as? Int == 3 else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"请选择有效的站点配置文件"]) }
-            let raw = String(decoding:data,as:UTF8.self)
-            guard SiteItem.originHost(object) != nil else {
-                throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"站点地址无效"])
+    func importSite(_ data: Data) {
+        importGeneration &+= 1
+        guard !connected else { message = "请先断开站点连接"; return }
+        guard data.count <= 1_048_576 else { message = "站点配置不能超过 1 MiB"; return }
+        let valid = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            ng_profile_validate(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count) == 0
+        }
+        guard valid, let raw = String(data: data, encoding: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = object["ID"] as? String, !id.isEmpty,
+              let name = object["Name"] as? String, !name.isEmpty,
+              let origin = object["Origin"] as? String,
+              let ca = object["CA"] as? String,
+              let revision = object["ConfigRevision"] as? UInt64 else {
+            message = "请选择有效的站点配置文件"; return
+        }
+        var changed = false
+        if let previous = sites.first(where: { $0.id == id }),
+           let old = try? JSONSerialization.jsonObject(with: Data(previous.raw.utf8)) as? [String:Any] {
+            let oldRevision = old["ConfigRevision"] as? UInt64 ?? 0
+            guard revision >= oldRevision else { message = "配置版本过旧，请从服务器重新导出"; return }
+            guard revision != oldRevision || NSDictionary(dictionary: old).isEqual(to: object) else {
+                message = "同一版本的配置内容不一致"; return
             }
-            let previous = sites.first(where:{$0.id == id})?.raw ?? ""
-            if let old = try? JSONSerialization.jsonObject(with:Data(previous.utf8)) as? [String:Any] {
-                let oldRevision = old["ConfigRevision"] as? UInt64 ?? 0
-                let revision = object["ConfigRevision"] as? UInt64 ?? 0
-                let changed = !SiteItem.sameAuthority(old, object)
-                guard revision >= oldRevision, !changed || revision > oldRevision else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"配置版本过旧，请重新从服务器导出"]) }
-                if changed && !approved {
-                    pendingImport = data
-                    confirmTrust = true
-                    return
-                }
-                if oldRevision > 0 && revision == oldRevision {
-                    var a = old, b = object; a.removeValue(forKey:"Name"); b.removeValue(forKey:"Name")
-                    guard NSDictionary(dictionary:a).isEqual(to:b) else { throw NSError(domain:"NetGo",code:1,userInfo:[NSLocalizedDescriptionKey:"同一版本的配置内容不一致"]) }
-                }
-            }
-            let item = SiteItem(id: id, name: name, raw: raw, importID: UUID().uuidString, needsImport: true, trusted: approved)
-            saveSite(item, message: "站点已保存，连接时验证")
-        } catch { message = error.localizedDescription }
+            changed = !SiteItem.sameAuthority(old, object) || previous.trusted
+        }
+        let digest = SHA256.hash(data: Data(ca.utf8)).map { String(format: "%02x", $0) }.joined()
+        trustChanged = changed
+        importSummary = "\(name) · 版本 \(revision)\n\(origin)\n\nCA SHA-256\n\(digest)"
+        pendingImport = SiteItem(id: id, name: name, raw: raw, importID: UUID().uuidString, trusted: changed)
+        confirmTrust = true
     }
-    private func saveSite(_ item: SiteItem,message: String) {
-        profilesRevision = nil
-        sites.removeAll { $0.id == item.id }; sites.append(item); selected = item.id; self.message = message
+
+    func approveImport() {
+        guard let item = pendingImport, !connected else { cancelImport(); return }
+        pendingImport = nil
+        sites.removeAll { $0.id == item.id }
+        sites.append(item)
+        selected = item.id
+        message = "站点配置已通过校验并保存"
         persistSites()
     }
+
+    func cancelImport() { pendingImport = nil; message = "已取消导入" }
     private func persistSites() {
         UserDefaults.standard.set(sites.map(\.raw),forKey:"sites")
-        UserDefaults.standard.set(Dictionary(uniqueKeysWithValues:sites.filter{$0.needsImport}.map{($0.id,$0.importID)}),forKey:"siteImportIDs")
-        UserDefaults.standard.set(sites.filter{$0.needsImport}.map(\.id),forKey:"pendingSites")
+        UserDefaults.standard.set(Dictionary(uniqueKeysWithValues:sites.map{($0.id,$0.importID)}),forKey:"siteImportIDs")
         UserDefaults.standard.set(sites.filter{$0.trusted}.map(\.id),forKey:"trustedSites")
     }
-    private func synchronizeProfiles(_ data: Data) -> Bool {
-        guard let values = try? JSONSerialization.jsonObject(with:data) as? [[String:Any]] else { return false }
-        var updated = sites
-        for value in values {
-            guard let id=value["ID"] as? String, let bytes=try? JSONSerialization.data(withJSONObject:value,options:.sortedKeys) else {continue}
-            if let pending=sites.first(where:{$0.id==id && $0.needsImport}), let old=try? JSONSerialization.jsonObject(with:Data(pending.raw.utf8)) as? [String:Any] {
-                let pendingRevision = old["ConfigRevision"] as? UInt64 ?? 0
-                let revision = value["ConfigRevision"] as? UInt64 ?? 0
-                guard SiteItem.sameAuthority(old, value), revision >= pendingRevision else { continue }
-                // A status refresh at the old endpoint cannot acknowledge a pending import.
-                if revision == pendingRevision && old["Origin"] as? String != value["Origin"] as? String { continue }
-            }
-            let item = SiteItem(id:id,name:value["Name"] as? String ?? id,raw:String(decoding:bytes,as:UTF8.self))
-            if let index=updated.firstIndex(where:{$0.id==id}) { updated[index]=item } else { updated.append(item) }
-        }
-        if updated != sites { sites=updated; persistSites() }
-        return true
+    private static let connectionErrors = [
+        "session_conflict": "连接数已达上限，可在连接选项中选择替换",
+        "unauthorized": "账号或密码不正确",
+        "forbidden": "账号无连接权限，请联系管理员",
+        "device_limit": "设备已达上限，请联系管理员移除旧设备",
+        "network_worker_stopped": "网络进程已停止，请重新连接",
+        "internet_not_granted": "未获互联网出口授权，请关闭该选项",
+        "internet_not_configured": "站点尚未启用互联网出口",
+        "session_ended": "会话已撤销或替换，请重新登录",
+        "lease_expired": "连接已到期，请重新登录",
+        "no_trusted_control_entry": "找不到可用站点入口，请检查站点配置",
+        "control_unavailable": "暂时无法连接站点",
+        "profile_revision_rollback": "配置版本过旧，请从服务器重新导出",
+        "profile_revision_conflict": "同一版本的配置内容不一致",
+        "invalid_profile": "配置无效，请重新导入"
+    ]
+
+    func reportDisconnect(_ error: Error) {
+        let reason = error.localizedDescription
+        message = Self.connectionErrors[reason] ?? reason
     }
-    func approveImport() { if let data = pendingImport { pendingImport = nil; importSite(data,approved:true) } }
-    func cancelImport() { pendingImport = nil }
+
     func connect() {
         guard let site = sites.first(where:{$0.id == selected}), !alias.isEmpty, !password.isEmpty else { message = "请选择站点并填写账号密码"; return }
         guard let connectAction else { message = "系统隧道尚未就绪"; return }
@@ -267,7 +272,9 @@ struct SiteItem: Identifiable, Equatable {
         let secret = password
         password = ""
         message = "连接中…"
-        connectAction(site, alias, secret, internet, replaceSessions)
+        let replace = replaceSessions
+        replaceSessions = false
+        connectAction(site, alias, secret, internet, replace)
     }
     func disconnect() {
         invalidate()
@@ -287,44 +294,52 @@ struct SiteItem: Identifiable, Equatable {
                 connectionSummary = phase.message
                 message = connectionSummary
                 connected = phase != .offline
-                if phase == .offline { profilesRevision = nil }
             }
             guard phase.acceptsStatus else { return }
         }
         guard let request, refreshEpoch != epoch else { return }
-        let version = epoch, knownProfiles = profilesRevision
+        let version = epoch
         refreshEpoch = version
         DispatchQueue.global(qos:.utility).async { [weak self] in
             do {
                 let raw = try request("GET","/desktop/status","")
                 let object = try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any] ?? [:]
-                let revision = object["profiles_revision"] as? UInt64 ?? 0
-                let profiles: String?
-                if knownProfiles == revision { profiles=nil } else { profiles=try? request("GET","/desktop/profiles","") }
                 Task { @MainActor in
                     guard let self, self.finishRefresh(version) else { return }
                     let state = object["state"] as? String ?? "disconnected"
                     let recovering = self.lastSystemPhase == .recovering
                     let connected = recovering || !["disconnected", "failed", "disconnecting"].contains(state)
                     if self.connected != connected { self.connected = connected }
+                    if state == "connected", let id = object["site_id"] as? String,
+                       let index = self.sites.firstIndex(where: { $0.id == id && $0.trusted }) {
+                        self.sites[index].trusted = false
+                        self.persistSites()
+                    }
                     let active = object["remote_active"] as? Bool == true && object["site_id"] as? String == self.selected
                     let ready = active && !recovering && object["remote_ready"] as? Bool == true
                     if self.remoteReady != ready { self.remoteReady = ready }
                     let traffic = state == "connected" && !recovering ? Self.trafficSummary(object) : ""
                     if self.traffic != traffic { self.traffic = traffic }
-                    let summary = recovering ? SystemTunnelPhase.recovering.message : (object["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                        ?? ["connected":"已连接", "negotiating":"正在建立网络路径", "recovering":"正在恢复连接", "authenticating":"正在登录", "disconnecting":"正在断开"][state]
+                    let code = object["error"] as? String ?? ""
+                    let summary = recovering ? SystemTunnelPhase.recovering.message : Self.connectionErrors[code]
+                        ?? ["connected":"已连接", "probing":"正在选择入口", "connecting":"正在连接", "negotiating":"正在建立网络路径", "recovering":"正在恢复连接", "authenticating":"正在登录", "disconnecting":"正在断开", "failed":"连接失败，请检查网络与站点配置"][state]
                         ?? (self.connected ? "正在连接" : "未连接")
                     if summary != self.connectionSummary { self.connectionSummary=summary;self.message=summary }
                     let resources = ((object["lease"] as? [String:Any])?["resources"] as? [[String:Any]] ?? [])
-                        .map { ($0["name"] as? String ?? "") + " · " + ($0["cidr"] as? String ?? "") }
+                        .map { resource in
+                            let name = resource["name"] as? String ?? ""
+                            let kind = resource["protocol"] as? String ?? ""
+                            if kind == "internet" {
+                                return name + (object["internet"] as? Bool == true ? " · 互联网出口已启用" : " · 互联网出口未启用")
+                            }
+                            return name + " · " + (resource["cidr"] as? String ?? "") + " · " + kind.uppercased()
+                        }
                     if self.resources != resources { self.resources = resources }
                     if self.remoteActive && !active {
                         self.clearHosts()
                         self.stopRemote()
                     }
                     self.remoteActive = active
-                    if let profiles=profiles,self.synchronizeProfiles(Data(profiles.utf8)) {self.profilesRevision=revision}
                 }
             } catch { Task { @MainActor in
                 guard let self, self.finishRefresh(version) else { return }

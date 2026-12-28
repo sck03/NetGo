@@ -12,7 +12,7 @@
   "userChoices":    { "route": "GET /netgo/v3/admin/users/choices?after=a%2Bb&q=x%26y", "args": ["a+b", "x&y"] },
   "resourceChoices":{ "route": "GET /netgo/v3/admin/resources/choices?after=a%2Bb&q=x%26y", "args": ["a+b", "x&y"] },
   "inventory":      { "route": "GET /netgo/v3/admin/remote/inventory?after=a%2Bb&q=x%26y", "args": ["a+b", "x&y"] },
-  "history":        { "route": "GET /netgo/v3/admin/remote/history?limit=50&before=a%2Bb", "args": ["a+b"] },
+  "history":        { "route": "GET /netgo/v3/admin/remote/history?before=a%2Bb", "args": ["a+b"] },
   "grants":         { "route": "GET /netgo/v3/admin/remote/grants?host_id=a%2Bb&after=c%26d", "args": ["a+b", {"cursor":"c&d"}] },
   "saveUser":       { "route": "PUT /netgo/v3/admin/users/{id}", "args": [{"id":"a+b"}] },
   "createUser":     { "route": "POST /netgo/v3/admin/users", "args": [{"Alias":"demo", "Email":"demo@example.test", "Name":"Demo"}] },

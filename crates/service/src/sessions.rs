@@ -4,6 +4,8 @@ use netgo_domain::{crypto, *};
 use netgo_store::{Kind, Selection, UnitOfWork, get, list, put, select, transaction};
 use serde_json::{Value, json};
 
+const PENDING_POLICY: &str = "policy:pending";
+
 impl Service {
     pub fn register_peer(&self, principal: &Principal, endpoints: Vec<String>) -> Result<Peer> {
         if endpoints.len() > 8
@@ -20,15 +22,14 @@ impl Service {
             }
             let mut device = current.device;
             if device.ip.is_empty() {
-                let occupied: Vec<Peer> = list(unit, Kind::Peer, None, "", 100_000)?;
+                let occupied: std::collections::HashSet<String> =
+                    select(unit, Selection::OccupiedIps)?.into_iter().collect();
                 let base = u32::from(self.config.overlay_cidr.network());
                 let size = u32::MAX >> self.config.overlay_cidr.prefix_len();
                 let address = (2..size)
                     .find_map(|offset| {
                         let ip = std::net::Ipv4Addr::from(base + offset).to_string();
-                        (ip != self.config.site.gateway_ip
-                            && !occupied.iter().any(|peer| peer.ip == ip))
-                        .then_some(ip)
+                        (ip != self.config.site.gateway_ip && !occupied.contains(&ip)).then_some(ip)
                     })
                     .ok_or(Error::Capacity("network_address_capacity"))?;
                 device.ip = address;
@@ -173,10 +174,19 @@ impl Service {
             {
                 return Err(Error::Forbidden);
             }
-            lease.expires_at = self.lease_expiry(&current.user, &current.credential);
-            lease.resources = Self::resources(unit, &current.user)?;
+            let expiry = self.lease_expiry(&current.user, &current.credential);
+            let resources = Self::resources(unit, &current.user)?;
+            let immediate = expiry < lease.expires_at || resources != lease.resources;
+            lease.expires_at = expiry;
+            lease.resources = resources;
             put(unit, Kind::Lease, id, &lease)?;
-            self.apply_policy(unit)?;
+            if immediate {
+                self.apply_policy(unit)?;
+            } else {
+                // Persist the dirty bit with the lease. The next sweep coalesces
+                // deadline extensions. Access changes and revocations are synchronous.
+                unit.save_secret(PENDING_POLICY, b"1")?;
+            }
             Ok(lease)
         })
     }
@@ -200,20 +210,16 @@ impl Service {
             Ok(json!({"revoked":true}))
         })
     }
-    pub(crate) fn remove_device_credentials(
-        &self,
-        unit: &mut dyn UnitOfWork,
-        device: &str,
-        owner: &str,
-    ) -> Result<()> {
-        for value in unit.list(Kind::Credential, Some(owner), "", 100_000)? {
-            if value["device_id"] == device {
-                if let Some(key) = value["_storage_key"].as_str() {
-                    unit.delete(Kind::Credential, key)?;
-                }
+    pub(crate) fn delete_owned(unit: &mut dyn UnitOfWork, kind: Kind, owner: &str) -> Result<()> {
+        loop {
+            let batch = unit.list(kind, Some(owner), "", 256)?;
+            if batch.is_empty() {
+                return Ok(());
+            }
+            for value in batch {
+                unit.delete(kind, value["_storage_key"].as_str().ok_or(Error::Schema)?)?;
             }
         }
-        Ok(())
     }
     pub(crate) fn revoke_owner(
         &self,
@@ -222,22 +228,23 @@ impl Service {
         reason: &str,
     ) -> Result<()> {
         for kind in [Kind::Credential, Kind::Lease] {
-            for value in unit.list(kind, Some(owner), "", 100_000)? {
-                if let Some(key) = value["_storage_key"].as_str() {
-                    unit.delete(kind, key)?;
-                }
-            }
+            Self::delete_owned(unit, kind, owner)?;
         }
-        let devices: Vec<Device> = list(unit, Kind::Device, Some(owner), "", 101)?;
+        let devices: Vec<String> = select(unit, Selection::DeviceIds { owner })?;
         self.close_remote_matching(
             unit,
-            |remote| remote.user_id == owner || devices.iter().any(|d| d.id == remote.host_id),
+            |remote| remote.user_id == owner || devices.contains(&remote.host_id),
             reason,
         )?;
         Ok(())
     }
     pub(crate) fn revoke_resource(&self, unit: &mut dyn UnitOfWork, resource: &str) -> Result<()> {
-        for lease in list::<Lease>(unit, Kind::Lease, None, "", 100_000)? {
+        for lease in select::<Lease>(
+            unit,
+            Selection::ActiveLeases {
+                now_ms: now().timestamp_millis(),
+            },
+        )? {
             if lease.resources.iter().any(|r| r.id == resource) {
                 unit.delete(Kind::Lease, &lease.id)?;
                 self.close_remote_matching(
@@ -254,10 +261,8 @@ impl Service {
         unit.on_failure(std::sync::Arc::new(move || {
             let _ = gate.fail_closed();
         }));
-        let leases: Vec<Lease> = list::<Lease>(unit, Kind::Lease, None, "", 100_000)?
-            .into_iter()
-            .filter(|l| l.expires_at > now())
-            .collect();
+        let now_ms = now().timestamp_millis();
+        let leases = select(unit, Selection::ActiveLeases { now_ms })?;
         let mut routes = Vec::new();
         for remote in select::<RemoteSession>(unit, Selection::Live)? {
             if remote.state == "closed" || remote.expires_at <= now() {
@@ -277,7 +282,8 @@ impl Service {
             }
         }
         let revision = unit.revision(true)?;
-        let peers = list::<Peer>(unit, Kind::Peer, None, "", 100_000)?;
+        let peers = select(unit, Selection::LeasedPeers { now_ms })?;
+        unit.remove_secret(PENDING_POLICY)?;
         self.gate
             .apply(&NetworkPolicy {
                 revision,
@@ -291,9 +297,13 @@ impl Service {
     }
     pub fn sweep(&self) -> Result<()> {
         transaction(self.repository.as_ref(), true, |unit| {
-            let mut changed = false;
+            let mut changed = unit.secret(PENDING_POLICY)?.is_some();
+            if !changed && let Ok(status) = self.gate.status() {
+                changed = status["applied"] != true
+                    || status["revision"].as_u64() != Some(unit.revision(false)?);
+            }
             let at = now();
-            for kind in [Kind::Lease, Kind::Operation] {
+            for kind in [Kind::Lease, Kind::Operation, Kind::Credential] {
                 for id in select::<String>(
                     unit,
                     Selection::Expired {
@@ -304,6 +314,10 @@ impl Service {
                     unit.delete(kind, &id)?;
                     changed |= matches!(kind, Kind::Lease);
                 }
+            }
+            for id in select::<String>(unit, Selection::UnusedAdmins)? {
+                unit.remove_secret(&format!("refresh:{id}"))?;
+                unit.delete(Kind::Device, &id)?;
             }
             let before = (at - Duration::hours(24)).to_rfc3339();
             for id in select::<String>(unit, Selection::OldHistory { before: &before })? {

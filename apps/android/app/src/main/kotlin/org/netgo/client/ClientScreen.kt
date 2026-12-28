@@ -54,7 +54,7 @@ private enum class Destination(val label: String, val icon: Int) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     pages.SaveableStateProvider(current.name) {
                         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                            .padding(if (wide) 32.dp else 18.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            .padding(if (wide) 24.dp else 16.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             val panel = Modifier.widthIn(max = 760.dp).fillMaxWidth()
                             Column(panel) {
@@ -62,8 +62,11 @@ private enum class Destination(val label: String, val icon: Int) {
                                     color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                                 Text(current.label, style = MaterialTheme.typography.headlineMedium)
                             }
-                            if (message.isNotEmpty()) Text(message, panel, style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (message.isNotEmpty()) Surface(panel, shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                Text(message, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             when (current) {
                                 Destination.DEVICES -> RemoteCard("使用邀请连接", "可直接连接，无需站点账号", panel) { DirectPanel(model) }
                                 Destination.NETWORK -> siteContent()
@@ -76,7 +79,7 @@ private enum class Destination(val label: String, val icon: Int) {
                                     LaunchedEffect(context) {
                                         withContext(Dispatchers.IO) { DirectIdentityStore.initialize(context.applicationContext) }
                                     }
-                                    if (ready) SelectionContainer { Text(remember { NativeRemote.deviceCodeNative() }) }
+                                    if (ready) SelectionContainer { Text(remember { NativeRemote.deviceCodeNative() }, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary) }
                                     else Text(status)
                                     HorizontalDivider()
                                     Text("默认仅观看。每次连接前可单独请求键鼠、声音、剪贴板与文件权限。")

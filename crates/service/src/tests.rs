@@ -71,10 +71,13 @@ fn setup() -> Service {
     service
 }
 fn login(service: &Service, key: &SigningKey) -> Value {
+    login_type(service, key, "admin")
+}
+fn login_type(service: &Service, key: &SigningKey, client_type: &str) -> Value {
     let verifier = crypto::id();
     let auth = service
         .begin(Begin {
-            client_type: "admin".into(),
+            client_type: client_type.into(),
             site_id: "test".into(),
             public_key: crypto::encode(key.verifying_key().as_bytes()),
             wireguard_key: netgo_network::public_key([5; 32]),
@@ -112,6 +115,80 @@ fn principal(service: &Service, auth: &Value) -> Principal {
     })
     .unwrap()
 }
+#[test]
+fn lease_renewals_coalesce_and_revocation_is_terminal() {
+    let service = setup();
+    let auth = login_type(&service, &SigningKey::from_bytes(&[7; 32]), "");
+    let client = principal(&service, &auth);
+    let peer = service
+        .register_peer(&client, vec!["127.0.0.1:1234".into()])
+        .unwrap();
+    let lease = service
+        .acquire_lease(&client, &peer.id, 1, false, &crypto::id())
+        .unwrap();
+    assert_eq!(
+        service.network_peers(&client).unwrap()["lease"]["id"],
+        lease.id
+    );
+    let revision = || {
+        transaction(service.repository.as_ref(), false, |unit| {
+            unit.revision(false)
+        })
+        .unwrap()
+    };
+    let first = revision();
+    for _ in 0..2 {
+        service.renew_lease(&client, &lease.id, 1).unwrap();
+    }
+    assert_eq!(revision(), first);
+    service.sweep().unwrap();
+    assert_eq!(revision(), first + 1);
+    service.revoke_lease(&client, &lease.id, true).unwrap();
+    assert!(matches!(
+        service.renew_lease(&client, &lease.id, 1),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        service.network_peers(&client),
+        Err(Error::Forbidden)
+    ));
+}
+
+#[test]
+fn browser_logins_do_not_count_as_devices_and_are_collected() {
+    use netgo_store::Selection;
+    let service = setup();
+    let auth = login(&service, &SigningKey::from_bytes(&[8; 32]));
+    let admin = principal(&service, &auth);
+    transaction(service.repository.as_ref(), true, |unit| {
+        assert_eq!(unit.counts()?["devices"], 0);
+        assert!(
+            unit.select(Selection::AdminDevices { after: "" })?
+                .is_empty()
+        );
+        assert_eq!(
+            unit.select(Selection::DeviceCount {
+                owner: &admin.user.id
+            })?[0],
+            0
+        );
+        let mut expired = admin.credential.clone();
+        expired.expires_at = now() - chrono::Duration::seconds(1);
+        netgo_store::put(unit, Kind::Credential, &admin.token_hash, &expired)
+    })
+    .unwrap();
+    service.sweep().unwrap();
+    transaction(service.repository.as_ref(), false, |unit| {
+        assert!(unit.get(Kind::Device, &admin.device.id)?.is_none());
+        assert!(
+            unit.secret(&format!("refresh:{}", admin.device.id))?
+                .is_none()
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn signed_authentication_replay_and_refresh_response_recovery() {
     let service = setup();

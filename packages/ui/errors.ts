@@ -29,16 +29,16 @@ const messages: Record<string, string> = {
   session_manager_stopped: '连接服务正在停止，请稍后重试。',
   edit_conflict: '内容已被其他操作修改。请载入最新设置，核对后保存。',
   control_capacity_exceeded: '服务暂时繁忙，请稍后重试；当前登录仍然有效。',
-  account_creation_still_running: '创建任务仍在等待结果，请稍后核对。',
-  account_creation_exists: '身份服务中已存在此账号，请先重新核对并清理，不能直接解除预留。',
+  gateway_revision_pending: '网关策略尚未同步，请检查网关并重新同步。',
+  gateway_status_unavailable: '暂时无法读取网关状态，请检查网关服务。',
+  invalid_session_request: '连接请求无效，请重新连接。',
+  device_limit: '设备数已达上限，请移除不再使用的设备。',
   control_unavailable: '暂时无法连接身份或控制服务，请稍后重试。',
   rate_limited: '请求过于频繁，请稍后重试。',
   site_not_ready: '站点网关尚未就绪，请先完成服务器初始化。',
   protected_management_identity: '此账号是站点所有者或管理服务身份，不能删除。日常操作请使用单独的管理员账号。',
   last_permanent_administrator: '必须保留至少一个启用且不过期的管理员。请先设置另一位管理员，再修改此账号。',
   remote_user_inactive: '此账号已停用、到期或正在删除，无法授予远程桌面权限。',
-  account_creation_pending: '此用户名或邮箱仍有待核对的创建任务，请等待后台完成清理后重试。',
-  account_creation_uncertain: '身份服务未返回完整的创建结果。后台会核对并清理未完成的账号，请勿重复创建。',
 }
 
 export function requestError(code: unknown): string {

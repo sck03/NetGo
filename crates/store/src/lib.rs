@@ -423,14 +423,12 @@ impl UnitOfWork for SqlUnit<'_> {
             Kind::Grant,
             Kind::Remote,
         ] {
-            let count: i64 = self
-                .connection
-                .query_row(
-                    &format!("SELECT count(*) FROM {}", kind.table()),
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(sql_error)?;
+            let count: i64 = match kind {
+                Kind::Device => self.connection.query_row("SELECT count(*) FROM devices WHERE coalesce(json_extract(data,'$.client_type'),'')!='admin'", [], |row|row.get(0)),
+                Kind::Lease => self.connection.query_row("SELECT count(*) FROM vpn_leases WHERE expires_ms>?",[netgo_domain::now().timestamp_millis()],|row|row.get(0)),
+                Kind::Remote => self.connection.query_row("SELECT count(*) FROM remote_sessions WHERE state!='closed' AND expires_ms>?",[netgo_domain::now().timestamp_millis()],|row|row.get(0)),
+                _ => self.connection.query_row(&format!("SELECT count(*) FROM {}",kind.table()), [], |row|row.get(0)),
+            }.map_err(sql_error)?;
             output.insert(kind.table().into(), count.into());
         }
         Ok(output.into())

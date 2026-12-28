@@ -9,13 +9,13 @@ test('domain conflicts follow the same server/UI contract', () => {
     const error = new RequestError(code, status)
     assert.equal(error.code, code)
     assert.equal(error.status, status)
-    assert.notEqual(error.message, code, `missing user-facing adaptation for ${code}`)
+    assert.notEqual(error.message, requestError("unknown_server_code"), `missing user-facing adaptation for ${code}`)
   }
 })
 
-test('administrative invariants and uncertain writes have actionable messages', () => {
+test('administrative invariants and gateway status have actionable messages', () => {
   assert.match(requestError('last_permanent_administrator'), /不过期/)
-  assert.match(requestError('account_creation_uncertain: unexpected EOF'), /请勿重复创建/)
+  assert.match(requestError('gateway_revision_pending'), /重新同步/)
   assert.match(requestError('remote_user_inactive'), /无法授予/)
   assert.match(requestError('edit_conflict'), /载入最新设置/)
   assert.match(requestError('control_unavailable'), /稍后重试/)

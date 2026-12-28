@@ -35,8 +35,18 @@ import SwiftUI
         control.install(value.connection as? NETunnelProviderSession)
         observation = NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange, object: value.connection, queue: .main) { [weak self, weak value, weak model] _ in
             Task { @MainActor in
-                guard let value, self?.manager === value else { return }
-                model?.refresh()
+                guard let self, let value, self.manager === value, let model else { return }
+                let wasActive = model.connected
+                model.refresh()
+                guard wasActive, self.phase == .offline else { return }
+                let version = self.generation
+                value.connection.fetchLastDisconnectError { [weak self, weak model] error in
+                    guard let error else { return }
+                    Task { @MainActor in
+                        guard let self, self.generation == version, self.phase == .offline else { return }
+                        model?.reportDisconnect(error)
+                    }
+                }
             }
         }
     }
@@ -82,7 +92,7 @@ import SwiftUI
         guard generation == version else { return }
         pending = nil
         model.refresh()
-        model.message = error.localizedDescription
+        model.reportDisconnect(error)
     }
 
     private func disconnect(_ model: ClientModel) {
@@ -120,7 +130,7 @@ import SwiftUI
                 try await target.loadFromPreferences()
                 guard generation == version else { return }
                 install(target, model: model)
-                try target.connection.startVPNTunnel(options: ["profile": site.raw as NSString, "alias": alias as NSString, "password": password as NSString, "internet": NSNumber(value: internet), "replace": NSNumber(value: replace), "import_id": site.importID as NSString, "import": NSNumber(value: site.needsImport), "trusted": NSNumber(value: site.trusted)])
+                try target.connection.startVPNTunnel(options: ["profile": site.raw as NSString, "alias": alias as NSString, "password": password as NSString, "internet": NSNumber(value: internet), "replace": NSNumber(value: replace), "import_id": site.importID as NSString, "trusted": NSNumber(value: site.trusted)])
                 pending = nil
                 model.refresh()
             } catch { report(error, version: version, model: model) }

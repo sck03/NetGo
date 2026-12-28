@@ -8,10 +8,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpStream, UdpSocket},
-};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio_rustls::TlsAcceptor;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,25 +22,7 @@ pub struct RelayConfig {
     pub site_id: String,
     pub site_key: String,
 }
-async fn read<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(u8, Vec<u8>)> {
-    let kind = reader.read_u8().await?;
-    let length = reader.read_u32().await? as usize;
-    if length > 65536 || kind > 2 {
-        return Err(Error::Invalid("invalid_relay_frame"));
-    }
-    let mut bytes = vec![0; length];
-    reader.read_exact(&mut bytes).await?;
-    Ok((kind, bytes))
-}
-async fn write<W: AsyncWrite + Unpin>(writer: &mut W, kind: u8, bytes: &[u8]) -> Result<()> {
-    if bytes.len() > 65536 {
-        return Err(Error::Invalid("invalid_relay_frame"));
-    }
-    writer.write_u8(kind).await?;
-    writer.write_u32(bytes.len() as u32).await?;
-    writer.write_all(bytes).await?;
-    Ok(())
-}
+use netgo_network::relay::{Reader, write};
 fn authenticate(config: &RelayConfig, bytes: &[u8]) -> Result<i64> {
     let token: RelayToken = serde_json::from_slice(bytes)?;
     if token.claims.site_id != config.site_id
@@ -66,13 +45,14 @@ async fn forward(stream: TcpStream, acceptor: TlsAcceptor, config: Arc<RelayConf
         .map_err(|_| Error::Cancelled)?
         .map_err(|e| Error::Transport(e.to_string()))?;
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let (kind, bytes) = tokio::time::timeout(Duration::from_secs(5), read(&mut reader))
+    let mut frames = Reader::default();
+    let (kind, bytes) = tokio::time::timeout(Duration::from_secs(5), frames.read(&mut reader))
         .await
         .map_err(|_| Error::Cancelled)??;
     if kind != 0 {
         return Err(Error::Unauthorized);
     }
-    let mut expires = authenticate(&config, &bytes)?;
+    let mut expires = authenticate(&config, bytes)?;
     write(&mut writer, 2, b"ok").await?;
     let socket = UdpSocket::bind(if config.wireguard.is_ipv4() {
         "127.0.0.1:0"
@@ -81,12 +61,29 @@ async fn forward(stream: TcpStream, acceptor: TlsAcceptor, config: Arc<RelayConf
     })
     .await?;
     socket.connect(config.wireguard).await?;
-    let mut packet = vec![0; 65536];
+    let mut packet = vec![0; netgo_network::MAX_DATAGRAM_BYTES];
     loop {
+        let remaining = expires.saturating_sub(now().timestamp_millis());
+        if remaining <= 0 {
+            return Err(Error::Unauthorized);
+        }
         tokio::select! {
-            frame=read(&mut reader)=>{let (kind,bytes)=frame?;match kind{0=>{expires=authenticate(&config,&bytes)?;write(&mut writer,2,b"ok").await?},1=>{if bytes.len()<4{return Err(Error::Invalid("invalid_wireguard_packet"));}socket.send(&bytes).await?;},2=>write(&mut writer,2,b"pong").await?,_=>return Err(Error::Invalid("invalid_relay_frame"))}},
-            received=socket.recv(&mut packet)=>{let length=received?;write(&mut writer,1,&packet[..length]).await?;},
-            _=tokio::time::sleep(Duration::from_millis(250))=>if now().timestamp_millis()>=expires{return Err(Error::Unauthorized);}
+            frame = frames.read(&mut reader) => {
+                let (kind, bytes) = frame?;
+                match kind {
+                    0 => {
+                        expires = authenticate(&config, bytes)?;
+                        write(&mut writer, 2, b"ok").await?;
+                    }
+                    1 if bytes.len() >= 4 => { socket.send(bytes).await?; }
+                    2 => write(&mut writer, 2, b"pong").await?,
+                    _ => return Err(Error::Invalid("invalid_relay_frame")),
+                }
+            },
+            received = socket.recv(&mut packet) => {
+                write(&mut writer, 1, &packet[..received?]).await?;
+            },
+            _ = tokio::time::sleep(Duration::from_millis(remaining as u64)) => return Err(Error::Unauthorized),
         }
     }
 }

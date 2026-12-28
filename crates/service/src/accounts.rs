@@ -1,7 +1,7 @@
 use crate::{Principal, Service, auth::password_hash};
 use chrono::{DateTime, Utc};
 use netgo_domain::{crypto, *};
-use netgo_store::{Kind, UnitOfWork, get, list, put, transaction};
+use netgo_store::{Kind, Selection, UnitOfWork, get, list, put, select, transaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ fn admin_view(user: &User) -> Result<Value> {
 }
 fn protect_admin(unit: &dyn UnitOfWork, user: &User) -> Result<()> {
     if user.role == "admin"
-        && !list::<User>(unit, Kind::User, None, "", 100_000)?
+        && !select::<User>(unit, Selection::PermanentAdmins)?
             .iter()
             .any(|other| {
                 other.id != user.id
@@ -113,11 +113,13 @@ impl Service {
                     )?)?);
                 }
             }
-            let users: Vec<User> = list(unit, Kind::User, None, "", 100_000)?;
-            if users.iter().any(|u| {
-                u.alias.eq_ignore_ascii_case(&input.alias)
-                    || u.email.eq_ignore_ascii_case(&input.email)
-            }) {
+            if !unit
+                .select(Selection::Account {
+                    alias: &input.alias,
+                    email: Some(&input.email),
+                })?
+                .is_empty()
+            {
                 return Err(Error::AccountConflict);
             }
             let user = User {
@@ -213,14 +215,16 @@ impl Service {
             }
             protect_admin(unit, &user)?;
             self.revoke_owner(unit, id, "account_removed")?;
-            for device in list::<Device>(unit, Kind::Device, Some(id), "", 101)? {
-                self.delete_device_in(unit, &device.id)?;
-            }
-            for value in unit.list(Kind::Grant, Some(id), "", 100_000)? {
-                if let Some(key) = value["id"].as_str() {
-                    unit.delete(Kind::Grant, key)?;
+            loop {
+                let devices = list::<Device>(unit, Kind::Device, Some(id), "", 128)?;
+                if devices.is_empty() {
+                    break;
+                }
+                for device in devices {
+                    self.delete_device_in(unit, &device.id)?;
                 }
             }
+            Self::delete_owned(unit, Kind::Grant, id)?;
             unit.delete(Kind::User, id)?;
             unit.remove_secret(&format!("password:{id}"))?;
             Self::audit(unit, &actor.user.id, "user.delete", id)?;
@@ -257,32 +261,34 @@ impl Service {
     }
     fn delete_device_in(&self, unit: &mut dyn UnitOfWork, id: &str) -> Result<()> {
         let device: Device = get(unit, Kind::Device, id)?;
-        for kind in [Kind::Credential, Kind::Lease, Kind::Peer] {
-            for value in unit.list(kind, Some(&device.user_id), "", 100_000)? {
-                if value["device_id"] == id {
-                    let key = value["id"].as_str().unwrap_or("");
-                    if matches!(kind, Kind::Credential) {
-                        self.remove_device_credentials(unit, id, &device.user_id)?;
-                        break;
-                    }
-                    if !key.is_empty() {
-                        unit.delete(kind, key)?;
-                    }
-                }
-            }
+        for key in select::<String>(unit, Selection::DeviceCredentials { device: id })? {
+            unit.delete(Kind::Credential, &key)?;
+        }
+        for lease in select::<Lease>(unit, Selection::DeviceLeases { device: id })? {
+            unit.delete(Kind::Lease, &lease.id)?;
+        }
+        if !device.peer_id.is_empty() {
+            unit.delete(Kind::Peer, &device.peer_id)?;
         }
         self.close_remote_matching(
             unit,
             |r| r.host_id == id || r.controller_id == id,
             "device_removed",
         )?;
-        for value in unit.list(Kind::Grant, None, "", 100_000)? {
-            if value["host_id"] == id {
-                if let Some(key) = value["_storage_key"].as_str() {
-                    unit.delete(Kind::Grant, key)?;
-                }
+        loop {
+            let grants = unit.select(Selection::Grants {
+                after: "",
+                host: Some(id),
+                owner: None,
+            })?;
+            if grants.is_empty() {
+                break;
+            }
+            for grant in grants {
+                unit.delete(Kind::Grant, grant["id"].as_str().ok_or(Error::Schema)?)?;
             }
         }
+        unit.remove_secret(&format!("generation:{id}"))?;
         unit.delete(Kind::Host, id)?;
         unit.delete(Kind::Device, id)?;
         unit.remove_secret(&format!("refresh:{id}"))?;
@@ -328,7 +334,7 @@ impl Service {
                 return Err(Error::EditConflict);
             }
             self.revoke_resource(unit, id)?;
-            for mut user in list::<User>(unit, Kind::User, None, "", 100_000)? {
+            for mut user in select::<User>(unit, Selection::ResourceUsers { id })? {
                 if user.resources.iter().any(|r| r == id) {
                     user.resources.retain(|r| r != id);
                     user.edit_revision = user

@@ -2,9 +2,22 @@
 
 当前后端为 Rust。Cargo workspace 包含 domain、store、service、platform、network、core、sdk 和 GPUI desktop。移动界面使用 Kotlin / Compose 与 SwiftUI，通过 Rust SDK 接入。版本为 0.4.0，API 3、SQLite schema 11、远程 wire 4。项目处于开发验收阶段。
 
-## 九阶段改造
+## 连接、网关与多端界面优化
 
-本轮从已完成后端替换的 `73e9bce` 继续。主要改动见 [b532600](https://github.com/sck03/NetGo/commit/b5326002bc4bac1e94ae0a9e955b81853cb7978e) 和 [9f14c9b](https://github.com/sck03/NetGo/commit/9f14c9b96383fd6702645d1e1c34541430d33ec8)。[cf5cb86](https://github.com/sck03/NetGo/commit/cf5cb86b5af1537ea6eaa2a0d1ba4fc414cfdc59) 修正 Android 测试任务，本机 Windows 包使用该提交。[cde56a9](https://github.com/sck03/NetGo/commit/cde56a99f6f0eaff1bcf8b28bf10bb76dc3b7b46) 修复 iOS 静态链接并更新 Apple 构建检查。[b7764d4](https://github.com/sck03/NetGo/commit/b7764d441b095521fa45a76d83d6dd6c98ca6434) 删除旧 Swift 桌面专用的 IPC 和构建依赖。
+本轮以 [1b9282f](https://github.com/sck03/NetGo/commit/1b9282fe272bbb2f2e7126a48043f2ab59b16178) 为基线，沿用 Rust 后端和原生平台适配层。
+
+- 拆分客户端续租和中继读写模块。修复会话失效后自动重新申请、部分帧中断后错位，以及初始化失败时未释放租约的问题。
+- 将设备、对端和会话筛选移到 SQLite。合并普通续租触发的策略更新，补充 helper 实际运行状态检测，修正 Web 设备和会话计数。
+- 管理台拆出概览组件并核对路由契约。桌面和移动端统一导入确认、主机可用性、授权提示和连接状态。桌面复用待显示帧缓冲区，移动桥接按实际返回长度复制结果。
+- 分开代理流量、单帧、控制请求和导入配置的上限，规则与上游参考见 [AGENTS.md](../AGENTS.md)。
+
+Windows 本地定向验证通过了 18 项 Rust 库测试、87 项 Web 测试、Web 类型检查与生产构建、Rust 格式和源码检查，以及桌面、SDK 和服务端的 Cargo 编译检查。未运行完整测试矩阵、移动端原生构建、跨平台实机或公网吞吐测试。下文的构建产物、性能数字和 CI 结果均为历史记录。
+
+本次工作区清理移除了 11 项可重建产物，共 5,143,302,326 个逻辑字节。包括旧 Windows 客户端与 ZIP、测试工作副本和测试数据库、Web 构建目录、依赖缓存和 Rust 编译产物。清理后逐项核对无残留文件。保留开发工具和本地审计记录，未改写 Git 历史。
+
+## 历史记录 · 九阶段改造
+
+该阶段从已完成后端替换的 `73e9bce` 继续。主要改动见 [b532600](https://github.com/sck03/NetGo/commit/b5326002bc4bac1e94ae0a9e955b81853cb7978e) 和 [9f14c9b](https://github.com/sck03/NetGo/commit/9f14c9b96383fd6702645d1e1c34541430d33ec8)。[cf5cb86](https://github.com/sck03/NetGo/commit/cf5cb86b5af1537ea6eaa2a0d1ba4fc414cfdc59) 修正 Android 测试任务，当时的本机 Windows 包使用该提交。[cde56a9](https://github.com/sck03/NetGo/commit/cde56a99f6f0eaff1bcf8b28bf10bb76dc3b7b46) 修复 iOS 静态链接并更新 Apple 构建检查。[b7764d4](https://github.com/sck03/NetGo/commit/b7764d441b095521fa45a76d83d6dd6c98ca6434) 删除旧 Swift 桌面专用的 IPC 和构建依赖。
 
 | 阶段 | 本轮改动 |
 | --- | --- |
@@ -55,7 +68,7 @@ Windows 本机使用隔离桌面和临时数据目录，以 `--smoke` 启动，�
 | 会话稳定性 | 连续 100 次连接断开，观察空闲后的线程、句柄和内存走势。24 小时运行中记录异常退出和重连恢复 |
 | 部署 | 实际 TUN、nftables、DNS 签发、容器运行与备份恢复 |
 
-### 本轮工作区清理
+### 九阶段改造后的工作区清理
 
 两批清理前均已检查目录、Git 归属、链接和占用情况，预览后再执行删除。审计清单保存在本地，忽略目录不进入 Git。
 
@@ -64,7 +77,7 @@ Windows 本机使用隔离桌面和临时数据目录，以 `--smoke` 启动，�
 | `.cache/cleanup/nine-stages-build` | 编译中间文件、下载缓存、前端依赖和旧构建输出 | 9,683,779,525 |
 | `.cache/cleanup/nine-stages` | 35 个测试数据库、合成传输数据、旧日志、测试工作副本和验证用的安装包副本 | 264,387,652 |
 
-合计 9,948,167,177 字节。清理后工作区约 194 MB，包含 Git 历史、当前工具、Windows 两版程序和 ZIP。未删除业务库或用户配置，也未重写 Git 历史。删除构建缓存后，下一次完整构建会重新下载并编译依赖。
+合计 9,948,167,177 字节。清理后工作区约 194 MB，当时包含 Git 历史、开发工具、Windows 两版程序和 ZIP。未删除业务库或用户配置，也未重写 Git 历史。删除构建缓存后，下一次完整构建会重新下载并编译依赖。
 
 ## 早期 Rust 迁移记录
 

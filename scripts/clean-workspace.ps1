@@ -19,22 +19,23 @@ foreach($taskDirectory in @('.cache','.cache/cleanup',".cache/cleanup/$AuditName
 New-Item -ItemType Directory -Force -Path $taskAudit | Out-Null
 $taskTracked=@(& git -C $taskRoot ls-files --cached --others --exclude-standard)
 if($LASTEXITCODE -ne 0){throw 'Cannot inspect Git ownership'}
-$taskTargets=if($ReviewedPaths.Count){$ReviewedPaths}else{@('node_modules','.cache/toolchain/tmp','.cache/toolchain/npm-cache')}
+[string[]]$taskTargets=if($ReviewedPaths.Count){$ReviewedPaths}else{@('node_modules','.cache/toolchain/tmp','.cache/toolchain/npm-cache')}
 if($IncludeTestData){$taskTargets+=@('.cache/tests','.cache/review')}
 if($IncludeToolchains){$taskTargets+=@('.cache/toolchain/cargo-target','.cache/toolchain/cargo')}
 $taskPlan=@()
 foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     $taskNormalized=$taskRelative.Replace('\','/').TrimEnd('/')
     if($taskNormalized -match '(^|/)([.]{1,2}|[^/]*[. ])(/|$)|:|//'){throw "Invalid cleanup path: $taskRelative"}
-    $taskLegacyOutputs=@('dist/windows-amd64','internal/webui/dist','cmd','internal','upstream')
-    if($taskNormalized -notin $taskLegacyOutputs -and $taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
+    $taskLegacyOutputs=@('dist/windows-client','dist/remote-windows-amd64','dist/windows-amd64','internal/webui/dist','cmd','internal','upstream')
+    $taskArchive=$taskNormalized -cmatch '^dist/NetGo(?:Remote)?-[0-9]+[.][0-9]+[.][0-9]+-windows-amd64[.]zip$'
+    if(-not $taskArchive -and $taskNormalized -notin $taskLegacyOutputs -and $taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
     $taskPath=[IO.Path]::GetFullPath((Join-Path $taskRoot $taskRelative))
     if(-not $taskPath.StartsWith($taskPrefix,[StringComparison]::OrdinalIgnoreCase)){throw "Outside checkout: $taskPath"}
     if(-not(Test-Path -LiteralPath $taskPath)){continue}
     if($taskTracked|Where-Object {$_ -eq $taskNormalized -or $_.StartsWith($taskNormalized+'/')}){throw "Source or unignored data in cleanup: $taskPath"}
     $taskCurrent=Get-Item -LiteralPath $taskPath -Force
     while($taskCurrent -and $taskCurrent.FullName -ne $taskRoot){if($taskCurrent.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Linked path: $taskPath"};$taskCurrent=if($taskCurrent.PSIsContainer){$taskCurrent.Parent}else{$taskCurrent.Directory}}
-    $taskFiles=@(Get-ChildItem -LiteralPath $taskPath -Force -Recurse -ErrorAction Stop)
+    $taskFiles=@(if(Test-Path -LiteralPath $taskPath -PathType Container){Get-ChildItem -LiteralPath $taskPath -Force -Recurse -ErrorAction Stop})
     if($taskNormalized -in @('cmd','internal','upstream') -and @($taskFiles | Where-Object {-not $_.PSIsContainer}).Count){throw "Legacy directory still contains files: $taskPath"}
     if($taskFiles|Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}){throw "Linked content: $taskPath"}
     if($taskNormalized -notmatch '^\.cache/(tests|toolchain|review)(/|$)' -and
@@ -54,6 +55,9 @@ if($Apply){
         if(-not $taskResolved.StartsWith($taskPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Cleanup path changed'}
         # Delete leaves first: Windows can leave empty CMake directories behind
         # when Remove-Item recursively deletes the entire tree in one call.
+        $taskRootEntry=Get-Item -LiteralPath $taskResolved -Force
+        if($taskRootEntry.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Cleanup path changed'}
+        if(-not $taskRootEntry.PSIsContainer){Remove-Item -LiteralPath $taskResolved -Force -ErrorAction Stop;continue}
         $taskRemaining=@(Get-ChildItem -LiteralPath $taskResolved -Force -Recurse -ErrorAction Stop | Sort-Object { $_.FullName.Length } -Descending)
         foreach($taskEntry in $taskRemaining){
             if(-not $taskEntry.FullName.StartsWith($taskResolved+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or ($taskEntry.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Cleanup content changed'}

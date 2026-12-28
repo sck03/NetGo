@@ -4946,9 +4946,6 @@ dependencies = [
 name = "netgo-core"
 version = "0.4.0"
 dependencies = [
- "async-trait",
- "base64 0.23.1",
- "boringtun",
  "bytes",
  "chrono",
  "clap",
@@ -4957,7 +4954,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "ipnet",
  "libc",
  "netgo-domain",
  "netgo-network",
@@ -4965,17 +4961,14 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustls-native-certs",
- "security-framework",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "tokio-rustls",
  "tokio-util",
- "tun-rs",
  "url",
  "webpki-roots",
- "windows 0.101.0",
  "x509-parser",
  "zeroize",
 ]

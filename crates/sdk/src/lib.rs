@@ -119,6 +119,23 @@ impl TunFactory for Platform {
 pub struct ClientHandle {
     client: Arc<Client>,
 }
+
+/// Check a profile without starting a tunnel or modifying the client store.
+///
+/// # Safety
+/// `json` must point to `size` readable bytes for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ng_profile_validate(json: *const u8, size: usize) -> i32 {
+    if json.is_null() || size > netgo_core::client::MAX_PROFILE {
+        return -1;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(json, size) };
+    match serde_json::from_slice(bytes) {
+        Ok(profile) if netgo_core::client::encode_profile(&profile).is_ok() => 0,
+        _ => -1,
+    }
+}
+
 unsafe fn text(pointer: *const c_char) -> Result<String> {
     if pointer.is_null() {
         return Err(Error::Invalid("invalid_string"));
@@ -177,7 +194,11 @@ pub unsafe extern "C" fn ng_client_execute_with_active(
     if !length.is_null() {
         unsafe { *length = 0 };
     }
-    if json.is_null() || size > 65_536 || out.is_null() || length.is_null() {
+    if json.is_null()
+        || size > netgo_core::client::MAX_ENVELOPE
+        || out.is_null()
+        || length.is_null()
+    {
         return -1;
     }
     let result = (|| -> Result<serde_json::Value> {
@@ -186,6 +207,10 @@ pub unsafe extern "C" fn ng_client_execute_with_active(
             .client
             .clone();
         let request = serde_json::from_slice(unsafe { std::slice::from_raw_parts(json, size) })?;
+        netgo_core::client::check_request(&request, size)?;
+        if active.is_none() {
+            return netgo_core::runtime().block_on(client.execute(request));
+        }
         netgo_core::runtime().block_on(async {let future=client.execute(request);tokio::pin!(future);let mut ticker=tokio::time::interval(std::time::Duration::from_millis(20));loop {tokio::select!{result=&mut future=>return result,_=ticker.tick()=>if active.is_some_and(|callback|unsafe {callback(context)}!=1){return Err(Error::Cancelled);}}}})
     })();
     let code = if result.is_ok() { 0 } else { -1 };
@@ -193,7 +218,9 @@ pub unsafe extern "C" fn ng_client_execute_with_active(
         Ok(value) => value,
         Err(error) => serde_json::json!({"error":error.to_string()}),
     };
-    let bytes = value.to_string().into_bytes();
+    let Ok(bytes) = serde_json::to_vec(&value) else {
+        return -1;
+    };
     if bytes.len() > capacity {
         return -1;
     }

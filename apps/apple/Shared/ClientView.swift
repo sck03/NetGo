@@ -3,8 +3,11 @@ import UniformTypeIdentifiers
 
 private struct ViewerPermissions: View {
     @Binding var mask: UInt32
-    private func option(_ label: String, _ bit: UInt32) -> some View {
-        Toggle(label, isOn: Binding(get: { mask & bit != 0 }, set: { mask = $0 ? mask | bit : mask & ~bit }))
+    var available: UInt32 = 63
+    @ViewBuilder private func option(_ label: String, _ bit: UInt32) -> some View {
+        if available & bit != 0 {
+            Toggle(label, isOn: Binding(get: { mask & bit != 0 }, set: { mask = $0 ? mask | bit : mask & ~bit }))
+        }
     }
     var body: some View {
         DisclosureGroup(mask == 1 ? "本次权限 · 仅观看" : "本次权限 · 观看及 \(mask.nonzeroBitCount - 1) 项") {
@@ -26,6 +29,8 @@ struct ClientView: View {
     @State private var invitation = ""
     @State private var destination: String?
     @State private var search = ""
+    @State private var readyOnly = false
+    @State private var selectedHost: String?
     @State private var page = Page.devices
     private enum Page { case devices, network, transfers, identity }
 
@@ -119,9 +124,12 @@ struct ClientView: View {
 
     private var directPanel: some View {
         RemoteCard("独立直连", subtitle: "输入对方提供的邀请，无需站点账号") {
-            TextField("粘贴直连邀请", text: $invitation)
-                .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
-                .onChange(of: invitation) { _, _ in validateInvitation() }
+            HStack {
+                TextField("粘贴直连邀请", text: $invitation)
+                    .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .onChange(of: invitation) { _, _ in validateInvitation() }
+                if !invitation.isEmpty { Button("清空") { invitation = "" } }
+            }
             if !model.directDevice.error.isEmpty { identityError }
             else if let destination {
                 Label(destination, systemImage: "link").textSelection(.enabled).font(.footnote)
@@ -145,14 +153,32 @@ struct ClientView: View {
                     Button { model.loadHosts() } label: { Label("刷新主机", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
                         .disabled(model.hostsLoading)
                 }
-                ViewerPermissions(mask: $model.siteRequest)
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(model.hosts.filter { search.isEmpty || $0.name.localizedStandardContains(search) }) { host in
-                        Button { model.view(host) } label: {
+                let hosts = model.hosts.filter {
+                    (!readyOnly || $0.ready) && (search.isEmpty || $0.name.localizedStandardContains(search))
+                }.sorted { $0.ready && !$1.ready }
+                Toggle("只看可连接 · 已加载 \(model.hosts.count) 台", isOn: $readyOnly)
+                if hosts.isEmpty && !model.hostsLoading {
+                    Text("当前没有匹配的设备").foregroundStyle(.secondary)
+                }
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(hosts) { host in
+                        Button {
+                            model.siteRequest = 1
+                            selectedHost = selectedHost == host.id ? nil : host.id
+                        } label: {
                             Label(host.label, systemImage: "desktopcomputer").font(.subheadline).multilineTextAlignment(.leading)
                         }.disabled(!host.ready)
+                        if host.ready && host.id == selectedHost {
+                            ViewerPermissions(mask: $model.siteRequest, available: UInt32(host.capabilities))
+                                .onChange(of: host.capabilities) { _, _ in model.siteRequest = 1 }
+                            Button("连接此电脑") {
+                                model.view(host)
+                                selectedHost = nil
+                            }.buttonStyle(.borderedProminent)
+                        }
                     }
                 }
+                .onDisappear { selectedHost = nil; model.siteRequest = 1 }
                 if model.hostsLoading { ProgressView("正在加载主机…") }
                 if model.hostsHaveMore {
                     Button("加载更多主机") { model.loadHosts(more: true) }.disabled(model.hostsLoading)
@@ -177,23 +203,38 @@ struct ClientView: View {
                         ForEach(model.sites) { Text($0.name).tag($0.id) }
                     }.disabled(model.connected)
                 }
-                Button { uploadEpoch = nil; importing = true } label: {
-                    Label("导入站点配置", systemImage: "square.and.arrow.down")
-                }.disabled(model.connected)
+                if !model.connected {
+                    Button { uploadEpoch = nil; importing = true } label: {
+                        Label("从文件导入", systemImage: "square.and.arrow.down")
+                    }
+                    PasteButton(payloadType: String.self) { values in
+                        if let raw = values.first { model.importSite(Data(raw.utf8)) }
+                    }.buttonBorderShape(.capsule)
+                    Text("可粘贴管理员提供的 JSON 配置，最大 1 MiB。").font(.footnote).foregroundStyle(.secondary)
+                }
             }
             if model.connected {
-                Section { Button("断开站点网络", role: .destructive) { model.disconnect() } }
+                Section {
+                    if model.remoteReady {
+                        Button { page = .devices } label: { Label("查看站点设备", systemImage: "desktopcomputer") }
+                    }
+                    Button("断开站点网络", role: .destructive) { model.disconnect() }
+                }
             } else if !model.sites.isEmpty {
                 Section("连接账号") {
                     TextField("账号", text: $model.alias).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("密码", text: $model.password).textContentType(.password)
-                    Toggle("替换此账号的其他连接", isOn: $model.replaceSessions)
-                    Toggle("通过旁路由访问互联网", isOn: $model.internet)
-                    Button("连接站点") { model.connect() }.disabled(model.alias.isEmpty || model.password.isEmpty)
+                    Toggle("通过旁路由访问互联网（需授权）", isOn: $model.internet)
+                    DisclosureGroup("连接冲突选项") {
+                        Toggle("断开此账号的其他连接并重试", isOn: $model.replaceSessions)
+                    }
+                    Button("连接站点") { model.connect() }
+                        .disabled(model.alias.isEmpty || model.password.isEmpty)
+                        .onChange(of: model.alias) { _, _ in model.replaceSessions = false }
                 }
             }
             if !model.resources.isEmpty {
-                Section("可访问资源") { ForEach(model.resources, id: \.self) { Text($0) } }
+                Section("已授权资源 · \(model.resources.count)") { ForEach(model.resources.indices, id: \.self) { Text(model.resources[$0]) } }
             }
         }
     }
@@ -212,9 +253,9 @@ private struct ClientImport: ViewModifier {
                 model.importSite(from: url)
             } catch { model.message = error.localizedDescription }
         }
-        .alert("确认新的站点身份",isPresented:$model.confirmTrust) {
+        .alert(model.trustChanged ? "站点地址或证书已变更" : "核对站点配置", isPresented: $model.confirmTrust) {
             Button("取消",role:.cancel) { model.cancelImport() }
-            Button("确认管理员提供的配置") { model.approveImport() }
-        } message: { Text("导入文件更改了站点地址或证书。请确认文件来自你的服务器管理员后继续。") }
+            Button(model.trustChanged ? "信任并更新" : "确认导入") { model.approveImport() }
+        } message: { Text((model.trustChanged ? "请先向管理员核实地址与指纹。\n\n" : "") + model.importSummary) }
     }
 }

@@ -18,6 +18,10 @@ LAN 通过 `ng pair --host <VPS IP> --output <配对包>` 生成配对资料；�
 
 互联网出口通过 `ng bypass --gateway <LAN 网关> --dns <地址>` 配置，再创建并授权 internet 资源。helper 设置 IPv4 转发与专用策略表，nftables 只允许有租约的资源。客户端重新连接取得最新授权。
 
+管理台的已登记设备只统计客户端终端，浏览器登录不占用设备配额。有效网络会话统计未到期的 VPN 租约，进行中的远控统计未关闭且未到期的授权会话。主机页只显示本页主机对应的会话。网关显示待同步时先确认 helper 已启动，再检查策略版本和网络任务状态，可在概览页执行「重新同步」。
+
+管理员撤销会话或用户替换连接后，原客户端不会自行申请新租约。临时断网时可等待恢复。若租约已到期或会话已结束，确认授权后手动连接。遇到连接数上限时，先核对同账号的在线设备，确认可以中断其他连接后再选择替换。
+
 证书可通过 `ng certificate --certificate <PEM> --key <PEM>` 导入；或 `ng acme --domain <域名> --email <邮箱> --agree-terms` 使用 DNS-01。内置 netgo-dns-hook 使用 `/etc/netgo/ddns.json` 的 Cloudflare ZoneID、Name 与 TokenFile，Name 必须等于证书域名。也可指定 `--dns-hook <绝对脚本路径>` 对接其他提供商；hook 接收 `present / cleanup`、记录名、TXT 值三个参数。首次签发后重启服务并导出站点。安装器创建每日 ACME timer，距到期超过 30 天时跳过签发；只有证书配置发生变化才重启服务。
 
 ```sh

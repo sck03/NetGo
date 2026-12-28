@@ -4,9 +4,9 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <shared_mutex>
-#include <vector>
 namespace {
 struct Env {
     JavaVM *vm;
@@ -76,11 +76,15 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_netgo_runtime_Client_00024Companion_
 extern "C" JNIEXPORT jstring JNICALL Java_org_netgo_runtime_Client_executeNative(JNIEnv *env, jobject, jlong handle, jstring input, jobject activity) {
     auto holder = get(handle); if (!holder) return env->NewStringUTF("{\"error\":\"client_closed\"}");
     std::shared_lock lock(holder->mutex); if (holder->closing || !holder->client) return env->NewStringUTF("{\"error\":\"client_closed\"}");
-    const auto request = netgo_jni_utf8(env, input); std::vector<uint8_t> output(1024 * 1024); size_t size = 0;
+    const auto request = netgo_jni_utf8(env, input); constexpr size_t capacity = 1024 * 1024;
+    // Only the prefix returned by the SDK is initialized and read.
+    std::unique_ptr<uint8_t[]> output(new (std::nothrow) uint8_t[capacity]);
+    if (!output) return env->NewStringUTF("{\"error\":\"native_operation_failed\"}");
+    size_t size = 0;
     jobject reference = activity ? env->NewGlobalRef(activity) : nullptr; Activity probe{holder->vm, reference};
-    ng_client_execute_with_active(holder->client, reinterpret_cast<const uint8_t *>(request.data()), request.size(), reference ? active : nullptr, &probe, output.data(), output.size(), &size);
-    if (reference) env->DeleteGlobalRef(reference); if (!size || size > output.size()) return env->NewStringUTF("{\"error\":\"native_operation_failed\"}");
-    return netgo_jni_json(env, std::string(reinterpret_cast<char *>(output.data()), size));
+    ng_client_execute_with_active(holder->client, reinterpret_cast<const uint8_t *>(request.data()), request.size(), reference ? active : nullptr, &probe, output.get(), capacity, &size);
+    if (reference) env->DeleteGlobalRef(reference); if (!size || size > capacity) return env->NewStringUTF("{\"error\":\"native_operation_failed\"}");
+    return netgo_jni_json(env, std::string(reinterpret_cast<char *>(output.get()), size));
 }
 extern "C" JNIEXPORT void JNICALL Java_org_netgo_runtime_Client_cancelNative(JNIEnv *, jobject, jlong handle) { if (auto holder = get(handle)) { std::shared_lock lock(holder->mutex); if (holder->client) ng_client_cancel(holder->client); } }
 extern "C" JNIEXPORT jstring JNICALL Java_org_netgo_runtime_Client_closeNative(JNIEnv *env, jobject, jlong handle) {

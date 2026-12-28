@@ -4,12 +4,8 @@ import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModelProvider
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 
 class MainActivity : ViewerActivity() {
@@ -44,14 +40,12 @@ class MainActivity : ViewerActivity() {
                 }
             }
         }
-        RemoteCard("站点连接", "使用管理员提供的站点和账号", Modifier.widthIn(max = 760.dp)) {
-            SitePanel(model) { site, alias, password, internet, replace ->
-                val request = ConnectionRequest(site, alias, password, internet, replace)
-                val approval = VpnService.prepare(this@MainActivity)
-                if (approval == null) startConnection(request) else {
-                    model.pending = request
-                    permission.launch(approval)
-                }
+        SitePanel(model) { site, alias, password, internet, replace ->
+            val request = ConnectionRequest(site, alias, password, internet, replace)
+            val approval = VpnService.prepare(this@MainActivity)
+            if (approval == null) startConnection(request) else {
+                model.pending = request
+                permission.launch(approval)
             }
         }
     }

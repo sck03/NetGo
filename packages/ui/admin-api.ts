@@ -24,7 +24,7 @@ export function adminAPI(request: AdminRequest) {
     userChoices: (cursor: string, q: string, signal: AbortSignal) => get<UserChoices>('users/choices' + search(cursor, q), signal),
     resourceChoices: (cursor: string, q: string, signal: AbortSignal) => get<ResourceChoices>('resources/choices' + search(cursor, q), signal),
     inventory: (cursor: string, q: string, signal: AbortSignal) => get<InventoryPage>('remote/inventory' + search(cursor, q), signal),
-    history: (before: string, signal: AbortSignal) => get<RemoteHistory>('remote/history?limit=50&before=' + encodeURIComponent(before), signal),
+    history: (before: string, signal: AbortSignal) => get<RemoteHistory>('remote/history?before=' + encodeURIComponent(before), signal),
     grants: (host: string, filter: { user: string } | { cursor: string }, signal: AbortSignal) => get<GrantPage>('remote/grants?host_id=' + encodeURIComponent(host) + '&' + ('user' in filter ? 'user_id=' + encodeURIComponent(filter.user) : after(filter.cursor)), signal),
     saveUser: (user: AdminUser) => request<AdminUser>(item('users', user.id), 'PUT', userUpdate(user)),
     createUser: (account: NewUser) => {

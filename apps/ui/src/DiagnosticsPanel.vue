@@ -4,6 +4,7 @@ import DiagnosticMetrics from './DiagnosticMetrics.vue'
 
 defineProps<{ report?: RuntimeReport; audit: AuditPage; before: number; busy: boolean }>()
 defineEmits<{ download: []; navigate: [before: number] }>()
+const labels: Record<string, string> = { storage: '数据库', gateway: '网关', ok: '正常', unavailable: '未就绪' }
 const checks = { name: '检查', status: '状态', detail: '说明' }
 const events = { at: '时间', actor: '操作者', action: '操作', object: '对象' }
 </script>
@@ -18,9 +19,9 @@ const events = { at: '时间', actor: '操作者', action: '操作', object: '�
       <thead><tr><th v-for="label in checks" :key="label" scope="col">{{ label }}</th></tr></thead>
       <tbody>
         <tr v-for="check in report?.checks" :key="check.name">
-          <td :data-label="checks.name">{{ check.name }}</td>
-          <td :data-label="checks.status">{{ check.status }}</td>
-          <td :data-label="checks.detail">{{ check.detail }}</td>
+          <td :data-label="checks.name">{{ labels[check.name] ?? check.name }}</td>
+          <td :data-label="checks.status"><span class="status-pill" :class="check.status === 'ok' ? 'ready' : 'busy'">{{ labels[check.status] ?? check.status }}</span></td>
+          <td :data-label="checks.detail">{{ check.detail || '—' }}</td>
         </tr>
       </tbody>
     </table>

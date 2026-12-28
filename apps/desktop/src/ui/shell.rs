@@ -16,6 +16,12 @@ impl Workspace {
         if self.page != page {
             self.send_input(json!({"type":"release"}));
             self.modifiers = 0;
+            if let Some(viewer) = &self.viewer {
+                viewer
+                    .context
+                    .display_frames
+                    .store(page == Page::Devices, std::sync::atomic::Ordering::Release);
+            }
             self.page = page;
             self.message.clear();
             cx.notify();
@@ -88,6 +94,39 @@ impl Workspace {
             })
             .child(nav(Page::Transfers, Symbol::ArrowRightLeft, "文件传输"))
             .child(div().flex_1())
+            .when(!self.remote_only, |v| {
+                let active = self.site_status.remote_active;
+                let name = self
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == self.site_status.site_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "站点网络".into());
+                v.child(
+                    v_flex()
+                        .gap_1()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(rgb(bg))
+                        .child(div().text_sm().child(name))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if active { self.accent() } else { muted }))
+                                .child(if active {
+                                    format!(
+                                        "{}  {}",
+                                        human(&self.site_status.state),
+                                        self.site_status.data.ip
+                                    )
+                                } else if self.service_down {
+                                    "后台服务未启动".into()
+                                } else {
+                                    human(&self.site_status.state)
+                                }),
+                        ),
+                )
+            })
             .child(nav(Page::Settings, Symbol::Settings, "偏好设置"))
             .child(
                 h_flex()

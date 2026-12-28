@@ -36,6 +36,7 @@ impl Workspace {
     }
     pub(super) fn transfers(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, surface, border, _, muted) = self.colors();
+        let ongoing = self.transfers.iter().filter(|t| t["done"] != true).count();
         v_flex()
             .gap_4()
             .child(
@@ -59,11 +60,22 @@ impl Workspace {
                     .child(
                         Button::new("cancel-transfer")
                             .label("取消传输")
-                            .disabled(self.viewer.is_none())
+                            .disabled(self.viewer.is_none() || ongoing == 0)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.command(json!({"action":"cancel"}), cx)
                             })),
                     ),
+            )
+            .when(
+                self.viewer.is_some()
+                    && self.viewer_state.capabilities & (CAP_UPLOAD | CAP_DOWNLOAD) == 0,
+                |v| {
+                    v.child(
+                        div()
+                            .text_color(rgb(muted))
+                            .child("当前会话未授予文件传输权限。"),
+                    )
+                },
             )
             .when(self.viewer.is_none(), |view| {
                 view.child(
@@ -92,6 +104,23 @@ impl Workspace {
                             })),
                     )
             }))
+            .when(!self.transfers.is_empty(), |v| {
+                v.child(
+                    h_flex()
+                        .justify_between()
+                        .child(format!("传输记录   {ongoing} 项进行中"))
+                        .child(
+                            Button::new("clear-finished")
+                                .ghost()
+                                .label("清除已结束记录")
+                                .disabled(ongoing == self.transfers.len())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.transfers.retain(|event| event["done"] != true);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .children(self.transfers.iter().rev().map(|event| {
                 let detail = if let Some(err) = event["error"].as_str().filter(|s| !s.is_empty()) {
                     human(err)
@@ -100,18 +129,54 @@ impl Workspace {
                 } else {
                     "传输中".into()
                 };
-                div().text_sm().child(format!(
-                    "{}   {}   {:.1} / {:.1} MiB   {}",
-                    if event["action"] == "upload" {
-                        "上传"
-                    } else {
-                        "下载"
-                    },
-                    event["name"].as_str().unwrap_or_default(),
-                    event["bytes"].as_f64().unwrap_or_default() / 1048576.,
-                    event["size"].as_f64().unwrap_or_default() / 1048576.,
-                    detail
-                ))
+                let bytes = event["bytes"].as_u64().unwrap_or_default();
+                let total = event["size"].as_u64().unwrap_or_default();
+                let progress = (bytes as f32 / total.max(1) as f32).clamp(0., 1.);
+                let action = if event["action"] == "upload" {
+                    "上传"
+                } else {
+                    "下载"
+                };
+                v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(rgb(surface))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(action)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(event["name"].as_str().unwrap_or_default().to_owned()),
+                            )
+                            .child(detail),
+                    )
+                    .when(total > 0, |row| {
+                        row.child(
+                            div()
+                                .w_full()
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(rgb(border))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(progress))
+                                        .rounded_full()
+                                        .bg(rgb(self.accent())),
+                                ),
+                        )
+                        .child(
+                            div().text_xs().text_color(rgb(muted)).child(format!(
+                                "{:.1} / {:.1} MiB  ·  {:.0}%",
+                                bytes as f64 / 1048576.,
+                                total as f64 / 1048576.,
+                                progress * 100.
+                            )),
+                        )
+                    })
             }))
     }
 }

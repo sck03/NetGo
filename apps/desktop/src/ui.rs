@@ -54,9 +54,11 @@ pub struct Workspace {
     files: Vec<Value>,
     transfers: Vec<Value>,
     quitting: bool,
-    profiles: Vec<Profile>,
+    profiles: Vec<netgo_core::client::ProfileSummary>,
     selected: String,
     site_status: netgo_core::Status,
+    host_filter: Entity<InputState>,
+    ready_only: bool,
     hosts: Vec<HostSummary>,
     next_host: String,
     invitation: Entity<InputState>,
@@ -103,7 +105,11 @@ impl Workspace {
     ) -> Self {
         set_theme(is_dark(window.appearance()), Some(window), cx);
         window.set_window_title(if remote_only { "NetGo Remote" } else { "NetGo" });
+        let host_filter = input_state(window, cx, "搜索已加载的设备名称、系统或编号", false);
+        cx.observe(&host_filter, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
+            host_filter,
+            ready_only: false,
             runtime,
             remote_only,
             page: Page::Devices,
@@ -325,12 +331,18 @@ pub fn human(code: &str) -> String {
         "remote_file_offset" => "传输进度不一致，请重新传输",
         "remote_input_interrupted" => "远程输入未送达，请重试",
         "site_trust_changed" => "站点信任信息有变更，请核对后重新导入",
+        "disconnect_before_forget" => "请先断开当前站点，再清除登录信息",
         "disconnect_before_import" => "请先断开当前站点，再导入配置",
         "profile_revision_conflict" => "同一版本的配置内容不一致",
         "profile_revision_rollback" => "配置版本过旧，请重新导出",
         "unattended_trust_changed" => "站点信任信息已变化，请重新登录",
         "numeric_direct_address_required" => "请填写本机可用的 IP 地址",
         "invalid_credentials" => "账号或密码错误",
+        "session_ended" => "会话已结束，请确认授权后重新连接",
+        "network_worker_stopped" => "网络接口已关闭，请重新连接",
+        "internet_not_granted" => "没有互联网出口权限，请取消出口选项或联系管理员",
+        "device_limit" => "已达到设备数上限，请联系管理员移除旧设备",
+        "profile_too_large" => "站点配置不能超过 1 MiB",
         "session_conflict" => "已有在线会话，请确认是否替换",
         "remote_command_busy" => "操作队列已满，请稍后重试",
         "remote_site_disconnected" => "站点已断开，请重新连接",

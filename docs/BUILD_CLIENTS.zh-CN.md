@@ -52,18 +52,18 @@ Linux 桌面预编译包基于 Ubuntu 24.04。媒体库动态链接 `libavcodec.
 
 GitHub Actions 的 Rust workflow 检查格式、核心库、Rust 依赖边界、构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test` 并检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行同一契约的解析测试。macOS 的 arm64 和 x86_64 分别在 ARM 和 Intel 机器构建，Cargo 并行度限制为 2。手动构建可通过 `macos_arch` 选择单一架构。
 
-本地 Windows 可按变更范围选择命令。在同一个 PowerShell 进程加载项目环境。
+本地 Windows 可按变更范围选择命令。在同一个 PowerShell 进程加载项目环境。服务端会嵌入管理台静态资源，清理工作区后先生成 `apps/ui/dist`。
 
 ```powershell
 . ./scripts/project-environment.ps1
+npm.cmd ci --ignore-scripts
+npm.cmd run build
+npm.cmd test
 cargo fmt --all --check
 cargo check --workspace --locked --all-targets
 cargo test --locked -p netgo-domain -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
 python -B scripts/check-rust.py
 python -B -m unittest discover -s tests/build
-npm.cmd ci --ignore-scripts
-npm.cmd test
-npm.cmd run build
 ```
 
-停止客户端和构建任务后，先运行 `./scripts/clean-workspace.ps1 -AuditName local-build -IncludeTestData -IncludeToolchains` 查看范围。核对 `.cache/cleanup/local-build/cleanup-plan.json`，确认目录内仅有可重建文件，使用相同参数加 `-Apply` 执行。可用 `-ReviewedPaths` 指定更小的范围。删除依赖缓存后首次构建需要重新下载并编译。
+停止客户端和构建任务后，先运行 `./scripts/clean-workspace.ps1 -AuditName local-build -IncludeTestData -IncludeToolchains` 查看范围。核对 `.cache/cleanup/local-build/cleanup-plan.json`，确认目录内仅有可重建文件，使用相同参数加 `-Apply` 执行。`-ReviewedPaths` 可显式选择已核对的生成目录或安装包，包含 `dist/windows-client`、`dist/remote-windows-amd64` 和对应的版本化 ZIP。只有确认不再使用时才选择这些路径。删除依赖缓存后首次构建需要重新下载并编译。

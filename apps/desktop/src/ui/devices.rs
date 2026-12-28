@@ -39,6 +39,25 @@ impl Workspace {
     pub(super) fn devices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, _, border, _, muted) = self.colors();
         let connected = self.site_connected();
+        let query = self.value(&self.host_filter, cx).trim().to_lowercase();
+        let available = |host: &HostSummary| {
+            host.status == HostStatus::Ready
+                && host.capabilities & CAP_VIEW != 0
+                && host.connect_error.as_deref().unwrap_or_default().is_empty()
+        };
+        let ready_count = self.hosts.iter().filter(|h| available(h)).count();
+        let mut filtered: Vec<_> = self
+            .hosts
+            .iter()
+            .filter(|host| {
+                (!self.ready_only || available(host))
+                    && (query.is_empty()
+                        || [&host.name, &host.id, &host.platform]
+                            .iter()
+                            .any(|field| field.to_lowercase().contains(&query)))
+            })
+            .collect();
+        filtered.sort_by_key(|host| !available(host));
         v_flex()
             .gap_5()
             .child(
@@ -51,7 +70,7 @@ impl Workspace {
                                 div()
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("使用邀请连接"),
+                                    .child("快速连接"),
                             ),
                     )
                     .child(
@@ -110,7 +129,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("本次使用过的设备"),
+                                        .child("最近使用 · 仅本次运行"),
                                 )
                                 .child(Button::new("clear").ghost().label("清空").on_click(
                                     cx.listener(|this, _, _, cx| {
@@ -144,7 +163,16 @@ impl Workspace {
                         .child(
                             h_flex()
                                 .justify_between()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("站点设备"))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                                    if connected {
+                                        format!(
+                                            "站点设备    {ready_count} 台可连接 / 已加载 {} 台",
+                                            self.hosts.len()
+                                        )
+                                    } else {
+                                        "站点设备".into()
+                                    },
+                                ))
                                 .when(connected, |row| {
                                     row.child(
                                         Button::new("refresh")
@@ -193,23 +221,49 @@ impl Workspace {
                                     }),
                             )
                         })
-                        .children(self.hosts.iter().map(|host| {
+                        .when(!self.hosts.is_empty(), |v| {
+                            v.child(
+                                h_flex()
+                                    .gap_3()
+                                    .child(Input::new(&self.host_filter).flex_1())
+                                    .child(
+                                        Checkbox::new("ready-only")
+                                            .label("只看可连接")
+                                            .checked(self.ready_only)
+                                            .on_click(cx.listener(|this, checked, _, cx| {
+                                                this.ready_only = *checked;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .when(filtered.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(muted))
+                                        .child("已加载设备中没有匹配项，请调整筛选条件。"),
+                                )
+                            })
+                        })
+                        .children(filtered.into_iter().map(|host| {
                             let id = host.id.clone();
                             let caps = host.capabilities & self.requested;
                             let error = host.connect_error.as_deref().unwrap_or_default();
-                            let ready = connected
-                                && host.status == HostStatus::Ready
-                                && caps & CAP_VIEW != 0
-                                && error.is_empty();
+                            let ready = connected && available(host) && caps & CAP_VIEW != 0;
                             h_flex()
                                 .gap_3()
                                 .py_3()
                                 .border_t_1()
                                 .border_color(rgb(border))
-                                .child(Icon::new(Symbol::Monitor))
+                                .child(Icon::new(Symbol::Monitor).text_color(rgb(if ready {
+                                    self.accent()
+                                } else {
+                                    muted
+                                })))
                                 .child(v_flex().gap_1().flex_1().child(host.name.clone()).child(
                                     div().text_sm().text_color(rgb(muted)).child(format!(
-                                        "{}   {}",
+                                        "{}   {}   {}",
+                                        host.platform,
                                         host_state(host.status),
                                         if ready {
                                             access_label(caps)

@@ -1,10 +1,12 @@
 //! One connection owner and generation fence shared by all platform frontends.
+mod maintenance;
 use crate::{
     http::Transport,
     network::{Network, TunFactory},
     vault::{Vault, atomic_write, seed},
 };
 use ed25519_dalek::SigningKey;
+use maintenance::Session;
 use netgo_domain::{crypto, *};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,6 +15,56 @@ use tokio::{
     sync::{Mutex, watch},
     task::JoinHandle,
 };
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ProfileSummary {
+    #[serde(rename = "ID")]
+    pub id: String,
+    pub name: String,
+    pub origin: String,
+    pub ca_digest: String,
+}
+
+pub const MAX_PROFILE: usize = 1024 * 1024;
+
+/// Validate before saving a profile in either native storage or the client store.
+pub fn encode_profile(profile: &Profile) -> Result<Vec<u8>> {
+    profile.validate()?;
+    let encoded = serde_json::to_vec(profile)?;
+    if encoded.len() > MAX_PROFILE {
+        return Err(Error::Invalid("profile_too_large"));
+    }
+    Ok(encoded)
+}
+
+// Allow for JSON string escaping, RPC authentication and operation metadata.
+const fn envelope_size(payload: usize) -> usize {
+    2 * payload + 4096
+}
+pub const MAX_ENVELOPE: usize = envelope_size(MAX_PROFILE);
+pub fn check_request(request: &Value, length: usize) -> Result<()> {
+    let max = match request["operation"].as_str() {
+        Some("import") => MAX_ENVELOPE,
+        Some("remote_command") => envelope_size(MAX_CONTROL_BODY_BYTES),
+        _ => MAX_CONTROL_BODY_BYTES,
+    };
+    if length > max {
+        return Err(Error::Invalid("request_too_large"));
+    }
+    Ok(())
+}
+
+#[test]
+fn control_and_import_budgets_are_independent() {
+    let import = json!({"operation":"import"});
+    let command = json!({"operation":"remote_command"});
+    assert!(check_request(&import, MAX_ENVELOPE).is_ok());
+    assert!(check_request(&import, MAX_ENVELOPE + 1).is_err());
+    assert!(check_request(&command, 2 * MAX_CONTROL_BODY_BYTES + 128).is_ok());
+    assert!(check_request(&command, MAX_PROFILE).is_err());
+    assert!(check_request(&json!({"operation":"connect"}), MAX_CONTROL_BODY_BYTES + 1).is_err());
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
@@ -125,14 +177,19 @@ impl Client {
         status.remote_ready = status.remote_active && status.state == "connected";
         status
     }
-    pub fn profiles(&self) -> Result<Vec<Profile>> {
+    pub fn profiles(&self) -> Result<Vec<ProfileSummary>> {
         let mut profiles = Vec::new();
         for file in std::fs::read_dir(self.root.join("profiles"))? {
             let file = file?;
             if file.path().extension().is_some_and(|v| v == "json") {
                 let profile: Profile = serde_json::from_slice(&std::fs::read(file.path())?)?;
                 profile.validate()?;
-                profiles.push(profile);
+                profiles.push(ProfileSummary {
+                    id: profile.id,
+                    name: profile.name,
+                    origin: profile.origin,
+                    ca_digest: crypto::hash(profile.ca),
+                });
             }
         }
         profiles.sort_by(|a, b| a.name.cmp(&b.name));
@@ -140,7 +197,7 @@ impl Client {
     }
     pub async fn import(&self, profile: Profile, trusted: bool) -> Result<()> {
         let _operation = self.operation.lock().await;
-        profile.validate()?;
+        let encoded = encode_profile(&profile)?;
         if !["disconnected", "failed"].contains(&self.status().state.as_str()) {
             return Err(Error::Invalid("disconnect_before_import"));
         }
@@ -162,7 +219,7 @@ impl Client {
                 return Err(Error::Invalid("profile_revision_conflict"));
             }
         }
-        atomic_write(&file, &serde_json::to_vec_pretty(&profile)?)?;
+        atomic_write(&file, &encoded)?;
         self.status
             .send_modify(|status| status.profiles_revision += 1);
         Ok(())
@@ -215,6 +272,9 @@ impl Client {
         remember: bool,
     ) -> Result<()> {
         let _operation = self.operation.lock().await;
+        if !valid_id(site) {
+            return Err(Error::Invalid("invalid_profile"));
+        }
         let profile: Profile = serde_json::from_slice(&std::fs::read(
             self.root.join("profiles").join(format!("{site}.json")),
         )?)?;
@@ -364,8 +424,8 @@ impl Client {
             .as_str()
             .ok_or(Error::Protocol)?
             .to_owned();
-        let mut refresh = auth["refresh_token"].as_str().unwrap_or("").to_owned();
-        let mut auth_expires: chrono::DateTime<chrono::Utc> =
+        let refresh = auth["refresh_token"].as_str().unwrap_or("").to_owned();
+        let auth_expires: chrono::DateTime<chrono::Utc> =
             serde_json::from_value(auth["expires_at"].clone())?;
         transport.credentials(token, key.clone()).await;
         self.update(generation, "connecting", "");
@@ -389,26 +449,19 @@ impl Client {
                 )
                 .await?,
         )?;
-        let mut plan = transport
-            .call("GET", "/netgo/v3/network/peers", None, "")
-            .await?;
-        plan["control_ip"] = transport.address().ip().to_string().into();
-        if plan["relays"].as_array().is_some_and(|r| !r.is_empty()) {
-            plan["relay_ticket"] = transport
-                .call("GET", "/netgo/v3/network/relay-ticket", None, "")
-                .await?;
-        }
+        let mut session = Session::new(lease, refresh, auth_expires, internet);
+        // Every path after acquisition, including partial startup, returns the lease.
+        let result = async {
+            if *stop.borrow() { return Ok(()); }
+            let plan = session.plan(&transport).await?;
+            if *stop.borrow() { return Ok(()); }
+            network.start(&profile, &session.lease, &plan, internet, self.factory.clone()).await?;
+            if *stop.borrow() { return Ok(()); }
         if remember {
             self.vault.write(&format!("remember:{}",profile.id),&serde_json::to_vec(&json!({"scope":scope,"password":password.as_str(),"alias":alias,"internet":internet,"trust":profile_trust(&profile)}))?)?;
         }
-        network
-            .start(&profile, &lease, &plan, internet, self.factory.clone())
-            .await?;
-        if *stop.borrow() {
-            network.stop().await?;
-            transport.close().await;
-            return Ok(());
-        }
+            drop(password);
+            let lease = &session.lease;
         *self.connection.lock().await = Some(Arc::new(Connection {
             site: profile.id.clone(),
             user: user.id.clone(),
@@ -432,43 +485,12 @@ impl Client {
             ..Default::default()
         };
         self.status.send_replace(status);
-        drop(password);
-        let mut ticker = tokio::time::interval(Duration::from_secs(5));
-        let mut latest = lease;
-        let mut lease_generation = generation;
-        let mut recovery_key = String::new();
-        let mut previous_plan = plan;
-        let result = loop {
-            tokio::select! {_=stop.changed()=>break Ok(()),_=ticker.tick()=>{
-                let maintenance=async {
-                    let peer=transport.call("PUT","/netgo/v3/peer",Some(json!({"endpoints":network.endpoints(transport.address().ip()).await?})),"").await?;
-                    if auth_expires-transport.server_now()<chrono::Duration::minutes(2) {
-                        let fresh=transport.call("POST","/netgo/v3/auth/refresh",Some(json!({"refresh_token":refresh})),"").await?;
-                        refresh=fresh["refresh_token"].as_str().ok_or(Error::Protocol)?.into();auth_expires=serde_json::from_value(fresh["expires_at"].clone())?;
-                        transport.credentials(fresh["token"].as_str().ok_or(Error::Protocol)?.into(),key.clone()).await;
-                    }
-                    let renewed=transport.call("POST",&format!("/netgo/v3/sessions/{}/renew",latest.id),Some(json!({"generation":lease_generation})),"").await;
-                    let renewed:Lease=serde_json::from_value(match renewed{Ok(value)=>{recovery_key.clear();value},Err(Error::NotFound|Error::Forbidden)=>{if recovery_key.is_empty(){lease_generation=lease_generation.checked_add(1).ok_or(Error::Conflict)?;atomic_write(&self.root.join("generation"),&serde_json::to_vec(&lease_generation)?)?;recovery_key=crypto::id();}transport.call("POST","/netgo/v3/sessions",Some(json!({"peer_id":peer["id"],"generation":lease_generation,"replace":false})),&recovery_key).await?},Err(error)=>return Err(error)})?;
-                    let mut plan=transport.call("GET","/netgo/v3/network/peers",None,"").await?;plan["control_ip"]=transport.address().ip().to_string().into();if plan["relays"].as_array().is_some_and(|r|!r.is_empty()){plan["relay_ticket"]=transport.call("GET","/netgo/v3/network/relay-ticket",None,"").await?;}
-                    if renewed.ip!=latest.ip||renewed.resources!=latest.resources||plan["dns"]!=previous_plan["dns"]||plan["overlay_cidr"]!=previous_plan["overlay_cidr"]{network.stop().await?;network.start(&profile,&renewed,&plan,internet,self.factory.clone()).await?;}else{network.update(&plan).await?;}latest=renewed;previous_plan=plan;
-                    let mut status=self.status();if status.generation==generation {let (rx,tx,path)=network.stats();status.data.rx=rx.saturating_sub(status.data.total_rx);status.data.tx=tx.saturating_sub(status.data.total_tx);status.data.total_rx=rx;status.data.total_tx=tx;status.data.stats_stale=false;status.data.path=path.clone();status.path=path;status.state="connected".into();status.error.clear();status.lease=Some(latest.clone());self.status.send_replace(status);}Ok::<(),Error>(())
-                };
-                tokio::select! {_=stop.changed()=>break Ok(()),result=maintenance=>if let Err(error)=result {
-                    if matches!(error,Error::Unauthorized|Error::Forbidden|Error::Protocol) || latest.expires_at<=transport.server_now() {break Err(error);}
-                    self.update(generation,"recovering",&error.to_string());
-                }}
-            }}
-        };
+            session.maintain(self, &mut network, &profile, plan, &mut stop).await
+        }.await;
         self.connection.lock().await.take();
-        let _ = transport
-            .call(
-                "DELETE",
-                &format!("/netgo/v3/sessions/{}", latest.id),
-                None,
-                "",
-            )
-            .await;
-        let cleanup = network.stop().await;
+        let revoke = format!("/netgo/v3/sessions/{}", session.lease.id);
+        let (cleanup, _) =
+            tokio::join!(network.stop(), transport.call("DELETE", &revoke, None, ""));
         transport.close().await;
         result.and(cleanup)
     }
@@ -557,8 +579,11 @@ impl Client {
             "status" => Ok(serde_json::to_value(self.status())?),
             "profiles" => Ok(serde_json::to_value(self.profiles()?)?),
             "import" => {
-                let profile: Profile = if request["profile"].is_string() {
-                    serde_json::from_str(text("profile"))?
+                let profile: Profile = if let Some(raw) = request["profile"].as_str() {
+                    if raw.len() > MAX_PROFILE {
+                        return Err(Error::Invalid("profile_too_large"));
+                    }
+                    serde_json::from_str(raw)?
                 } else {
                     serde_json::from_value(request["profile"].clone())?
                 };
@@ -581,6 +606,22 @@ impl Client {
             "disconnect" => {
                 self.disconnect().await?;
                 Ok(serde_json::to_value(self.status())?)
+            }
+            "forget" => {
+                let _operation = self.operation.lock().await;
+                let site = text("site");
+                let status = self.status();
+                if status.site_id == site
+                    && !matches!(status.state.as_str(), "disconnected" | "failed")
+                {
+                    return Err(Error::Invalid("disconnect_before_forget"));
+                }
+                if !valid_id(site) {
+                    return Err(Error::Invalid("invalid_profile"));
+                }
+                // A non-empty tombstone also works with native vaults that reject empty values.
+                self.vault.write(&format!("remember:{site}"), b"null")?;
+                Ok(json!({"forgotten":true}))
             }
             "restore" => {
                 self.restore(text("site")).await?;
@@ -620,12 +661,18 @@ impl Client {
         }
     }
     pub async fn restore(self: &Arc<Self>, site: &str) -> Result<()> {
+        if !valid_id(site) {
+            return Err(Error::Invalid("invalid_profile"));
+        }
         let bytes = zeroize::Zeroizing::new(
             self.vault
                 .read(&format!("remember:{site}"))?
                 .ok_or(Error::NotFound)?,
         );
         let remembered: Value = serde_json::from_slice(&bytes)?;
+        if remembered.is_null() {
+            return Err(Error::NotFound);
+        }
         let profile: Profile = serde_json::from_slice(&std::fs::read(
             self.root.join("profiles").join(format!("{site}.json")),
         )?)?;

@@ -56,12 +56,13 @@ object NetGoRuntime {
                     val wire = value.status()
                     val next = if (wire == lastWire && lastSnapshot != null) lastSnapshot else JSONObject(wire)
                     if (client === value && version == epoch.get()) {
+                        val wasActive = status.value.remoteActiveFor(selectedSite)
                         lastWire = wire
                         lastSnapshot = next
                         status.value = next
                         val state = next.optString("state")
                         if (starting.get() == 0L && (state == "disconnected" || state == "failed")) running.value = false
-                        if (!next.remoteActiveFor(selectedSite)) { clearHosts(); NativeRemote.stopSiteSession() }
+                        if (wasActive && !next.remoteActiveFor(selectedSite)) { clearHosts(); NativeRemote.stopSiteSession() }
                         val revision = next.optLong("profiles_revision")
                         if (profilesRevision != revision) {
                             refreshProfiles(value)
@@ -116,7 +117,7 @@ object NetGoRuntime {
             catch (error: Exception) {
                 if (version == epoch.get()) {
                     running.value = false
-                    status.value = JSONObject().put("state", "failed")
+                    status.value = JSONObject().put("state", "failed").put("site_id", site).put("error", error.message)
                     message.value = siteStatus("failed", error.message)
                 }
             } finally { starting.compareAndSet(version, 0) }

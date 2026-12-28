@@ -15,51 +15,9 @@ use axum::{
 };
 use netgo_domain::crypto;
 use netgo_domain::*;
-use netgo_store::{Kind, get, list, transaction};
+use netgo_store::{Kind, Selection, get, select, transaction};
 use serde_json::{Value, json};
 
-pub const ROUTES: &[(&str, &str)] = &[
-    ("GET", "health"),
-    ("POST", "auth/transactions"),
-    ("POST", "auth/transactions/{id}/complete"),
-    ("POST", "auth/transactions/{id}/exchange"),
-    ("POST", "auth/refresh"),
-    ("GET", "site"),
-    ("PUT", "peer"),
-    ("GET", "peer"),
-    ("GET", "network/peers"),
-    ("POST", "sessions"),
-    ("POST", "sessions/{id}/renew"),
-    ("DELETE", "sessions/{id}"),
-    ("GET", "admin/state"),
-    ("GET", "admin/summary"),
-    ("GET", "admin/devices"),
-    ("GET", "admin/sessions"),
-    ("GET", "admin/audit"),
-    ("POST", "admin/reconcile"),
-    ("GET", "admin/users/choices"),
-    ("GET", "admin/resources/choices"),
-    ("POST", "admin/users"),
-    ("PUT", "admin/users/{id}"),
-    ("DELETE", "admin/users/{id}"),
-    ("DELETE", "admin/devices/{id}"),
-    ("PUT", "admin/resources/{id}"),
-    ("DELETE", "admin/resources/{id}"),
-    ("DELETE", "admin/sessions/{id}"),
-    ("GET", "remote"),
-    ("PUT", "remote/host"),
-    ("POST", "remote/host/heartbeat"),
-    ("POST", "remote/sessions"),
-    ("GET", "remote/sessions/{id}"),
-    ("DELETE", "remote/sessions/{id}"),
-    ("POST", "remote/sessions/{id}/consume"),
-    ("POST", "remote/sessions/{id}/renew"),
-    ("GET", "admin/remote/inventory"),
-    ("GET", "admin/remote/grants"),
-    ("PUT", "admin/remote/grants"),
-    ("DELETE", "admin/remote/grants/{id}"),
-    ("GET", "admin/remote/history"),
-];
 pub fn router(service: Service) -> Router {
     Router::new()
         .route("/netgo/v3/{*path}", any(api))
@@ -149,7 +107,7 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
             return response(Err(Error::Forbidden), 200);
         }
     }
-    let bytes = match to_bytes(body, MAX_REQUEST_BYTES).await {
+    let bytes = match to_bytes(body, MAX_CONTROL_BODY_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return (
@@ -191,7 +149,6 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
             ("GET",["site"])=>Ok(serde_json::to_value(&service.config.site)?),
             ("POST",["auth","refresh"])=>service.refresh(&principal,text(&value,"refresh_token")),
             ("PUT",["peer"])=>Ok(serde_json::to_value(service.register_peer(&principal,serde_json::from_value(value["endpoints"].clone())?)?)?),
-            ("GET",["peer"])=>transaction(service.repository.as_ref(),false,|unit|Ok(serde_json::to_value(get::<Peer>(unit,Kind::Peer,&principal.device.peer_id)?)?)),
             ("GET",["network","peers"])=>service.network_peers(&principal),
             ("GET",["network","relay-ticket"])=>transaction(service.repository.as_ref(),false,|unit|{let current=Service::principal(unit,&principal.token_hash,false)?;let lease=Service::active_lease_for_http(unit,&current.device)?;
                 let claims=RelayClaims {site_id:service.config.site.id.clone(),device_id:current.device.id,nonce:crypto::id(),issued_ms:now().timestamp_millis(),expires_ms:lease.expires_at.timestamp_millis().min(now().timestamp_millis()+30000)};
@@ -209,8 +166,8 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
             ("DELETE",["admin","sessions",id])=>service.revoke_lease(&principal,id,true),
             ("POST",["admin","reconcile"])=>{transaction(service.repository.as_ref(),true,|unit|service.apply_policy(unit))?;Ok(json!({"reconciled":true}))},
             ("GET",["admin","summary"])=>service.summary(&principal),
-            ("GET",["admin","devices"])=>service.admin_devices(&principal,after),
-            ("GET",["admin","sessions"])=>service.admin_sessions(&principal,after),
+            ("GET",["admin","devices"])=>service.admin_page(&principal,"devices",Selection::AdminDevices{after}),
+            ("GET",["admin","sessions"])=>service.admin_page(&principal,"sessions",Selection::AdminSessions{after,now_ms:now().timestamp_millis()}),
             ("GET",["admin","audit"])=>transaction(service.repository.as_ref(),false,|unit|{Service::principal(unit,&principal.token_hash,true)?;let rows=unit.audit_page(query.get("before").and_then(|v|v.parse().ok()).unwrap_or(0),51)?; let next=if rows.len()>50 {number(&rows[49],"sequence")} else {0};Ok(json!({"events":rows.into_iter().take(50).collect::<Vec<_>>(),"next_before":next}))}),
             ("GET",["admin","users","choices"])=>service.choices(&principal,Kind::User,after,query.get("q").map(String::as_str).unwrap_or("")),
             ("GET",["admin","resources","choices"])=>service.choices(&principal,Kind::Resource,after,query.get("q").map(String::as_str).unwrap_or("")),
@@ -286,7 +243,10 @@ impl Service {
             .as_ref()
             .ok()
             .and_then(|value| value["revision"].as_u64());
-        let healthy = observed_revision == Some(revision);
+        let healthy = observed_revision == Some(revision)
+            && observed
+                .as_ref()
+                .is_ok_and(|value| value["applied"] == true);
         let error = observed
             .as_ref()
             .err()
@@ -306,42 +266,22 @@ impl Service {
                 "counts":counts}}),
         )
     }
-    fn admin_devices(&self, principal: &crate::Principal, after: &str) -> Result<Value> {
+    fn admin_page(
+        &self,
+        principal: &crate::Principal,
+        key: &str,
+        query: Selection<'_>,
+    ) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;
-            let rows: Vec<Device> = list(unit, Kind::Device, None, after, 51)?;
+            let mut rows = unit.select(query)?;
             let next = if rows.len() > 50 {
-                rows[49].id.clone()
+                text(&rows[49], "id").to_owned()
             } else {
                 String::new()
             };
-            let mut devices = Vec::new();
-            for device in rows.into_iter().take(50) {
-                let user: User = get(unit, Kind::User, &device.user_id)?;
-                devices.push(json!({"id":device.id,"owner":user.alias,"ip":device.ip,"created_at":device.created_at}));
-            }
-            Ok(json!({"devices":devices,"next_after":next}))
-        })
-    }
-    fn admin_sessions(&self, principal: &crate::Principal, after: &str) -> Result<Value> {
-        transaction(self.repository.as_ref(), false, |unit| {
-            Self::principal(unit, &principal.token_hash, true)?;
-            let rows: Vec<Lease> = list::<Lease>(unit, Kind::Lease, None, after, 100_000)?
-                .into_iter()
-                .filter(|l| l.expires_at > now())
-                .take(51)
-                .collect();
-            let next = if rows.len() > 50 {
-                rows[49].id.clone()
-            } else {
-                String::new()
-            };
-            let mut sessions = Vec::new();
-            for lease in rows.into_iter().take(50) {
-                let user: User = get(unit, Kind::User, &lease.user_id)?;
-                sessions.push(json!({"id":lease.id,"device_id":lease.device_id,"owner":user.alias,"ip":lease.ip,"expires_at":lease.expires_at}));
-            }
-            Ok(json!({"sessions":sessions,"next_after":next}))
+            rows.truncate(50);
+            Ok(json!({(key):rows, "next_after":next}))
         })
     }
     fn choices(
@@ -353,17 +293,11 @@ impl Service {
     ) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;
-            let rows: Vec<Value> = unit
-                .list(kind, None, after, 100_000)?
-                .into_iter()
-                .filter(|v| {
-                    q.is_empty()
-                        || format!("{} {}", text(v, "name"), text(v, "alias"))
-                            .to_lowercase()
-                            .contains(&q.to_lowercase())
-                })
-                .take(51)
-                .collect();
+            let rows = unit.select(Selection::Choices {
+                kind,
+                after,
+                search: q,
+            })?;
             let next = if rows.len() > 50 {
                 text(&rows[49], "id").to_owned()
             } else {
@@ -383,19 +317,20 @@ impl Service {
     pub fn network_peers(&self, principal: &crate::Principal) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {
             let current = Self::principal(unit, &principal.token_hash, false)?;
-            Self::active_lease_for_http(unit, &current.device)?;
-            let remotes: Vec<RemoteSession> =
-                list::<RemoteSession>(unit, Kind::Remote, None, "", 100_000)?
-                    .into_iter()
-                    .filter(|r| {
-                        r.state != "closed"
-                            && r.expires_at > now()
-                            && (r.controller_id == current.device.id
-                                || r.host_id == current.device.id)
-                    })
-                    .collect();
+            let lease = Self::active_lease_for_http(unit, &current.device)?;
+            let at = now();
+            let remotes: Vec<RemoteSession> = select(
+                unit,
+                Selection::DeviceSessions {
+                    device: &current.device.id,
+                    now_ms: at.timestamp_millis(),
+                },
+            )?;
+            let mut ids = std::collections::BTreeSet::from([&current.device.id]);
             let mut routes = Vec::new();
             for remote in &remotes {
+                ids.insert(&remote.controller_id);
+                ids.insert(&remote.host_id);
                 let controller: Device = get(unit, Kind::Device, &remote.controller_id)?;
                 let host: Device = get(unit, Kind::Device, &remote.host_id)?;
                 let info: Host = get(unit, Kind::Host, &host.id)?;
@@ -406,16 +341,15 @@ impl Service {
                     port: info.port,
                 });
             }
-            let mut peers: Vec<Peer> = list::<Peer>(unit, Kind::Peer, None, "", 100_000)?
-                .into_iter()
-                .filter(|p| {
-                    p.last_seen + chrono::Duration::seconds(15) > now()
-                        && (p.device_id == current.device.id
-                            || remotes.iter().any(|r| {
-                                r.host_id == p.device_id || r.controller_id == p.device_id
-                            }))
-                })
-                .collect();
+            let mut peers = Vec::with_capacity(ids.len() + 1);
+            for id in ids {
+                if let Some(value) = unit.get(Kind::Peer, id)? {
+                    let peer: Peer = serde_json::from_value(value)?;
+                    if peer.last_seen + chrono::Duration::seconds(15) > at {
+                        peers.push(peer);
+                    }
+                }
+            }
             peers.push(Peer {
                 id: self.config.site.gateway_peer_id.clone(),
                 user_id: String::new(),
@@ -425,16 +359,15 @@ impl Service {
                 endpoints: self.config.site.gateway_candidates.clone(),
                 last_seen: now(),
             });
-            let lease: Lease = Self::active_lease_for_http(unit, &current.device)?;
             Ok(
                 json!({"peers":peers,"lease":lease,"remote_routes":routes,"overlay_cidr":self.config.overlay_cidr,"relays":self.config.site.relays,"server_unix_ms":now().timestamp_millis(),"revision":unit.revision(false)?,"gateway":self.config.site.gateway_ip,"dns":self.config.site.internet_dns,"auxiliaries":self.config.auxiliaries.iter().map(|a|json!({"id":a.id,"relay":a.relay})).collect::<Vec<_>>()}),
             )
         })
     }
     fn active_lease_for_http(unit: &dyn netgo_store::UnitOfWork, device: &Device) -> Result<Lease> {
-        list::<Lease>(unit, Kind::Lease, Some(&device.user_id), "", 101)?
-            .into_iter()
-            .find(|l| l.device_id == device.id && l.expires_at > now())
-            .ok_or(Error::Forbidden)
+        Self::active_lease(unit, device).map_err(|err| match err {
+            Error::Unavailable("remote_host_unavailable") => Error::Forbidden,
+            other => other,
+        })
     }
 }

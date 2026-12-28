@@ -59,7 +59,10 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
     OutlinedTextField(value = invite, enabled = idle, singleLine = true, modifier = Modifier.fillMaxWidth(),
         isError = identityReady && invite.isNotEmpty() && address == null,
         onValueChange = { model.directInvitation = it.trim().take(129); denied = false },
-        label = { Text("粘贴对方的完整邀请") })
+        label = { Text("粘贴对方的完整邀请") },
+        trailingIcon = if (invite.isNotEmpty() && idle) {
+            { TextButton(onClick = { model.directInvitation = ""; denied = false }) { Text("清空") } }
+        } else null)
     if (!identityReady) {
         Text(identityStatus, style = MaterialTheme.typography.bodyMedium)
         Button(enabled=!identityLoading,onClick={identityScope.launch {
@@ -76,7 +79,9 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
         Text("邀请无效，请粘贴另一台设备的完整邀请。", color = MaterialTheme.colorScheme.error)
         return
     }
-    Text("目标地址：$address", style = MaterialTheme.typography.bodySmall)
+    Text("连接目标", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+    Text(address, style = MaterialTheme.typography.titleMedium)
+    HorizontalDivider()
     ViewerPermissions(requested, idle) { requested = it }
     if (denied) Text("未连接。访问局域网主机需要附近设备权限，可在系统设置中允许后重试。", color = MaterialTheme.colorScheme.error)
     Button(modifier = Modifier.fillMaxWidth(), enabled = idle && code.isNotEmpty(),

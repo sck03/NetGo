@@ -86,7 +86,12 @@ import org.json.JSONObject
         picker.documentPickerActive = false
         transfers.uploadSelected(uri)
     }
-    RemoteCard("会话工具", modifier = modifier) {
+    val summary = when {
+        phase != RemotePhase.CONNECTED -> "连接建立后可使用已授权工具"
+        capabilities == VIEW -> "本次仅观看"
+        else -> "已授权 · 观看及 ${Integer.bitCount(capabilities) - 1} 项"
+    }
+    RemoteCard("会话工具", summary, modifier) {
         TabRow(selectedTabIndex = tab) {
             listOf("键鼠", "剪贴板", "文件").forEachIndexed { index, title ->
                 Tab(selected = tab == index, onClick = { tab = index }, text = { Text(title) })

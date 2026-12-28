@@ -71,6 +71,7 @@ unsafe extern "C" fn frame(
 ) {
     let context = unsafe { context(pointer) };
     if context.stop.load(Ordering::Acquire)
+        || !context.display_frames.load(Ordering::Acquire)
         || width == 0
         || height == 0
         || width > 8192
@@ -88,23 +89,23 @@ unsafe extern "C" fn frame(
     if format != 1 {
         return;
     }
-    let bytes = if stride as usize == row_bytes {
-        source[..length].to_vec()
+    // Reuse a superseded frame when the UI could not consume it in time.
+    let previous = context.state.borrow().frame.clone();
+    let sequence = previous
+        .as_ref()
+        .map_or(1, |frame| frame.sequence.wrapping_add(1));
+    let mut bytes = previous
+        .and_then(|frame| frame.bytes.lock().ok()?.take())
+        .unwrap_or_default();
+    bytes.clear();
+    bytes.reserve(length);
+    if stride as usize == row_bytes {
+        bytes.extend_from_slice(&source[..length]);
     } else {
-        let mut bytes = Vec::with_capacity(length);
         for row in source.chunks_exact(stride as usize).take(height as usize) {
             bytes.extend_from_slice(&row[..row_bytes]);
         }
-        bytes
-    };
-
-    let sequence = context
-        .state
-        .borrow()
-        .frame
-        .as_ref()
-        .map(|frame| frame.sequence + 1)
-        .unwrap_or(1);
+    }
     let frame = Arc::new(Frame {
         width,
         height,

@@ -259,6 +259,7 @@ mod linux {
             }
         }
         let mut revision = 0u64;
+        let mut applied = false;
         for incoming in listener.incoming() {
             let Ok(mut stream) = incoming else { continue };
             if credential(&stream).ok() != Some(uid) {
@@ -282,12 +283,15 @@ mod linux {
                         if policy.revision < revision {
                             return Err(Error::Conflict);
                         }
+                        applied = false;
                         run_nft(&render(&config, &policy)?)?;
                         network.gateway_policy(&policy, &config.site.gateway_ip)?;
                         revision = policy.revision;
+                        applied = true;
                         Ok(())
                     }
                     Some("clear") => {
+                        applied = false;
                         let policy = NetworkPolicy {
                             revision,
                             leases: vec![],
@@ -303,7 +307,9 @@ mod linux {
                 }
             })();
             let reply = match result {
-                Ok(()) => serde_json::json!({"ok":true,"revision":revision}),
+                Ok(()) => {
+                    serde_json::json!({"ok":true,"revision":revision,"applied":applied && network.running()})
+                }
                 Err(error) => serde_json::json!({"ok":false,"error":error.to_string()}),
             };
             let _ = stream.write_all(serde_json::to_string(&reply)?.as_bytes());

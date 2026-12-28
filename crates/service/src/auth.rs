@@ -2,7 +2,7 @@ use crate::{Principal, Service};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use chrono::{DateTime, Duration, Utc};
 use netgo_domain::{crypto, *};
-use netgo_store::{Kind, get, list, put, transaction};
+use netgo_store::{Kind, Selection, get, list, put, select, transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -132,10 +132,15 @@ impl Service {
             }
             attempts.push(now().timestamp());
             unit.save_secret(&limit_id, &serde_json::to_vec(&attempts)?)?;
-            let users: Vec<User> = list(unit, Kind::User, None, "", 100_000)?;
-            let user = users
-                .into_iter()
-                .find(|user| user.alias.eq_ignore_ascii_case(&alias) && user.active(now()));
+            let user = select::<User>(
+                unit,
+                Selection::Account {
+                    alias: &alias,
+                    email: None,
+                },
+            )?
+            .into_iter()
+            .find(|user| user.active(now()));
             let password = user
                 .as_ref()
                 .map(|user| unit.secret(&format!("password:{}", user.id)))
@@ -211,10 +216,9 @@ impl Service {
                     device
                 }
                 None => {
-                    let devices: Vec<Device> = list(unit, Kind::Device, Some(&user.id), "", 101)?;
                     if auth.begin.client_type != "admin"
-                        && devices.iter().filter(|v| v.client_type != "admin").count()
-                            >= user.max_devices as usize
+                        && select::<u64>(unit, Selection::DeviceCount { owner: &user.id })?[0]
+                            >= u64::from(user.max_devices)
                     {
                         return Err(Error::Invalid("device_limit"));
                     }
@@ -349,7 +353,13 @@ impl Service {
                 ..current.credential
             };
             put(unit, Kind::Credential, &crypto::hash(&token), &credential)?;
-            for mut remote in list::<RemoteSession>(unit, Kind::Remote, None, "", 100_000)? {
+            for mut remote in select::<RemoteSession>(
+                unit,
+                Selection::DeviceSessions {
+                    device: &current.device.id,
+                    now_ms: now().timestamp_millis(),
+                },
+            )? {
                 if remote.state != "closed" && remote.controller_auth == principal.token_hash {
                     remote.controller_auth = crypto::hash(&token);
                     put(unit, Kind::Remote, &remote.id, &remote)?;

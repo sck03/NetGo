@@ -10,7 +10,10 @@ export function hostStatusLabel(status: string): string {
 const closeReasons = new Map([
   ['controller_closed', '主控端结束'], ['host_closed', '被控端结束'], ['admin_stopped', '管理员停止'],
   ['host_changed', '主机共享状态变更'], ['grant_changed', '授权已变更'], ['grant_removed', '授权已撤销'],
-  ['authorization_expired', '会话授权失效'], ['dependency_changed', '账号或网络状态变更'],
+  ['authorization_expired', '会话授权失效'], ['lease_replaced', '网络连接已被替换'],
+  ['lease_removed', '网络连接已断开'], ['device_removed', '设备已移除'],
+  ['resource_changed', '网络资源权限已变更'], ['account_changed', '账号权限已变更'],
+  ['account_removed', '账号已删除'], ['password_changed', '账号密码已重置'],
 ])
 export const closeReasonLabel = (reason: string) => closeReasons.get(reason) ?? '结束原因未知'
 export function hostAccessLabel(requireConsent: unknown, scope: string): string {

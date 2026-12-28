@@ -5,6 +5,7 @@ import { useAdminPage } from './useAdminPage'
 import { RequestError } from '../../../packages/ui/errors'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import SiteNavigation from './SiteNavigation.vue'
+import SiteOverview from './SiteOverview.vue'
 import RemotePanel from './RemotePanel.vue'
 import DiagnosticsPanel from './DiagnosticsPanel.vue'
 import ResourcePanel from './ResourcePanel.vue'
@@ -19,6 +20,7 @@ const titles: Record<string, string> = {
   overview: '站点概览', users: '账号与权限', resources: '局域网资源',
   sessions: '设备与会话', remote: '远程桌面', diagnostics: '诊断与审计',
 }
+const origin = window.location?.host
 let sessionEpoch = 0
 const showPassword = computed(() => logged.value && page.value === 'users' && revealed.value && !!initialPassword.value)
 function dismissPassword() {
@@ -131,8 +133,8 @@ onUnmounted(() => admin.logout())
     <SiteNavigation v-if="logged" v-model="page" :version="serverVersion" />
     <main>
       <header v-if="logged">
-        <h1>{{ titles[page] }}</h1>
-        <button class="secondary" @click="logout">退出登录</button>
+        <div><small class="origin">{{ origin }}</small><h1>{{ titles[page] }}</h1></div>
+        <button class="secondary" :disabled="busy" @click="logout">退出登录</button>
       </header>
       <div v-if="error" class="alert error" role="alert">{{ error }}</div><div v-if="logged && notice" class="alert" role="status">{{ notice }}</div>
       <div v-if="readError && readError !== error" class="alert error" role="alert">{{ readError }}</div>
@@ -151,7 +153,7 @@ onUnmounted(() => admin.logout())
       <section v-if="!logged" class="card login-card">
         <div class="brand"><img src="../../../assets/netgo.svg" width="40" height="40" alt="">NetGo</div>
         <h1>登录站点管理</h1>
-        <p>使用本站点的管理员账号登录。</p>
+        <p>使用管理员账号登录 <strong class="origin">{{ origin }}</strong></p>
         <form @submit.prevent="login">
           <label>账号<input v-model="alias" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
           <label>密码<input v-model="password" type="password" required autocomplete="current-password"></label>
@@ -163,32 +165,8 @@ onUnmounted(() => admin.logout())
         <p>{{ error || readError ? '页面尚未加载，请重试。' : '正在加载页面…' }}</p>
         <button v-if="error || readError" class="secondary" @click="action(() => refresh(true))">重新加载</button>
       </section>
-      <template v-else-if="page === 'overview'">
-        <div class="stats overview-stats">
-          <section class="card"><span>账号</span><strong>{{ state.counts?.users ?? '—' }}</strong></section>
-          <section class="card"><span>设备</span><strong>{{ state.counts?.devices ?? '—' }}</strong></section>
-          <section class="card"><span>局域网资源</span><strong>{{ state.counts?.resources ?? '—' }}</strong></section>
-          <section class="card"><span>有效租约</span><strong>{{ state.counts?.leases ?? '—' }}</strong></section>
-        </div>
-        <div class="health">
-        <section class="card"><h3>访问策略</h3><p>{{ state.last_error ? '策略应用遇到问题，请查看诊断或重试。' : state.revision === state.observed_revision ? '当前策略已生效。' : '设置已保存，正在自动应用策略。' }}</p>
-          <button v-if="state.last_error" class="secondary" :disabled="busy" @click="reconcile">重试应用</button>
-          <details><summary>技术信息</summary><dl><dt>配置版本</dt><dd>{{ state.revision }}</dd><dt>已应用版本</dt><dd>{{ state.observed_revision }}</dd><dt>最近结果</dt><dd>{{ state.last_error || '正常' }}</dd></dl></details>
-          <p class="muted">新增账号默认无访问权限。修改权限会撤销相关连接，用户重新连接后获取新权限。</p>
-        </section>
-        <section class="card" aria-live="polite"><h3>服务检查与告警</h3>
-          <p>{{ state.runtime?.status === 'healthy' ? '最近服务检查通过，外部网络可达性需单独验证。' : '有待处理或尚未完成的检查，请查看诊断。' }}</p>
-          <p v-for="alert in (state.runtime?.alerts || [])" :key="alert.code" class="alert" :class="{ error: alert.severity === 'critical' }">{{ alert.message }}</p>
-          <button class="secondary" @click="page = 'diagnostics'">查看运行诊断</button>
-        </section>
-        </div>
-        <section class="card"><h3>常用操作</h3><div class="quick-start">
-          <button class="secondary" @click="page = 'resources'">添加资源</button>
-          <button class="secondary" @click="page = 'users'">创建账号与授权</button>
-          <button class="secondary" :disabled="busy" @click="exportSite">导出站点文件</button>
-          <button class="secondary" @click="page = 'remote'">管理远程桌面</button>
-        </div></section>
-      </template>
+    <SiteOverview v-else-if="page === 'overview'" :state="state" :busy="busy || readLoading"
+      @navigate="page = $event" @reconcile="reconcile" @export-site="exportSite" @refresh="refresh(true)" />
       <template v-else-if="page === 'users'">
       <UserPanel :request="request" :users="users" :resources="resourceLabels" :busy="busy" :create="createUser" :save="saveUser" :remove="deleteUser" />
       </template>

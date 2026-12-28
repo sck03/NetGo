@@ -90,7 +90,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         monitor.start(queue: queue)
         let result = bridge.startRoot(root.path, profile: profile, alias: alias, password: password,
-            importProfile: (options["import"] as? NSNumber)?.boolValue ?? false,
             importID: (options["import_id"] as? String) ?? "",
             trusted: (options["trusted"] as? NSNumber)?.boolValue ?? false,
             replace: (options["replace"] as? NSNumber)?.boolValue ?? false,

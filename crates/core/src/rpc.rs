@@ -1,5 +1,9 @@
 //! Owner-scoped desktop IPC. The privileged agent exposes only finite client operations.
-use crate::{Client, vault::atomic_write};
+use crate::{
+    Client,
+    client::{MAX_ENVELOPE, check_request},
+    vault::atomic_write,
+};
 use netgo_domain::{Error, Result, crypto};
 use serde_json::{Value, json};
 use std::{
@@ -50,9 +54,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     request: Value,
 ) -> Result<Value> {
     let bytes = serde_json::to_vec(&request)?;
-    if bytes.len() > 65536 {
-        return Err(Error::Invalid("request_too_large"));
-    }
+    check_request(&request["request"], bytes.len())?;
     stream.write_all(&bytes).await?;
     stream.write_all(b"\n").await?;
     let mut line = String::new();
@@ -62,7 +64,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .await
     .map_err(|_| Error::Unavailable("network_service_timeout"))??;
-    if line.len() > 1_048_576 || !line.ends_with('\n') {
+    if line.len() > 1_048_577 || !line.ends_with('\n') {
         return Err(Error::Invalid("invalid_ipc_response"));
     }
     let value: Value = serde_json::from_str(&line)?;
@@ -82,18 +84,21 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let mut line = String::new();
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        BufReader::new(reader).take(65537).read_line(&mut line),
+        BufReader::new(reader)
+            .take((MAX_ENVELOPE + 1) as u64)
+            .read_line(&mut line),
     )
     .await
     .map_err(|_| Error::Cancelled)??;
-    if line.len() > 65536 || !line.ends_with('\n') {
+    if line.len() > MAX_ENVELOPE + 1 || !line.ends_with('\n') {
         return Err(Error::Invalid("request_too_large"));
     }
-    let envelope: Value = serde_json::from_str(&line)?;
+    let mut envelope: Value = serde_json::from_str(&line)?;
     if envelope["token"].as_str() != Some(token.as_str()) {
         return Err(Error::Forbidden);
     }
-    let result = client.execute(envelope["request"].clone()).await;
+    check_request(&envelope["request"], line.len() - 1)?;
+    let result = client.execute(envelope["request"].take()).await;
     let response = match result {
         Ok(value) => json!({"value":value}),
         Err(error) => json!({"error":error.to_string()}),

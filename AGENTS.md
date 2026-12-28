@@ -20,3 +20,22 @@
   database or user data. Keep any audit manifest or deletion log under
   `.cache/cleanup/<task>/`. Do not leave final deletion to the user. Run
   `clean-workspace.ps1 -Apply` only after its dry-run scope has been reviewed.
+
+# Transport and payload budgets
+
+- Never apply a 64 KiB cumulative limit to a proxied connection, TCP stream,
+  response, video session or transfer. Forward in bounded, reusable buffers
+  with backpressure. Preserve datagram boundaries. Keep frame parsing state
+  across interrupted reads and reject invalid lengths before allocating.
+- Keep limits specific to the layer. `MAX_CONTROL_BODY_BYTES` covers one HTTP
+  control JSON body. `MAX_DATAGRAM_BYTES` is storage for one UDP packet and
+  the maximum payload of one relay frame. Neither sets a flow quota or the
+  tunnel MTU. A 64 KiB buffer does not imply a 64 KiB UDP payload is routable.
+- Budget native/IPC envelopes separately for metadata and JSON escaping.
+  Imports accept up to 1 MiB of UTF-8 profile data. Keep desktop, mobile,
+  SDK, daemon and UI validation in sync. Use distinct picture, chunk and
+  whole-file limits for remote desktop. Test both an oversized frame and
+  valid consecutive frames totaling more than 64 KiB when changing framing.
+- References include [Tailscale DERP](https://github.com/tailscale/tailscale/blob/main/derp/derp.go),
+  [shadowsocks-rust UDP](https://github.com/shadowsocks/shadowsocks-rust/blob/master/crates/shadowsocks/src/relay/udprelay/mod.rs)
+  and [Xray stream copying](https://github.com/XTLS/Xray-core/blob/main/common/buf/copy.go).

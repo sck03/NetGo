@@ -154,7 +154,7 @@ impl Transport {
             .map(|v| serde_json::to_vec(&v))
             .transpose()?
             .unwrap_or_default();
-        if bytes.len() > netgo_domain::MAX_REQUEST_BYTES {
+        if bytes.len() > netgo_domain::MAX_CONTROL_BODY_BYTES {
             return Err(Error::Invalid("request_too_large"));
         }
         tokio::time::timeout(Duration::from_secs(15), async {

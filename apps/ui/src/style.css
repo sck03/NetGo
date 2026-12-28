@@ -14,7 +14,7 @@
   --error-bg: #fff0f0;
   --warning: #814800;
   --warning-bg: #fff2d9;
-  --gap: clamp(14px, 1.6vw, 22px);
+  --gap: clamp(12px, 1.6vw, 24px);
   background: var(--bg);
   color: var(--ink);
   accent-color: var(--accent);
@@ -68,7 +68,7 @@ header, .panel-heading { display: flex; justify-content: space-between; align-it
 .panel-heading button, header button { flex-shrink: 0; }
 .welcome { display: grid; grid-template-columns: 100%; place-items: center; }
 .welcome main { max-width: 496px; padding: 20px; }
-.card { background: var(--surface); padding: clamp(17px, 2vw, 26px); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; margin-bottom: var(--gap); }
+.card { background: var(--surface); padding: clamp(16px, 2vw, 24px); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; margin-bottom: var(--gap); }
 .login-card { padding: clamp(24px, 5vw, 40px); box-shadow: 0 16px 48px #101a2410; }
 .login-card .brand { margin-bottom: 30px; }
 .login-card form { margin: 24px 0; }
@@ -83,7 +83,20 @@ input::placeholder { color: var(--muted); }
 .overview-stats { grid-template-columns: repeat(4, minmax(0,1fr)); }
 .stats strong { display: block; font-size: 2rem; font-weight: 600; margin-top: 8px; font-variant-numeric: tabular-nums; }
 .health { grid-template-columns: repeat(2, minmax(0,1fr)); }
-.quick-start, .actions, .account-limits { display: flex; flex-wrap: wrap; gap: 10px; }
+.origin { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.overview-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+.overview-head h2 { margin: 8px 0 4px; }
+.overview-head > div, header > div { min-width: 0; }
+.metric { text-align: start; min-width: 0; }
+.metric span { display: flex; justify-content: space-between; gap: 4px; }
+.metric b { color: var(--accent); }
+.metric:hover, .metric:focus-visible { border-color: var(--accent); background: var(--selected); }
+.health > .card { display: flex; flex-direction: column; align-items: start; min-width: 0; }
+.health .panel-heading, .health dl { width: 100%; }
+.health .actions, .health > .card > button { margin-top: auto; }
+.danger { color: var(--error); }
+.danger:enabled:hover { color: var(--error); background: var(--error-bg); }
+.actions, .account-limits { display: flex; flex-wrap: wrap; gap: 10px; }
 .account-limits { margin-top: 16px; }
 .editor-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
 .resource-form :is(button,.actions) { align-self: end; }
@@ -122,6 +135,9 @@ summary { color: var(--accent); }
   .resource-form { grid-template-columns: 1fr; gap: 2px; }
   .resource, .panel-heading { gap: 10px; flex-wrap: wrap; }
   .account-limits { flex-direction: column; }
-  .stats { gap: 9px; }
+  .stats { gap: 8px; }
+  .health { row-gap: 0; }
+  .overview-stats .metric { margin: 0; }
+  .overview-stats { margin-bottom: var(--gap); }
   .stats .card { padding: 15px; }
 }

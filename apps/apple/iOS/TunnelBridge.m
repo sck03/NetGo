@@ -38,17 +38,22 @@ static int32_t protect(void *pointer,int32_t fd) { (void)pointer;(void)fd;return
 @implementation TunnelBridge
 - (NSData *)execute:(NSDictionary *)request active:(BOOL (^)(void))active {
     RustClientOwner *owner=self.owner;if(!owner)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"remote_site_disconnected"} options:0 error:nil];
-    NSData *input=[NSJSONSerialization dataWithJSONObject:request options:NSJSONWritingFragmentsAllowed error:nil];if(!input||input.length>65536)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"invalid_request"} options:0 error:nil];
-    NSMutableData *output=[NSMutableData dataWithLength:1024*1024];size_t length=0;RemoteActivityProbe *probe=[RemoteActivityProbe new];probe.active=active;
-    pthread_rwlock_rdlock(&owner->lock);if(owner->handle)ng_client_execute_with_active(owner->handle,input.bytes,input.length,active?activity:NULL,(__bridge void *)probe,output.mutableBytes,output.length,&length);pthread_rwlock_unlock(&owner->lock);
-    if(length==0||length>output.length)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"native_operation_failed"} options:0 error:nil];output.length=length;return output;
+    NSData *input=[NSJSONSerialization dataWithJSONObject:request options:NSJSONWritingFragmentsAllowed error:nil];if(!input||input.length>2*1024*1024+4096)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"invalid_request"} options:0 error:nil];
+    const size_t capacity=1024*1024;
+    void *output=malloc(capacity);
+    if(!output)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"native_operation_failed"} options:0 error:nil];
+    size_t length=0;RemoteActivityProbe *probe=[RemoteActivityProbe new];probe.active=active;
+    pthread_rwlock_rdlock(&owner->lock);if(owner->handle)ng_client_execute_with_active(owner->handle,input.bytes,input.length,active?activity:NULL,(__bridge void *)probe,output,capacity,&length);pthread_rwlock_unlock(&owner->lock);
+    NSData *result=length && length<=capacity ? [NSData dataWithBytes:output length:length] : nil;
+    free(output);
+    return result ?: [NSJSONSerialization dataWithJSONObject:@{@"error":@"native_operation_failed"} options:0 error:nil];
 }
-- (NSString *)startRoot:(NSString *)root profile:(NSString *)profile alias:(NSString *)alias password:(NSString *)password importProfile:(BOOL)importProfile importID:(NSString *)importID trusted:(BOOL)trusted replace:(BOOL)replace internet:(BOOL)internet tunnelFD:(int)fd interfaceName:(NSString *)name {
+- (NSString *)startRoot:(NSString *)root profile:(NSString *)profile alias:(NSString *)alias password:(NSString *)password importID:(NSString *)importID trusted:(BOOL)trusted replace:(BOOL)replace internet:(BOOL)internet tunnelFD:(int)fd interfaceName:(NSString *)name {
     (void)name;self.fd=fd;self.cancelled=NO;RustClientOwner *owner=[RustClientOwner new];ng_platform_options options={sizeof(options),1,(__bridge void *)self,read_key,write_key,configure,protect};
     if(ng_client_create(root.UTF8String,&options,&owner->handle)!=0)return @"客户端启动失败";self.owner=owner;
     NSDictionary *site=[NSJSONSerialization JSONObjectWithData:[profile dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];if(![site[@"ID"] isKindOfClass:NSString.class])return @"无效站点";
     NSString *receipt=[@"netgo.rust.import." stringByAppendingString:site[@"ID"]];
-    if(importProfile&&![[NSUserDefaults.standardUserDefaults stringForKey:receipt] isEqualToString:importID]) {
+    if(![[NSUserDefaults.standardUserDefaults stringForKey:receipt] isEqualToString:importID]) {
         if(importID.length==0)return @"缺少导入操作标识";NSDictionary *result=[NSJSONSerialization JSONObjectWithData:[self execute:@{@"operation":@"import",@"profile":profile,@"trusted":@(trusted)} active:nil] options:0 error:nil];
         if(result[@"error"])return result[@"error"];[NSUserDefaults.standardUserDefaults setObject:importID forKey:receipt];
     }
@@ -76,7 +81,6 @@ static int32_t protect(void *pointer,int32_t fd) { (void)pointer;(void)fd;return
     NSDictionary *request=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];if(!request)return [NSJSONSerialization dataWithJSONObject:@{@"error":@"invalid_request"} options:0 error:nil];
     NSString *path=request[@"path"]?:@"";NSDictionary *body=[NSJSONSerialization JSONObjectWithData:[(request[@"body"]?:@"{}") dataUsingEncoding:NSUTF8StringEncoding] options:NSJSONReadingFragmentsAllowed error:nil];
     if([path isEqualToString:@"/desktop/status"])return [self execute:@{@"operation":@"status"} active:active];
-    if([path isEqualToString:@"/desktop/profiles"])return [self execute:@{@"operation":@"profiles"} active:active];
     if([path hasPrefix:@"/desktop/remote/context"]){NSURLComponents *parts=[NSURLComponents componentsWithString:[@"http://localhost" stringByAppendingString:path]];NSString *site=@"";for(NSURLQueryItem *item in parts.queryItems)if([item.name isEqualToString:@"site"])site=item.value;return [self execute:@{@"operation":@"remote_context",@"site":site} active:active];}
     if([path isEqualToString:@"/desktop/remote/call"])return [self execute:@{@"operation":@"remote_command",@"site":body[@"Site"]?:@"",@"method":body[@"Method"]?:@"GET",@"path":body[@"Path"]?:@"",@"body":body[@"Body"]?:NSNull.null,@"idempotency":body[@"Idempotency"]?:@""} active:active];
     if([path isEqualToString:@"/desktop/remote/sign"])return [self execute:@{@"operation":@"sign_possession",@"site":body[@"Site"]?:@"",@"message":body[@"Message"]?:@""} active:active];

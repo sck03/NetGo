@@ -1,5 +1,6 @@
 #ifndef NETGO_APPLE_H
 #define NETGO_APPLE_H
+#include "netgo_sdk.h"
 #include "netgo_remote_client.h"
 #include "netgo_remote_direct.h"
 #include "netgo_remote_device.h"

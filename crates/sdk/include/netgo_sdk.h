@@ -15,6 +15,8 @@ typedef struct ng_platform_options {
     int32_t (*configure)(void *, const char *settings_json);
     int32_t (*protect)(void *, int32_t socket_fd);
 } ng_platform_options;
+/* Returns zero for valid UTF-8 site profiles. No client is required. */
+int32_t ng_profile_validate(const uint8_t *, size_t);
 int32_t ng_client_create(const char *absolute_root, const ng_platform_options *, ng_client **);
 int32_t ng_client_execute(ng_client *, const uint8_t *, size_t, uint8_t *, size_t, size_t *);
 int32_t ng_client_execute_with_active(ng_client *, const uint8_t *, size_t,

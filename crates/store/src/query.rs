@@ -6,6 +6,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub(super) const INDEXES:&str="
+CREATE INDEX IF NOT EXISTS credential_device ON credentials(device_id);
+CREATE INDEX IF NOT EXISTS lease_device ON vpn_leases(device_id,expires_ms);
+CREATE INDEX IF NOT EXISTS client_devices ON devices(owner) WHERE coalesce(json_extract(data,'$.client_type'),'')!='admin';
+CREATE INDEX IF NOT EXISTS live_controller_sessions ON remote_sessions(live_controller) WHERE state!='closed';
 CREATE INDEX IF NOT EXISTS session_generation ON remote_sessions(json_extract(data,'$.controller_id'),json_extract(data,'$.generation'));
 CREATE INDEX IF NOT EXISTS live_user_sessions ON remote_sessions(owner,expires_ms) WHERE state!='closed';
 CREATE INDEX IF NOT EXISTS live_sessions ON remote_sessions(host) WHERE state!='closed';
@@ -13,6 +17,50 @@ CREATE INDEX IF NOT EXISTS grant_host ON remote_grants(host,id);
 CREATE INDEX IF NOT EXISTS history_cursor ON remote_sessions(replace(json_extract(data,'$.created_at'),'Z','+00:00') DESC,id DESC) WHERE state='closed';";
 
 pub enum Selection<'a> {
+    Account {
+        alias: &'a str,
+        email: Option<&'a str>,
+    },
+    DeviceCount {
+        owner: &'a str,
+    },
+    AdminDevices {
+        after: &'a str,
+    },
+    AdminSessions {
+        after: &'a str,
+        now_ms: i64,
+    },
+    Choices {
+        kind: Kind,
+        after: &'a str,
+        search: &'a str,
+    },
+    UnusedAdmins,
+    DeviceCredentials {
+        device: &'a str,
+    },
+    DeviceLeases {
+        device: &'a str,
+    },
+    DeviceSessions {
+        device: &'a str,
+        now_ms: i64,
+    },
+    ActiveLeases {
+        now_ms: i64,
+    },
+    LeasedPeers {
+        now_ms: i64,
+    },
+    OccupiedIps,
+    PermanentAdmins,
+    DeviceIds {
+        owner: &'a str,
+    },
+    ResourceUsers {
+        id: &'a str,
+    },
     Hosts {
         after: &'a str,
         host: Option<&'a str>,
@@ -64,6 +112,34 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
             .collect()
     };
     match query {
+        Selection::Account { alias, email } => rows(
+            "SELECT data FROM users WHERE lower(json_extract(data,'$.alias'))=lower(?1) OR lower(json_extract(data,'$.email'))=lower(?2) LIMIT 1",
+            params![alias,email]),
+        Selection::DeviceCount { owner } => rows(
+            "SELECT CAST(count(*) AS TEXT) FROM devices WHERE owner=? AND coalesce(json_extract(data,'$.client_type'),'')!='admin'",
+            params![owner]),
+        Selection::AdminDevices {after} => rows(
+            "SELECT json_object('id',d.id,'owner',json_extract(u.data,'$.alias'),'ip',json_extract(d.data,'$.ip'),'created_at',json_extract(d.data,'$.created_at'))
+            FROM devices d JOIN users u ON u.id=d.owner WHERE d.id>? AND coalesce(json_extract(d.data,'$.client_type'),'')!='admin' ORDER BY d.id LIMIT 51",params![after]),
+        Selection::AdminSessions {after,now_ms} => rows(
+            "SELECT json_object('id',l.id,'device_id',l.device_id,'owner',json_extract(u.data,'$.alias'),'ip',json_extract(l.data,'$.ip'),'expires_at',json_extract(l.data,'$.expires_at'))
+            FROM vpn_leases l JOIN users u ON u.id=l.owner WHERE l.id>? AND l.expires_ms>? ORDER BY l.id LIMIT 51",params![after,now_ms]),
+        Selection::Choices {kind,after,search} => rows(
+            &format!("SELECT data FROM {} WHERE id>?1 AND (?2='' OR instr(lower(coalesce(json_extract(data,'$.name'),'')||' '||coalesce(json_extract(data,'$.alias'),'')),lower(?2))>0) ORDER BY id LIMIT 51",kind.table()),params![after,search]),
+        Selection::UnusedAdmins => rows(
+            "SELECT json_quote(d.id) FROM devices d WHERE json_extract(d.data,'$.client_type')='admin'
+            AND NOT EXISTS(SELECT 1 FROM credentials c WHERE c.device_id=d.id) LIMIT 1024",params![]),
+        Selection::DeviceCredentials {device} => rows("SELECT json_quote(id) FROM credentials WHERE device_id=?",params![device]),
+        Selection::DeviceLeases {device} => rows("SELECT data FROM vpn_leases WHERE device_id=?",params![device]),
+        Selection::DeviceSessions {device,now_ms} => rows(
+            "SELECT data FROM remote_sessions WHERE state!='closed' AND (live_controller=?1 OR host=?1) AND expires_ms>?2",params![device,now_ms]),
+        Selection::ActiveLeases {now_ms} => rows("SELECT data FROM vpn_leases WHERE expires_ms>?",params![now_ms]),
+        Selection::LeasedPeers {now_ms} => rows(
+            "SELECT p.data FROM vpn_leases l JOIN peers p ON p.id=json_extract(l.data,'$.peer_id') AND p.device_id=l.device_id WHERE l.expires_ms>?",params![now_ms]),
+        Selection::PermanentAdmins => rows("SELECT data FROM users WHERE json_extract(data,'$.role')='admin' AND expires_ms=?",params![zero_time().timestamp_millis()]),
+        Selection::DeviceIds {owner} => rows("SELECT json_quote(id) FROM devices WHERE owner=? AND coalesce(json_extract(data,'$.client_type'),'')!='admin'",params![owner]),
+        Selection::OccupiedIps => rows("SELECT json_quote(json_extract(data,'$.ip')) FROM peers",params![]),
+        Selection::ResourceUsers {id} => rows("SELECT data FROM users WHERE EXISTS (SELECT 1 FROM json_each(data,'$.resources') WHERE value=?)",params![id]),
         Selection::Hosts {
             after,
             host,

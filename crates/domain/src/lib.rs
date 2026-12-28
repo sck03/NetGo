@@ -14,7 +14,8 @@ pub use model::*;
 pub const PROTOCOL: u32 = 3;
 pub const SCHEMA: u32 = 11;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_REQUEST_BYTES: usize = 65_536;
+/// One JSON control body, excluding the transport envelope.
+pub const MAX_CONTROL_BODY_BYTES: usize = 64 * 1024;
 pub const CAP_VIEW: u32 = 1;
 pub const CAP_INPUT: u32 = 2;
 pub const CAP_AUDIO: u32 = 4;

@@ -1,4 +1,8 @@
 //! Rust WireGuard data plane. OS TUN and route ownership are injected at the platform boundary.
+pub mod relay;
+/// Capacity for one datagram. Independent of interface MTU and stream length.
+pub const MAX_DATAGRAM_BYTES: usize = 64 * 1024;
+use relay::write as relay_write;
 #[cfg(test)]
 mod tests;
 use async_trait::async_trait;
@@ -178,6 +182,7 @@ impl TunFactory for DescriptorTun {
     }
 }
 struct PeerTunnel {
+    index: u32,
     peer: Peer,
     tunnel: Mutex<Tunn>,
     endpoint: Mutex<SocketAddr>,
@@ -293,6 +298,7 @@ struct Counters {
 // Replace the entire immutable routing snapshot after validating a plan.
 #[derive(Default)]
 struct PeerTable {
+    by_index: BTreeMap<u32, Arc<PeerTunnel>>,
     by_id: BTreeMap<String, Arc<PeerTunnel>>,
     by_ip: BTreeMap<Ipv4Addr, Arc<PeerTunnel>>,
 }
@@ -466,6 +472,14 @@ impl Network {
         internet: bool,
         factory: Arc<dyn TunFactory>,
     ) -> Result<()> {
+        if internet
+            && !lease
+                .resources
+                .iter()
+                .any(|r| r.enabled && r.protocol == "internet")
+        {
+            return Err(Error::Invalid("internet_not_granted"));
+        }
         let mut routes: Vec<_> = lease
             .resources
             .iter()
@@ -601,6 +615,7 @@ impl Network {
                     && existing.peer.ip == peer.ip
                     && existing.peer.endpoints == peer.endpoints
                 {
+                    next.by_index.insert(existing.index, existing.clone());
                     next.by_ip.insert(ip, existing.clone());
                     next.by_id.insert(peer.id, existing.clone());
                     continue;
@@ -621,12 +636,14 @@ impl Network {
                 None,
             );
             let tunnel = Arc::new(PeerTunnel {
+                index,
                 peer,
                 tunnel: Mutex::new(tunnel),
                 endpoint: Mutex::new(endpoint),
                 started: std::sync::atomic::AtomicBool::new(false),
                 last_rx: std::sync::atomic::AtomicU64::new(0),
             });
+            next.by_index.insert(index, tunnel.clone());
             next.by_id.insert(tunnel.peer.id.clone(), tunnel.clone());
             next.by_ip.insert(ip, tunnel);
         }
@@ -647,12 +664,18 @@ impl Network {
         let probes = self.probes.clone();
         let counters = self.counters.clone();
         self.tasks.push(crate::runtime().spawn(async move {
-            let mut input=vec![0u8;65_536];let mut output=vec![0;65_536];loop {let received=tokio::select! {_=cancel.changed()=>break,result=socket.recv_from(&mut input)=>result};
+            let mut input=vec![0u8;MAX_DATAGRAM_BYTES];let mut output=vec![0;MAX_DATAGRAM_BYTES];loop {let received=tokio::select! {_=cancel.changed()=>break,result=socket.recv_from(&mut input)=>result};
                 let Ok((length,address))=received else {break};let address=unmap(address);
                 if let Some((id,mapped))=stun_mapped(&input[..length]){if let Ok(mut probes)=probes.lock(){if let Some(tx)=probes.remove(&id){let _=tx.send(mapped);}}continue;}
                 if let Some(reply)=stun_reply(&input[..length],address) {let _=send(&socket,&reply,address).await;continue;}
 let Ok(candidates)=peers.read().map(|table|table.clone()) else {break;};
-for peer in candidates.by_id.values() {
+// BoringTun reserves eight receiver-index bits for its session.
+            // This is a hint only. The tunnel always validates the packet.
+            let hint = if length >= 8 && input[..4] == [4,0,0,0] {
+                let receiver = u32::from_le_bytes([input[4],input[5],input[6],input[7]]);
+                candidates.by_index.get(&(receiver >> 8))
+            } else { None };
+            for peer in hint.into_iter().chain(candidates.by_id.values().filter(|p| hint.is_none_or(|h| h.index != p.index))) {
                     let action={let Ok(mut tunnel)=peer.tunnel.lock() else {continue};match tunnel.decapsulate(Some(address.ip()),&input[..length],&mut output) {
 TunnResult::WriteToNetwork(bytes)=>Some((0,&*bytes)),TunnResult::WriteToTunnelV4(bytes,_)=>Some((1,&*bytes)),TunnResult::Done=>Some((2,&[][..])),_=>None}};
                     let Some((kind,bytes))=action else {continue};peer.last_rx.store(crate::clock::millis(),std::sync::atomic::Ordering::Release);if let Ok(mut endpoint)=peer.endpoint.lock(){*endpoint=address;}
@@ -669,8 +692,8 @@ TunnResult::WriteToNetwork(bytes)=>Some((0,&*bytes)),TunnResult::WriteToTunnelV4
         let mut cancel = stopped.clone();
         let counters = self.counters.clone();
         self.tasks.push(crate::runtime().spawn(async move {
-            let mut packet=vec![0u8;65_536];let mut output=vec![0;65_536];loop {let received=tokio::select! {_=cancel.changed()=>break,result=device.recv(&mut packet)=>result};let Ok(length)=received else {break};
-if length<20 || packet[0]>>4!=4 {continue;}
+            let mut packet=vec![0u8;MAX_DATAGRAM_BYTES];let mut output=vec![0;MAX_DATAGRAM_BYTES];loop {let received=tokio::select! {_=cancel.changed()=>break,result=device.recv(&mut packet)=>result};let Ok(length)=received else {break};
+if length<20 || length + 32 > output.len() || packet[0]>>4!=4 {continue;}
 let destination=Ipv4Addr::new(packet[16],packet[17],packet[18],packet[19]);
 let gateway=filter.read().ok().and_then(|f|f.as_ref().map(|f|f.gateway));
 let peer=peers.read().ok().and_then(|table|table.by_ip.get(&destination).or_else(||table.by_ip.get(&gateway?)).cloned());
@@ -744,12 +767,19 @@ let Ok(snapshot)=peers.read().map(|table|table.clone()) else {break;};
         });
         self.sync_peers(policy.peers.clone(), gateway)
     }
+    pub fn running(&self) -> bool {
+        self.stop.is_some() && self.tasks.iter().all(|t| !t.is_finished())
+    }
     pub async fn stop(&mut self) -> Result<()> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(true);
         }
-        for task in self.tasks.drain(..) {
-            let _ = task.await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        for mut task in self.tasks.drain(..) {
+            if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+                task.abort();
+                let _ = task.await;
+            }
         }
         let result = if let (Some(factory), Some(settings), Some(device)) =
             (&self.factory, &self.settings, &self.device)
@@ -766,28 +796,7 @@ let Ok(snapshot)=peers.read().map(|table|table.clone()) else {break;};
         result
     }
 }
-async fn relay_read<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> Result<(u8, Vec<u8>)> {
-    use tokio::io::AsyncReadExt;
-    let kind = reader.read_u8().await?;
-    let length = reader.read_u32().await? as usize;
-    if kind > 2 || length > 65536 {
-        return Err(Error::Invalid("invalid_relay_frame"));
-    }
-    let mut bytes = vec![0; length];
-    reader.read_exact(&mut bytes).await?;
-    Ok((kind, bytes))
-}
-async fn relay_write<W: tokio::io::AsyncWrite + Unpin>(
-    writer: &mut W,
-    kind: u8,
-    bytes: &[u8],
-) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-    writer.write_u8(kind).await?;
-    writer.write_u32(bytes.len() as u32).await?;
-    writer.write_all(bytes).await?;
-    Ok(())
-}
+
 async fn relay_connection(
     endpoint: &RelayEndpoint,
     factory: &dyn TunFactory,
@@ -875,12 +884,13 @@ async fn relay_worker(
         }
         for endpoint in &plan.endpoints {
             let result=async{let stream=tokio::time::timeout(Duration::from_secs(5),relay_connection(endpoint,factory.as_ref())).await.map_err(|_|Error::Cancelled)??;let (mut reader,mut writer)=tokio::io::split(stream);
-            relay_write(&mut writer,0,&serde_json::to_vec(plan.token.as_ref().expect("checked"))?).await?;let (kind,_)=relay_read(&mut reader).await?;if kind!=2{return Err(Error::Unauthorized);}
+            relay_write(&mut writer,0,&serde_json::to_vec(plan.token.as_ref().expect("checked"))?).await?;let mut frames=relay::Reader::default();
+        let (kind,_)=tokio::time::timeout(Duration::from_secs(5),frames.read(&mut reader)).await.map_err(|_|Error::Cancelled)??;if kind!=2{return Err(Error::Unauthorized);}
             let bridge=UdpSocket::bind("127.0.0.1:0").await?;let local=bridge.local_addr()?;if let Ok(mut address)=peer.endpoint.lock(){*address=local;}
-            let mut bytes=vec![0;65536];loop{tokio::select!{
+            let mut bytes=vec![0;MAX_DATAGRAM_BYTES];loop{tokio::select!{
                 _=cancel.changed()=>break,
                 _=plans.changed()=>{let current=plans.borrow().clone();if let Some(token)=current.token{relay_write(&mut writer,0,&serde_json::to_vec(&token)?).await?;}},
-                packet=relay_read(&mut reader)=>{let (kind,packet)=packet?;if kind==1{bridge.send_to(&packet,node).await?;}},
+                packet=frames.read(&mut reader)=>{let (kind,packet)=packet?;if kind==1{bridge.send_to(packet,node).await?;}},
                 packet=bridge.recv_from(&mut bytes)=>{let (length,_)=packet?;relay_write(&mut writer,1,&bytes[..length]).await?;}
             }}Ok::<_,Error>(())}.await;
             if let Some(address) = peer.peer.endpoints.first().and_then(|v| v.parse().ok()) {
