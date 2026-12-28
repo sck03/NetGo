@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from apple_project import create
+from apple_project import check_ios_dependencies, create
 
 linux_launcher = runpy.run_path(str(ROOT / 'scripts/build-rust.py'))['linux_launcher']
 
@@ -45,3 +45,17 @@ class ClientAssets(unittest.TestCase):
         self.assertEqual(struct.unpack('>IIBB', png[16:26]), (1024, 1024, 8, 2))
         icns = (ROOT/'assets/netgo.icns').read_bytes()
         self.assertEqual(struct.unpack('>4sI', icns[:8]), (b'icns', len(icns)))
+
+    def test_ios_sdk_is_linked_statically_in_both_targets(self):
+        sdk = self.output / 'libnetgo_sdk.a'
+        project = create(self.output, self.output/'libnetgo-apple.a', sdk)
+        pbx = (project / 'project.pbxproj').read_text(encoding='utf-8')
+        self.assertEqual(pbx.count(json.dumps(str(sdk.resolve()))), 4)  # app and tunnel, debug and release
+        self.assertNotIn('LIBRARY_SEARCH_PATHS', pbx)
+        with self.assertRaises(ValueError):
+            create(self.output, self.output/'libnetgo-apple.a', sdk.with_suffix('.dylib'))
+        system = 'NetGo:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n'
+        check_ios_dependencies(system)
+        for path in ('/Users/runner/build/libnetgo_sdk.dylib', '@rpath/libnetgo_sdk.dylib'):
+            with self.assertRaisesRegex(ValueError, 'libnetgo_sdk'):
+                check_ios_dependencies(system + '\t' + path + ' (compatibility version 0.0.0)\n')

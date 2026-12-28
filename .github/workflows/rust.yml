@@ -129,7 +129,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(inputs.macos_arch == 'arm64' && '["arm64"]' || inputs.macos_arch == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
-    runs-on: macos-26
+    runs-on: ${{ matrix.arch == 'x86_64' && 'macos-26-intel' || 'macos-26' }}
     steps:
       - uses: actions/checkout@v7.0.1
       - run: |

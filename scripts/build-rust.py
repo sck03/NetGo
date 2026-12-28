@@ -182,7 +182,7 @@ def build_android(args):
     manifest(folder,'android',args.arch)
 
 def build_ios(args):
-    from apple_project import create
+    from apple_project import check_ios_dependencies, create
     for kind in (['iphoneos','iphonesimulator'] if args.sdk=='both' else [args.sdk]):
         target='aarch64-apple-ios' if kind=='iphoneos' else 'aarch64-apple-ios-sim' if args.arch=='arm64' else 'x86_64-apple-ios'
         sysroot=subprocess.check_output(['xcrun','--sdk',kind,'--show-sdk-path'],text=True).strip()
@@ -195,6 +195,9 @@ def build_ios(args):
         run(['xcodebuild','-project',project,'-scheme','NetGo','-configuration','Release','-sdk',kind,'-derivedDataPath',derived,'CODE_SIGNING_ALLOWED=NO','ARCHS='+('arm64' if target.startswith('aarch64') else 'x86_64'),'ONLY_ACTIVE_ARCH=YES','build'])
         folder=ROOT/'dist/ios-client';folder.mkdir(parents=True,exist_ok=True)
         app=next((derived/'Build/Products').glob('Release-*/NetGo.app'))
+        for executable in (app/'NetGo', app/'PlugIns/NetGoTunnel.appex/NetGoTunnel'):
+            report = subprocess.check_output(['xcrun', 'otool', '-L', executable], env=ENV, text=True)
+            check_ios_dependencies(report)
         zip_folder(app,folder/f'NetGo-{args.version}-{kind}-{args.arch}.zip',root_name=app.name)
     manifest(ROOT/'dist/ios-client','ios',args.arch)
 

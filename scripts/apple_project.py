@@ -13,7 +13,21 @@ def value(obj):
     if isinstance(obj,list):return '('+','.join(value(v) for v in obj)+')'
     return quote(obj)
 
-def create(output, native, framework, selected_version=None, build_number='1'):
+def check_ios_dependencies(report):
+    """Validate one thin executable's otool -L listing before distribution."""
+    libraries = [line.strip().split(' (', 1)[0] for line in report.splitlines()[1:] if line.strip()]
+    if not libraries:
+        raise ValueError('No linked iOS libraries reported')
+    for name in libraries:
+        if not name.startswith(('/System/Library/', '/usr/lib/', '@rpath/libswift')):
+            raise ValueError(f'Unexpected iOS runtime dependency: {name}')
+
+def create(output, native, rust_archive, selected_version=None, build_number='1'):
+    # Xcode may translate PBXFrameworksBuildPhase archives to -lfoo, which
+    # prefers Cargo's adjacent .dylib. Pass the exact static files to ld.
+    archives = [Path(native).resolve(), Path(rust_archive).resolve()]
+    if any(path.suffix != '.a' for path in archives):
+        raise ValueError('iOS requires static bridge and Rust SDK archives')
     resources = [ROOT/'apps/apple/iOS/Assets.xcassets']
     app_version=version(selected_version);marketing=app_version.split('-',1)[0].split('+',1)[0]
     if not str(build_number).isdigit() or int(build_number)<1:raise ValueError('Apple build number must be positive')
@@ -33,17 +47,13 @@ def create(output, native, framework, selected_version=None, build_number='1'):
     specs.append(('NetGoTunnel',[ROOT/'apps/apple/iOS'/name for name in sorted(tunnel_sources)]+[ROOT/'apps/apple/iOS/TunnelBridge.m'],'appex'))
     target_map={name:ident('target'+name) for name,files,extension in specs}
     for name,files,extension in specs:
-        sources=[];libraries=[]
+        sources=[]
         for path in files:
             ref=add(str(path),{'isa':'PBXFileReference','path':str(path),'sourceTree':'<absolute>','lastKnownFileType':'sourcecode.swift' if path.suffix=='.swift' else 'sourcecode.c.objc'})
             refs.append(ref);sources.append(add(name+str(path)+'build',{'isa':'PBXBuildFile','fileRef':ref}))
-        for path in (Path(native), Path(framework)):
-            ref=add(name+str(path),{'isa':'PBXFileReference','path':str(path),'sourceTree':'<absolute>','lastKnownFileType':'wrapper.framework' if path.suffix=='.framework' else 'archive.ar'})
-            refs.append(ref);libraries.append(add(name+str(path)+'lib',{'isa':'PBXBuildFile','fileRef':ref}))
         source_phase=add(name+'sources',{'isa':'PBXSourcesBuildPhase','buildActionMask':'2147483647','files':sources,'runOnlyForDeploymentPostprocessing':'0'})
-        framework_phase=add(name+'frameworks',{'isa':'PBXFrameworksBuildPhase','buildActionMask':'2147483647','files':libraries,'runOnlyForDeploymentPostprocessing':'0'})
         product=add(name+'product',{'isa':'PBXFileReference','explicitFileType':'wrapper.application' if extension=='app' else 'wrapper.app-extension','path':name+'.'+extension,'sourceTree':'BUILT_PRODUCTS_DIR'})
-        product_refs.append(product);phases=[source_phase,framework_phase];dependencies=[]
+        product_refs.append(product);phases=[source_phase];dependencies=[]
         if extension=='app' and resources:
             payload=[]
             for path in map(Path,resources):
@@ -52,8 +62,8 @@ def create(output, native, framework, selected_version=None, build_number='1'):
             phases.append(add(name+'resources',{'isa':'PBXResourcesBuildPhase','buildActionMask':'2147483647','files':payload,'runOnlyForDeploymentPostprocessing':'0'}))
         settings={'PRODUCT_NAME':name,'PRODUCT_BUNDLE_IDENTIFIER':('org.netgo.client.ios' if extension=='app' else 'org.netgo.client.ios.tunnel'),
                   'GENERATE_INFOPLIST_FILE':'YES','CODE_SIGN_STYLE':'Automatic','CODE_SIGNING_ALLOWED':'NO','SWIFT_VERSION':'5.0',
-                  'SWIFT_INCLUDE_PATHS':str(ROOT/'apps/apple/Bridge'),'LIBRARY_SEARCH_PATHS':[str(Path(native).parent),str(Path(framework).parent)],'HEADER_SEARCH_PATHS':[str(ROOT/'apps/apple/Bridge'),str(ROOT/'crates/sdk/include')],
-                  'OTHER_LDFLAGS':['-lc++','-lresolv','-framework','Security','-framework','CoreFoundation'], 'ENABLE_HARDENED_RUNTIME':'YES'}
+                  'SWIFT_INCLUDE_PATHS':str(ROOT/'apps/apple/Bridge'),'HEADER_SEARCH_PATHS':[str(ROOT/'apps/apple/Bridge'),str(ROOT/'crates/sdk/include')],
+                  'OTHER_LDFLAGS':[*map(str,archives),'-lc++','-lresolv','-liconv','-framework','Security','-framework','CoreFoundation','-framework','SystemConfiguration'], 'ENABLE_HARDENED_RUNTIME':'YES'}
         settings.update(MARKETING_VERSION=marketing,CURRENT_PROJECT_VERSION=str(build_number),INFOPLIST_KEY_CFBundleShortVersionString=marketing,INFOPLIST_KEY_CFBundleVersion=str(build_number))
         if extension=='app':
             # Xcode's generated-plist settings only support selected keys;
@@ -66,7 +76,7 @@ def create(output, native, framework, selected_version=None, build_number='1'):
             tunnel_info=plistlib.loads((ROOT/'apps/apple/iOS/TunnelInfo.plist').read_bytes())
             tunnel_info.update(CFBundleShortVersionString=marketing,CFBundleVersion=str(build_number),NetGoBuildVersion=app_version)
             tunnel_path=output/'TunnelInfo.plist';tunnel_path.write_bytes(plistlib.dumps(tunnel_info))
-            settings.update(INFOPLIST_FILE=str(tunnel_path),GENERATE_INFOPLIST_FILE='NO',SWIFT_OBJC_BRIDGING_HEADER=str(ROOT/'apps/apple/iOS/TunnelBridge.h'),APPLICATION_EXTENSION_API_ONLY='YES',SKIP_INSTALL='YES',FRAMEWORK_SEARCH_PATHS=str(Path(framework).parent))
+            settings.update(INFOPLIST_FILE=str(tunnel_path),GENERATE_INFOPLIST_FILE='NO',SWIFT_OBJC_BRIDGING_HEADER=str(ROOT/'apps/apple/iOS/TunnelBridge.h'),APPLICATION_EXTENSION_API_ONLY='YES',SKIP_INSTALL='YES')
         else:
             settings.update(INFOPLIST_KEY_UILaunchScreen_Generation='YES',INFOPLIST_KEY_UIApplicationSceneManifest_Generation='YES')
             extension_product=ident('NetGoTunnelproduct')
