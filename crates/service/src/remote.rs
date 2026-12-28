@@ -73,8 +73,29 @@ impl Service {
         }
         Ok(())
     }
+    // A host has at most one unclosed reservation. Changing its registration
+    // affects gateway routes only when that reservation actually exists.
+    fn store_host_change(&self, unit: &mut dyn UnitOfWork, host: &Host, actor: &str) -> Result<()> {
+        put(unit, Kind::Host, &host.id, host)?;
+        let event = if host.enabled {
+            "remote.host.register"
+        } else {
+            "remote.host.disable"
+        };
+        Self::audit(unit, actor, event, &host.id)?;
+        for mut remote in
+            select::<RemoteSession>(unit, Selection::HostReservation { host: &host.id })?
+        {
+            remote.close(now(), "host_changed");
+            put(unit, Kind::Remote, &remote.id, &remote)?;
+            Self::audit(unit, "system", "remote.session.close", &remote.id)?;
+            self.apply_policy(unit)?;
+        }
+        Ok(())
+    }
     pub fn register_host(&self, principal: &Principal, mut host: Host) -> Result<Value> {
         if host.id != principal.device.id
+            || !host.enabled
             || host.name.trim().is_empty()
             || host.name.len() > 128
             || host.port < 1024
@@ -98,18 +119,42 @@ impl Service {
                 .checked_add(1)
                 .ok_or(Error::Conflict)?;
             host.last_seen = now();
-            self.close_remote_matching(unit, |r| r.host_id == host.id, "host_changed")?;
-            put(unit, Kind::Host, &host.id, &host)?;
-            Self::audit(unit, &current.user.id, "remote.host.register", &host.id)?;
-            self.apply_policy(unit)?;
+            self.store_host_change(unit, &host, &current.user.id)?;
             Ok(serde_json::to_value(host)?)
+        })
+    }
+    fn current_host(
+        unit: &dyn UnitOfWork,
+        current: &Principal,
+        id: &str,
+        boot: &str,
+    ) -> Result<Host> {
+        if id != current.device.id {
+            return Err(Error::Forbidden);
+        }
+        let host: Host = get(unit, Kind::Host, id)?;
+        if host.boot != boot {
+            return Err(Error::Forbidden);
+        }
+        Ok(host)
+    }
+    pub fn disable_host(&self, principal: &Principal, id: &str, boot: &str) -> Result<Value> {
+        transaction(self.repository.as_ref(), true, |unit| {
+            let current = Self::principal(unit, &principal.token_hash, false)?;
+            let mut host = Self::current_host(unit, &current, id, boot)?;
+            if host.enabled {
+                host.enabled = false;
+                host.revision = host.revision.checked_add(1).ok_or(Error::Conflict)?;
+                self.store_host_change(unit, &host, &current.user.id)?;
+            }
+            Ok(json!({"disabled":true}))
         })
     }
     pub fn heartbeat_host(&self, principal: &Principal, id: &str, boot: &str) -> Result<Value> {
         transaction(self.repository.as_ref(), true, |unit| {
             let current = Self::principal(unit, &principal.token_hash, false)?;
-            let mut host: Host = get(unit, Kind::Host, id)?;
-            if id != current.device.id || host.boot != boot {
+            let mut host = Self::current_host(unit, &current, id, boot)?;
+            if !host.enabled {
                 return Err(Error::Forbidden);
             }
             Self::active_lease(unit, &current.device)?;

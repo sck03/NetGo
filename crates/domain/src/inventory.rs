@@ -107,7 +107,9 @@ pub fn remote_allowed(method: &str, target: &str) -> bool {
         return false;
     };
     match (method, path) {
-        ("GET", "") | ("PUT", "/host") | ("POST", "/host/heartbeat" | "/sessions") => return true,
+        ("GET", "") | ("PUT" | "DELETE", "/host") | ("POST", "/host/heartbeat" | "/sessions") => {
+            return true;
+        }
         ("GET", query) if query.starts_with('?') => {
             return query
                 .strip_prefix("?after=")

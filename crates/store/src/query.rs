@@ -88,6 +88,9 @@ pub enum Selection<'a> {
         owner: Option<&'a str>,
     },
     Live,
+    HostReservation {
+        host: &'a str,
+    },
     Reservations {
         host: &'a str,
         owner: &'a str,
@@ -213,6 +216,10 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
         Selection::ActiveCount { owner, now_ms } => rows(
             "SELECT CAST(count(*) AS TEXT) FROM remote_sessions WHERE state!='closed' AND owner=? AND expires_ms>?",
             params![owner, now_ms],
+        ),
+        Selection::HostReservation { host } => rows(
+            "SELECT data FROM remote_sessions WHERE state!='closed' AND host=?",
+            params![host],
         ),
         Selection::Reservations { host, owner } => rows(
             "SELECT data FROM remote_sessions WHERE state!='closed' AND (host=?1 OR owner=?2)",

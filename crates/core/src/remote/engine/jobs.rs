@@ -29,30 +29,6 @@ impl Job {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cancellation_includes_queued_transfers_without_poisoning_the_next() {
-        let jobs = Jobs::default();
-        for _ in 0..2 {
-            jobs.submit(json!({"action":"download"})).unwrap();
-        }
-        jobs.submit(json!({"action":"cancel","transfer_id":2}))
-            .unwrap();
-        {
-            let queue = jobs.0.lock().unwrap();
-            assert!(!queue.pending[0].stop.is_cancelled());
-            assert!(queue.pending[1].stop.is_cancelled());
-        }
-        jobs.submit(json!({"action":"cancel"})).unwrap();
-        jobs.submit(json!({"action":"upload"})).unwrap();
-        let queue = jobs.0.lock().unwrap();
-        assert!(queue.pending[0].stop.is_cancelled());
-        assert!(!queue.pending[2].stop.is_cancelled());
-    }
-}
 impl Jobs {
     pub fn submit(&self, command: Value) -> Result<()> {
         let mut queue = self.0.lock().map_err(|_| Error::Cancelled)?;
@@ -138,5 +114,30 @@ impl Jobs {
             queue.pending.clear();
             queue.running.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_includes_queued_transfers_without_poisoning_the_next() {
+        let jobs = Jobs::default();
+        for _ in 0..2 {
+            jobs.submit(json!({"action":"download"})).unwrap();
+        }
+        jobs.submit(json!({"action":"cancel","transfer_id":2}))
+            .unwrap();
+        {
+            let queue = jobs.0.lock().unwrap();
+            assert!(!queue.pending[0].stop.is_cancelled());
+            assert!(queue.pending[1].stop.is_cancelled());
+        }
+        jobs.submit(json!({"action":"cancel"})).unwrap();
+        jobs.submit(json!({"action":"upload"})).unwrap();
+        let queue = jobs.0.lock().unwrap();
+        assert!(queue.pending[0].stop.is_cancelled());
+        assert!(!queue.pending[2].stop.is_cancelled());
     }
 }

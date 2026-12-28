@@ -77,7 +77,7 @@ fn login_type(service: &Service, key: &SigningKey, client_type: &str) -> Value {
             client_type: client_type.into(),
             site_id: "test".into(),
             public_key: crypto::encode(key.verifying_key().as_bytes()),
-            wireguard_key: netgo_network::public_key([5; 32]),
+            wireguard_key: netgo_network::public_key(crypto::random_bytes()),
             challenge: crypto::challenge(&verifier),
         })
         .unwrap();
@@ -185,6 +185,95 @@ fn lease_renewals_coalesce_and_revocation_is_terminal() {
         service.network_peers(&client),
         Err(Error::Forbidden)
     ));
+}
+
+#[test]
+fn stop_sharing_releases_reservations_and_preserves_the_next_boot() {
+    use crate::remote::{GrantInput, RemoteRequest};
+    let service = setup();
+    let connect = |seed| {
+        let auth = login_type(&service, &SigningKey::from_bytes(&[seed; 32]), "");
+        let client = principal(&service, &auth);
+        let peer = service.register_peer(&client, vec![]).unwrap();
+        service
+            .acquire_lease(&client, &peer.id, 1, false, &crypto::id())
+            .unwrap();
+        principal(&service, &auth)
+    };
+    let host = connect(7);
+    let viewer = connect(8);
+    let id = &host.device.id;
+    let register = |boot: &str| {
+        service
+            .register_host(
+                &host,
+                Host {
+                    id: id.clone(),
+                    name: "Studio".into(),
+                    platform: "linux".into(),
+                    boot: boot.into(),
+                    transport_key: crypto::encode(&[3; 32]),
+                    enabled: true,
+                    capabilities: CAP_VIEW,
+                    require_consent: true,
+                    port: 29990,
+                    revision: 0,
+                    last_seen: zero_time(),
+                },
+            )
+            .unwrap()
+    };
+    let old = crypto::encode(&[1; 16]);
+    let new = crypto::encode(&[2; 16]);
+    assert_eq!(register(&old)["revision"], 1);
+    service
+        .save_grant(
+            &host,
+            GrantInput {
+                user_id: viewer.user.id.clone(),
+                host_id: id.clone(),
+                capabilities: CAP_VIEW,
+                edit_token: String::new(),
+                expires_at: zero_time(),
+            },
+        )
+        .unwrap();
+    let inventory = || service.inventory(&viewer, "", Some(id), false).unwrap();
+    let reserve = |generation| {
+        service.acquire_remote(
+            &viewer,
+            RemoteRequest {
+                host_id: id.clone(),
+                generation,
+                capabilities: CAP_VIEW,
+            },
+            &crypto::id(),
+        )
+    };
+    let pending = reserve(1).unwrap();
+    assert_eq!(inventory()["hosts"][0]["status"], "busy");
+    assert!(service.disable_host(&viewer, id, &old).is_err());
+    for _ in 0..2 {
+        service.disable_host(&host, id, &old).unwrap();
+        let page = inventory();
+        assert_eq!(page["hosts"][0]["status"], "disabled");
+        assert_eq!(page["hosts"][0]["revision"], 2);
+        assert_eq!(page["sessions"], json!([]));
+    }
+    assert!(service.heartbeat_host(&host, id, &old).is_err());
+    assert!(matches!(reserve(2), Err(Error::Forbidden)));
+    let closed: RemoteSession = transaction(service.repository.as_ref(), false, |unit| {
+        netgo_store::get(unit, Kind::Remote, &pending.session.id)
+    })
+    .unwrap();
+    assert_eq!(closed.state, RemotePhase::Closed);
+    assert_eq!(closed.close_reason, "host_changed");
+    assert_eq!(register(&new)["revision"], 3);
+    assert!(service.disable_host(&host, id, &old).is_err());
+    assert!(service.heartbeat_host(&host, id, &old).is_err());
+    service.heartbeat_host(&host, id, &new).unwrap();
+    assert_eq!(inventory()["hosts"][0]["status"], "ready");
+    assert_eq!(reserve(2).unwrap().session.host_boot, new);
 }
 
 #[test]

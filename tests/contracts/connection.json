@@ -32,6 +32,8 @@
     {"method":"GET", "path":"/netgo/v3/remote/sessions/abc", "allow":false},
     {"method":"DELETE", "path":"/netgo/v3/remote/sessions/abcdefghijklmnopqrstuv/", "allow":false},
     {"method":"PUT", "path":"/netgo/v3/remote/host", "allow":true},
+    {"method":"DELETE", "path":"/netgo/v3/remote/host", "allow":true},
+    {"method":"DELETE", "path":"/netgo/v3/remote/host?boot=old", "allow":false},
     {"method":"POST", "path":"/netgo/v3/remote/host/heartbeat", "allow":true},
     {"method":"POST", "path":"/netgo/v3/remote/sessions", "allow":true},
     {"method":"GET", "path":"/netgo/v3/remote/sessions/abcdefghijklmnopqrstuv", "allow":true},

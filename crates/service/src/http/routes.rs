@@ -231,6 +231,9 @@ fn remote_request(
         ("PUT", ["remote", "host"]) => {
             service.register_host(principal, serde_json::from_value::<Host>(value)?)
         }
+        ("DELETE", ["remote", "host"]) => {
+            service.disable_host(principal, text(&value, "id"), text(&value, "boot"))
+        }
         ("POST", ["remote", "host", "heartbeat"]) => {
             service.heartbeat_host(principal, text(&value, "id"), text(&value, "boot"))
         }

@@ -1,6 +1,45 @@
 //! A single capture owner. Only explicit shutdown can interrupt an accepted handshake.
 use super::*;
 
+const HOST_PATH: &str = "/netgo/v3/remote/host";
+
+struct SiteRegistration {
+    options: Arc<HostOptions>,
+    identity: Value,
+}
+
+impl SiteRegistration {
+    fn monitor(&self) -> Monitor<()> {
+        let options = self.options.clone();
+        let identity = self.identity.clone();
+        Monitor::start(move || {
+            control(
+                options.control,
+                options.context,
+                "POST",
+                "/netgo/v3/remote/host/heartbeat",
+                Some(identity.clone()),
+                "",
+            )
+            .map(|_| None)
+        })
+    }
+}
+
+impl Drop for SiteRegistration {
+    fn drop(&mut self) {
+        // If the site is already unreachable, the heartbeat timeout still applies.
+        let _ = control(
+            self.options.control,
+            self.options.context,
+            "DELETE",
+            HOST_PATH,
+            Some(self.identity.take()),
+            "",
+        );
+    }
+}
+
 impl Host {
     pub fn new(options: HostOptions, mode: HostMode, directory: String) -> Result<Arc<Self>> {
         if !capabilities_valid(options.capabilities)
@@ -33,9 +72,9 @@ impl Host {
             _ => Identity::new(crypto::random_bytes::<32>()),
         };
         let boot = crypto::encode(&crypto::random_bytes::<16>());
-        let endpoint = match &self.mode {
-            HostMode::Direct { endpoint, .. } => *endpoint,
-            HostMode::Site { .. } => {
+        let (endpoint, site) = match &self.mode {
+            HostMode::Direct { endpoint, .. } => (*endpoint, None),
+            HostMode::Site { name, platform, .. } => {
                 let context = control(
                     self.options.control,
                     self.options.context,
@@ -44,59 +83,41 @@ impl Host {
                     None,
                     "",
                 )?;
-                std::net::SocketAddr::new(
-                    context["lease"]["ip"]
-                        .as_str()
-                        .ok_or(Error::Forbidden)?
-                        .parse()
-                        .map_err(|_| Error::Forbidden)?,
-                    29990,
+                let ip = context["lease"]["ip"]
+                    .as_str()
+                    .ok_or(Error::Forbidden)?
+                    .parse()
+                    .map_err(|_| Error::Forbidden)?;
+                let id = context["device_id"].as_str().ok_or(Error::Forbidden)?;
+                (
+                    std::net::SocketAddr::new(ip, 29990),
+                    Some((id.to_owned(), name, platform)),
                 )
             }
         };
-        let listener = wire::Listener::bind(
-            endpoint,
-            &identity.key,
-            matches!(self.mode, HostMode::Direct { .. }),
-        )
-        .await?;
-        if let HostMode::Site { name, platform, .. } = &self.mode {
-            let context = control(
-                self.options.control,
-                self.options.context,
-                "CONTEXT",
-                "",
-                None,
-                "",
-            )?;
+        // Drop the heartbeat worker and listener before disabling this exact boot.
+        let mut registration = None;
+        let listener = wire::Listener::bind(endpoint, &identity.key, site.is_none()).await?;
+        if let Some((id, name, platform)) = site {
             control(
                 self.options.control,
                 self.options.context,
                 "PUT",
-                "/netgo/v3/remote/host",
-                Some(
-                    json!({"id":context["device_id"],"name":name,"platform":platform,"boot":boot,"transport_key":identity.code.to_str().unwrap_or(""),"enabled":true,"capabilities":self.options.capabilities,"require_consent":self.options.unattended==0,"port":listener.address()?.port(),"revision":1,"last_seen":now()}),
-                ),
+                HOST_PATH,
+                Some(json!({
+                    "id":id, "name":name, "platform":platform, "boot":boot,
+                    "transport_key":identity.code.to_str().unwrap_or(""), "enabled":true,
+                    "capabilities":self.options.capabilities, "require_consent":self.options.unattended==0,
+                    "port":listener.address()?.port(), "revision":1, "last_seen":now()
+                })),
                 "",
             )?;
+            registration = Some(SiteRegistration {
+                options: self.options.clone(),
+                identity: json!({"id":id, "boot":boot}),
+            });
         }
-        let mut monitor = None;
-        if matches!(self.mode, HostMode::Site { .. }) {
-            let options = self.options.clone();
-            let boot = boot.clone();
-            monitor = Some(Monitor::<()>::start(move || {
-                let context = control(options.control, options.context, "CONTEXT", "", None, "")?;
-                control(
-                    options.control,
-                    options.context,
-                    "POST",
-                    "/netgo/v3/remote/host/heartbeat",
-                    Some(json!({"id":context["device_id"],"boot":boot})),
-                    "",
-                )
-                .map(|_| None)
-            }));
-        }
+        let mut monitor = registration.as_ref().map(SiteRegistration::monitor);
         self.options.status("remote_host_ready");
         let mut ticker = tokio::time::interval(Duration::from_millis(100));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
