@@ -1,80 +1,165 @@
 use super::*;
 
 impl Workspace {
+    pub(super) fn end_view(&mut self) {
+        self.viewer.take();
+        self.viewer_state = SessionState::default();
+        self.image = None;
+        self.stats.clear();
+        self.files.clear();
+        self.modifiers = 0;
+        for task in &mut self.transfers {
+            if task["done"] != true {
+                task["done"] = true.into();
+                task["error"] = "remote_disconnected".into();
+            }
+        }
+    }
     pub(super) fn watch(&mut self, job: RemoteJob, viewer: bool, cx: &mut Context<Self>) {
-        let expected = job.context.clone();
+        let expected = Arc::downgrade(&job.context);
         let mut state = job.context.state.subscribe();
         if viewer {
             self.viewer = Some(job);
             self.image = None;
             self.frame_sequence = 0;
+            self.stats.clear();
+            self.files.clear();
+            self.transfers.clear();
+            self.viewer_state = SessionState::default();
         } else {
             self.sharing = Some(job);
+            self.sharing_state = SessionState::default();
         }
         cx.spawn(async move |this, cx| {
-            while state.changed().await.is_ok() {
-                let next = state.borrow().clone();
-                if this
+            loop {
+                // Also observe a job that completed before subscribe().
+                let next = state.borrow_and_update().clone();
+                let keep = this
                     .update(cx, |this, cx| {
-                        if !(if viewer {
-                            this.viewer.as_ref()
+                        let Some(job) = (if viewer { &this.viewer } else { &this.sharing }) else {
+                            return false;
+                        };
+                        if !std::ptr::eq(Arc::as_ptr(&job.context), expected.as_ptr()) {
+                            return false;
+                        }
+                        let events = job.context.take_events();
+                        let previous = if viewer {
+                            &this.viewer_state
                         } else {
-                            this.sharing.as_ref()
-                        })
-                        .is_some_and(|job| Arc::ptr_eq(&job.context, &expected))
-                        {
-                            return;
+                            &this.sharing_state
+                        };
+                        let changed = next.status != previous.status
+                            || next.capabilities != previous.capabilities
+                            || !events.is_empty();
+                        if viewer {
+                            if next.capabilities & CAP_DOWNLOAD == 0 {
+                                this.files.clear();
+                            }
+                            let caps = if next.finished { 0 } else { next.capabilities };
+                            for event in events {
+                                this.on_event(event, caps, cx);
+                            }
+                        }
+                        if next.finished {
+                            this.message = human(&next.status);
+                            if viewer {
+                                this.end_view();
+                            } else {
+                                this.sharing.take();
+                                this.sharing_state = SessionState::default();
+                                this.unattended = false;
+                            }
+                            cx.notify();
+                            return false;
                         }
                         if viewer {
-                            if let Some(frame) = &next.frame {
-                                if this.page == Page::Devices
-                                    && frame.sequence != this.frame_sequence
-                                {
-                                    if let Some(bytes) =
-                                        frame.bytes.lock().ok().and_then(|mut bytes| bytes.take())
-                                    {
-                                        if let Some(image) = image::RgbaImage::from_raw(
-                                            frame.width,
-                                            frame.height,
-                                            bytes,
-                                        ) {
-                                            this.image = Some(Arc::new(RenderImage::new(vec![
-                                                image::Frame::new(image),
-                                            ])));
-                                            this.frame_sequence = frame.sequence;
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(event) = next.events.back() {
-                                if event["action"] == "clipboard.get" && event["done"] == true {
-                                    if let Some(text) = event["text"].as_str() {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            text.to_owned(),
-                                        ));
-                                    }
-                                }
+                            if this.page == Page::Devices
+                                && let Some(frame) = &next.frame
+                                && frame.sequence != this.frame_sequence
+                                && let Some(bytes) =
+                                    frame.bytes.lock().ok().and_then(|mut bytes| bytes.take())
+                                && let Some(image) =
+                                    image::RgbaImage::from_raw(frame.width, frame.height, bytes)
+                            {
+                                this.image =
+                                    Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+                                        image,
+                                    )])));
+                                this.frame_sequence = frame.sequence;
                             }
                             this.viewer_state = next;
                         } else {
                             this.sharing_state = next;
                         }
-                        cx.notify();
+                        if !viewer || changed || this.page == Page::Devices {
+                            cx.notify();
+                        }
+                        true
                     })
-                    .is_err()
-                {
+                    .unwrap_or(false);
+                if !keep || state.changed().await.is_err() {
                     break;
                 }
             }
         })
         .detach();
     }
-    pub(super) fn start_view(&mut self, host: Option<String>, cx: &mut Context<Self>) {
-        self.viewer.take();
-        let invitation = self.value(&self.invitation, cx);
-        let site = host.map(|host| (self.selected.clone(), host));
-        match self.runtime.view(&invitation, site, self.requested) {
+    fn on_event(&mut self, value: Value, caps: u32, cx: &mut Context<Self>) {
+        if let Some(code) = value["error"].as_str().filter(|s| !s.is_empty()) {
+            self.message = human(code);
+        } else {
+            match value["action"].as_str().unwrap_or_default() {
+                "clipboard.get" if caps & CAP_CLIPBOARD != 0 && value["done"] == true => {
+                    if let Some(text) = value["text"].as_str() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                        self.message = "已复制远程剪贴板内容".into();
+                    }
+                }
+                "clipboard.set" if caps & CAP_CLIPBOARD != 0 => {
+                    self.message = "剪贴板已发送".into()
+                }
+                "input" if value["type"] == "text" => self.message = "文字已送达".into(),
+                "video.stats" => {
+                    let rtt = value["rtt_ms"]
+                        .as_i64()
+                        .filter(|&v| v >= 0)
+                        .map_or_else(|| "—".into(), |v| format!("{v} ms"));
+                    self.stats = format!(
+                        "{} FPS  ·  {}  ·  {} kb/s",
+                        value["fps"], rtt, value["kbps"]
+                    );
+                }
+                "file.list" if caps & CAP_DOWNLOAD != 0 => {
+                    self.files = value["files"].as_array().cloned().unwrap_or_default()
+                }
+                _ => {}
+            }
+        }
+        if value["action"] == "upload" || value["action"] == "download" {
+            if let Some(row) = self.transfers.iter_mut().find(|v| {
+                value["transfer_id"].is_number() && v["transfer_id"] == value["transfer_id"]
+            }) {
+                *row = value;
+            } else {
+                self.transfers.push(value);
+                if self.transfers.len() > 32 {
+                    self.transfers.remove(0);
+                }
+            }
+        }
+    }
+    pub(super) fn start_view(&mut self, host: Option<(String, u32)>, cx: &mut Context<Self>) {
+        let invitation = self.value(&self.invitation, cx).trim().to_owned();
+        let caps = host.as_ref().map_or(self.requested, |(_, caps)| *caps);
+        let site = host.map(|(host, _)| (self.selected.clone(), host));
+        let direct = site.is_none();
+        match self.runtime.view(&invitation, site, caps) {
             Ok(job) => {
+                if direct {
+                    self.recent.retain(|v| v != &invitation);
+                    self.recent.insert(0, invitation);
+                    self.recent.truncate(5);
+                }
                 self.watch(job, true, cx);
                 self.message.clear();
             }
@@ -82,11 +167,20 @@ impl Workspace {
         }
         cx.notify();
     }
-    pub(super) fn send_input(&self, event: Value) {
-        if self.viewer_state.capabilities & CAP_INPUT != 0 {
-            if let Some(viewer) = &self.viewer {
-                let _ = viewer.context.input.push(event);
-            }
+    pub(super) fn send_input(&mut self, event: Value) {
+        if self.viewer_state.capabilities & CAP_INPUT != 0
+            && let Some(job) = &self.viewer
+            && let Err(err) = job.context.input.push(event)
+        {
+            self.message = human(&err.to_string());
+        }
+    }
+    pub(super) fn command(&mut self, request: Value, cx: &mut Context<Self>) {
+        if let Some(job) = &self.viewer
+            && let Err(err) = job.command(request)
+        {
+            self.message = human(&err.to_string());
+            cx.notify();
         }
     }
     pub(super) fn key(&mut self, event: &Keystroke, down: bool) {
@@ -137,12 +231,14 @@ impl Workspace {
     }
     pub(super) fn viewport(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let capture_bounds = self.viewport.clone();
-        v_flex().flex_1().gap_3()
-        .child(h_flex().gap_3().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(human(&self.viewer_state.status)))
+        v_flex().size_full().gap_2()
+        .child(h_flex().gap_2().flex_wrap()
+            .child(Button::new("return").label("工作区").on_click(cx.listener(|this,_,_,cx|this.navigate(Page::Transfers,cx))))
+            .child(v_flex().flex_1().child(human(&self.viewer_state.status)).child(div().text_xs().child(self.stats.clone())))
             .child(Button::new("fullscreen").label("全屏 F11").on_click(|_,window,_|window.toggle_fullscreen()))
             .child(Button::new("release-keys").label("释放按键").on_click(cx.listener(|this,_,_,_|this.send_input(json!({"type":"release"})))))
-            .child(Button::new("end-view").label("结束会话").on_click(cx.listener(|this,_,_,cx|{this.viewer.take();this.viewer_state=SessionState::default();this.image=None;cx.notify();}))))
-        .child(div().id("viewport").relative().flex_1().min_h(px(320.)).bg(rgb(0x0d1117)).rounded_lg().overflow_hidden().track_focus(&self.focus)
+            .child(Button::new("end-view").danger().label("结束会话").on_click(cx.listener(|this,_,_,cx|{if let Some(job)=&this.viewer{job.stop();}cx.notify();}))))
+        .child(div().id("viewport").relative().flex_1().min_h_0().bg(rgb(0x0d1117)).rounded_lg().overflow_hidden().track_focus(&self.focus)
             .when_some(self.image.clone(),|view,image|view.child(img(image).size_full().object_fit(ObjectFit::Contain)))
             .child(canvas(move|bounds,_,_|{if let Ok(mut saved)=capture_bounds.lock(){*saved=bounds;}},|_,_,_,_|{}).absolute().size_full())
             .on_mouse_move(cx.listener(|this,event:&MouseMoveEvent,_,_|{if let Some((x,y))=this.coordinates(event.position){this.send_input(json!({"type":"move","x":x,"y":y}));}}))
@@ -155,8 +251,13 @@ impl Workspace {
             .on_scroll(cx.listener(|this,event:&ScrollEvent,_,cx|{if this.coordinates(event.position).is_some(){let delta=event.delta.pixel_delta(px(40.));let y:f32=delta.y.into();let x:f32=delta.x.into();if y!=0.{this.send_input(json!({"type":"wheel","delta":(-y*3.).round().clamp(-1200.,1200.) as i32}));}if x!=0.{this.send_input(json!({"type":"wheel","delta":(-x*3.).round().clamp(-1200.,1200.) as i32,"horizontal":true}));}cx.stop_propagation();}}))
             .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{if event.keystroke.key!="f11"{this.key(&event.keystroke,true);cx.stop_propagation();}}))
             .on_key_up(cx.listener(|this,event:&KeyUpEvent,_,cx|{if event.keystroke.key!="f11"{this.key(&event.keystroke,false);cx.stop_propagation();}})))
-        .child(h_flex().gap_3().child(Input::new(&self.text).flex_1()).child(Button::new("send-text").label("发送文字").disabled(self.viewer_state.capabilities&CAP_INPUT==0).on_click(cx.listener(|this,_,_,cx|{let text=this.value(&this.text,cx);this.send_input(json!({"type":"text","text":text,"id":netgo_core::clock::millis().max(1)}));}))))
-        .child(h_flex().gap_3().child(Button::new("clipboard-send").label("发送剪贴板").disabled(self.viewer_state.capabilities&CAP_CLIPBOARD==0).on_click(cx.listener(|this,_,_,cx|{if let(Some(job),Some(item))=(&this.viewer,cx.read_from_clipboard()){if let Some(text)=item.text(){let _=job.command(json!({"action":"clipboard.set","text":text}));}}})))
-            .child(Button::new("clipboard-receive").label("获取远程剪贴板").disabled(self.viewer_state.capabilities&CAP_CLIPBOARD==0).on_click(cx.listener(|this,_,_,_|{if let Some(job)=&this.viewer{let _=job.command(json!({"action":"clipboard.get"}));}}))))
+        .child(h_flex().gap_2().child(Input::new(&self.text).flex_1()).child(Button::new("send-text").label("发送文字").disabled(self.viewer_state.capabilities&CAP_INPUT==0).on_click(cx.listener(|this,_,_,cx|{
+            let text=this.value(&this.text,cx);
+            if text.is_empty()||text.len()>netgo_core::remote::input::TEXT_LIMIT{this.message="文字不能为空，且不能超过 8192 字节".into();cx.notify();return;}
+            this.send_input(json!({"type":"text","text":text,"id":netgo_core::clock::millis().max(1)}));cx.notify();
+        })))
+        .when(self.viewer_state.capabilities&CAP_CLIPBOARD!=0,|v|v.child(Button::new("clipboard-send").label("发送剪贴板").on_click(cx.listener(|this,_,_,cx|{
+            if let Some(text)=cx.read_from_clipboard().and_then(|item|item.text()){this.command(json!({"action":"clipboard.set","text":text}),cx);}
+        }))).child(Button::new("clipboard-receive").label("获取剪贴板").on_click(cx.listener(|this,_,_,cx|this.command(json!({"action":"clipboard.get"}),cx))))))
     }
 }

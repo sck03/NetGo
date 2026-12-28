@@ -1,7 +1,7 @@
 use crate::{Principal, Service};
 use chrono::Duration;
 use netgo_domain::{crypto, *};
-use netgo_store::{Kind, UnitOfWork, get, list, put, transaction};
+use netgo_store::{Kind, Selection, UnitOfWork, get, list, put, select, transaction};
 use serde_json::{Value, json};
 
 impl Service {
@@ -259,7 +259,7 @@ impl Service {
             .filter(|l| l.expires_at > now())
             .collect();
         let mut routes = Vec::new();
-        for remote in list::<RemoteSession>(unit, Kind::Remote, None, "", 100_000)? {
+        for remote in select::<RemoteSession>(unit, Selection::Live)? {
             if remote.state == "closed" || remote.expires_at <= now() {
                 continue;
             }
@@ -292,32 +292,29 @@ impl Service {
     pub fn sweep(&self) -> Result<()> {
         transaction(self.repository.as_ref(), true, |unit| {
             let mut changed = false;
-            for lease in list::<Lease>(unit, Kind::Lease, None, "", 100_000)? {
-                if lease.expires_at <= now() {
-                    unit.delete(Kind::Lease, &lease.id)?;
-                    changed = true;
+            let at = now();
+            for kind in [Kind::Lease, Kind::Operation] {
+                for id in select::<String>(
+                    unit,
+                    Selection::Expired {
+                        kind,
+                        now_ms: at.timestamp_millis(),
+                    },
+                )? {
+                    unit.delete(kind, &id)?;
+                    changed |= matches!(kind, Kind::Lease);
                 }
             }
-            for mut remote in list::<RemoteSession>(unit, Kind::Remote, None, "", 100_000)? {
+            let before = (at - Duration::hours(24)).to_rfc3339();
+            for id in select::<String>(unit, Selection::OldHistory { before: &before })? {
+                unit.delete(Kind::Remote, &id)?;
+            }
+            for mut remote in select::<RemoteSession>(unit, Selection::Live)? {
                 if remote.state != "closed" && !self.remote_valid(unit, &remote)? {
                     remote.close(now(), "authorization_expired");
                     put(unit, Kind::Remote, &remote.id, &remote)?;
                     Self::audit(unit, "system", "remote.session.expire", &remote.id)?;
                     changed = true;
-                } else if remote.state == "closed" && remote.closed_at + Duration::hours(24) < now()
-                {
-                    unit.delete(Kind::Remote, &remote.id)?;
-                }
-            }
-            for operation in unit.list(Kind::Operation, None, "", 100_000)? {
-                if operation["expires_at"]
-                    .as_str()
-                    .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
-                    .is_some_and(|v| v < now())
-                {
-                    if let Some(key) = operation["_storage_key"].as_str() {
-                        unit.delete(Kind::Operation, key)?;
-                    }
                 }
             }
             if changed {

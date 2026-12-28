@@ -38,7 +38,7 @@ jobs:
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: '26.15.1'
-      - run: npm ci --ignore-scripts && npm run build
+      - run: npm ci --ignore-scripts && npm test && npm run build
       - run: cargo fmt --all --check
       - run: cargo test --locked -p netgo-domain -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
       - run: python3 -B scripts/check-rust.py
@@ -167,6 +167,9 @@ jobs:
       - uses: android-actions/setup-android@v4.0.4
       - run: sdkmanager 'ndk;30.0.16248370' 'cmake;3.31.6' 'platforms;android-37.2' 'build-tools;37.0.0'
       - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target android --arch arm64
+      - name: Verify Android inventory and status contracts
+        working-directory: apps/android
+        run: ./gradlew --no-daemon --console=plain testFullReleaseUnitTest --tests org.netgo.client.RemoteHostPageTest
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: android-client
@@ -184,6 +187,11 @@ jobs:
         with:
           toolchain: '1.101.0'
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Verify Swift inventory and status contracts
+        run: |
+          mkdir -p .cache/tests/ios
+          swiftc apps/apple/Shared/RemoteHostPage.swift apps/apple/tests/RemoteHostPageTests.swift -o .cache/tests/ios/inventory
+          .cache/tests/ios/inventory tests/contracts/remote-inventory.json assets/i18n/remote-status.json
       - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target ios --arch arm64
       - uses: actions/upload-artifact@v7.0.2
         with:

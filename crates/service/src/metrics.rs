@@ -15,6 +15,7 @@ pub struct Metrics {
     pub active: AtomicU64,
     peak_rss: AtomicU64,
     failures: Mutex<VecDeque<Instant>>,
+    host: Mutex<Option<(Instant, Value)>>,
 }
 impl Metrics {
     pub fn failed_auth(&self) {
@@ -38,10 +39,24 @@ impl Metrics {
         failures.len()
     }
     pub fn sample(&self, database: &Path) -> Value {
-        let system = sysinfo::System::new_all().ok();
-        let process = sysinfo::get_current_pid()
-            .ok()
-            .and_then(|pid| system.as_ref().and_then(|system| system.process(pid)));
+        let mut cached = self.host.lock().ok();
+        if let Some((at, value)) = cached.as_deref().and_then(|c| c.as_ref())
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return value.clone();
+        }
+        let mut system = sysinfo::System::new().ok();
+        let process = sysinfo::get_current_pid().ok().and_then(|pid| {
+            let system = system.as_mut()?;
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[pid]),
+                true,
+                sysinfo::ProcessRefreshKind::nothing()
+                    .with_memory()
+                    .with_cpu(),
+            );
+            system.process(pid)
+        });
         let rss = process.map(|p| p.memory()).unwrap_or(0);
         self.peak_rss.fetch_max(rss, Ordering::Relaxed);
         let cpu = process.map(|p| p.accumulated_cpu_time() as f64 / 1000.0);
@@ -52,7 +67,11 @@ impl Metrics {
                 .filter(|d| database.starts_with(d.mount_point()))
                 .max_by_key(|d| d.mount_point().as_os_str().len())
         });
-        json!({"process_cpu_seconds":cpu,"process_max_rss_bytes":self.peak_rss.load(Ordering::Relaxed),"process_rss_bytes":rss,
-            "database_disk_available_bytes":disk.map(|d|d.available_space()),"database_disk_total_bytes":disk.map(|d|d.total_space())})
+        let value = json!({"process_cpu_seconds":cpu,"process_max_rss_bytes":self.peak_rss.load(Ordering::Relaxed),"process_rss_bytes":rss,
+            "database_disk_available_bytes":disk.map(|d|d.available_space()),"database_disk_total_bytes":disk.map(|d|d.total_space())});
+        if let Some(cache) = cached.as_deref_mut() {
+            *cache = Some((Instant::now(), value.clone()));
+        }
+        value
     }
 }

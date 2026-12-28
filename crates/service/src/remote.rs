@@ -1,8 +1,10 @@
 //! Site remote authorization. Media and socket ownership remain in the client runtime.
+#[cfg(test)]
+mod inventory_tests;
 use crate::{Principal, Service};
 use chrono::Duration;
 use netgo_domain::{crypto, ticket, *};
-use netgo_store::{Kind, UnitOfWork, get, list, put, transaction};
+use netgo_store::{Kind, Selection, UnitOfWork, get, list, put, select, transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -60,7 +62,7 @@ impl Service {
         predicate: impl Fn(&RemoteSession) -> bool,
         reason: &str,
     ) -> Result<()> {
-        for mut remote in list::<RemoteSession>(unit, Kind::Remote, None, "", 100_000)? {
+        for mut remote in select::<RemoteSession>(unit, Selection::Live)? {
             if predicate(&remote) && remote.close(now(), reason) {
                 put(unit, Kind::Remote, &remote.id, &remote)?;
                 Self::audit(unit, "system", "remote.session.close", &remote.id)?;
@@ -349,24 +351,15 @@ impl Service {
                 }
                 return self.authorization(unit, remote);
             }
-            let remotes: Vec<RemoteSession> = list(unit, Kind::Remote, None, "", 65_537)?;
-            if remotes.len() >= 65_536 {
+            if unit.remote_count()? >= 65_536 {
                 return Err(Error::Capacity("remote_capacity_exceeded"));
             }
-            let latest = remotes
-                .iter()
-                .filter(|r| r.controller_id == current.device.id)
-                .map(|r| r.generation)
-                .max()
-                .unwrap_or(0);
+            let latest = unit.generation(&current.device.id)?;
             if request.generation <= latest {
                 return Err(Error::Conflict);
             }
             let mut active = 0;
-            for mut remote in remotes {
-                if remote.state == "closed" {
-                    continue;
-                }
+            for mut remote in select::<RemoteSession>(unit, Selection::Live)? {
                 if !self.remote_valid(unit, &remote)? {
                     remote.close(now(), "authorization_expired");
                     put(unit, Kind::Remote, &remote.id, &remote)?;
@@ -556,91 +549,98 @@ impl Service {
     ) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {
             let current = Self::principal(unit, &principal.token_hash, admin)?;
-            let grants: Vec<RemoteGrant> = list(
+            let at = now();
+            let rows: Vec<Host> = select(
                 unit,
-                Kind::Grant,
-                if admin { None } else { Some(&current.user.id) },
-                "",
-                100_000,
+                Selection::Hosts {
+                    after,
+                    host: host_id,
+                    owner: (!admin).then_some(current.user.id.as_str()),
+                    search: q,
+                    now_ms: at.timestamp_millis(),
+                },
             )?;
-            let remote_rows: Vec<RemoteSession> = list(unit, Kind::Remote, None, "", 100_000)?;
-            let rows: Vec<Host> = list::<Host>(unit, Kind::Host, None, after, 100_000)?
-                .into_iter()
-                .filter(|host| {
-                    host_id.is_none_or(|id| id == host.id)
-                        && (q.is_empty()
-                            || format!("{} {} {}", host.id, host.name, host.platform)
-                                .to_lowercase()
-                                .contains(&q.to_lowercase()))
-                        && (admin
-                            || grants.iter().any(|g| {
-                                g.host_id == host.id
-                                    && g.capabilities & CAP_VIEW != 0
-                                    && (never(g.expires_at) || g.expires_at > now())
-                            }))
-                })
-                .take(51)
-                .collect();
+            let page: Vec<_> = rows.iter().take(50).map(|h| h.id.as_str()).collect();
+            let remote_rows: Vec<RemoteSession> = select(
+                unit,
+                Selection::PageSessions {
+                    hosts: &page,
+                    now_ms: at.timestamp_millis(),
+                },
+            )?;
             let next = if rows.len() > 50 {
                 rows[49].id.clone()
             } else {
                 String::new()
             };
-            let mut hosts = Vec::new();
+            let active = if admin {
+                0
+            } else {
+                select::<u32>(
+                    unit,
+                    Selection::ActiveCount {
+                        owner: &current.user.id,
+                        now_ms: at.timestamp_millis(),
+                    },
+                )?
+                .into_iter()
+                .next()
+                .ok_or(Error::Protocol)?
+            };
+            let mut hosts = Vec::with_capacity(page.len());
             let mut users = serde_json::Map::new();
             for host in rows.into_iter().take(50) {
                 let device: Device = get(unit, Kind::Device, &host.id)?;
                 let lease = Self::active_lease(unit, &device).ok();
-                let status = if !host.enabled {
-                    "disabled"
-                } else if host.last_seen + Duration::seconds(15) <= now() {
-                    "offline"
-                } else if lease.is_none() {
-                    "vpn_disconnected"
-                } else if remote_rows
-                    .iter()
-                    .any(|r| r.host_id == host.id && r.state != "closed" && r.expires_at > now())
-                {
-                    "busy"
+                let status = HostStatus::at(
+                    &host,
+                    at,
+                    lease.is_some(),
+                    remote_rows.iter().any(|r| r.host_id == host.id),
+                );
+                let grant = if admin {
+                    None
                 } else {
-                    "ready"
-                };
-                let mut value = json!({"id":host.id,"name":host.name,"platform":host.platform,"capabilities":host.capabilities,"require_consent":host.require_consent,
-                    "status":status,"desktop_scope":"logged_in_user","revision":host.revision,"last_seen":host.last_seen});
-                if !admin {
-                    if let Some(grant) = grants.iter().find(|g| g.host_id == host.id) {
-                        value["capabilities"] = (host.capabilities & grant.capabilities).into();
-                        value["grant_revision"] = grant.revision.into();
-                        value["expires_at"] = serde_json::to_value(grant.expires_at)?;
+                    let grant: RemoteGrant = get(
+                        unit,
+                        Kind::Grant,
+                        &crypto::hash(format!("{}:{}", current.user.id, host.id)),
+                    )?;
+                    if grant.user_id != current.user.id
+                        || grant.host_id != host.id
+                        || (!never(grant.expires_at) && grant.expires_at <= at)
+                    {
+                        return Err(Error::Forbidden);
                     }
-                    value["connect_error"] = if status == "ready" { "" } else { status }.into();
-                }
-                hosts.push(value);
+                    Some(grant)
+                };
+                hosts.push(HostSummary::new(
+                    host,
+                    status,
+                    grant,
+                    &current.device.id,
+                    current.user.max_remote_sessions,
+                    active,
+                ));
                 if let Ok(user) = get::<User>(unit, Kind::User, &device.user_id) {
                     users.insert(user.id, user.alias.into());
                 }
             }
-            let sessions: Vec<Value> = remote_rows.iter().filter(|r|r.state!="closed" && r.expires_at>now() && (admin || r.user_id==current.user.id)).map(|r|json!({"id":r.id,"user_id":r.user_id,"controller_id":r.controller_id,"host_id":r.host_id,"grant_id":r.grant_id,"policy_revision":r.policy_revision,"capabilities":r.capabilities,"state":r.state})).collect();
-            let generation = remote_rows
-                .iter()
-                .filter(|r| r.controller_id == current.device.id)
-                .map(|r| r.generation)
-                .max()
-                .unwrap_or(0)
+            let sessions: Vec<Value> = remote_rows.iter()
+                .filter(|r| r.state != "closed" && r.expires_at > at && (admin || r.user_id == current.user.id))
+                .map(|r| json!({
+                    "id": r.id, "user_id": r.user_id, "controller_id": r.controller_id,
+                    "host_id": r.host_id, "grant_id": r.grant_id, "policy_revision": r.policy_revision,
+                    "capabilities": r.capabilities, "state": r.state
+                })).collect();
+            let generation = unit
+                .generation(&current.device.id)?
                 .checked_add(1)
                 .ok_or(Error::Conflict)?;
             Ok(
                 json!({"hosts":hosts,"sessions":sessions,"next_after":next,"users":users,"next_generation":generation,"server_unix_ms":now().timestamp_millis()}),
             )
         })
-    }
-    pub fn grant_page(
-        &self,
-        principal: &Principal,
-        after: &str,
-        host: Option<&str>,
-    ) -> Result<Value> {
-        self.grant_page_filter(principal, after, host, None)
     }
     pub fn grant_page_filter(
         &self,
@@ -651,12 +651,14 @@ impl Service {
     ) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;
-            let rows: Vec<RemoteGrant> =
-                list::<RemoteGrant>(unit, Kind::Grant, user, after, 100_000)?
-                    .into_iter()
-                    .filter(|g| host.is_none_or(|id| id == g.host_id))
-                    .take(51)
-                    .collect();
+            let rows: Vec<RemoteGrant> = select(
+                unit,
+                Selection::Grants {
+                    after,
+                    host,
+                    owner: user,
+                },
+            )?;
             let next = if rows.len() > 50 {
                 rows[49].id.clone()
             } else {
@@ -679,16 +681,14 @@ impl Service {
     pub fn history(&self, principal: &Principal, before: &str) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;
-            let mut rows: Vec<RemoteSession> =
-                list::<RemoteSession>(unit, Kind::Remote, None, "", 100_000)?
-                    .into_iter()
-                    .filter(|r| r.state == "closed" && r.closed_at + Duration::hours(24) > now())
-                    .collect();
-            rows.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
-            rows.retain(|r| {
-                before.is_empty()
-                    || format!("{}|{}", r.created_at.to_rfc3339(), r.id).as_str() < before
-            });
+            let since = (now() - Duration::hours(24)).to_rfc3339();
+            let rows: Vec<RemoteSession> = select(
+                unit,
+                Selection::History {
+                    before,
+                    since: &since,
+                },
+            )?;
             let next = if rows.len() > 50 {
                 format!("{}|{}", rows[49].created_at.to_rfc3339(), rows[49].id)
             } else {

@@ -22,7 +22,7 @@ const label = (bits: number) => permissions.filter(p => bits & p.bit).map(p => p
 const hints: Record<string, string> = {
   ready: '主机与 VPN 在线。连接时还需核对账号授权、配额和系统权限。', busy: '已有远控会话，请在结束后重试。',
   offline: '请在对方电脑上重新开启远程桌面共享。', disabled: '请让对方在客户端点击“允许本机远控”。',
-  vpn_offline: '请让对方先登录站点并连接 VPN。',
+  vpn_disconnected: '请让对方先登录站点并连接 VPN。',
 }
 function chooseHost(host: Host) {
   hostID.value = host.id
@@ -92,16 +92,16 @@ onMounted(() => { stopPoll = visiblePoll(refresh, () => pollDelay(activeSessions
 onUnmounted(() => { alive = false; query.invalidate(); stopPoll?.(); clearTimeout(searchTimer) })
 </script>
 <template>
-  <div class="panel-heading remote-heading"><div><h2>让远程协助更简单</h2><p>对方开启共享 → 管理员授予桌面权限 → 用户在客户端连接。</p></div><button class="secondary" :disabled="busy || loading" @click="refresh()">{{ loading ? '刷新中…' : '刷新状态' }}</button></div>
+  <div class="panel-heading remote-heading"><div><p>主机开启共享后，在此为账号分配观看、控制和文件传输权限。</p></div><button class="secondary" :disabled="busy || loading" @click="refresh()">{{ loading ? '刷新中…' : '刷新状态' }}</button></div>
   <p v-if="error || loadError" class="alert error" role="alert">{{ error || loadError }}<span v-if="loaded && loadError"> · 当前显示上次成功获取的数据。</span></p>
   <p v-if="notice" class="alert" role="status">{{ notice }}</p>
   <div class="stats remote-stats"><section class="card"><span>本页电脑</span><strong>{{ loaded ? inventory.hosts.length : '—' }}</strong></section><section class="card"><span>本页主机就绪</span><strong>{{ loaded ? readyCount : '—' }}</strong></section><section class="card"><span>本页会话</span><strong>{{ loaded ? activeSessions.length : '—' }}</strong></section></div>
   <section class="card" :aria-busy="loading">
     <div class="panel-heading"><div><h3>远程主机</h3><p>桌面权限需要单独授予。这里只管理站点授权。独立直连由被控端在本机确认，不经过站点。</p></div><small class="muted" v-if="updated">更新于 {{ updated }}</small></div>
-    <div class="filter-bar"><label class="search-field">查找电脑<input v-model="search" type="search" maxlength="128" placeholder="搜索所有电脑的名称或系统"></label><label>本页状态<select v-model="statusFilter"><option value="all">全部状态</option><option value="ready">主机就绪</option><option value="busy">正在使用</option><option value="offline">主机失联</option><option value="vpn_offline">VPN 未连接</option><option value="disabled">共享已关闭</option></select></label></div>
+    <div class="filter-bar"><label class="search-field">查找电脑<input v-model="search" type="search" maxlength="128" placeholder="搜索所有电脑的名称或系统"></label><label>本页状态<select v-model="statusFilter"><option value="all">全部状态</option><option value="ready">主机就绪</option><option value="busy">正在使用</option><option value="offline">主机失联</option><option value="vpn_disconnected">VPN 未连接</option><option value="disabled">共享已关闭</option></select></label></div>
     <div class="host-grid">
       <article v-for="host in filteredHosts" :key="host.id" class="host-card" :class="{ selected: hostID === host.id }">
-        <div class="panel-heading"><div class="host-identity"><span class="device-icon" aria-hidden="true">▣</span><div><h4>{{ host.name }}</h4><small>{{ host.platform }}</small></div></div><span class="status-pill" :class="host.status">{{ hostStatusLabel(host.status) }}</span></div>
+        <div class="panel-heading"><div class="host-identity"><svg class="device-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-5 0h10"/></svg><div><h4>{{ host.name }}</h4><small>{{ host.platform }}</small></div></div><span class="status-pill" :class="host.status">{{ hostStatusLabel(host.status) }}</span></div>
         <p class="host-hint">{{ hints[host.status] || '请刷新状态，或检查客户端版本。' }}</p>
         <small class="muted">最近在线：{{ host.last_seen && !host.last_seen.startsWith('0001-') ? new Date(host.last_seen).toLocaleString() : '暂无记录' }}</small>
         <div class="capability-tags"><span v-for="permission in permissions.filter(p => host.capabilities & p.bit)" :key="permission.bit">{{ permission.name }}</span></div>

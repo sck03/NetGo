@@ -1,10 +1,5 @@
 import SwiftUI
 import UniformTypeIdentifiers
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
 
 private struct ViewerPermissions: View {
     @Binding var mask: UInt32
@@ -25,169 +20,183 @@ private struct ViewerPermissions: View {
 
 struct ClientView: View {
     @ObservedObject var model: ClientModel
-    let remoteOnly: Bool
-    init(model: ClientModel, remoteOnly: Bool = false) {_model=ObservedObject(wrappedValue:model);self.remoteOnly=remoteOnly}
-    @State private var importing = false
     @Environment(\.scenePhase) private var scenePhase
+    @State private var importing = false
     @State private var uploadEpoch: UInt64?
     @State private var invitation = ""
     @State private var destination: String?
-    @State private var directAddress = ""
-    @State private var directMapping = ""
-    private var directPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            TextField("粘贴对方的直连邀请", text: $invitation).textFieldStyle(.roundedBorder).autocorrectionDisabled()
-                .onChange(of: invitation) { _, value in
-                    model.directRequest = 1
-                    destination = model.directDevice.destination(value.trimmingCharacters(in: .whitespacesAndNewlines))
-                }
-            if let destination {
-                Text("目标地址：" + destination).font(.caption).textSelection(.enabled)
-            } else if !invitation.isEmpty {
-                Text("邀请无效，请粘贴另一台设备的完整邀请。").font(.caption).foregroundStyle(.red)
-            }
-            if !model.directDevice.error.isEmpty {
-                Text(model.directDevice.error).font(.caption).foregroundStyle(.red)
-                Button("重试设备身份") { model.retryDirectIdentity() }
-            }
-            Text("本机设备码（重启后保持不变）：" + model.directDevice.code).font(.caption).textSelection(.enabled)
-            ViewerPermissions(mask: $model.directRequest).disabled(destination == nil || model.remoteCapabilities != 0)
-            Button("连接远程桌面") { model.viewDirect(invitation) }.buttonStyle(.borderedProminent)
-                .disabled(destination == nil || model.remoteCapabilities != 0)
-#if os(macOS)
-            Divider()
-            Label("共享此 Mac", systemImage: "desktopcomputer").font(.headline)
-            TextField("共享使用的本机 IP", text: $directAddress).textFieldStyle(.roundedBorder).disabled(model.directSharing)
-            TextField("已配置的对外 IP@端口（可选）", text: $directMapping).textFieldStyle(.roundedBorder).disabled(model.directSharing)
-            hostQualityPicker
-            Button("直连共享此 Mac") { model.shareDirect(directAddress, mapping: directMapping) }.disabled(directAddress.isEmpty || model.directSharing || model.directDevice.identity == nil)
-            DisclosureGroup("已授权的控制端（\(model.directGrants.count)/12）") {
-                ForEach(model.directGrants) { item in
-                    VStack(alignment:.leading) {
-                        Text(item.code).font(.caption).textSelection(.enabled)
-                        Text(item.description).font(.caption)
-                        Button("撤销并停止共享",role:.destructive) { model.revokeDirect(item.code) }
-                    }
-                }
-                if model.directGrants.isEmpty { Text("在本机确认连接时，可选择免确认 1、7 或 30 天。").font(.caption) }
-            }
-            Toggle("允许上述已授权设备在用户登录后恢复共享（原 IP）",isOn:Binding(
-                get:{model.directResume},set:{model.setDirectResume($0,address:directAddress,mapping:directMapping)}))
-            if !model.directInvitation.isEmpty {
-                Text(model.directInvitation).textSelection(.enabled).font(.caption)
-            }
-            if model.directSharing { Button("停止直连共享") { model.stopSharing() } }
-            Text(model.sharingMessage).font(.caption)
-            Text("授权增删或替换后需重新勾选登录恢复。锁屏会停止共享，不提供登录前或安全桌面控制。").font(.caption)
-#endif
-        }
-        .onChange(of:model.directDevice.code) { _, _ in
-            model.directRequest=1;destination=model.directDevice.destination(invitation.trimmingCharacters(in:.whitespacesAndNewlines))
-        }
-#if os(macOS)
-        .onAppear {
-            if directAddress.isEmpty, let saved=model.directDevice.state(), !saved.resume.isEmpty {
-                directAddress=saved.resume;directMapping=saved.mapping
-            }
-        }
-#endif
-    }
+    @State private var search = ""
+    @State private var page = Page.devices
+    private enum Page { case devices, network, transfers, identity }
+
     var body: some View {
-        GeometryReader { geometry in
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("NetGo 远程桌面").font(.title2.bold())
-                    Text("连接设备与本机共享独立管理").font(.caption).foregroundStyle(.secondary)
-                }
-                workspace(width: geometry.size.width, height: geometry.size.height)
-            }.padding(16).background(RemotePalette.canvas)
+        TabView(selection: $page) {
+            NavigationStack {
+                devices.navigationTitle(model.viewing ? "远程会话" : "设备")
+                    .navigationBarTitleDisplayMode(model.viewing ? .inline : .large)
+            }
+            .tabItem { Label("设备", systemImage: "desktopcomputer") }.tag(Page.devices)
+            NavigationStack { network.navigationTitle("站点网络") }
+                .tabItem { Label("网络", systemImage: "network") }.tag(Page.network)
+            NavigationStack {
+                List {
+                    Section("当前会话") {
+                        if model.viewing {
+                            TransferTools(model: model, upload: upload)
+                        } else {
+                            Label("连接设备后可传输文件", systemImage: "folder").foregroundStyle(.secondary)
+                        }
+                        if !model.viewerMessage.isEmpty { Text(model.viewerMessage).font(.footnote) }
+                    }
+                    Section { RemoteDownloadsView(store: model.downloads) }
+                }.buttonStyle(.borderless).navigationTitle("文件传输")
+            }
+            .tabItem { Label("传输", systemImage: "arrow.left.arrow.right") }.tag(Page.transfers)
+            NavigationStack {
+                List {
+                    Section("本机设备码") {
+                        if model.directDevice.code.isEmpty {
+                            identityError
+                        } else {
+                            Text(model.directDevice.code).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                            ShareLink(item: model.directDevice.code) { Label("分享设备码", systemImage: "square.and.arrow.up") }
+                        }
+                    }
+                    Section("关于") {
+                        LabeledContent("NetGo", value: Bundle.main.object(forInfoDictionaryKey: "NetGoBuildVersion") as? String ?? "")
+                        Text("每次连接默认仅观看。键鼠、声音、剪贴板和文件访问均需单独申请。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }.navigationTitle("本机")
+            }
+            .tabItem { Label("本机", systemImage: "person.crop.circle") }.tag(Page.identity)
         }
-        .tint(RemotePalette.accent).buttonStyle(.bordered).controlSize(.large)
-#if os(iOS)
+        .tint(RemotePalette.accent)
         .scrollDismissesKeyboard(.interactively)
-#endif
         .onAppear { model.setVisible(scenePhase == .active) }
         .onDisappear { model.setVisible(false) }
         .onChange(of: scenePhase) { _, value in model.setVisible(value == .active) }
+        .onChange(of: model.remoteReady) { _, ready in if ready { model.loadHosts() } }
+        .onChange(of: model.directDevice.code) { _, _ in validateInvitation() }
         .modifier(ClientImport(model: model, importing: $importing, uploadEpoch: uploadEpoch))
     }
-    @ViewBuilder private func workspace(width: CGFloat, height: CGFloat) -> some View {
-        if width >= 900 {
-            HStack(alignment: .top, spacing: 16) {
-                ScrollView { connectionContent }.frame(width: 320)
-                ScrollView { session(height: height) }.frame(maxWidth: .infinity)
-            }
-        } else {
+
+    private func upload() {
+        uploadEpoch = model.transfers.epoch
+        importing = true
+    }
+
+    private func validateInvitation() {
+        model.directRequest = 1
+        destination = model.directDevice.destination(invitation.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    @ViewBuilder private var devices: some View {
+        GeometryReader { size in
             ScrollView {
-                VStack(spacing: 16) {
-#if os(macOS)
-                    connectionContent
-#else
-                    if model.remoteCapabilities == 0 { connectionContent }
-#endif
-                    session(height: height)
+                if model.viewing {
+                    RemoteSessionView(model: model, stageHeight: max(185, size.size.height * 0.58), upload: upload)
+                } else {
+                    let layout = size.size.width >= 750
+                        ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                        : AnyLayout(VStackLayout(spacing: 16))
+                    layout {
+                        directPanel
+                        siteRemotePanel
+                    }
                 }
             }
+            .contentMargins(.horizontal, 16)
+            .contentMargins(.vertical, 12)
+            .background(RemotePalette.canvas)
         }
     }
-    private func session(height: CGFloat) -> some View {
-        RemoteSessionView(model: model, stageHeight: max(200, min(520, height * 0.55))) {
-            uploadEpoch = model.transfers.epoch; importing = true
-        }
+
+    @ViewBuilder private var identityError: some View {
+        Text(model.directDevice.error).font(.footnote).foregroundStyle(.red)
+        Button("重试设备身份") { model.retryDirectIdentity() }
     }
-    private var connectionContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if !remoteOnly { siteNetworkPanel }
-            RemoteCard("连接远程设备", subtitle: "独立直连 · 无需站点账号") { directPanel }
-            if !remoteOnly { siteRemotePanel }
-        }
-    }
-    private var siteNetworkPanel: some View {
-        RemoteCard("站点网络") {
-            HStack { Text("连接账号").font(.subheadline); Spacer(); Button("导入站点") { uploadEpoch = nil; importing = true } }
-            Picker("站点",selection:$model.selected) { ForEach(model.sites) { Text($0.name).tag($0.id) } }
-            TextField("账号",text:$model.alias).textFieldStyle(.roundedBorder)
-            SecureField("密码",text:$model.password).textFieldStyle(.roundedBorder)
-            Toggle("替换此账号的其他连接",isOn:$model.replaceSessions).disabled(model.connected)
-            Toggle("通过旁路由访问互联网（需要账号授权）",isOn:$model.internet).disabled(model.connected)
-            HStack { Button("连接") { model.connect() }.disabled(model.connected); Button("断开") { model.disconnect() }; Spacer(); Text(model.message).font(.caption) }
-            if model.connected && !model.traffic.isEmpty { Text(model.traffic).font(.caption).monospacedDigit() }
-            ForEach(model.resources,id: \.self) { Text($0).font(.caption) }
-        }
-    }
-    private var siteRemotePanel: some View {
-        RemoteCard("站点远程桌面") {
-            Button("刷新主机") { model.loadHosts() }.disabled(!model.remoteReady || model.hostsLoading)
-            ViewerPermissions(mask: $model.siteRequest).disabled(model.remoteCapabilities != 0)
-                .onChange(of: model.selected) { _, _ in model.siteRequest = 1 }
-            VStack(alignment: .leading, spacing: 8) { ForEach(model.hosts) { host in Button(host.label) { model.view(host) }
-                .disabled(!host.ready || !model.remoteReady || model.remoteCapabilities != 0) } }
-            if model.hostsLoading { ProgressView("正在加载主机…") }
-            if model.hostsHaveMore { Button("加载更多主机") { model.loadHosts(more: true) }.disabled(model.hostsLoading || !model.remoteReady) }
-#if os(macOS)
-            Divider()
-            Text("此 Mac 的站点桌面共享")
-            Toggle("无人值守：保存凭据并在登录后恢复（连接前开启）", isOn: Binding(get: { model.sharing.requested }, set: model.setUnattended))
-                .disabled(model.connected && !model.sharing.requested)
-            Text(model.sharing.status).font(.caption)
-            hostQualityPicker
-            HStack {
-                Button("共享此 Mac") { model.shareDesktop() }.disabled(!model.remoteReady || model.directSharing)
-                Button("停止站点共享") { model.stopSharing() }.disabled(model.directSharing)
+
+    private var directPanel: some View {
+        RemoteCard("独立直连", subtitle: "输入对方提供的邀请，无需站点账号") {
+            TextField("粘贴直连邀请", text: $invitation)
+                .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .onChange(of: invitation) { _, _ in validateInvitation() }
+            if !model.directDevice.error.isEmpty { identityError }
+            else if let destination {
+                Label(destination, systemImage: "link").textSelection(.enabled).font(.footnote)
+            } else if !invitation.isEmpty {
+                Text("邀请无效，请粘贴另一台设备的完整邀请。").font(.footnote).foregroundStyle(.red)
             }
-            if !model.directSharing { Text(model.sharingMessage).font(.caption) }
-            Divider()
-#endif
+            ViewerPermissions(mask: $model.directRequest).disabled(destination == nil)
+            Button { model.viewDirect(invitation) } label: {
+                Label("连接远程桌面", systemImage: "arrow.right").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large).disabled(destination == nil)
+            if !model.viewerMessage.isEmpty { Text(model.viewerMessage).font(.footnote).textSelection(.enabled) }
         }
     }
-#if os(macOS)
-    private var hostQualityPicker: some View {
-        Picker("本机共享画质（下次连接生效）",selection:$model.hostQuality) {
-            Text("默认").tag(0);Text("省流 15 FPS").tag(1);Text("均衡 30 FPS").tag(2)
-            Text("清晰 30 FPS").tag(3);Text("流畅 60 FPS").tag(4)
+
+    private var siteRemotePanel: some View {
+        RemoteCard("站点设备") {
+            if model.remoteReady {
+                HStack {
+                    TextField("搜索已加载的设备", text: $search).textFieldStyle(.roundedBorder)
+                    Button { model.loadHosts() } label: { Label("刷新主机", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
+                        .disabled(model.hostsLoading)
+                }
+                ViewerPermissions(mask: $model.siteRequest)
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(model.hosts.filter { search.isEmpty || $0.name.localizedStandardContains(search) }) { host in
+                        Button { model.view(host) } label: {
+                            Label(host.label, systemImage: "desktopcomputer").font(.subheadline).multilineTextAlignment(.leading)
+                        }.disabled(!host.ready)
+                    }
+                }
+                if model.hostsLoading { ProgressView("正在加载主机…") }
+                if model.hostsHaveMore {
+                    Button("加载更多主机") { model.loadHosts(more: true) }.disabled(model.hostsLoading)
+                }
+                Text(model.message).foregroundStyle(.secondary).font(.footnote)
+            } else {
+                Text("连接站点网络后，这里会显示已授权的设备。").foregroundStyle(.secondary)
+                Button("前往网络") { page = .network }.buttonStyle(.bordered)
+            }
         }
     }
-#endif
+
+    private var network: some View {
+        Form {
+            Section {
+                Label(model.message, systemImage: model.connected ? "network" : "network.slash")
+                if !model.traffic.isEmpty { Text(model.traffic).font(.footnote).monospacedDigit() }
+            }
+            Section("站点") {
+                if !model.sites.isEmpty {
+                    Picker("当前站点", selection: $model.selected) {
+                        ForEach(model.sites) { Text($0.name).tag($0.id) }
+                    }.disabled(model.connected)
+                }
+                Button { uploadEpoch = nil; importing = true } label: {
+                    Label("导入站点配置", systemImage: "square.and.arrow.down")
+                }.disabled(model.connected)
+            }
+            if model.connected {
+                Section { Button("断开站点网络", role: .destructive) { model.disconnect() } }
+            } else if !model.sites.isEmpty {
+                Section("连接账号") {
+                    TextField("账号", text: $model.alias).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("密码", text: $model.password).textContentType(.password)
+                    Toggle("替换此账号的其他连接", isOn: $model.replaceSessions)
+                    Toggle("通过旁路由访问互联网", isOn: $model.internet)
+                    Button("连接站点") { model.connect() }.disabled(model.alias.isEmpty || model.password.isEmpty)
+                }
+            }
+            if !model.resources.isEmpty {
+                Section("可访问资源") { ForEach(model.resources, id: \.self) { Text($0) } }
+            }
+        }
+    }
 }
 
 private struct ClientImport: ViewModifier {

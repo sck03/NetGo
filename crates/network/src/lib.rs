@@ -290,10 +290,17 @@ struct Counters {
     rx: std::sync::atomic::AtomicU64,
     tx: std::sync::atomic::AtomicU64,
 }
+// Replace the entire immutable routing snapshot after validating a plan.
+#[derive(Default)]
+struct PeerTable {
+    by_id: BTreeMap<String, Arc<PeerTunnel>>,
+    by_ip: BTreeMap<Ipv4Addr, Arc<PeerTunnel>>,
+}
+type PeerState = Arc<RwLock<Arc<PeerTable>>>;
 pub struct Network {
     secret: [u8; 32],
     socket: Arc<UdpSocket>,
-    peers: Arc<RwLock<BTreeMap<String, Arc<PeerTunnel>>>>,
+    peers: PeerState,
     filter: Arc<RwLock<Option<Filter>>>,
     stop: Option<watch::Sender<bool>>,
     tasks: Vec<JoinHandle<()>>,
@@ -360,7 +367,7 @@ impl Network {
         Ok(Self {
             secret,
             socket: Arc::new(socket(0)?),
-            peers: Arc::new(RwLock::new(BTreeMap::new())),
+            peers: PeerState::default(),
             filter: Arc::new(RwLock::new(None)),
             stop: None,
             tasks: vec![],
@@ -438,7 +445,7 @@ impl Network {
     pub fn stats(&self) -> (u64, u64, String) {
         use std::sync::atomic::Ordering;
         let relay = self.peers.read().ok().is_some_and(|p| {
-            p.values().any(|peer| {
+            p.by_id.values().any(|peer| {
                 peer.endpoint
                     .lock()
                     .ok()
@@ -565,11 +572,12 @@ impl Network {
         self.sync_peers(peers, &local.to_string())
     }
     fn sync_peers(&self, peers: Vec<Peer>, local: &str) -> Result<()> {
-        let mut state = self
+        let previous = self
             .peers
-            .write()
-            .map_err(|_| Error::Platform("peer state poisoned".into()))?;
-        state.retain(|id, _| peers.iter().any(|peer| peer.id == *id));
+            .read()
+            .map_err(|_| Error::Platform("peer state poisoned".into()))?
+            .clone();
+        let mut next = PeerTable::default();
         for peer in peers {
             if peer.ip == local {
                 continue;
@@ -581,11 +589,20 @@ impl Network {
             else {
                 continue;
             };
-            if let Some(existing) = state.get(&peer.id) {
+            let ip = peer
+                .ip
+                .parse::<Ipv4Addr>()
+                .map_err(|_| Error::Invalid("invalid_peer_ip"))?;
+            if next.by_ip.contains_key(&ip) || next.by_id.contains_key(&peer.id) {
+                return Err(Error::Invalid("duplicate_peer"));
+            }
+            if let Some(existing) = previous.by_id.get(&peer.id) {
                 if existing.peer.public_key == peer.public_key
                     && existing.peer.ip == peer.ip
                     && existing.peer.endpoints == peer.endpoints
                 {
+                    next.by_ip.insert(ip, existing.clone());
+                    next.by_id.insert(peer.id, existing.clone());
                     continue;
                 }
             }
@@ -603,17 +620,20 @@ impl Network {
                 index,
                 None,
             );
-            state.insert(
-                peer.id.clone(),
-                Arc::new(PeerTunnel {
-                    peer,
-                    tunnel: Mutex::new(tunnel),
-                    endpoint: Mutex::new(endpoint),
-                    started: std::sync::atomic::AtomicBool::new(false),
-                    last_rx: std::sync::atomic::AtomicU64::new(0),
-                }),
-            );
+            let tunnel = Arc::new(PeerTunnel {
+                peer,
+                tunnel: Mutex::new(tunnel),
+                endpoint: Mutex::new(endpoint),
+                started: std::sync::atomic::AtomicBool::new(false),
+                last_rx: std::sync::atomic::AtomicU64::new(0),
+            });
+            next.by_id.insert(tunnel.peer.id.clone(), tunnel.clone());
+            next.by_ip.insert(ip, tunnel);
         }
+        *self
+            .peers
+            .write()
+            .map_err(|_| Error::Platform("peer state poisoned".into()))? = Arc::new(next);
         Ok(())
     }
     fn launch(&mut self, device: Arc<AsyncDevice>) {
@@ -631,14 +651,14 @@ impl Network {
                 let Ok((length,address))=received else {break};let address=unmap(address);
                 if let Some((id,mapped))=stun_mapped(&input[..length]){if let Ok(mut probes)=probes.lock(){if let Some(tx)=probes.remove(&id){let _=tx.send(mapped);}}continue;}
                 if let Some(reply)=stun_reply(&input[..length],address) {let _=send(&socket,&reply,address).await;continue;}
-                let candidates:Vec<_>=peers.read().map(|peers|peers.values().cloned().collect()).unwrap_or_default();
-                for peer in candidates {
+let Ok(candidates)=peers.read().map(|table|table.clone()) else {break;};
+for peer in candidates.by_id.values() {
                     let action={let Ok(mut tunnel)=peer.tunnel.lock() else {continue};match tunnel.decapsulate(Some(address.ip()),&input[..length],&mut output) {
-                        TunnResult::WriteToNetwork(bytes)=>Some((0,bytes.to_vec())),TunnResult::WriteToTunnelV4(bytes,_)=>Some((1,bytes.to_vec())),TunnResult::Done=>Some((2,vec![])),_=>None}};
+TunnResult::WriteToNetwork(bytes)=>Some((0,&*bytes)),TunnResult::WriteToTunnelV4(bytes,_)=>Some((1,&*bytes)),TunnResult::Done=>Some((2,&[][..])),_=>None}};
                     let Some((kind,bytes))=action else {continue};peer.last_rx.store(crate::clock::millis(),std::sync::atomic::Ordering::Release);if let Ok(mut endpoint)=peer.endpoint.lock(){*endpoint=address;}
-                    if kind==0 {let _=send(&socket,&bytes,address).await;}else if kind==1 && filter.read().ok().and_then(|v|v.as_ref().map(|f|f.allows(&peer.peer,&bytes))).unwrap_or(false){if let Ok(length)=inbound.send(&bytes).await{counters.rx.fetch_add(length as u64,std::sync::atomic::Ordering::Relaxed);}}
-                    loop {let pending={let Ok(mut tunnel)=peer.tunnel.lock() else {break};match tunnel.decapsulate(None,&[],&mut output){TunnResult::WriteToNetwork(bytes)=>Some(bytes.to_vec()),_=>None}};
-                        if let Some(bytes)=pending {let _=send(&socket,&bytes,address).await;}else{break;}}
+                    if kind==0 {let _=send(&socket,bytes,address).await;}else if kind==1 && filter.read().ok().and_then(|v|v.as_ref().map(|f|f.allows(&peer.peer,bytes))).unwrap_or(false){if let Ok(length)=inbound.send(bytes).await{counters.rx.fetch_add(length as u64,std::sync::atomic::Ordering::Relaxed);}}
+                    loop {let pending={let Ok(mut tunnel)=peer.tunnel.lock() else {break};match tunnel.decapsulate(None,&[],&mut output){TunnResult::WriteToNetwork(bytes)=>Some(bytes),_=>None}};
+                        if let Some(bytes)=pending {let _=send(&socket,bytes,address).await;}else{break;}}
                     break;
                 }
             }
@@ -650,11 +670,12 @@ impl Network {
         let counters = self.counters.clone();
         self.tasks.push(crate::runtime().spawn(async move {
             let mut packet=vec![0u8;65_536];let mut output=vec![0;65_536];loop {let received=tokio::select! {_=cancel.changed()=>break,result=device.recv(&mut packet)=>result};let Ok(length)=received else {break};
-                if length<20 || packet[0]>>4!=4 {continue;}let destination=Ipv4Addr::new(packet[16],packet[17],packet[18],packet[19]).to_string();
-                let gateway=filter.read().ok().and_then(|f|f.as_ref().map(|f|f.gateway.to_string()));
-                let peer=peers.read().ok().and_then(|peers|peers.values().find(|p|p.peer.ip==destination).or_else(||peers.values().find(|p|Some(p.peer.ip.clone())==gateway)).cloned());
-                let Some(peer)=peer else {continue};let bytes={let Ok(mut tunnel)=peer.tunnel.lock() else {continue};match tunnel.encapsulate(&packet[..length],&mut output){TunnResult::WriteToNetwork(bytes)=>Some(bytes.to_vec()),_=>None}};
-                if let Some(bytes)=bytes {let endpoint=peer.endpoint.lock().ok().map(|v|*v);if let Some(endpoint)=endpoint {if send(&socket,&bytes,endpoint).await.is_ok(){counters.tx.fetch_add(length as u64,std::sync::atomic::Ordering::Relaxed);}}}
+if length<20 || packet[0]>>4!=4 {continue;}
+let destination=Ipv4Addr::new(packet[16],packet[17],packet[18],packet[19]);
+let gateway=filter.read().ok().and_then(|f|f.as_ref().map(|f|f.gateway));
+let peer=peers.read().ok().and_then(|table|table.by_ip.get(&destination).or_else(||table.by_ip.get(&gateway?)).cloned());
+                let Some(peer)=peer else {continue};let bytes={let Ok(mut tunnel)=peer.tunnel.lock() else {continue};match tunnel.encapsulate(&packet[..length],&mut output){TunnResult::WriteToNetwork(bytes)=>Some(bytes),_=>None}};
+                if let Some(bytes)=bytes {let endpoint=peer.endpoint.lock().ok().map(|v|*v);if let Some(endpoint)=endpoint {if send(&socket,bytes,endpoint).await.is_ok(){counters.tx.fetch_add(length as u64,std::sync::atomic::Ordering::Relaxed);}}}
             }
         }));
         let socket = self.socket.clone();
@@ -662,9 +683,9 @@ impl Network {
         let mut cancel = stopped.clone();
         self.tasks.push(crate::runtime().spawn(async move {
             let mut ticker=tokio::time::interval(Duration::from_millis(250));let mut output=vec![0;512];loop {tokio::select! {_=cancel.changed()=>break,_=ticker.tick()=>{
-                let peers:Vec<_>=peers.read().map(|peers|peers.values().cloned().collect()).unwrap_or_default();
-                for peer in peers {let bytes={let Ok(mut tunnel)=peer.tunnel.lock() else {continue};let result=if !peer.started.swap(true,std::sync::atomic::Ordering::Relaxed){tunnel.encapsulate(&[],&mut output)}else{tunnel.update_timers(&mut output)};match result {TunnResult::WriteToNetwork(bytes)=>Some(bytes.to_vec()),_=>None}};
-                    if let Some(bytes)=bytes {let endpoint=peer.endpoint.lock().ok().map(|v|*v);if let Some(endpoint)=endpoint {let _=send(&socket,&bytes,endpoint).await;}}
+let Ok(snapshot)=peers.read().map(|table|table.clone()) else {break;};
+                for peer in snapshot.by_id.values() {let bytes={let Ok(mut tunnel)=peer.tunnel.lock() else {continue};let result=if !peer.started.swap(true,std::sync::atomic::Ordering::Relaxed){tunnel.encapsulate(&[],&mut output)}else{tunnel.update_timers(&mut output)};match result {TunnResult::WriteToNetwork(bytes)=>Some(bytes),_=>None}};
+                    if let Some(bytes)=bytes {let endpoint=peer.endpoint.lock().ok().map(|v|*v);if let Some(endpoint)=endpoint {let _=send(&socket,bytes,endpoint).await;}}
                 }
             }}}
         }));
@@ -738,10 +759,10 @@ impl Network {
             Ok(())
         };
         self.device.take();
-        self.peers
+        *self
+            .peers
             .write()
-            .map_err(|_| Error::Platform("peer state poisoned".into()))?
-            .clear();
+            .map_err(|_| Error::Platform("peer state poisoned".into()))? = Arc::default();
         result
     }
 }
@@ -812,7 +833,7 @@ async fn relay_connection(
         .map_err(|e| Error::Transport(e.to_string()))
 }
 async fn relay_worker(
-    peers: Arc<RwLock<BTreeMap<String, Arc<PeerTunnel>>>>,
+    peers: PeerState,
     node: SocketAddr,
     mut plans: watch::Receiver<RelayPlan>,
     mut cancel: watch::Receiver<bool>,
@@ -824,10 +845,12 @@ async fn relay_worker(
             break;
         }
         let plan = plans.borrow().clone();
-        let peer = peers
-            .read()
-            .ok()
-            .and_then(|peers| peers.values().find(|p| p.peer.ip == plan.gateway).cloned());
+        let peer = peers.read().ok().and_then(|table| {
+            table
+                .by_ip
+                .get(&plan.gateway.parse::<Ipv4Addr>().ok()?)
+                .cloned()
+        });
         if plan.endpoints.is_empty()
             || plan.token.is_none()
             || peer.is_none()

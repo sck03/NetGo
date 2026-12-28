@@ -1,0 +1,47 @@
+"""Check launchers and generated Xcode metadata without requiring a platform SDK."""
+import json
+from pathlib import Path
+import runpy
+import struct
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from apple_project import create
+
+linux_launcher = runpy.run_path(str(ROOT / 'scripts/build-rust.py'))['linux_launcher']
+
+
+class ClientAssets(unittest.TestCase):
+    def setUp(self):
+        parent = ROOT / '.cache/tests/client-assets'
+        parent.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(dir=parent)
+        self.addCleanup(temporary.cleanup)
+        self.output = Path(temporary.name)
+
+    def test_linux_launcher(self):
+        for remote, app_id, binary in [(True, 'org.netgo.remote', 'netgo-remote'),
+                                       (False, 'org.netgo.client', 'netgo-desktop')]:
+            linux_launcher(self.output, remote)
+            share = self.output / 'share'
+            launcher = (share / 'applications' / f'{app_id}.desktop').read_text()
+            self.assertIn(f'Exec={binary}\nIcon={app_id}\n', launcher)
+            self.assertIn('Terminal=false', launcher)
+            self.assertEqual((share / 'icons/hicolor/scalable/apps' / f'{app_id}.svg').read_bytes(),
+                             (ROOT / 'assets/netgo.svg').read_bytes())
+
+    def test_apple_icons(self):
+        project = create(self.output, self.output/'bridge.a', self.output/'sdk.a')
+        pbx = (project / 'project.pbxproj').read_text(encoding='utf-8')
+        self.assertIn('folder.assetcatalog', pbx)
+        self.assertIn('"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon"', pbx)
+        self.assertIn('NetGoTunnel.appex', pbx)
+        catalog = ROOT / 'apps/apple/iOS/Assets.xcassets/AppIcon.appiconset'
+        image = json.loads((catalog/'Contents.json').read_text())['images'][0]
+        png = (catalog/image['filename']).read_bytes()
+        self.assertEqual(struct.unpack('>IIBB', png[16:26]), (1024, 1024, 8, 2))
+        icns = (ROOT/'assets/netgo.icns').read_bytes()
+        self.assertEqual(struct.unpack('>4sI', icns[:8]), (b'icns', len(icns)))

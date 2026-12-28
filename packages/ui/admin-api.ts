@@ -20,7 +20,7 @@ export function adminAPI(request: AdminRequest) {
     devices: (cursor: string, signal: AbortSignal) => get<AdminDevicePage>('devices?' + after(cursor), signal),
     revokeSession: (id: string) => request<{ revoked: boolean }>(item('sessions', id), 'DELETE'),
     revokeDevice: (id: string) => request<DeleteResult>(item('devices', id), 'DELETE'),
-    stopRemote: (id: string) => request<{ revoked: boolean }>('/netgo/v3/remote/sessions/' + encodeURIComponent(id), 'DELETE'),
+    stopRemote: (id: string) => request<{ closed: boolean }>('/netgo/v3/remote/sessions/' + encodeURIComponent(id), 'DELETE'),
     userChoices: (cursor: string, q: string, signal: AbortSignal) => get<UserChoices>('users/choices' + search(cursor, q), signal),
     resourceChoices: (cursor: string, q: string, signal: AbortSignal) => get<ResourceChoices>('resources/choices' + search(cursor, q), signal),
     inventory: (cursor: string, q: string, signal: AbortSignal) => get<InventoryPage>('remote/inventory' + search(cursor, q), signal),

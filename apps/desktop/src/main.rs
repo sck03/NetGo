@@ -1,9 +1,53 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 extern crate gpui_kit as gpui;
 mod runtime;
 mod ui;
 use clap::Parser;
+use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
+
+icon_assets!(
+    NavigationIcons,
+    [
+        Link,
+        Monitor,
+        MonitorUp,
+        ArrowRightLeft,
+        Network,
+        RefreshCw,
+        Power,
+        ArrowRight,
+        ChevronUp,
+        ChevronDown,
+        Settings,
+        X
+    ]
+);
+struct DesktopAssets;
+impl AssetSource for DesktopAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == "netgo.svg" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../../assets/netgo.svg"
+            ))));
+        }
+        if let Some(svg) = NavigationIcons.load(path)? {
+            return Ok(Some(svg));
+        }
+        Assets.load(path)
+    }
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut names = Assets.list(path)?;
+        names.extend(NavigationIcons.list(path)?);
+        if "netgo.svg".starts_with(path) {
+            names.push("netgo.svg".into());
+        }
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+}
 #[derive(Parser)]
 #[command(version, about = "NetGo desktop")]
 struct Args {
@@ -53,20 +97,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| default_root(args.remote_only));
     let runtime = runtime::Runtime::new(root, args.smoke)?;
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(DesktopAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, None, cx);
-            gpui_kit::component::Theme::global_mut(cx).primary = rgb(0x2563eb).into();
+            ui::set_theme(ui::is_dark(cx.window_appearance()), None, cx);
             cx.bind_keys([
                 KeyBinding::new("f11", ui::Fullscreen, None),
                 KeyBinding::new("ctrl-q", ui::Quit, None),
                 KeyBinding::new("cmd-q", ui::Quit, None),
             ]);
-            let bounds = WindowBounds::centered(None, size(px(1120.), px(660.)), cx);
+            let preferred = size(px(1080.), px(720.));
+            let initial = cx
+                .primary_display()
+                .map(|display| {
+                    let area = display.visible_bounds().size;
+                    size(
+                        preferred.width.min(area.width - px(48.)),
+                        preferred.height.min(area.height - px(64.)),
+                    )
+                })
+                .unwrap_or(preferred);
+            let bounds = WindowBounds::centered(None, initial, cx);
             gpui_kit::open_window(
                 WindowOptions {
+                    app_id: Some(
+                        if args.remote_only {
+                            "org.netgo.remote"
+                        } else {
+                            "org.netgo.client"
+                        }
+                        .into(),
+                    ),
                     window_bounds: Some(bounds),
+                    window_min_size: Some(size(px(780.), px(520.))),
                     ..Default::default()
                 },
                 cx,

@@ -19,7 +19,8 @@ import org.json.JSONObject
 
 @Composable internal fun RemoteScreen(state: RemoteSessionState, picker: DocumentPicker, onClose: () -> Unit) {
     val message by viewerMessage.collectAsState()
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp),
+    var toolsOpen by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -32,6 +33,7 @@ import org.json.JSONObject
                 }
                 Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (!state.finished) TextButton(onClick = { toolsOpen = !toolsOpen }) { Text(if (toolsOpen) "收起" else "工具") }
             if (state.finished) Button(onClick = onClose) { Text("返回") }
             else OutlinedButton(onClick = onClose, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("结束观看") }
         }
@@ -41,15 +43,15 @@ import org.json.JSONObject
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val toolHeight = minOf(260.dp, maxHeight * 0.5f)
-            if (maxWidth >= 840.dp) {
+            if (maxWidth >= 700.dp || maxWidth > maxHeight * 1.6f) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     RemoteStage(state, Modifier.weight(1f).fillMaxHeight())
-                    RemoteTools(state, picker, Modifier.width(320.dp).fillMaxHeight().verticalScroll(rememberScrollState()))
+                    if (toolsOpen) RemoteTools(state, picker, Modifier.width(minOf(320.dp, maxWidth * 0.48f)).fillMaxHeight().verticalScroll(rememberScrollState()))
                 }
             } else {
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     RemoteStage(state, Modifier.weight(1f).fillMaxWidth())
-                    RemoteTools(state, picker, Modifier.fillMaxWidth().heightIn(max = toolHeight)
+                    if (toolsOpen) RemoteTools(state, picker, Modifier.fillMaxWidth().heightIn(max = toolHeight)
                         .verticalScroll(rememberScrollState()))
                 }
             }

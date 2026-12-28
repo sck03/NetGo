@@ -22,7 +22,6 @@ def environment():
         path.mkdir(parents=True, exist_ok=True)
         env[name] = str(path)
     if os.name == 'nt':
-        env.setdefault('RUSTUP_TOOLCHAIN', 'stable')
         compiler = ROOT/'.tools/windows-sdk/fxc.exe'
         if compiler.is_file(): env['GPUI_FXC_PATH'] = str(compiler)
     return env
@@ -46,7 +45,6 @@ def copy(source, target):
 
 def manifest(folder, target, arch):
     folder=Path(folder)
-    files=sorted(p for p in folder.rglob('*') if p.is_file() and p.name!='SHA256SUMS')
     version=(ROOT/'VERSION').read_text().strip()
     commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     (folder/'BUILDINFO.json').write_text(json.dumps({'version':version,'source_commit':commit,'target':target,'arch':arch,'protocol':3,'schema':11,'backend':'Rust'},indent=2)+'\n',encoding='utf-8')
@@ -105,6 +103,19 @@ def build_windows(args):
         manifest(folder,'windows',args.arch)
         zip_folder(folder,ROOT/'dist'/f'NetGo{"Remote" if remote else ""}-{args.version}-windows-amd64.zip')
 
+def linux_launcher(folder, remote):
+    app_id = 'org.netgo.remote' if remote else 'org.netgo.client'
+    binary = 'netgo-remote' if remote else 'netgo-desktop'
+    title = 'NetGo Remote' if remote else 'NetGo'
+    copy(ROOT/'assets/netgo.svg', folder/'share/icons/hicolor/scalable/apps'/f'{app_id}.svg')
+    launcher = folder/'share/applications'/f'{app_id}.desktop'
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text(
+        f'[Desktop Entry]\nType=Application\nName={title}\nExec={binary}\nIcon={app_id}\n'
+        f'StartupWMClass={app_id}\nTerminal=false\nCategories=Network;RemoteAccess;\n',
+        encoding='utf-8',
+    )
+
 def build_linux(args):
     binary=cargo(['netgo-desktop','netgo-core'])
     native=media(CACHE/'media-linux')
@@ -115,6 +126,8 @@ def build_linux(args):
         copy(binary/'netgo-desktop',folder/('netgo-remote' if remote else 'netgo-desktop'))
         copy(native/'libnetgo_media.so',folder/'libnetgo_media.so')
         if not remote: copy(binary/'netgo-agent',folder/'netgo-agent')
+        copy(ROOT/'THIRD_PARTY_NOTICES.md',folder/'THIRD_PARTY_NOTICES.md')
+        linux_launcher(folder, remote)
         manifest(folder,'linux-client',args.arch)
         zip_folder(folder,ROOT/'dist'/f'NetGo{"Remote" if remote else ""}-{args.version}-linux-client-{args.arch}.zip')
 
@@ -140,7 +153,17 @@ def build_macos(args):
         name='NetGoRemote' if remote else 'NetGo';app=folder/(name+'.app');contents=app/'Contents';mac=contents/'MacOS';mac.mkdir(parents=True,exist_ok=True)
         copy(binary/'netgo-desktop',mac/name);copy(native/'libnetgo_media.dylib',mac/'libnetgo_media.dylib')
         if not remote: copy(binary/'netgo-agent',mac/'netgo-agent')
-        (contents/'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable':name,'CFBundleIdentifier':'org.netgo.remote.mac' if remote else 'org.netgo.client.mac','CFBundleName':name,'CFBundlePackageType':'APPL','CFBundleShortVersionString':args.version.split('-',1)[0],'CFBundleVersion':args.build_number,'NSHighResolutionCapable':True,'NSLocalNetworkUsageDescription':'连接您授权的远程设备。','NSScreenCaptureUsageDescription':'在您开启共享后采集当前用户桌面。'}))
+        copy(ROOT/'assets/netgo.icns',contents/'Resources/NetGo.icns')
+        copy(ROOT/'THIRD_PARTY_NOTICES.md',contents/'Resources/THIRD_PARTY_NOTICES.md')
+        (contents/'Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleExecutable': name, 'CFBundleIconFile': 'NetGo.icns',
+            'CFBundleIdentifier': 'org.netgo.remote.mac' if remote else 'org.netgo.client.mac',
+            'CFBundleName': name, 'CFBundlePackageType': 'APPL',
+            'CFBundleShortVersionString': args.version.split('-',1)[0], 'CFBundleVersion': args.build_number,
+            'LSMinimumSystemVersion': '14.0', 'NSHighResolutionCapable': True,
+            'NSLocalNetworkUsageDescription': '连接您授权的远程设备。',
+            'NSScreenCaptureUsageDescription': '在您开启共享后采集当前用户桌面。',
+        }))
         manifest(app,'macos',args.arch)
         zip_folder(app,folder/f'{name}-{args.version}-macos-{args.arch}.zip',root_name=app.name)
 
@@ -167,7 +190,7 @@ def build_ios(args):
         build=CACHE/f'apple-bridge-{kind}-{args.arch}'
         run(['cmake','-S',ROOT/'apps/apple/Bridge','-B',build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',f'-DCMAKE_OSX_SYSROOT={sysroot}','-DCMAKE_OSX_ARCHITECTURES='+('arm64' if target.startswith('aarch64') else 'x86_64'),'-DCMAKE_OSX_DEPLOYMENT_TARGET=17.0',f'-DNETGO_RUST_LIBRARY={binary/"libnetgo_sdk.a"}'])
         run(['cmake','--build',build,'--parallel','4'])
-        project=create('iOS',CACHE/f'ios-project-{kind}',build/'libnetgo-apple.a',binary/'libnetgo_sdk.a',selected_version=args.version,build_number=args.build_number)
+        project=create(CACHE/f'ios-project-{kind}',build/'libnetgo-apple.a',binary/'libnetgo_sdk.a',selected_version=args.version,build_number=args.build_number)
         derived=CACHE/f'ios-derived-{kind}'
         run(['xcodebuild','-project',project,'-scheme','NetGo','-configuration','Release','-sdk',kind,'-derivedDataPath',derived,'CODE_SIGNING_ALLOWED=NO','ARCHS='+('arm64' if target.startswith('aarch64') else 'x86_64'),'ONLY_ACTIVE_ARCH=YES','build'])
         folder=ROOT/'dist/ios-client';folder.mkdir(parents=True,exist_ok=True)

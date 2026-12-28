@@ -1,5 +1,7 @@
 //! SQLite adapter and transaction port. Business services never receive SQL handles.
+mod query;
 use netgo_domain::{Error, Result, SCHEMA};
+pub use query::{Selection, select};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -47,6 +49,9 @@ pub trait Repository: Send + Sync {
     ) -> Result<()>;
 }
 pub trait UnitOfWork {
+    fn select(&self, query: Selection<'_>) -> Result<Vec<Value>>;
+    fn generation(&self, controller: &str) -> Result<u64>;
+    fn remote_count(&self) -> Result<u64>;
     fn on_failure(&mut self, hook: Arc<dyn Fn() + Send + Sync>);
     fn get(&self, kind: Kind, id: &str) -> Result<Option<Value>>;
     fn list(
@@ -184,6 +189,9 @@ impl Sqlite {
                 CREATE INDEX remote_history ON remote_sessions(state,json_extract(data,'$.closed_at'),id);
                 PRAGMA application_id=1313296947; PRAGMA user_version=11; COMMIT;").map_err(sql_error)?;
         }
+        connection
+            .execute_batch(query::INDEXES)
+            .map_err(sql_error)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -253,6 +261,21 @@ impl Repository for Sqlite {
     }
 }
 impl UnitOfWork for SqlUnit<'_> {
+    fn select(&self, query: Selection<'_>) -> Result<Vec<Value>> {
+        query::run(self.connection, query)
+    }
+    fn generation(&self, controller: &str) -> Result<u64> {
+        self.connection.query_row("SELECT coalesce(max(json_extract(data,'$.generation')),0) FROM remote_sessions WHERE json_extract(data,'$.controller_id')=?",[controller],|row|row.get::<_,i64>(0)).map_err(sql_error)?.try_into().map_err(|_| Error::Storage("negative counter".into()))
+    }
+    fn remote_count(&self) -> Result<u64> {
+        self.connection
+            .query_row("SELECT count(*) FROM remote_sessions", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(sql_error)?
+            .try_into()
+            .map_err(|_| Error::Storage("negative counter".into()))
+    }
     fn on_failure(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
         self.hooks.push(hook);
     }
@@ -416,7 +439,7 @@ impl UnitOfWork for SqlUnit<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn path(name: &str) -> std::path::PathBuf {
+    pub(super) fn path(name: &str) -> std::path::PathBuf {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.cache/tests/rust-rewrite/store");
         std::fs::create_dir_all(&root).unwrap();

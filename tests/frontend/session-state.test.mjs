@@ -276,21 +276,20 @@ test('a conflicting mutation leaves data unchanged and reports an action failure
   ui.logout()
 })
 
-test('pending account cleanup stays visible and cannot appear authorized after a read failure', async () => {
+test('deleted account stays removed after a read failure', async () => {
   const ui = app()
   ui.admin.onActiveChange(true)
   Object.defineProperty(ui.admin, 'active', {get: () => true})
   ui.admin.request = async () => ({})
   ui.page.value = 'users'; await nextTick(); await ui.refresh()
-  const user = {id:'u',alias:'User',disabled:false,delete_pending:false}
+  const user = {id:'u',alias:'User',disabled:false}
   ui.state.value.users.u = user
   ui.admin.request = async (_, method) => {
-    if (method === 'DELETE') return {deleted:false,cleanup_pending:true}
+    if (method === 'DELETE') return {deleted:true}
     throw Error('offline')
   }
   assert.equal(await ui.deleteUser(user), true)
-  assert.equal(ui.state.value.users.u.disabled, true)
-  assert.equal(ui.state.value.users.u.delete_pending, true)
+  assert.equal(ui.state.value.users.u, undefined)
   assert.equal(ui.readError.value, 'offline')
   ui.logout()
 })

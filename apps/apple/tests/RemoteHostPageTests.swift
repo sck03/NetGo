@@ -21,23 +21,24 @@ struct RemoteHostPageTests {
         let first = list.begin(more: false)!
         precondition(!list.finish(stale, page: page) && list.loading && list.items.isEmpty)
         precondition(list.finish(first, page: page))
-        precondition(page.after == "e" && list.items.map(\.id) == ["b", "c", "d"])
+        precondition(page.after == "f" && list.items.map(\.id) == ["b", "c", "d", "f"])
+        precondition(!list.items[3].ready && list.items[3].label.contains("VPN 未连接"))
         precondition(list.items[0].ready && list.items[0].label.contains("需本机确认"))
         precondition(!list.items[1].ready && list.items[1].label.contains("授权免确认"))
         precondition(!list.items[2].ready && list.items[2].label.contains("已达上限"))
         let failed = list.begin(more: false)!
-        precondition(list.finish(failed) && list.hasMore && list.items.count == 3)
+        precondition(list.finish(failed) && list.hasMore && list.items.count == 4)
         let cancelled = list.begin(more: true)!
         list.cancel()
         let more = list.begin(more: true)!
-        precondition(more.after == "e" && !list.finish(cancelled) && list.loading)
+        precondition(more.after == "f" && !list.finish(cancelled) && list.loading)
         let updates = try RemoteHostPage.load(site: "test", after: more.after) { _, _, _ in
             """
             {"hosts":[
-                {"id":"b","available_capabilities":1,"status":"busy","require_consent":false},
-                {"id":"c","available_capabilities":2},
-                {"id":"f","available_capabilities":1},
-                {"id":"f","available_capabilities":1,"status":"ready"}
+                {"id":"b","capabilities":1,"status":"busy","require_consent":false},
+                {"id":"c","capabilities":2},
+                {"id":"f","capabilities":1},
+                {"id":"f","capabilities":1,"status":"ready"}
             ],"next_after":""}
             """
         }
@@ -47,9 +48,9 @@ struct RemoteHostPageTests {
         let malformed = try RemoteHostPage.load(site: "test", after: "") { _, _, _ in
             """
             {"hosts":[
-                {"id":"d","available_capabilities":1,"require_consent":0},
-                {"id":"e","available_capabilities":1},
-                {"id":"f","available_capabilities":2}
+                {"id":"d","capabilities":1,"require_consent":0},
+                {"id":"e","capabilities":1},
+                {"id":"f","capabilities":2}
             ],"next_after":"f"}
             """
         }
@@ -58,12 +59,12 @@ struct RemoteHostPageTests {
         precondition(list.items.map(\.id) == ["d", "e"])
         precondition(list.items.allSatisfy { $0.requireConsent == nil && $0.label.contains("确认方式未知") })
         precondition(list.items[0].label.hasPrefix("d · 状态未知") && !list.items[0].ready)
-        let rows = Array(repeating: #"{"id":"b","available_capabilities":0}"#, count: 51).joined(separator: ",")
+        let rows = Array(repeating: #"{"id":"b","capabilities":0}"#, count: 51).joined(separator: ",")
         for raw in ["{", #"{"hosts":[],"next_after":"f"}"#, #"{"hosts":[],"next_after":"g\n"}"#,
-                    #"{"hosts":[{"id":"b","available_capabilities":1.0}],"next_after":""}"#,
-                    #"{"hosts":[{"id":"b","available_capabilities":true}],"next_after":""}"#,
-                    #"{"hosts":[{"id":"b","available_capabilities":1,"status":"ready","connect_error":null}],"next_after":""}"#,
-                    #"{"hosts":[{"id":"b","available_capabilities":1,"name":42}],"next_after":""}"#,
+                    #"{"hosts":[{"id":"b","capabilities":1.0}],"next_after":""}"#,
+                    #"{"hosts":[{"id":"b","capabilities":true}],"next_after":""}"#,
+                    #"{"hosts":[{"id":"b","capabilities":1,"status":"ready","connect_error":null}],"next_after":""}"#,
+                    #"{"hosts":[{"id":"b","capabilities":1,"name":42}],"next_after":""}"#,
                     "{\"hosts\":[\(rows)],\"next_after\":\"\"}"] {
             do {
                 _ = try RemoteHostPage.load(site: "test", after: "f") { _, _, _ in raw }

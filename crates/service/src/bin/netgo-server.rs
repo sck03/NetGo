@@ -14,28 +14,34 @@ struct Args {
 struct TlsListener {
     listener: TcpListener,
     acceptor: TlsAcceptor,
+    handshakes: tokio::task::JoinSet<Option<(TlsStream<TcpStream>, SocketAddr)>>,
 }
 impl axum::serve::Listener for TlsListener {
     type Io = TlsStream<TcpStream>;
     type Addr = SocketAddr;
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            match self.listener.accept().await {
-                Ok((stream, address)) => {
-                    match tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        self.acceptor.accept(stream),
-                    )
-                    .await
-                    {
-                        Ok(Ok(stream)) => return (stream, address),
-                        _ => tracing::debug!(%address,"TLS handshake rejected"),
+            tokio::select! {
+                completed = self.handshakes.join_next(), if !self.handshakes.is_empty() => match completed {
+                    Some(Ok(Some(connection)))=>return connection,
+                    Some(Err(error))=>tracing::warn!(%error,"TLS worker stopped"),
+                    _=>{}
+                },
+                accepted = self.listener.accept(), if self.handshakes.len()<64 => match accepted {
+                    Ok((stream,address))=>{
+                        let acceptor=self.acceptor.clone();
+                        self.handshakes.spawn(async move{
+                            match tokio::time::timeout(std::time::Duration::from_secs(5),acceptor.accept(stream)).await{
+                                Ok(Ok(stream))=>Some((stream,address)),
+                                _=>{tracing::debug!(%address,"TLS handshake rejected");None}
+                            }
+                        });
                     }
-                }
-                Err(error) => {
-                    tracing::warn!(%error,"listener accept failed");
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
+                    Err(error)=>{
+                        tracing::warn!(%error,"listener accept failed");
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                },
             }
         }
     }
@@ -67,11 +73,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TlsListener {
         listener: TcpListener::bind(config.listen).await?,
         acceptor: TlsAcceptor::from(Arc::new(tls)),
+        handshakes: tokio::task::JoinSet::new(),
     };
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     let cleanup = service.clone();
     let task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {_=stopped.changed()=>break,_=ticker.tick()=>{
                 let cleanup=cleanup.clone();if let Ok(Err(error))=tokio::task::spawn_blocking(move||cleanup.sweep()).await {tracing::warn!(%error,"expiry sweep failed");}
@@ -79,7 +87,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     tracing::info!(address=%config.listen,"NetGo Rust server started");
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let shutdown = async move {
+        #[cfg(unix)]
+        tokio::select! { _=tokio::signal::ctrl_c()=>{}, _=terminate.recv()=>{} }
+        #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
         let _ = stop.send(true);
     };

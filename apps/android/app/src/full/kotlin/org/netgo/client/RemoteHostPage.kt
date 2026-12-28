@@ -13,8 +13,8 @@ data class RemoteHost(val id: String, val name: String, val status: String, val 
     private val consent get() = when (requireConsent) { true -> "需本机确认"; false -> "授权免确认"; null -> "确认方式未知" }
     val ready get() = status == "ready" && capabilities and 1 != 0 && connectError.isEmpty()
     val label get() = name + " · " + (if (connectError.isNotEmpty()) remoteAccessMessage(connectError) else when (status) {
-        "ready" -> "可连接"; "busy" -> "正在使用"; "offline" -> "主机失联"; "vpn_offline" -> "VPN 未连接"; "disabled" -> "共享已关闭"; else -> "状态未知"
-    }) + " · $consent · " + if (desktopScope == "user_session") "已登录用户桌面" else "桌面范围未知"
+        "ready" -> "可连接"; "busy" -> "正在使用"; "offline" -> "主机失联"; "vpn_disconnected" -> "VPN 未连接"; "disabled" -> "共享已关闭"; else -> "状态未知"
+    }) + " · $consent · " + if (desktopScope == "logged_in_user") "已登录用户桌面" else "桌面范围未知"
 }
 
 class RemoteHostPage private constructor(private val changes: List<RemoteHost>, val after: String) {
@@ -44,7 +44,7 @@ class RemoteHostPage private constructor(private val changes: List<RemoteHost>, 
             val hosts = (0 until data.length()).map { index ->
                 val host = data.getJSONObject(index)
                 val id = host.opt("id")
-                val caps = host.opt("available_capabilities")
+                val caps = host.opt("capabilities")
                 check(id is String && cursor.matches(id) && caps is Number && (caps is Int || caps is Long) &&
                     caps.toLong() in 0L..0xffffffffL) { "remote_invalid_page" }
                 RemoteHost(id, host.text("name", id), host.text("status"), caps.toInt(),

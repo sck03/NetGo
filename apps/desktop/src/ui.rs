@@ -1,6 +1,8 @@
 //! Shared desktop presentation. Business operations are sent to the Rust runtime.
 mod devices;
 mod settings;
+mod sharing;
+mod shell;
 mod site;
 mod transfers;
 mod viewer;
@@ -17,7 +19,8 @@ use gpui_kit::{
     *,
 };
 use netgo_domain::{
-    CAP_AUDIO, CAP_CLIPBOARD, CAP_DOWNLOAD, CAP_INPUT, CAP_UPLOAD, CAP_VIEW, Profile,
+    CAP_AUDIO, CAP_CLIPBOARD, CAP_DOWNLOAD, CAP_INPUT, CAP_UPLOAD, CAP_VIEW, HostStatus,
+    HostSummary, Profile,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -25,6 +28,7 @@ actions!(netgo, [Fullscreen, Quit]);
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Devices,
+    Sharing,
     Site,
     Transfers,
     Settings,
@@ -36,11 +40,24 @@ pub struct Workspace {
     dark: bool,
     message: String,
     pending: bool,
-    epoch: u64,
+    site_revision: u64,
+    follow_system: bool,
+    site_error: String,
+    service_down: bool,
+    replace_session: bool,
+    review: Option<Profile>,
+    site_share: bool,
+    shared_address: String,
+    expanded: bool,
+    recent: Vec<String>,
+    stats: String,
+    files: Vec<Value>,
+    transfers: Vec<Value>,
+    quitting: bool,
     profiles: Vec<Profile>,
     selected: String,
-    site_status: Value,
-    hosts: Vec<Value>,
+    site_status: netgo_core::Status,
+    hosts: Vec<HostSummary>,
     next_host: String,
     invitation: Entity<InputState>,
     alias: Entity<InputState>,
@@ -84,24 +101,38 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        set_theme(is_dark(window.appearance()), Some(window), cx);
         window.set_window_title(if remote_only { "NetGo Remote" } else { "NetGo" });
         let mut this = Self {
             runtime,
             remote_only,
             page: Page::Devices,
-            dark: false,
+            dark: is_dark(window.appearance()),
             message: String::new(),
             pending: false,
-            epoch: 0,
+            site_revision: 0,
+            follow_system: true,
+            site_error: String::new(),
+            service_down: false,
+            replace_session: false,
+            review: None,
+            site_share: false,
+            shared_address: String::new(),
+            expanded: false,
+            recent: vec![],
+            stats: String::new(),
+            files: vec![],
+            transfers: vec![],
+            quitting: false,
             profiles: vec![],
             selected: String::new(),
-            site_status: json!({"state":"disconnected"}),
+            site_status: netgo_core::Status::default(),
             hosts: vec![],
             next_host: String::new(),
             invitation: input_state(window, cx, "粘贴远程设备的邀请", false),
             alias: input_state(window, cx, "账号", false),
             password: input_state(window, cx, "密码", true),
-            bind: input_state(window, cx, "共享的本机 IP 地址", false),
+            bind: input_state(window, cx, "留空自动选择本机地址", false),
             site_json: input_state(window, cx, "粘贴管理员提供的站点配置", false),
             text: input_state(window, cx, "向远程电脑输入文字", false),
             requested: CAP_VIEW,
@@ -122,33 +153,16 @@ impl Workspace {
         };
         if !remote_only {
             this.load_profiles(cx);
-            let runtime = this.runtime.clone();
-            cx.spawn(async move |this, cx| {
-                loop {
-                    let runtime = runtime.clone();
-                    let result = netgo_core::runtime()
-                        .spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                            runtime.execute(json!({"operation":"status"})).await
-                        })
-                        .await;
-                    if this
-                        .update(cx, |this, cx| {
-                            if let Ok(Ok(value)) = result {
-                                if value["site_id"] == this.selected || this.selected.is_empty() {
-                                    this.site_status = value;
-                                    cx.notify();
-                                }
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
+            this.observe_site(cx);
         }
+        cx.observe_window_appearance(window, |this, window, cx| {
+            if this.follow_system {
+                this.dark = is_dark(window.appearance());
+                set_theme(this.dark, Some(window), cx);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, _| {
             if !window.is_window_active() {
                 this.send_input(json!({"type":"release"}));
@@ -161,218 +175,88 @@ impl Workspace {
             this.modifiers = 0;
         })
         .detach();
-        window.on_window_should_close(cx, |window, _| {
-            window.minimize_window();
-            false
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| this.quit(cx)).is_err()
         });
-        if resume {
-            if let Ok(snapshot) = this.runtime.device.snapshot() {
-                if let Some(address) = snapshot["resume"].as_str().filter(|v| !v.is_empty()) {
-                    this.bind
-                        .update(cx, |state, cx| state.set_value(address, window, cx));
-                    this.start_sharing(cx);
-                }
+        if let Ok(snapshot) = this.runtime.device.snapshot()
+            && let Some(address) = snapshot["resume"].as_str().filter(|v| !v.is_empty())
+        {
+            this.bind
+                .update(cx, |state, cx| state.set_value(address, window, cx));
+            if resume {
+                this.page = Page::Sharing;
+                this.start_sharing(cx);
             }
         }
         this
     }
     fn colors(&self) -> (u32, u32, u32, u32, u32) {
         if self.dark {
-            (0x10141c, 0x171e2a, 0x263244, 0xe5eaf3, 0x94a3b8)
+            (0x111515, 0x1b2020, 0x353e3d, 0xf1f5f4, 0xaebbb9)
         } else {
-            (0xf5f7fb, 0xffffff, 0xe4e9f2, 0x18243a, 0x64748b)
+            (0xf6f7f7, 0xffffff, 0xdde3e2, 0x182423, 0x546462)
         }
+    }
+    fn accent(&self) -> u32 {
+        if self.dark { 0x64ddc6 } else { 0x00695c }
     }
     fn value(&self, state: &Entity<InputState>, cx: &App) -> String {
         state.read(cx).value().to_string()
     }
-    fn request(
-        &mut self,
-        request: Value,
-        cx: &mut Context<Self>,
-        apply: impl FnOnce(&mut Self, Value, &mut Context<Self>) + Send + 'static,
-    ) {
-        self.epoch += 1;
-        let epoch = self.epoch;
-        let runtime = self.runtime.clone();
-        self.pending = true;
-        cx.notify();
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        let sessions = [self.viewer.take(), self.sharing.take()];
+        for job in sessions.iter().flatten() {
+            job.stop();
+        }
         cx.spawn(async move |this, cx| {
-            let result = netgo_core::runtime()
-                .spawn(async move { runtime.execute(request).await })
+            let _ = netgo_core::runtime()
+                .spawn_blocking(move || {
+                    for job in sessions.into_iter().flatten() {
+                        job.shutdown();
+                    }
+                })
                 .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.epoch != epoch {
-                    return;
-                }
-                this.pending = false;
-                match result {
-                    Ok(Ok(value)) => apply(this, value, cx),
-                    Ok(Err(error)) => this.message = human(&error.to_string()),
-                    Err(_) => this.message = "操作中断，请重试".into(),
-                }
-                cx.notify();
-            });
+            let _ = this.update(cx, |_, cx| cx.quit());
         })
         .detach();
     }
 }
-impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (background, _, _, fg, muted) = self.colors();
-        let content = if self.viewer.is_some() && self.page == Page::Devices {
-            self.viewport(cx).into_any_element()
+pub fn is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+pub fn set_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
         } else {
-            match self.page {
-                Page::Devices => self.devices(cx).into_any_element(),
-                Page::Site => self.site(cx).into_any_element(),
-                Page::Transfers => self.transfers(cx).into_any_element(),
-                Page::Settings => self.settings(cx).into_any_element(),
-            }
-        };
-        let _ = window;
-        h_flex()
-            .size_full()
-            .bg(rgb(background))
-            .text_color(rgb(fg))
-            .text_base()
-            .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
-            .on_action(cx.listener(|this, _: &Quit, _, cx| {
-                let viewer = this.viewer.take();
-                let sharing = this.sharing.take();
-                cx.spawn(async move |this, cx| {
-                    let _ = netgo_core::runtime()
-                        .spawn_blocking(move || {
-                            if let Some(job) = viewer {
-                                job.shutdown();
-                            }
-                            if let Some(job) = sharing {
-                                job.shutdown();
-                            }
-                        })
-                        .await;
-                    let _ = this.update(cx, |_, cx| cx.quit());
-                })
-                .detach();
-            }))
-            .child(self.sidebar(cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .h_full()
-                    .p_6()
-                    .gap_5()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(
-                                if self.viewer.is_some() {
-                                    "远程桌面"
-                                } else {
-                                    match self.page {
-                                        Page::Devices => "连接，让距离更近",
-                                        Page::Site => "站点网络",
-                                        Page::Transfers => "文件传输",
-                                        Page::Settings => "设置",
-                                    }
-                                },
-                            ))
-                            .child(div().text_sm().text_color(rgb(muted)).child(
-                                if self.sharing.is_some() {
-                                    "本机共享已开启"
-                                } else {
-                                    "本机共享已关闭"
-                                },
-                            )),
-                    )
-                    .when(!self.message.is_empty(), |view| {
-                        view.child(
-                            div()
-                                .p_3()
-                                .bg(rgb(if self.dark { 0x1e3558 } else { 0xeaf1ff }))
-                                .rounded_lg()
-                                .child(self.message.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("content")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .child(content),
-                    )
-                    .when_some(
-                        self.sharing_state.consent.clone(),
-                        |view, (peer, offered)| {
-                            view.child(
-                                v_flex()
-                                    .p_4()
-                                    .gap_3()
-                                    .bg(rgb(0xfff4db))
-                                    .text_color(rgb(0x594017))
-                                    .rounded_lg()
-                                    .child(format!("设备 {} 请求连接本机", peer))
-                                    .child(
-                                        h_flex()
-                                            .gap_3()
-                                            .child(
-                                                Button::new("consent-view")
-                                                    .label("允许仅观看")
-                                                    .on_click(cx.listener(|this, _, _, _| {
-                                                        if let Some(job) = &this.sharing {
-                                                            job.context.decide(CAP_VIEW, 0);
-                                                        }
-                                                    })),
-                                            )
-                                            .child(
-                                                Button::new("consent-once")
-                                                    .label("允许本次请求")
-                                                    .on_click(cx.listener(move |this, _, _, _| {
-                                                        if let Some(job) = &this.sharing {
-                                                            job.context.decide(offered, 0);
-                                                        }
-                                                    })),
-                                            )
-                                            .child(
-                                                Button::new("consent-remember")
-                                                    .label("记住 1 天")
-                                                    .on_click(cx.listener(move |this, _, _, _| {
-                                                        if let Some(job) = &this.sharing {
-                                                            job.context.decide(offered, 1);
-                                                        }
-                                                    })),
-                                            )
-                                            .children(
-                                                [(7, "记住 7 天"), (30, "记住 30 天")]
-                                                    .into_iter()
-                                                    .map(|(days, label)| {
-                                                        Button::new(label).label(label).on_click(
-                                                            cx.listener(move |this, _, _, _| {
-                                                                if let Some(job) = &this.sharing {
-                                                                    job.context
-                                                                        .decide(offered, days);
-                                                                }
-                                                            }),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                Button::new("consent-deny").label("拒绝").on_click(
-                                                    cx.listener(|this, _, _, _| {
-                                                        if let Some(job) = &this.sharing {
-                                                            job.context.decide(0, 0);
-                                                        }
-                                                    }),
-                                                ),
-                                            ),
-                                    ),
-                            )
-                        },
-                    ),
-            )
-    }
+            ThemeMode::Light
+        },
+        window,
+        cx,
+    );
+    let theme = Theme::global_mut(cx);
+    theme.primary = rgb(if dark { 0x62dec3 } else { 0x00695c }).into();
+    theme.primary_foreground = rgb(if dark { 0x102b25 } else { 0xffffff }).into();
+    theme.primary_hover = rgb(if dark { 0x84ead3 } else { 0x005b50 }).into();
+    theme.primary_active = rgb(if dark { 0x4bc6ac } else { 0x00493f }).into();
+    theme.ring = theme.primary;
 }
 fn keycode(key: &str) -> Option<u32> {
+    if let Some(number) = key
+        .strip_prefix('f')
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|n| (1..=24).contains(n))
+    {
+        return Some(111 + number);
+    }
     if key.len() == 1 {
         let value = key.as_bytes()[0].to_ascii_uppercase();
         if value.is_ascii_alphanumeric() {
@@ -380,6 +264,19 @@ fn keycode(key: &str) -> Option<u32> {
         }
     }
     Some(match key {
+        "insert" => 45,
+        "capslock" => 20,
+        ";" | ":" => 186,
+        "=" | "+" => 187,
+        "," | "<" => 188,
+        "-" | "_" => 189,
+        "." | ">" => 190,
+        "/" | "?" => 191,
+        "`" | "~" => 192,
+        "[" | "{" => 219,
+        "\\" | "|" => 220,
+        "]" | "}" => 221,
+        "'" | "\"" => 222,
         "enter" => 13,
         "backspace" => 8,
         "tab" => 9,
@@ -397,22 +294,47 @@ fn keycode(key: &str) -> Option<u32> {
         _ => return None,
     })
 }
-fn host_state(state: &str) -> &'static str {
+fn host_state(state: HostStatus) -> &'static str {
     match state {
-        "ready" => "可连接",
-        "busy" => "正在使用",
-        "offline" => "主机失联",
-        "disabled" => "共享已关闭",
-        "vpn_disconnected" => "VPN 未连接",
-        _ => "状态待刷新",
+        HostStatus::Ready => "可连接",
+        HostStatus::Busy => "正在使用",
+        HostStatus::Offline => "主机失联",
+        HostStatus::Disabled => "共享已关闭",
+        HostStatus::VpnDisconnected => "VPN 未连接",
     }
 }
 pub fn human(code: &str) -> String {
+    static MESSAGES: std::sync::LazyLock<std::collections::HashMap<String, String>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../assets/i18n/remote-status.json"))
+                .expect("remote status messages")
+        });
+    if let Some(message) = MESSAGES.get(code) {
+        return message.clone();
+    }
     match code {
-        "remote_connected" | "connected" => "已连接",
+        "connected" => "已连接",
+        "control_cancelled" => "已取消",
+        "remote_clipboard_failed" => "无法访问远程剪贴板",
+        "remote_invalid_file_name" => "文件名无效，请重新选择",
+        "remote_file_offset" => "传输进度不一致，请重新传输",
+        "remote_input_interrupted" => "远程输入未送达，请重试",
+        "site_trust_changed" => "站点信任信息有变更，请核对后重新导入",
+        "disconnect_before_import" => "请先断开当前站点，再导入配置",
+        "profile_revision_conflict" => "同一版本的配置内容不一致",
+        "profile_revision_rollback" => "配置版本过旧，请重新导出",
+        "unattended_trust_changed" => "站点信任信息已变化，请重新登录",
+        "numeric_direct_address_required" => "请填写本机可用的 IP 地址",
+        "invalid_credentials" => "账号或密码错误",
+        "session_conflict" => "已有在线会话，请确认是否替换",
+        "remote_command_busy" => "操作队列已满，请稍后重试",
+        "remote_site_disconnected" => "站点已断开，请重新连接",
+        "invalid_remembered_login" | "not_found" => "未找到有效记录，请重新登录",
+        "disconnecting" => "正在断开…",
+        "failed" => "连接失败",
+        "negotiating" => "正在建立网络路径…",
         "remote_host_ready" => "本机共享已开启",
-        "remote_waiting_consent" => "等待对方确认…",
-        "remote_disconnected" | "remote_closed" | "disconnected" => "连接已结束",
+        "disconnected" => "连接已结束",
         "probing" | "authenticating" | "connecting" => "正在连接…",
         "recovering" => "正在恢复连接…",
         "network_service_unavailable" => "网络服务未启动，请先启动客户端后台服务",

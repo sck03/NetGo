@@ -1,10 +1,76 @@
 {
-  "next_after": "e",
+  "next_after": "f",
   "next_generation": 7,
   "hosts": [
-    {"id":"b","name":"工作站","capabilities":3,"require_consent":true,"status":"ready","desktop_scope":"user_session","available_capabilities":1,"connect_error":""},
-    {"id":"c","name":"Studio","capabilities":3,"require_consent":false,"status":"busy","desktop_scope":"user_session","available_capabilities":3,"connect_error":""},
-    {"id":"d","name":"Office","capabilities":1,"require_consent":true,"status":"ready","desktop_scope":"user_session","available_capabilities":1,"connect_error":"remote_session_limit"},
-    {"id":"e","name":"Offline","capabilities":3,"require_consent":true,"status":"offline","desktop_scope":"user_session","available_capabilities":0,"connect_error":""}
+    {
+      "id": "b",
+      "name": "工作站",
+      "require_consent": true,
+      "status": "ready",
+      "desktop_scope": "logged_in_user",
+      "capabilities": 1,
+      "connect_error": "",
+      "platform": "linux",
+      "revision": 1,
+      "last_seen": "2027-01-15T08:00:00Z",
+      "grant_revision": 1,
+      "expires_at": "0001-01-01T00:00:00Z"
+    },
+    {
+      "id": "c",
+      "name": "Studio",
+      "require_consent": false,
+      "status": "busy",
+      "desktop_scope": "logged_in_user",
+      "capabilities": 3,
+      "connect_error": "",
+      "platform": "linux",
+      "revision": 1,
+      "last_seen": "2027-01-15T08:00:00Z",
+      "grant_revision": 1,
+      "expires_at": "0001-01-01T00:00:00Z"
+    },
+    {
+      "id": "d",
+      "name": "Office",
+      "require_consent": true,
+      "status": "ready",
+      "desktop_scope": "logged_in_user",
+      "capabilities": 1,
+      "connect_error": "remote_session_limit",
+      "platform": "linux",
+      "revision": 1,
+      "last_seen": "2027-01-15T08:00:00Z",
+      "grant_revision": 1,
+      "expires_at": "0001-01-01T00:00:00Z"
+    },
+    {
+      "id": "e",
+      "name": "Offline",
+      "require_consent": true,
+      "status": "offline",
+      "desktop_scope": "logged_in_user",
+      "capabilities": 0,
+      "connect_error": "",
+      "platform": "linux",
+      "revision": 1,
+      "last_seen": "2027-01-15T07:59:44Z",
+      "grant_revision": 1,
+      "expires_at": "0001-01-01T00:00:00Z"
+    },
+    {
+      "id": "f",
+      "name": "VPN",
+      "require_consent": true,
+      "status": "vpn_disconnected",
+      "desktop_scope": "logged_in_user",
+      "capabilities": 1,
+      "connect_error": "",
+      "platform": "linux",
+      "revision": 1,
+      "last_seen": "2027-01-15T08:00:00Z",
+      "grant_revision": 1,
+      "expires_at": "0001-01-01T00:00:00Z"
+    }
   ]
 }

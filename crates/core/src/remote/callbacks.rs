@@ -76,6 +76,8 @@ unsafe impl Send for ClientOptions {}
 unsafe impl Sync for ClientOptions {}
 unsafe impl Send for HostOptions {}
 unsafe impl Sync for HostOptions {}
+/// # Safety
+/// Non-null pointers must refer to a live, NUL-terminated byte string.
 pub unsafe fn string(pointer: *const c_char) -> Result<String> {
     if pointer.is_null() {
         return Ok(String::new());
@@ -91,7 +93,8 @@ pub unsafe fn string(pointer: *const c_char) -> Result<String> {
 pub fn cstring(value: &str) -> CString {
     CString::new(value).unwrap_or_else(|_| CString::new("invalid_text").expect("literal"))
 }
-pub fn control(
+// Only the session engine pairs a callback with its borrowed, live context.
+pub(super) fn control(
     callback: Option<Control>,
     context: *mut c_void,
     method: &str,

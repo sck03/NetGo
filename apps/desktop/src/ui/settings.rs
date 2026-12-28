@@ -2,35 +2,32 @@ use super::*;
 
 impl Workspace {
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_4()
+        let snapshot = self.runtime.device.snapshot().unwrap_or_default();
+        let resume = snapshot["resume"].as_str().unwrap_or_default();
+        self.panel()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("外观"))
             .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("外观与设备"),
-            )
-            .child(
-                Button::new("theme")
-                    .label(if self.dark {
-                        "使用浅色主题"
-                    } else {
-                        "使用深色主题"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.dark = !this.dark;
-                        Theme::change(
-                            if this.dark {
-                                ThemeMode::Dark
-                            } else {
-                                ThemeMode::Light
-                            },
-                            Some(window),
-                            cx,
-                        );
-                        Theme::global_mut(cx).primary = rgb(0x2563eb).into();
-                        cx.notify();
-                    })),
+                h_flex().gap_2().children(
+                    [
+                        (None, "跟随系统"),
+                        (Some(false), "浅色"),
+                        (Some(true), "深色"),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label)| {
+                        Button::new(label)
+                            .label(label)
+                            .when(mode == (!self.follow_system).then_some(self.dark), |b| {
+                                b.primary()
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.follow_system = mode.is_none();
+                                this.dark = mode.unwrap_or_else(|| is_dark(window.appearance()));
+                                set_theme(this.dark, Some(window), cx);
+                                cx.notify();
+                            }))
+                    }),
+                ),
             )
             .child(div().child("共享画质（下次连接生效）"))
             .child(
@@ -56,18 +53,27 @@ impl Workspace {
             )
             .child(
                 Checkbox::new("resume-sharing")
-                    .label("登录系统后恢复本机共享")
-                    .checked(self.unattended)
+                    .label(if resume.is_empty() {
+                        "登录系统后恢复直连共享（需先授权可信设备）".to_owned()
+                    } else {
+                        format!("登录系统后恢复直连共享  {resume}")
+                    })
+                    .checked(!resume.is_empty())
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        let address = this.value(&this.bind, cx);
-                        match this
-                            .runtime
-                            .device
-                            .resume(if *checked { &address } else { "" }, "")
-                        {
-                            Ok(_) => this.unattended = *checked,
-                            Err(error) => this.message = human(&error.to_string()),
-                        }
+                        let address = if *checked {
+                            this.direct_address(cx)
+                        } else {
+                            Ok(String::new())
+                        };
+                        this.message = match address.and_then(|address| {
+                            this.runtime
+                                .device
+                                .resume(&address, "")
+                                .map_err(|err| human(&err.to_string()))
+                        }) {
+                            Ok(()) => String::new(),
+                            Err(error) => error,
+                        };
                         cx.notify();
                     })),
             )
@@ -78,11 +84,9 @@ impl Workspace {
                     .child("可信设备授权可随时撤销。共享与观看可以分别停止。"),
             )
             .children(
-                self.runtime
-                    .device
-                    .snapshot()
-                    .ok()
-                    .and_then(|v| v["devices"].as_object().cloned())
+                snapshot["devices"]
+                    .as_object()
+                    .cloned()
                     .unwrap_or_default()
                     .into_iter()
                     .map(|(code, grant)| {
@@ -96,8 +100,15 @@ impl Workspace {
                             )
                             .child(Button::new(id.clone()).label("撤销").on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    let _ = this.runtime.device.revoke(&id);
-                                    this.sharing.take();
+                                    match this.runtime.device.revoke(&id) {
+                                        Ok(()) => {
+                                            if !this.site_share {
+                                                this.sharing.take();
+                                                this.sharing_state = SessionState::default();
+                                            }
+                                        }
+                                        Err(err) => this.message = human(&err.to_string()),
+                                    }
                                     cx.notify();
                                 },
                             )))

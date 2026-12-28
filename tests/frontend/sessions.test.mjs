@@ -57,20 +57,20 @@ test('navigating devices does not swallow an in-flight session failure', async (
   ui.stop()
 })
 
-test('permanent cleanup rejection remains visible after a failed refresh', async () => {
-  let deleted = false
+test('a failed revocation retains the device when the list cannot refresh', async () => {
+  let attempted = false
   const ui = panel(async (path, method) => {
-    if (method === 'DELETE') { deleted = true; return { cleanup_pending: true, cleanup_blocked: 'upstream_rejected' } }
-    if (deleted) throw Error('offline')
+    if (method === 'DELETE') { attempted = true; throw Error('device still in use') }
+    if (attempted) throw Error('offline')
     if (path.includes('/sessions?')) return { sessions: [], next_after: '' }
-    return { devices: [{ id: 'd', delete_pending: false }] }
+    return { devices: [{ id: 'd' }] }
   })
   await ui.refresh()
   await ui.revoke('devices', 'd')
-  assert.equal(ui.inventory.value.devices[0].cleanup_blocked, 'upstream_rejected')
-  assert.equal(ui.inventory.value.devices[0].delete_pending, true)
-  assert.match(ui.notice.value, /手动重试/)
-  assert.doesNotMatch(ui.notice.value, /自动重试/)
+  assert.equal(ui.inventory.value.devices[0].id, 'd')
+  assert.equal(ui.actionError.value, 'device still in use')
+  assert.equal(ui.error.value, 'offline')
+  assert.equal(ui.notice.value, '')
   ui.stop()
 })
 
@@ -126,19 +126,18 @@ test('recovered reads clear read failures but retain failed revocations', async 
   ui.stop()
 })
 
-for (const cleanupPending of [false, true]) test(`successful device revocation survives failed refresh (pending=${cleanupPending})`, async () => {
+test('successful device revocation survives failed refresh', async () => {
   let offline = false
   const ui = panel(async (path, method) => {
-    if (method === 'DELETE') { offline = true; return {deleted:!cleanupPending, cleanup_pending:cleanupPending} }
+    if (method === 'DELETE') { offline = true; return {deleted:true} }
     if (offline) throw Error('refresh offline')
     if (path.includes('/sessions?')) return {sessions:[{id:'lease',device_id:'device'}],next_after:''}
-    return {devices:[{id:'device',delete_pending:false}]}
+    return {devices:[{id:'device'}]}
   })
   await ui.refresh()
   await ui.revoke('devices', 'device')
   assert.equal(ui.sessions.value.sessions.length, 0)
-  assert.equal(Boolean(ui.inventory.value.devices[0]?.delete_pending), cleanupPending)
-  if (!cleanupPending) assert.equal(ui.inventory.value.devices.length, 0)
+  assert.equal(ui.inventory.value.devices.length, 0)
   assert.equal(ui.actionError.value, '')
   assert.equal(ui.error.value, 'refresh offline')
   ui.stop()

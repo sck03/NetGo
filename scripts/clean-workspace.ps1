@@ -1,10 +1,21 @@
 # Reproducible development artifacts only. Audit manifests are retained.
 [CmdletBinding()]
-param([switch]$Apply,[string[]]$ReviewedPaths=@(),[switch]$IncludeTestData,[switch]$IncludeToolchains)
+param(
+    [switch]$Apply,
+    [string[]]$ReviewedPaths=@(),
+    [switch]$IncludeTestData,
+    [switch]$IncludeToolchains,
+    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')]
+    [string]$AuditName='rust-rewrite'
+)
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $taskPrefix=$taskRoot.TrimEnd('\','/')+[IO.Path]::DirectorySeparatorChar
-$taskAudit=Join-Path $taskRoot '.cache/cleanup/rust-rewrite'
+$taskAudit=Join-Path $taskRoot ".cache/cleanup/$AuditName"
+foreach($taskDirectory in @('.cache','.cache/cleanup',".cache/cleanup/$AuditName")){
+    $taskDir=Join-Path $taskRoot $taskDirectory
+    if((Test-Path -LiteralPath $taskDir) -and ((Get-Item -LiteralPath $taskDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Linked audit path: $taskDir"}
+}
 New-Item -ItemType Directory -Force -Path $taskAudit | Out-Null
 $taskTracked=@(& git -C $taskRoot ls-files --cached --others --exclude-standard)
 if($LASTEXITCODE -ne 0){throw 'Cannot inspect Git ownership'}
@@ -14,6 +25,7 @@ if($IncludeToolchains){$taskTargets+=@('.cache/toolchain/cargo-target','.cache/t
 $taskPlan=@()
 foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     $taskNormalized=$taskRelative.Replace('\','/').TrimEnd('/')
+    if($taskNormalized -match '(^|/)([.]{1,2}|[^/]*[. ])(/|$)|:|//'){throw "Invalid cleanup path: $taskRelative"}
     $taskLegacyOutputs=@('dist/windows-amd64','internal/webui/dist','cmd','internal','upstream')
     if($taskNormalized -notin $taskLegacyOutputs -and $taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
     $taskPath=[IO.Path]::GetFullPath((Join-Path $taskRoot $taskRelative))
@@ -25,6 +37,10 @@ foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     $taskFiles=@(Get-ChildItem -LiteralPath $taskPath -Force -Recurse -ErrorAction Stop)
     if($taskNormalized -in @('cmd','internal','upstream') -and @($taskFiles | Where-Object {-not $_.PSIsContainer}).Count){throw "Legacy directory still contains files: $taskPath"}
     if($taskFiles|Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}){throw "Linked content: $taskPath"}
+    if($taskNormalized -notmatch '^\.cache/(tests|toolchain|review)(/|$)' -and
+       (@(Get-Item -LiteralPath $taskPath -Force)+$taskFiles | Where-Object {-not $_.PSIsContainer -and $_.Name -match '\.(sqlite3?|db)(-wal|-shm|-journal)?$'})){
+        throw "Database outside build or test data: $taskPath"
+    }
     $taskBytes=if((Get-Item -LiteralPath $taskPath).PSIsContainer){[long](($taskFiles|Where-Object {-not $_.PSIsContainer}|Measure-Object Length -Sum).Sum)}else{[long](Get-Item -LiteralPath $taskPath).Length}
     $taskPlan += [PSCustomObject]@{Path=$taskPath;Relative=$taskNormalized;Bytes=$taskBytes}
 }

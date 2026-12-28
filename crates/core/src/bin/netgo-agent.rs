@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 use clap::Parser;
 use netgo_core::{Client, network::NativeTun, rpc, vault::NativeVault};
 use std::{path::PathBuf, sync::Arc};

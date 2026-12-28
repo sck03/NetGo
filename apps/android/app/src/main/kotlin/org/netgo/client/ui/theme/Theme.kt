@@ -16,52 +16,38 @@
 
 package org.netgo.client.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 
-private val DarkColorScheme = darkColorScheme(
-    primary = primaryDark,
-    primaryContainer = primaryContainerDark,
-    secondary = secondaryDark,
-    tertiary = tertiaryDark,
-    background = Color(0xFF0F172A), surface = Color(0xFF1E293B)
+private val Light = lightColorScheme(
+    primary = Color(0xFF006957), onPrimary = Color.White,
+    primaryContainer = Color(0xFFDFF3ED), onPrimaryContainer = Color(0xFF005345),
+    secondary = Color(0xFF415E62), secondaryContainer = Color(0xFFE2EFEE),
+    onSecondaryContainer = Color(0xFF233E42),
+    background = Color(0xFFF5F6F7), onBackground = Color(0xFF18232B),
+    surface = Color.White, onSurface = Color(0xFF18232B),
+    surfaceContainer = Color(0xFFEFF3F4), surfaceVariant = Color(0xFFE5ECEC),
+    onSurfaceVariant = Color(0xFF515F6C), outlineVariant = Color(0xFFD3DDDE),
+    outline = Color(0xFF64757B)
 )
-
-private val LightColorScheme = lightColorScheme(
-    primary = primaryLight,
-    primaryContainer = primaryContainerLight,
-    secondary = secondaryLight,
-    tertiary = tertiaryLight,
-    background = Color(0xFFF4F7FB), surface = Color.White
+private val Dark = darkColorScheme(
+    primary = Color(0xFF6AE1C4), onPrimary = Color(0xFF09251E),
+    primaryContainer = Color(0xFF153D35), onPrimaryContainer = Color(0xFFA2F2DB),
+    secondary = Color(0xFFAECFD1), secondaryContainer = Color(0xFF2C4446),
+    onSecondaryContainer = Color(0xFFCCEBEB),
+    background = Color(0xFF14181B), onBackground = Color(0xFFF1F4F5),
+    surface = Color(0xFF1D2328), onSurface = Color(0xFFF1F4F5),
+    surfaceContainer = Color(0xFF232C31), surfaceVariant = Color(0xFF323E44),
+    onSurfaceVariant = Color(0xFFB3C0C8), outlineVariant = Color(0xFF3C4950),
+    outline = Color(0xFF91A2AB)
 )
 
 @Composable
-fun NetGoTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = false,
-    content: @Composable () -> Unit
-) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+fun NetGoTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light,
+        typography = Typography, content = content)
 }

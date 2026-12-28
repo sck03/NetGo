@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 
 class MainActivity : ViewerActivity() {
+    internal override val hasSite = true
     internal override val model by lazy { ViewModelProvider(this)[SiteViewModel::class.java] }
     private val permission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val request = model.pending; model.pending = null
@@ -33,12 +34,15 @@ class MainActivity : ViewerActivity() {
     }
 
     @Composable internal override fun SiteContent() {
-        if (!model.siteRequested) {
-            OutlinedButton(onClick = {
-                model.siteRequested = true
-                startService(Intent(this, NetGoVpnService::class.java))
-            }) { Text("打开站点网络和远程桌面") }
-            return
+        LaunchedEffect(Unit) {
+            if (!model.siteRequested) {
+                try {
+                    startService(Intent(this@MainActivity, NetGoVpnService::class.java))
+                    model.siteRequested = true
+                } catch (_: IllegalStateException) {
+                    NetGoRuntime.message.value = "网络服务启动失败，请返回前台后重新打开站点网络"
+                }
+            }
         }
         RemoteCard("站点连接", "使用管理员提供的站点和账号", Modifier.widthIn(max = 760.dp)) {
             SitePanel(model) { site, alias, password, internet, replace ->

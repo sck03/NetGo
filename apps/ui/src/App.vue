@@ -4,6 +4,7 @@ import { AdminSession } from '../../../packages/ui/auth'
 import { useAdminPage } from './useAdminPage'
 import { RequestError } from '../../../packages/ui/errors'
 import { adminAPI } from '../../../packages/ui/admin-api'
+import SiteNavigation from './SiteNavigation.vue'
 import RemotePanel from './RemotePanel.vue'
 import DiagnosticsPanel from './DiagnosticsPanel.vue'
 import ResourcePanel from './ResourcePanel.vue'
@@ -14,6 +15,10 @@ import type { User, AdminRequest } from '../../../packages/ui/contracts'
 import type { Resource } from '../../../packages/ui/resources'
 const page = ref('overview'), alias = ref(''), password = ref(''), error = ref(''), notice = ref(''), busy = ref(false), logged = ref(false)
 const initialPassword = ref(''), createdAlias = ref(''), revealed = ref(false)
+const titles: Record<string, string> = {
+  overview: '站点概览', users: '账号与权限', resources: '局域网资源',
+  sessions: '设备与会话', remote: '远程桌面', diagnostics: '诊断与审计',
+}
 let sessionEpoch = 0
 const showPassword = computed(() => logged.value && page.value === 'users' && revealed.value && !!initialPassword.value)
 function dismissPassword() {
@@ -122,24 +127,13 @@ onMounted(() => { startPolling() })
 onUnmounted(() => admin.logout())
 </script>
 <template>
-  <div class="shell">
-    <aside>
-      <div class="brand"><span class="mark">N</span><div>NetGo<small>局域网接入管理</small></div></div>
-      <div class="workspace">站点管理</div>
-      <nav aria-label="站点管理导航">
-        <button :class="{ active: page === 'overview' }" @click="page = 'overview'">◉　站点概览</button>
-        <template v-if="logged">
-          <button :class="{ active: page === 'users' }" @click="page = 'users'">♙　账号与权限</button>
-          <button :class="{ active: page === 'resources' }" @click="page = 'resources'">▦　局域网资源</button>
-          <button :class="{ active: page === 'sessions' }" @click="page = 'sessions'">⇄　设备与会话</button>
-          <button :class="{ active: page === 'remote' }" @click="page = 'remote'">▣　远程桌面</button>
-          <button :class="{ active: page === 'diagnostics' }" @click="page = 'diagnostics'">≡　诊断与审计</button>
-        </template>
-      </nav>
-      <div class="aside-bottom"><span class="dot"></span>本地身份 · 可选 VPS<small>NetGo {{ serverVersion || '开发版' }}</small></div>
-    </aside>
+  <div class="shell" :class="{ welcome: !logged }">
+    <SiteNavigation v-if="logged" v-model="page" :version="serverVersion" />
     <main>
-      <header><div><div class="eyebrow">LOCAL NETWORK CONTROL</div><h1>{{ page === 'overview' ? '管理你的局域网接入' : page === 'users' ? '账号与访问权限' : page === 'resources' ? '局域网资源' : page === 'sessions' ? '设备与在线会话' : page === 'remote' ? '远程桌面与授权' : '管理审计' }}</h1></div><button v-if="logged" class="secondary" @click="logout">退出管理</button><span v-else class="badge">Linux 控制台</span></header>
+      <header v-if="logged">
+        <h1>{{ titles[page] }}</h1>
+        <button class="secondary" @click="logout">退出登录</button>
+      </header>
       <div v-if="error" class="alert error" role="alert">{{ error }}</div><div v-if="logged && notice" class="alert" role="status">{{ notice }}</div>
       <div v-if="readError && readError !== error" class="alert error" role="alert">{{ readError }}</div>
       <div v-if="logged && ['users', 'resources'].includes(page)" class="panel-heading">
@@ -155,8 +149,14 @@ onUnmounted(() => admin.logout())
         <button v-else class="secondary" @click="page = 'users'">账号已创建，返回账号页保存初始密码</button>
       </div>
       <section v-if="!logged" class="card login-card">
-        <div class="eyebrow">ADMIN ACCESS</div><h2>登录站点管理</h2><p>使用这台 Linux 上的管理员账号。</p>
-        <form @submit.prevent="login"><label>账号<input v-model="alias" required autocomplete="username"></label><label>密码<input v-model="password" type="password" required autocomplete="current-password"></label><button class="primary" :disabled="busy">登录管理控制台 →</button></form>
+        <div class="brand"><img src="../../../assets/netgo.svg" width="40" height="40" alt="">NetGo</div>
+        <h1>登录站点管理</h1>
+        <p>使用本站点的管理员账号登录。</p>
+        <form @submit.prevent="login">
+          <label>账号<input v-model="alias" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+          <label>密码<input v-model="password" type="password" required autocomplete="current-password"></label>
+          <button class="primary" :disabled="busy">{{ busy ? '正在登录…' : '登录' }}</button>
+        </form>
         <p class="muted">本次认证信息保存在浏览器内存，退出管理或关闭页面后清除。</p>
       </section>
       <section v-else-if="!pageReady && !independentPage" class="card" role="status">
@@ -170,12 +170,7 @@ onUnmounted(() => admin.logout())
           <section class="card"><span>局域网资源</span><strong>{{ state.counts?.resources ?? '—' }}</strong></section>
           <section class="card"><span>有效租约</span><strong>{{ state.counts?.leases ?? '—' }}</strong></section>
         </div>
-        <section class="card"><h3>从这里开始</h3><div class="quick-start">
-          <button class="secondary" @click="page = 'resources'"><strong>1 · 添加资源</strong><small>选择网页、文件共享或终端等常用服务</small></button>
-          <button class="secondary" @click="page = 'users'"><strong>2 · 创建账号并授权</strong><small>勾选每个用户可以访问的资源</small></button>
-          <button class="secondary" :disabled="busy" @click="exportSite"><strong>3 · 导出客户端站点文件</strong><small>用户导入文件后登录，自动选择连接入口</small></button>
-          <button class="secondary" @click="page = 'remote'"><strong>远程桌面</strong><small>登记主机并授予查看或控制权限</small></button>
-        </div></section>
+        <div class="health">
         <section class="card"><h3>访问策略</h3><p>{{ state.last_error ? '策略应用遇到问题，请查看诊断或重试。' : state.revision === state.observed_revision ? '当前策略已生效。' : '设置已保存，正在自动应用策略。' }}</p>
           <button v-if="state.last_error" class="secondary" :disabled="busy" @click="reconcile">重试应用</button>
           <details><summary>技术信息</summary><dl><dt>配置版本</dt><dd>{{ state.revision }}</dd><dt>已应用版本</dt><dd>{{ state.observed_revision }}</dd><dt>最近结果</dt><dd>{{ state.last_error || '正常' }}</dd></dl></details>
@@ -186,6 +181,13 @@ onUnmounted(() => admin.logout())
           <p v-for="alert in (state.runtime?.alerts || [])" :key="alert.code" class="alert" :class="{ error: alert.severity === 'critical' }">{{ alert.message }}</p>
           <button class="secondary" @click="page = 'diagnostics'">查看运行诊断</button>
         </section>
+        </div>
+        <section class="card"><h3>常用操作</h3><div class="quick-start">
+          <button class="secondary" @click="page = 'resources'">添加资源</button>
+          <button class="secondary" @click="page = 'users'">创建账号与授权</button>
+          <button class="secondary" :disabled="busy" @click="exportSite">导出站点文件</button>
+          <button class="secondary" @click="page = 'remote'">管理远程桌面</button>
+        </div></section>
       </template>
       <template v-else-if="page === 'users'">
       <UserPanel :request="request" :users="users" :resources="resourceLabels" :busy="busy" :create="createUser" :save="saveUser" :remove="deleteUser" />
@@ -196,7 +198,6 @@ onUnmounted(() => admin.logout())
       <DiagnosticsPanel v-else-if="page === 'diagnostics'" :report="state.runtime" :audit="audit" :before="auditBefore" :busy="busy"
         @download="action(exportDiagnostics)" @navigate="before => action(() => auditPage(before))" />
       <ListPager v-if="logged && ['users','resources'].includes(page)" :after="listAfter" :next="state.next_after || ''" :busy="busy" @navigate="action(() => listPage($event))" />
-      <footer>NetGo · 账号保留在本地，连接由你掌控。</footer>
     </main>
   </div>
 </template>

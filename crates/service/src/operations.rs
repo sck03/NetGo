@@ -187,5 +187,5 @@ pub fn doctor(config: &ServerConfig) -> serde_json::Value {
         ("remote_identity", &config.signing_key),
     ];
     let checks:Vec<_>=files.into_iter().map(|(name,path)|serde_json::json!({"name":name,"status":if path.is_file() {"ok"} else {"missing"}})).collect();
-    serde_json::json!({"version":VERSION,"protocol":PROTOCOL,"schema":SCHEMA,"site_id":config.site.id,"checks":checks,"network_acceptance":"NOT-RUN"})
+    serde_json::json!({"version":VERSION,"protocol":PROTOCOL,"schema":SCHEMA,"site_id":config.site.id,"checks":checks})
 }

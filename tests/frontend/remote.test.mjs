@@ -1,7 +1,17 @@
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { expiryInput, expiryPayload } from '../../packages/ui/editor.ts'
 import { hostAccessLabel, hostStatusLabel, remoteCapabilities } from '../../packages/ui/remote.ts'
+
+test('host inventory matches service, Android and iOS fields', () => {
+  const { hosts } = JSON.parse(readFileSync(new URL('../contracts/remote-inventory.json', import.meta.url), 'utf8'))
+  for (const host of hosts) {
+    assert.notEqual(hostStatusLabel(host.status), '状态未知')
+    assert.match(hostAccessLabel(host.require_consent, host.desktop_scope), /需要已登录的桌面/)
+    assert.equal(typeof host.capabilities, 'number')
+  }
+})
 
 test('remote availability uses authoritative states independently of the client clock', () => {
   const original = Date.now
@@ -10,17 +20,17 @@ test('remote availability uses authoritative states independently of the client 
       Date.now = () => original() + offset
       assert.equal(hostStatusLabel('ready'), '主机就绪')
       assert.equal(hostStatusLabel('busy'), '正在使用')
-      assert.equal(hostStatusLabel('vpn_offline'), 'VPN 未连接')
+      assert.equal(hostStatusLabel('vpn_disconnected'), 'VPN 未连接')
     }
     assert.equal(hostStatusLabel('unexpected'), '状态未知')
   } finally { Date.now = original }
 })
 test('unattended consent is distinct from a pre-login host service', () => {
-  assert.equal(hostAccessLabel(false, 'user_session'), '已授权连接免本机确认 · 需要已登录的桌面')
-  assert.match(hostAccessLabel(true, 'user_session'), /每次连接需要对方同意/)
+  assert.equal(hostAccessLabel(false, 'logged_in_user'), '已授权连接免本机确认 · 需要已登录的桌面')
+  assert.match(hostAccessLabel(true, 'logged_in_user'), /每次连接需要对方同意/)
   assert.match(hostAccessLabel(false, 'future-mode'), /运行条件未知/)
   for (const invalid of [undefined, null, 0, 'false']) {
-    assert.match(hostAccessLabel(invalid, 'user_session'), /确认方式未知/)
+    assert.match(hostAccessLabel(invalid, 'logged_in_user'), /确认方式未知/)
   }
 })
 test('grant edits retain view and remove unsupported capabilities', () => {

@@ -40,10 +40,11 @@ class RemoteHostPageTest {
         val raw = checkNotNull(javaClass.getResourceAsStream("/remote-inventory.json"))
             .bufferedReader().use { it.readText() }
         val page = RemoteHostPage.parse(raw, "a")
-        assertEquals("e", page.after)
+        assertEquals("f", page.after)
         val items = page.merged()
-        assertEquals(listOf("b", "c", "d"), items.map { it.id })
-        val (ready, busy, limited) = items
+        assertEquals(listOf("b", "c", "d", "f"), items.map { it.id })
+        val (ready, busy, limited, offline) = items
+        assertTrue(!offline.ready && offline.label.contains("VPN 未连接"))
         assertTrue(ready.ready && ready.label.contains("需本机确认"))
         assertTrue(!busy.ready && busy.label.contains("授权免确认"))
         assertTrue(!limited.ready && limited.label.contains("已达上限"))
@@ -52,9 +53,9 @@ class RemoteHostPageTest {
 
     @Test fun unknownConsentNeverAdvertisesUnattendedAccess() {
         val raw = """{"next_after":"","hosts":[
-            {"id":"a","name":"A","available_capabilities":1,"require_consent":0},
-            {"id":"b","name":"B","available_capabilities":1,"require_consent":"false"},
-            {"id":"c","name":"C","available_capabilities":1}
+            {"id":"a","name":"A","capabilities":1,"require_consent":0},
+            {"id":"b","name":"B","capabilities":1,"require_consent":"false"},
+            {"id":"c","name":"C","capabilities":1}
         ]}"""
         val items = RemoteHostPage.parse(raw, "").merged()
         assertEquals(3, items.size)
@@ -79,12 +80,12 @@ class RemoteHostPageTest {
         val more = initial.begin(true)!!
         assertTrue(more.begin(false) == null && more.finish(stale).loading)
         val query = more.pending!!
-        assertEquals("e", query.after)
+        assertEquals("f", query.after)
         val updates = RemoteHostPage.parse("""{"next_after":"","hosts":[
-            {"id":"b","available_capabilities":1,"status":"busy","require_consent":false},
-            {"id":"c","available_capabilities":2},
-            {"id":"f","available_capabilities":1},
-            {"id":"f","available_capabilities":1,"status":"ready"}
+            {"id":"b","capabilities":1,"status":"busy","require_consent":false},
+            {"id":"c","capabilities":2},
+            {"id":"f","capabilities":1},
+            {"id":"f","capabilities":1,"status":"ready"}
         ]}""", query.after)
         val merged = more.finish(query, updates)
         assertFalse(merged.loading || merged.hasMore)
@@ -95,16 +96,16 @@ class RemoteHostPageTest {
     }
 
     @Test fun rejectMalformedOrOversizedPages() {
-        val minimal = """{"hosts":[{"id":"b","available_capabilities":1}],"next_after":""}"""
+        val minimal = """{"hosts":[{"id":"b","capabilities":1}],"next_after":""}"""
         val host = RemoteHostPage.parse(minimal, "").merged().single()
         assertTrue(!host.ready && host.label.startsWith("b · 状态未知"))
         assertThrows(IllegalStateException::class.java) { RemoteHostPage.parse(minimal, "?") }
-        val rows = List(51) { """{"id":"b","available_capabilities":0}""" }.joinToString(",")
+        val rows = List(51) { """{"id":"b","capabilities":0}""" }.joinToString(",")
         for (raw in listOf("{", """{"hosts":[],"next_after":"g\n"}""",
-                """{"hosts":[{"id":"b","available_capabilities":1.0}],"next_after":""}""",
-                """{"hosts":[{"id":"b","available_capabilities":true}],"next_after":""}""",
-                """{"hosts":[{"id":"b","available_capabilities":1,"status":"ready","connect_error":null}],"next_after":""}""",
-                """{"hosts":[{"id":"b","available_capabilities":1,"name":42}],"next_after":""}""",
+                """{"hosts":[{"id":"b","capabilities":1.0}],"next_after":""}""",
+                """{"hosts":[{"id":"b","capabilities":true}],"next_after":""}""",
+                """{"hosts":[{"id":"b","capabilities":1,"status":"ready","connect_error":null}],"next_after":""}""",
+                """{"hosts":[{"id":"b","capabilities":1,"name":42}],"next_after":""}""",
                 """{"hosts":[$rows],"next_after":""}""")) {
             val error = assertThrows(IllegalStateException::class.java) { RemoteHostPage.parse(raw, "f") }
             assertEquals("remote_invalid_page", error.message)

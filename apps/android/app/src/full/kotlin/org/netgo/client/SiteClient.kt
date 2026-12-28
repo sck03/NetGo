@@ -19,7 +19,7 @@ private class SiteClient(private val site: String, private val client: Client) :
 
 internal class SiteViewModel : ClientViewModel() {
     var siteRequested by mutableStateOf(NetGoRuntime.client != null || NetGoRuntime.running.value)
-    var pending: ConnectionRequest? = null
+    var pending by mutableStateOf<ConnectionRequest?>(null)
 
     fun connectHost(context: Context, site: String, host: RemoteHost, permissions: Int) {
         val client = NetGoRuntime.client ?: return

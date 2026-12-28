@@ -21,6 +21,8 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
+mod transfers;
+use transfers::{Rpc, host_commands, viewer_files};
 
 #[derive(Clone)]
 pub enum ViewerMode {
@@ -34,19 +36,20 @@ pub enum ViewerMode {
         host: String,
     },
 }
+pub type SelectAccess =
+    unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, u32, *mut i64) -> u32;
 #[derive(Clone)]
 pub enum HostMode {
     Direct {
         identity: Arc<Identity>,
         endpoint: std::net::SocketAddr,
-        select: Option<
-            unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, u32, *mut i64) -> u32,
-        >,
+        select: Option<SelectAccess>,
     },
     Site {
         site: String,
         name: String,
         platform: String,
+        select: Option<SelectAccess>,
     },
 }
 struct Gate {
@@ -68,6 +71,16 @@ impl Gate {
         !self.stop.is_cancelled()
             && crate::clock::millis() < self.deadline.load(Ordering::Acquire)
             && self.caps.load(Ordering::Acquire) & cap == cap
+    }
+    // Site renewals may narrow a local decision but must never enlarge it.
+    fn renew(&self, granted: u32, deadline: u64) -> Result<bool> {
+        let previous = self.caps.load(Ordering::Acquire);
+        let effective = previous & granted;
+        if !capabilities_valid(effective) {
+            return Err(Error::Forbidden);
+        }
+        self.set(effective, deadline);
+        Ok(effective != previous)
     }
     fn set(&self, caps: u32, deadline: u64) {
         self.deadline.store(deadline, Ordering::Release);
@@ -330,6 +343,9 @@ impl Viewer {
         );
         if !capabilities_valid(caps)
             || caps & !self.options.capabilities != 0
+            || authorization
+                .as_ref()
+                .is_some_and(|auth| caps & !auth.session.capabilities != 0)
             || width == 0
             || height == 0
             || width > 16384
@@ -358,13 +374,7 @@ impl Viewer {
             connection.stream,
             Arc::new(move |message| message_allowed(&output_gate, message)),
         );
-        let rpc = Arc::new(Rpc {
-            urgent: channels.urgent.clone(),
-            bulk: channels.bulk.clone(),
-            pending: tokio::sync::Mutex::new(BTreeMap::new()),
-            next: AtomicU64::new(1),
-            gate: self.gate.clone(),
-        });
+        let rpc = Rpc::new(&channels, self.gate.clone());
         let (events_tx, mut events_rx) = mpsc::channel(32);
         let (commands_tx, commands_rx) = std::sync::mpsc::sync_channel::<Value>(9);
         let file_rpc = rpc.clone();
@@ -405,25 +415,28 @@ impl Viewer {
         let mut videos: VecDeque<(Vec<u8>, i64, u64)> = VecDeque::new();
         let mut video_bytes = 0usize;
         let mut frames = 0u64;
+        let mut recoveries = 0u64;
         let mut received_bytes = 0u64;
         let mut stats_at = heartbeat;
         let mut rtt = -1i64;
         let mut keyframe_at = 0u64;
+        let mut retry_decode = false;
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut input_buffer = vec![0; input::BATCH_LIMIT];
         let result=async {loop {tokio::select! {
             _=self.stop.cancelled()=>break Ok(()),
-            update=renewals.recv(),if monitor.is_some()=>if let Some(update)=update {match update {Ok(fresh)=>{self.gate.set(fresh.session.capabilities,deadline(&fresh)?);let _=channels.urgent.try_send(Message::json(wire::RENEW,&json!({"ticket":fresh.ticket,"sequence":fresh.session.sequence}))?);authorization=Some(fresh);},Err(Error::Unauthorized|Error::Forbidden)=>break Err(Error::Forbidden),Err(_)=>{}}},
+            update=renewals.recv(),if monitor.is_some()=>if let Some(update)=update {match update {Ok(fresh)=>{self.gate.renew(fresh.session.capabilities,deadline(&fresh)?)?;let _=channels.urgent.try_send(Message::json(wire::RENEW,&json!({"ticket":fresh.ticket,"sequence":fresh.session.sequence}))?);authorization=Some(fresh);},Err(Error::Unauthorized|Error::Forbidden)=>break Err(Error::Forbidden),Err(_)=>{}}},
             event=events_rx.recv()=>if let Some(event)=event{self.options.event(&event);},
             incoming=channels.incoming.recv()=>{
                 let message=match incoming {Some(Ok(message))=>message,Some(Err(error))=>break Err(error),None=>break Err(Error::Cancelled)};last_rx=crate::clock::millis();
                 match message.kind {
                     wire::VIDEO|wire::FRAGMENT=>{
                         let bytes=if message.kind==wire::VIDEO{Some(message.body)}else{match picture.accept(&message.body){Ok(packet)=>packet,Err(error)=>break Err(error)}};
-                        if let Some(bytes)=bytes{received_bytes+=bytes.len() as u64;if videos.len()>=16||video_bytes+bytes.len()>8*1024*1024 {videos.clear();video_bytes=0;let _=channels.urgent.try_send(Message {kind:wire::KEYFRAME,body:vec![]});}
+                        if let Some(bytes)=bytes{received_bytes+=bytes.len() as u64;if videos.len()>=16||video_bytes+bytes.len()>8*1024*1024 {videos.clear();video_bytes=0;if channels.urgent.try_send(Message {kind:wire::KEYFRAME,body:vec![]}).is_ok(){recoveries+=1;}}
                             video_bytes+=bytes.len();videos.push_back((bytes,(crate::clock::millis()*10000) as i64,crate::clock::millis()));}
                     },
                     wire::AUDIO=>if self.gate.allows(CAP_AUDIO)&&message.body.len()<=3840&&message.body.len()%4==0{if let Some(audio)=self.options.audio{tokio::task::block_in_place(||unsafe {audio(self.options.context,message.body.as_ptr(),message.body.len())});}},
-                    wire::RESPONSE=>{let response=match message.value(){Ok(value)=>value,Err(error)=>break Err(error)};if let Some(id)=response["id"].as_u64(){if let Some(waiter)=rpc.pending.lock().await.remove(&id){let _=waiter.send(response);}}},
+                    wire::RESPONSE => rpc.complete(message.value()?).await,
                     wire::INPUT_RESULT=>{let value=match message.value(){Ok(value)=>value,Err(error)=>break Err(error)};if let Some(values)=value.as_array(){for value in values{self.options.event(value);}}else{self.options.event(&value);}},
                     wire::PING=>if message.body.len()==9 {let id=message.body[0];let host=u64::from_be_bytes(message.body[1..].try_into().expect("ping"));if let Some(at)=sent_pings.remove(&id){rtt=crate::clock::millis().saturating_sub(at) as i64;}clock=(host,crate::clock::millis());},
                     wire::ACCEPTED=>{let value=message.value()?;let new_caps=value["capabilities"].as_u64().ok_or(Error::Protocol)? as u32;
@@ -433,14 +446,21 @@ impl Viewer {
                     wire::CLOSE=>break Ok(()),_=>break Err(Error::Invalid("remote_unexpected_message"))
                 }
             },
-            _=ticker.tick()=>{
-                if !self.options.active()||!self.gate.allows(CAP_VIEW){break Err(Error::Cancelled);}let now=crate::clock::millis();if now.saturating_sub(last_rx)>15000 {break Err(Error::Unavailable("remote_heartbeat_timeout"));}
-                if let Some(tick)=self.options.tick{unsafe {tick(self.options.context)};}
-                if let Some((bytes,time,queued))=videos.front(){let result=tokio::task::block_in_place(||unsafe {self.options.video.expect("validated")(self.options.context,bytes.as_ptr(),bytes.len(),*time)});
+        // Decode on readiness. Only backpressure waits for the next media tick.
+        _=std::future::ready(()), if !videos.is_empty() && !retry_decode => {
+            if !self.gate.allows(CAP_VIEW) {break Err(Error::Cancelled);}
+            let now = crate::clock::millis();
+                            if let Some((bytes,time,queued))=videos.front(){let result=tokio::task::block_in_place(||unsafe {self.options.video.expect("validated")(self.options.context,bytes.as_ptr(),bytes.len(),*time)});
                     if result==0{video_bytes-=bytes.len();videos.pop_front();frames+=1;}else if result<0{break Err(Error::Unavailable("remote_decoder_failed"));}
-                    else if now.saturating_sub(*queued)>2200{break Err(Error::Unavailable("remote_decoder_backpressure"));}
-                    else if now.saturating_sub(*queued)>100&&now.saturating_sub(keyframe_at)>750{let _=channels.urgent.try_send(Message {kind:wire::KEYFRAME,body:vec![]});keyframe_at=now;}
+                    else {retry_decode=true; if now.saturating_sub(*queued)>2200{break Err(Error::Unavailable("remote_decoder_backpressure"));}
+                    else if now.saturating_sub(*queued)>100&&now.saturating_sub(keyframe_at)>750{if channels.urgent.try_send(Message {kind:wire::KEYFRAME,body:vec![]}).is_ok(){recoveries+=1;}keyframe_at=now;}
                 }
+            }
+        },
+        _=ticker.tick()=>{
+            retry_decode=false;
+                            if !self.options.active()||!self.gate.allows(CAP_VIEW){break Err(Error::Cancelled);}let now=crate::clock::millis();if now.saturating_sub(last_rx)>15000 {break Err(Error::Unavailable("remote_heartbeat_timeout"));}
+                if let Some(tick)=self.options.tick{unsafe {tick(self.options.context)};}
                 if self.gate.allows(CAP_INPUT){if let Some(input)=self.options.input {let mut length=0;
                     if unsafe {input(self.options.context,input_buffer.as_mut_ptr().cast(),input_buffer.len(),&mut length)}!=0||length>input_buffer.len(){break Err(Error::Invalid("remote_invalid_input"));}
                     if length!=0{let events:Value=match serde_json::from_slice(&input_buffer[..length]){Ok(events)=>events,Err(_)=>break Err(Error::Invalid("remote_invalid_input"))};
@@ -449,7 +469,7 @@ impl Viewer {
                     }
                 }}
                 if now.saturating_sub(heartbeat)>=3000{ping=ping.wrapping_add(1);sent_pings.insert(ping,now);if sent_pings.len()>16{sent_pings.clear();}let _=channels.urgent.try_send(Message {kind:wire::PING,body:vec![ping]});heartbeat=now;}
-                if now.saturating_sub(stats_at)>=2000{let elapsed=now.saturating_sub(stats_at).max(1);self.options.event(&json!({"action":"video.stats","fps":frames*1000/elapsed,"kbps":received_bytes*8/elapsed,"rtt_ms":rtt,"recoveries":0,"summary":format!("{} FPS · {} ms",frames*1000/elapsed,rtt)}));frames=0;received_bytes=0;stats_at=now;}
+                if now.saturating_sub(stats_at)>=2000{let elapsed=now.saturating_sub(stats_at).max(1);self.options.event(&json!({"action":"video.stats","fps":frames*1000/elapsed,"kbps":received_bytes*8/elapsed,"rtt_ms":rtt,"recoveries":recoveries,"summary":format!("{} FPS · {} ms",frames*1000/elapsed,rtt)}));frames=0;received_bytes=0;stats_at=now;}
                 let commands:Vec<_>=self.commands.lock().map(|mut queue|queue.drain(..).collect()).unwrap_or_default();for command in commands{if let Err(error)=commands_tx.try_send(command){if let std::sync::mpsc::TrySendError::Full(command)=error{self.options.event(&json!({"action":command["action"],"done":true,"error":"remote_command_busy","path":command["path"]}));}}}
             }
         }}}.await;
@@ -483,179 +503,6 @@ fn deadline(auth: &Authorization) -> Result<u64> {
         return Err(Error::Forbidden);
     }
     Ok(crate::clock::millis() + remaining as u64)
-}
-struct Rpc {
-    urgent: mpsc::Sender<Message>,
-    bulk: mpsc::Sender<Message>,
-    pending: tokio::sync::Mutex<BTreeMap<u64, oneshot::Sender<Value>>>,
-    next: AtomicU64,
-    gate: Arc<Gate>,
-}
-impl Rpc {
-    async fn call(&self, mut request: Value, epoch: u64) -> Result<Value> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        request["id"] = id.into();
-        let (sender, mut response) = oneshot::channel();
-        self.pending.lock().await.insert(id, sender);
-        let message = Message::json(wire::COMMAND, &request)?;
-        let queue = if request["action"] == "file.write" {
-            &self.bulk
-        } else {
-            &self.urgent
-        };
-        queue.send(message).await.map_err(|_| Error::Cancelled)?;
-        let start = crate::clock::millis();
-        let result = loop {
-            if self.gate.stop.is_cancelled() || self.gate.epoch.load(Ordering::Acquire) != epoch {
-                break Err(Error::Cancelled);
-            }
-            if crate::clock::millis().saturating_sub(start) > 8000 {
-                break Err(Error::Unavailable("remote_command_timeout"));
-            }
-            tokio::select! {value=&mut response=>{let value=value.map_err(|_|Error::Cancelled)?;if value["error"].is_string(){break Err(Error::Transport(value["error"].as_str().unwrap_or("remote_command_failed").into()));}break Ok(value["result"].clone());},_=tokio::time::sleep(Duration::from_millis(20))=>{}}
-        };
-        self.pending.lock().await.remove(&id);
-        result
-    }
-}
-fn viewer_files(
-    rpc: Arc<Rpc>,
-    commands: std::sync::mpsc::Receiver<Value>,
-    events: mpsc::Sender<Value>,
-) {
-    while let Ok(command) = commands.recv() {
-        if rpc.gate.stop.is_cancelled() {
-            break;
-        }
-        let action = command["action"].as_str().unwrap_or("");
-        let epoch = rpc.gate.epoch.load(Ordering::Acquire);
-        let required = match action {
-            "upload" => CAP_UPLOAD,
-            "download" | "file.list" => CAP_DOWNLOAD,
-            "cancel" => CAP_VIEW,
-            _ => CAP_CLIPBOARD,
-        };
-        let mut offset = 0u64;
-        let mut size = 0u64;
-        let mut progress = crate::clock::millis();
-        let mut execute = || -> Result<Value> {
-            if !rpc.gate.allows(required) {
-                return Err(Error::Forbidden);
-            }
-            let call = |value| crate::runtime().block_on(rpc.call(value, epoch));
-            if action == "cancel" {
-                return call(json!({"action":"file.cancel"}));
-            }
-            if action == "clipboard.get" || action == "clipboard.set" || action == "file.list" {
-                return call(command.clone());
-            }
-            let path = PathBuf::from(
-                command["path"]
-                    .as_str()
-                    .ok_or(Error::Invalid("remote_invalid_path"))?,
-            );
-            let name = command["name"]
-                .as_str()
-                .ok_or(Error::Invalid("remote_invalid_file_name"))?;
-            let mut local = Files::new(
-                path.parent()
-                    .ok_or(Error::Invalid("remote_invalid_path"))?
-                    .to_path_buf(),
-            )?;
-            let local_name = path
-                .file_name()
-                .and_then(|v| v.to_str())
-                .ok_or(Error::Invalid("remote_invalid_file_name"))?;
-            let mut offset_local = 0u64;
-            if action == "upload" {
-                let info = local
-                    .execute(&json!({"action":"file.open","name":local_name}), || {
-                        rpc.gate.allows(required)
-                    })?;
-                let total = info["size"].as_u64().ok_or(Error::Protocol)?;
-                size = total;
-                let remote = call(json!({"action":"file.begin","name":name,"size":total}))?;
-                let token = remote["token"].as_str().ok_or(Error::Protocol)?;
-                loop {
-                    let chunk = local.execute(
-                        &json!({"action":"file.read","token":info["token"],"offset":offset_local}),
-                        || rpc.gate.allows(required),
-                    )?;
-                    let bytes = crypto::decode(chunk["data"].as_str().ok_or(Error::Protocol)?)?;
-                    if !bytes.is_empty() {
-                        let written = call(
-                            json!({"action":"file.write","token":token,"offset":offset_local,"data":chunk["data"]}),
-                        )?;
-                        offset_local += bytes.len() as u64;
-                        offset = offset_local;
-                        if written["offset"] != offset_local {
-                            return Err(Error::Invalid("remote_file_offset"));
-                        }
-                    }
-                    if crate::clock::millis().saturating_sub(progress) > 150 {
-                        let _ = events.blocking_send(
-                            json!({"action":action,"done":false,"bytes":offset_local,"size":total}),
-                        );
-                        progress = crate::clock::millis();
-                    }
-                    if chunk["done"] == true {
-                        call(
-                            json!({"action":"file.commit","token":token,"sha256":chunk["sha256"]}),
-                        )?;
-                        break;
-                    }
-                }
-                Ok(json!({"bytes":offset_local,"size":total}))
-            } else {
-                let info = call(json!({"action":"file.open","name":name}))?;
-                let total = info["size"].as_u64().ok_or(Error::Protocol)?;
-                size = total;
-                let local_info = local.execute(
-                    &json!({"action":"file.begin","name":local_name,"size":total}),
-                    || rpc.gate.allows(required),
-                )?;
-                loop {
-                    let chunk = call(
-                        json!({"action":"file.read","token":info["token"],"offset":offset_local}),
-                    )?;
-                    if chunk["offset"] != offset_local {
-                        return Err(Error::Invalid("remote_file_offset"));
-                    }
-                    let data = crypto::decode(chunk["data"].as_str().ok_or(Error::Protocol)?)?;
-                    if !data.is_empty() {
-                        local.execute(&json!({"action":"file.write","token":local_info["token"],"offset":offset_local,"data":chunk["data"]}),||rpc.gate.allows(required))?;
-                        offset_local += data.len() as u64;
-                        offset = offset_local;
-                    }
-                    if crate::clock::millis().saturating_sub(progress) > 150 {
-                        let _ = events.blocking_send(
-                            json!({"action":action,"done":false,"bytes":offset_local,"size":total}),
-                        );
-                        progress = crate::clock::millis();
-                    }
-                    if chunk["done"] == true {
-                        local.execute(&json!({"action":"file.commit","token":local_info["token"],"sha256":chunk["sha256"]}),||rpc.gate.allows(required))?;
-                        break;
-                    }
-                }
-                Ok(json!({"bytes":offset_local,"size":total}))
-            }
-        };
-        let mut event = match execute() {
-            Ok(mut value) => {
-                value["action"] = action.into();
-                value["done"] = true.into();
-                value
-            }
-            Err(error) => {
-                json!({"action":action,"done":true,"error":error.to_string(),"bytes":offset,"size":size})
-            }
-        };
-        if command["path"].is_string() {
-            event["path"] = command["path"].clone();
-        }
-        let _ = events.blocking_send(event);
-    }
 }
 pub struct Host {
     pub options: Arc<HostOptions>,
@@ -824,7 +671,7 @@ impl Host {
                 };
                 gate.set(caps, deadline);
             }
-            HostMode::Site { .. } => {
+            HostMode::Site { select, .. } => {
                 let id = hello["session_id"].as_str().ok_or(Error::Protocol)?;
                 let inspected: Authorization = serde_json::from_value(control(
                     self.options.control,
@@ -882,22 +729,43 @@ impl Host {
                 {
                     return Err(Error::Forbidden);
                 }
-                if accepted.session.require_consent {
+                let offered = accepted.session.capabilities;
+                if !capabilities_valid(offered)
+                    || offered & !(requested & self.options.capabilities) != 0
+                    || claims.capabilities != offered
+                {
+                    return Err(Error::Forbidden);
+                }
+                let caps = if accepted.session.require_consent || self.options.unattended == 0 {
                     let user = cstring(&accepted.session.user_id);
-                    if !self.options.consent.is_some_and(|callback| {
-                        tokio::task::block_in_place(|| unsafe {
+                    tokio::task::block_in_place(|| unsafe {
+                        if let Some(select) = select {
+                            select(
+                                self.options.context,
+                                user.as_ptr(),
+                                offered,
+                                std::ptr::null_mut(),
+                            )
+                        } else if self.options.consent.is_some_and(|callback| {
                             callback(
                                 self.options.context,
                                 user.as_ptr(),
-                                accepted.session.capabilities,
+                                offered,
                                 std::ptr::null_mut(),
-                            )
-                        }) == 1
-                    }) {
-                        return Err(Error::Forbidden);
-                    }
+                            ) == 1
+                        }) {
+                            offered
+                        } else {
+                            0
+                        }
+                    })
+                } else {
+                    offered
+                };
+                if !capabilities_valid(caps) || caps & !offered != 0 {
+                    return Err(Error::Forbidden);
                 }
-                gate.set(accepted.session.capabilities, deadline(&accepted)?);
+                gate.set(caps, deadline(&accepted)?);
                 auth = Some(accepted);
             }
         }
@@ -1020,7 +888,10 @@ impl Host {
         let mut picture_task: Option<tokio::task::JoinHandle<Result<()>>> = None;
         let result=async {loop {tokio::select! {
             _=gate.stop.cancelled()=>break Ok(()),
-            update=inspections.recv(),if monitor.is_some()=>if let Some(update)=update{match update {Ok(fresh)=>{let fresh:Authorization=fresh;if fresh.session.host_boot!=boot||fresh.session.capabilities&!gate.caps.load(Ordering::Acquire)!=0{break Err(Error::Forbidden);}let changed=fresh.session.capabilities!=gate.caps.load(Ordering::Acquire);gate.set(fresh.session.capabilities,deadline(&fresh)?);auth=Some(fresh);if changed {release_input(&self.options,&gate);let _=channels.urgent.try_send(Message::json(wire::ACCEPTED,&json!({"width":width,"height":height,"fps":fps,"capabilities":gate.caps.load(Ordering::Acquire)}))?);}},Err(Error::Unauthorized|Error::Forbidden|Error::NotFound)=>break Err(Error::Forbidden),Err(_)=>{}}},
+            update=inspections.recv(),if monitor.is_some()=>if let Some(update)=update{match update {Ok(fresh)=>{let fresh:Authorization=fresh;let previous = auth.as_ref().ok_or(Error::Protocol)?;
+                    if fresh.session.host_boot!=boot || fresh.session.id!=previous.session.id || fresh.session.binding!=previous.session.binding || fresh.session.capabilities & !previous.session.capabilities != 0 {break Err(Error::Forbidden);}
+                    let changed=gate.renew(fresh.session.capabilities,deadline(&fresh)?)?;
+                    auth=Some(fresh);if changed {release_input(&self.options,&gate);let _=channels.urgent.try_send(Message::json(wire::ACCEPTED,&json!({"width":width,"height":height,"fps":fps,"capabilities":gate.caps.load(Ordering::Acquire)}))?);}},Err(Error::Unauthorized|Error::Forbidden|Error::NotFound)=>break Err(Error::Forbidden),Err(_)=>{}}},
             incoming=channels.incoming.recv()=>{
                 let message=match incoming{Some(Ok(message))=>message,Some(Err(error))=>break Err(error),None=>break Err(Error::Cancelled)};last_rx=crate::clock::millis();
                 match message.kind {
@@ -1050,7 +921,7 @@ impl Host {
                     wire::RENEW=>{let Some(previous)=&auth else{break Err(Error::Protocol)};let value=message.value()?;
                         let signed=crypto::decode(value["ticket"].as_str().ok_or(Error::Protocol)?)?;
                         let site=VerifyingKey::from_bytes(&crypto::fixed(&previous.site_key)?).map_err(|_|Error::Forbidden)?;let claims=ticket::verify(&site,&signed)?;
-                        if claims.session!=crypto::fixed::<16>(&previous.session.id)?||claims.binding!=crypto::fixed::<32>(&previous.session.binding)?||claims.sequence<previous.session.sequence||claims.capabilities&!gate.caps.load(Ordering::Acquire)!=0 {break Err(Error::Forbidden);}
+                        if claims.session!=crypto::fixed::<16>(&previous.session.id)?||claims.binding!=crypto::fixed::<32>(&previous.session.binding)?||claims.sequence<previous.session.sequence||claims.capabilities&!previous.session.capabilities!=0 {break Err(Error::Forbidden);}
                     },
                     wire::CLOSE=>break Ok(()),_=>break Err(Error::Invalid("remote_unexpected_message"))
                 }
@@ -1100,93 +971,6 @@ fn release_input(options: &HostOptions, gate: &Arc<Gate>) {
         });
     }
 }
-fn host_commands(
-    options: Arc<HostOptions>,
-    gate: Arc<Gate>,
-    directory: String,
-    requests: std::sync::mpsc::Receiver<Value>,
-    high: mpsc::Sender<Message>,
-    bulk: mpsc::Sender<Message>,
-) {
-    let mut files = None;
-    while let Ok(request) = requests.recv() {
-        if gate.stop.is_cancelled() {
-            break;
-        }
-        let epoch = gate.epoch.load(Ordering::Acquire);
-        let action = request["action"].as_str().unwrap_or("");
-        let required = match action {
-            "file.begin" | "file.write" | "file.commit" => CAP_UPLOAD,
-            "file.list" | "file.open" | "file.read" => CAP_DOWNLOAD,
-            "file.cancel" => CAP_VIEW,
-            _ => CAP_CLIPBOARD,
-        };
-        let execute = (|| -> Result<Value> {
-            if !gate.allows(required) {
-                return Err(Error::Forbidden);
-            }
-            if action.starts_with("clipboard.") {
-                let callback = options
-                    .clipboard
-                    .ok_or(Error::Unavailable("remote_clipboard_unavailable"))?;
-                let context = ActiveContext {
-                    gate: gate.clone(),
-                    cap: CAP_CLIPBOARD,
-                    epoch,
-                };
-                let text = request["text"].as_str().unwrap_or("");
-                if text.len() > 8192 || text.contains('\0') {
-                    return Err(Error::Invalid("remote_clipboard_too_large"));
-                }
-                let mut output = vec![0; 8192];
-                let mut length = 0;
-                if unsafe {
-                    callback(
-                        options.context,
-                        i32::from(action == "clipboard.get"),
-                        text.as_ptr().cast(),
-                        text.len(),
-                        output.as_mut_ptr().cast(),
-                        output.len(),
-                        &mut length,
-                        Some(active),
-                        (&context as *const ActiveContext).cast_mut().cast(),
-                    )
-                } != 0
-                    || length > output.len()
-                {
-                    return Err(Error::Unavailable("remote_clipboard_failed"));
-                }
-                return Ok(if action == "clipboard.get" {
-                    json!({"text":std::str::from_utf8(&output[..length]).map_err(|_|Error::Invalid("invalid_utf8"))?})
-                } else {
-                    json!({"done":true})
-                });
-            }
-            if directory.is_empty() {
-                return Err(Error::Unavailable("remote_files_unavailable"));
-            }
-            if files.is_none() {
-                files = Some(Files::new(PathBuf::from(&directory))?);
-            }
-            files.as_mut().expect("created").execute(&request, || {
-                gate.allows(required) && gate.epoch.load(Ordering::Acquire) == epoch
-            })
-        })();
-        let value = match execute {
-            Ok(value) => json!({"id":request["id"],"result":value,"_required_cap":required}),
-            Err(error) => {
-                json!({"id":request["id"],"error":error.to_string(),"_required_cap":CAP_VIEW})
-            }
-        };
-        let queue = if action == "file.read" { &bulk } else { &high };
-        if let Ok(message) = Message::json(wire::RESPONSE, &value) {
-            if queue.blocking_send(message).is_err() {
-                break;
-            }
-        }
-    }
-}
 fn message_allowed(gate: &Gate, message: &Message) -> bool {
     let cap = match message.kind {
         wire::CLOSE => return true,
@@ -1211,4 +995,21 @@ fn message_allowed(gate: &Gate, message: &Message) -> bool {
         _ => CAP_VIEW,
     };
     gate.allows(cap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lease_cannot_restore_a_declined_capability() {
+        let gate = Gate::new(CancellationToken::new());
+        gate.set(CAP_VIEW, u64::MAX);
+        assert!(!gate.renew(CAP_VIEW | CAP_INPUT, u64::MAX).unwrap());
+        assert!(!gate.allows(CAP_INPUT));
+        gate.set(CAP_VIEW | CAP_AUDIO, u64::MAX);
+        assert!(gate.renew(CAP_VIEW, u64::MAX).unwrap());
+        assert!(!gate.renew(CAP_VIEW | CAP_AUDIO, u64::MAX).unwrap());
+        assert!(gate.renew(0, u64::MAX).is_err());
+    }
 }

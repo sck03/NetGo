@@ -278,34 +278,33 @@ async fn web(request: Request<Body>) -> Response {
 impl Service {
     fn summary(&self, principal: &crate::Principal) -> Result<Value> {
         let observed = self.gate.status();
-        transaction(self.repository.as_ref(), false, |unit| {
+        let (counts, revision) = transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;
-            let counts = unit.counts()?;
-            let revision = unit.revision(false)?;
-            let observed_revision = observed
-                .as_ref()
-                .ok()
-                .and_then(|value| value["revision"].as_u64());
-            let healthy = observed_revision == Some(revision);
-            let error = observed
-                .as_ref()
-                .err()
-                .map(ToString::to_string)
-                .unwrap_or_else(|| {
-                    if healthy {
-                        String::new()
-                    } else {
-                        "gateway_revision_pending".into()
-                    }
-                });
-            Ok(
-                json!({"counts":counts,"revision":revision,"observed_revision":observed_revision,"last_error":error,"runtime":{
+            Ok((unit.counts()?, unit.revision(false)?))
+        })?;
+        let observed_revision = observed
+            .as_ref()
+            .ok()
+            .and_then(|value| value["revision"].as_u64());
+        let healthy = observed_revision == Some(revision);
+        let error = observed
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                if healthy {
+                    String::new()
+                } else {
+                    "gateway_revision_pending".into()
+                }
+            });
+        Ok(
+            json!({"counts":counts,"revision":revision,"observed_revision":observed_revision,"last_error":error,"runtime":{
                 "generated_at":now(),"sampled_at":now(),"version":VERSION,"site_id":self.config.site.id,"config_revision":self.config.site.config_revision,
                 "status":if healthy{"healthy"}else{"degraded"},"checks":[{"name":"storage","status":"ok"},{"name":"gateway","status":if healthy{"ok"}else{"unavailable"}}],"alerts":if healthy{vec![]}else{vec![json!({"code":"gateway_unavailable","severity":"critical","message":error})]},"requests":self.metrics.requests.load(std::sync::atomic::Ordering::Relaxed),"request_errors":self.metrics.errors.load(std::sync::atomic::Ordering::Relaxed),"authentication_failures_last_minute":self.metrics.auth_failures(),
                 "uptime_seconds":self.started.elapsed().as_secs(),"active_requests":self.metrics.active.load(std::sync::atomic::Ordering::Relaxed),"host_resources":self.metrics.sample(&self.config.database),
-                "counts":counts,"real_network_acceptance":"NOT-RUN"}}),
-            )
-        })
+                "counts":counts}}),
+        )
     }
     fn admin_devices(&self, principal: &crate::Principal, after: &str) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {

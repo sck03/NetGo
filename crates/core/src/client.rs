@@ -8,11 +8,7 @@ use ed25519_dalek::SigningKey;
 use netgo_domain::{crypto, *};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, watch},
     task::JoinHandle,
@@ -129,9 +125,6 @@ impl Client {
         status.remote_ready = status.remote_active && status.state == "connected";
         status
     }
-    pub fn subscribe(&self) -> watch::Receiver<Status> {
-        self.status.subscribe()
-    }
     pub fn profiles(&self) -> Result<Vec<Profile>> {
         let mut profiles = Vec::new();
         for file in std::fs::read_dir(self.root.join("profiles"))? {
@@ -230,11 +223,8 @@ impl Client {
             .cancellations
             .load(std::sync::atomic::Ordering::Acquire);
         self.stop_owner().await?;
-        let generation = self
-            .status()
-            .generation
-            .checked_add(1)
-            .ok_or(Error::Conflict)?;
+        let previous = self.status();
+        let generation = previous.generation.checked_add(1).ok_or(Error::Conflict)?;
         atomic_write(
             &self.root.join("generation"),
             &serde_json::to_vec(&generation)?,
@@ -243,6 +233,7 @@ impl Client {
         let this = self.clone();
         self.status.send_replace(Status {
             generation,
+            profiles_revision: previous.profiles_revision,
             site_id: site.into(),
             state: "probing".into(),
             internet,
@@ -533,9 +524,6 @@ impl Client {
             return Err(Error::Unavailable("remote_site_disconnected"));
         }
         crypto::decode(&crypto::sign(&connection.key, message))
-    }
-    pub fn root(&self) -> &Path {
-        &self.root
     }
     pub fn cancel(&self) {
         self.cancellations

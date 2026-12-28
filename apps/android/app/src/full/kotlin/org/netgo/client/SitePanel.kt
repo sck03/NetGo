@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(profiles) { if (site.isEmpty() && profiles.isNotEmpty()) { site = profiles.first().first; NetGoRuntime.selectedSite = site } }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("站点网络", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box { OutlinedButton(onClick = { select = true }) { Text(profiles.firstOrNull { it.first == site }?.second ?: "选择站点") }
                 DropdownMenu(select, onDismissRequest = { select = false }) { profiles.forEach { item -> DropdownMenuItem(text = { Text(item.second) }, onClick = {
@@ -33,10 +32,10 @@ import androidx.compose.ui.unit.dp
         }
         OutlinedTextField(alias, onValueChange = { alias = it }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(password, onValueChange = { password = it }, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-        Row { Checkbox(checked = replace, onCheckedChange = { replace = it }); Text("替换此账号的其他连接") }
-        Row { Checkbox(checked = internet, onCheckedChange = { internet = it }); Text("通过旁路由访问互联网（需要账号授权）") }
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(checked = replace, onCheckedChange = { replace = it }); Text("替换此账号的其他连接") }
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(checked = internet, onCheckedChange = { internet = it }); Text("通过旁路由访问互联网（需要账号授权）") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { connect(site, alias, password, internet, replace); password = "" }, enabled = site.isNotEmpty() && alias.isNotEmpty() && password.isNotEmpty()) { Text("连接网络") }
+            Button(onClick = { connect(site, alias, password, internet, replace); password = "" }, enabled = model.pending == null && !remoteReady && site.isNotEmpty() && alias.isNotEmpty() && password.isNotEmpty()) { Text("连接网络") }
             OutlinedButton(onClick = { model.pending = null; model.closeSiteRemote(); NetGoRuntime.disconnect() }) { Text("断开") }
         }
         Text(siteStatus(status.optString("state", "disconnected"), status.optString("error")))
@@ -45,12 +44,10 @@ import androidx.compose.ui.unit.dp
             if (candidate.isNotEmpty()) Text("控制入口 $candidate")
             val path = when (data.optString("path")) {
                 "direct" -> "直连"
-                "local_relay" -> "本地中继"
-                "auxiliary_relay" -> "VPS 中继"
-                "relay_unknown" -> "中继（待识别）"
+                "relay" -> "中继"
                 else -> "等待连接"
             }
-            Text("$path · 接收 / 发送（KiB）\n网关 ${data.optLong("rx") / 1024} / ${data.optLong("tx") / 1024} · 全部节点 ${data.optLong("total_rx") / 1024} / ${data.optLong("total_tx") / 1024}")
+            Text("$path · 接收 / 发送（KiB）\n本周期 ${data.optLong("rx") / 1024} / ${data.optLong("tx") / 1024} · 累计 ${data.optLong("total_rx") / 1024} / ${data.optLong("total_tx") / 1024}")
         }
         HorizontalDivider()
         Text("站点远程桌面", style = MaterialTheme.typography.titleMedium)

@@ -44,9 +44,9 @@ struct HostItem: Identifiable {
     var requireConsent: Bool? = nil
     var ready: Bool { status == "ready" && capabilities & 1 != 0 && connectError.isEmpty }
     var label: String {
-        let state = connectError.isEmpty ? (["ready": "可连接", "busy": "正在使用", "offline": "主机失联", "vpn_offline": "VPN 未连接", "disabled": "共享已关闭"][status] ?? "状态未知") : remoteAccessMessage(connectError)
+        let state = connectError.isEmpty ? (["ready": "可连接", "busy": "正在使用", "offline": "主机失联", "vpn_disconnected": "VPN 未连接", "disabled": "共享已关闭"][status] ?? "状态未知") : remoteAccessMessage(connectError)
         let policy = requireConsent.map { $0 ? "需本机确认" : "授权免确认" } ?? "确认方式未知"
-        return name + " · " + state + " · " + policy + " · " + (desktopScope == "user_session" ? "已登录用户桌面" : "桌面范围未知")
+        return name + " · " + state + " · " + policy + " · " + (desktopScope == "logged_in_user" ? "已登录用户桌面" : "桌面范围未知")
     }
 }
 
@@ -83,7 +83,7 @@ struct RemoteHostPage {
               let hosts = object["hosts"] as? [[String: Any]], hosts.count <= 50, let next = object["next_after"] as? String,
               next.isEmpty || (next > after && validID(next)) else { throw invalid }
         let items = try hosts.map { item -> HostItem in
-            guard let id = item["id"] as? String, validID(id), let number = item["available_capabilities"] as? NSNumber,
+            guard let id = item["id"] as? String, validID(id), let number = item["capabilities"] as? NSNumber,
                   CFGetTypeID(number) != CFBooleanGetTypeID(), !CFNumberIsFloatType(number),
                   let caps = number as? UInt32 else { throw invalid }
             func text(_ key: String, default fallback: String = "") throws -> String {

@@ -10,7 +10,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,20 +57,21 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
     }
     val address = remember(invite, identityReady) { if (!identityReady || invite.isEmpty()) null else NativeRemote.invitationAddressNative(invite) }
     OutlinedTextField(value = invite, enabled = idle, singleLine = true, modifier = Modifier.fillMaxWidth(),
-        isError = invite.isNotEmpty() && address == null,
+        isError = identityReady && invite.isNotEmpty() && address == null,
         onValueChange = { model.directInvitation = it.trim().take(129); denied = false },
-        label = { Text("对方的直连邀请") })
-    Text(identityStatus, style = MaterialTheme.typography.bodySmall)
+        label = { Text("粘贴对方的完整邀请") })
     if (!identityReady) {
+        Text(identityStatus, style = MaterialTheme.typography.bodyMedium)
         Button(enabled=!identityLoading,onClick={identityScope.launch {
             withContext(Dispatchers.IO) { DirectIdentityStore.initialize(context.applicationContext) }
         }}) { Text("重试设备身份") }
         return
     }
     val code = remember(identityReady) { NativeRemote.deviceCodeNative() }
-    Text("本机设备码（重启后保持不变）", style = MaterialTheme.typography.labelMedium)
-    SelectionContainer { Text(code, style = MaterialTheme.typography.bodySmall) }
-    if (invite.isEmpty()) return
+    if (invite.isEmpty()) {
+        Text("请在对方电脑打开「共享本机」，开启共享后复制邀请。", style = MaterialTheme.typography.bodySmall)
+        return
+    }
     if (address == null) {
         Text("邀请无效，请粘贴另一台设备的完整邀请。", color = MaterialTheme.colorScheme.error)
         return
@@ -79,7 +79,7 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
     Text("目标地址：$address", style = MaterialTheme.typography.bodySmall)
     ViewerPermissions(requested, idle) { requested = it }
     if (denied) Text("未连接。访问局域网主机需要附近设备权限，可在系统设置中允许后重试。", color = MaterialTheme.colorScheme.error)
-    Button(enabled = idle && code.isNotEmpty(),
+    Button(modifier = Modifier.fillMaxWidth(), enabled = idle && code.isNotEmpty(),
         onClick = {
             denied = false
             val request = DirectRequest(invite, requested)
@@ -88,5 +88,5 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
                 model.pendingDirect = request
                 permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
             } else model.openDirect(context, request)
-        }) { Text("直连桌面") }
+        }) { Text("连接远程桌面") }
 }

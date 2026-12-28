@@ -471,6 +471,7 @@ pub unsafe extern "C" fn ng_remote_host_create(
         Host::new(
             options,
             HostMode::Site {
+                select: None,
                 site: unsafe { string(options.site_id) }?,
                 name: unsafe { string(options.name) }?,
                 platform: unsafe { string(options.platform) }?,

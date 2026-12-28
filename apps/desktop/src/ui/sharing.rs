@@ -1,0 +1,234 @@
+use super::*;
+use std::net::UdpSocket;
+
+impl Workspace {
+    pub(super) fn direct_address(&self, cx: &App) -> Result<String, String> {
+        let address = self.value(&self.bind, cx);
+        if !address.trim().is_empty() {
+            return Ok(address.trim().into());
+        }
+        // Ask the OS for the preferred interface. UDP connect sends no datagram.
+        UdpSocket::bind("0.0.0.0:0")
+            .and_then(|socket| {
+                socket.connect("192.0.2.1:9")?;
+                socket.local_addr()
+            })
+            .map(|a| a.ip().to_string())
+            .map_err(|_| "无法自动选择地址，请填写本机 IP".into())
+    }
+
+    pub(super) fn start_sharing(&mut self, cx: &mut Context<Self>) {
+        if self.sharing.is_some() {
+            return;
+        }
+        let site = self.site_share.then(|| self.selected.clone());
+        let address = if self.site_share {
+            if !self.site_connected() {
+                self.message = "请先连接站点".into();
+                cx.notify();
+                return;
+            }
+            String::new()
+        } else {
+            match self.direct_address(cx) {
+                Ok(address) => address,
+                Err(err) => {
+                    self.message = err;
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        let caps = CAP_VIEW
+            | CAP_INPUT
+            | CAP_UPLOAD
+            | CAP_DOWNLOAD
+            | CAP_CLIPBOARD
+            | if cfg!(windows) { CAP_AUDIO } else { 0 };
+        match self.runtime.share(
+            &address,
+            site,
+            caps,
+            self.site_share && self.unattended,
+            self.quality,
+        ) {
+            Ok(job) => {
+                self.shared_address = address;
+                self.watch(job, false, cx);
+                self.message.clear();
+            }
+            Err(err) => self.message = human(&err.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn consent(
+        &self,
+        id: u64,
+        peer: String,
+        caps: u32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let direct = self
+            .sharing
+            .as_ref()
+            .is_some_and(|job| job.context.site.is_none());
+        let choice = |label: &'static str, allowed, days| {
+            Button::new(label)
+                .label(label)
+                .when(allowed == CAP_VIEW && days == 0, |b| b.primary())
+                .on_click(cx.listener(move |this, _, _, _| {
+                    if let Some(job) = &this.sharing {
+                        job.context.decide(id, allowed, days);
+                    }
+                }))
+        };
+        self.panel()
+            .border_color(rgb(self.accent()))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                "{} {} 请求连接",
+                if direct { "设备" } else { "站点用户" },
+                peer
+            )))
+            .child(format!("请求权限  {}", devices::access_label(caps)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(choice("拒绝", 0, 0))
+                    .child(choice("仅允许观看", CAP_VIEW, 0))
+                    .when(caps != CAP_VIEW, |v| {
+                        v.child(choice("本次允许全部", caps, 0))
+                    })
+                    .when(direct, |v| {
+                        v.child(choice("授权 1 天", caps, 1))
+                            .child(choice("授权 7 天", caps, 7))
+                            .child(choice("授权 30 天", caps, 30))
+                    }),
+            )
+    }
+
+    pub(super) fn sharing_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (_, _, _, _, muted) = self.colors();
+        let active = self.sharing.is_some();
+        let ready = active && self.sharing_state.status == "remote_host_ready";
+        v_flex()
+            .gap_5()
+            .child(
+                self.panel()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if ready {
+                                "正在共享这台电脑"
+                            } else if active {
+                                "正在准备共享…"
+                            } else {
+                                "选择共享方式"
+                            }),
+                    )
+                    .when(!self.remote_only && !active, |v| {
+                        v.child(h_flex().gap_2().children(
+                            [(false, "直连邀请"), (true, "通过站点")].into_iter().map(
+                                |(site, label)| {
+                                    Button::new(label)
+                                        .label(label)
+                                        .when(self.site_share == site, |b| b.primary())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.site_share = site;
+                                            this.unattended = false;
+                                            cx.notify();
+                                        }))
+                                },
+                            ),
+                        ))
+                    })
+                    .when(!self.site_share && !active, |v| {
+                        v.child(Input::new(&self.bind))
+                    })
+                    .when(self.site_share && !active, |v| {
+                        v.child(
+                            Checkbox::new("auto")
+                                .label("允许站点已授权的用户免确认连接")
+                                .checked(self.unattended)
+                                .on_click(cx.listener(|this, checked, _, cx| {
+                                    this.unattended = *checked;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(muted))
+                            .child(if self.site_share {
+                                if self.site_connected() {
+                                    format!("当前站点  {}", self.selected)
+                                } else {
+                                    "请先连接站点网络。".into()
+                                }
+                            } else if active {
+                                format!("本机地址  {}   ·   29991", self.shared_address)
+                            } else {
+                                "开启后可复制邀请。请仅发送给认识的人。".into()
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .when(!active, |v| {
+                                v.child(
+                                    Button::new("start")
+                                        .primary()
+                                        .label("开启共享")
+                                        .disabled(self.site_share && !self.site_connected())
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.start_sharing(cx)),
+                                        ),
+                                )
+                            })
+                            .when(ready && !self.site_share, |v| {
+                                v.child(
+                                    Button::new("copy-invitation")
+                                        .primary()
+                                        .label("复制邀请")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            match netgo_core::remote::device::invitation(
+                                                &this.runtime.device.identity,
+                                                &this.shared_address,
+                                                29991,
+                                                "",
+                                            ) {
+                                                Ok(value) => {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(value),
+                                                    );
+                                                    this.message = "已复制连接邀请".into();
+                                                }
+                                                Err(err) => this.message = human(&err.to_string()),
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(active, |v| {
+                                v.child(Button::new("stop").danger().label("停止共享").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.sharing.take();
+                                        this.sharing_state = SessionState::default();
+                                        this.unattended = false;
+                                        cx.notify();
+                                    }),
+                                ))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(muted))
+                    .child("直连请求需要逐次确认，已授权的可信设备除外。可在偏好设置中撤销授权。"),
+            )
+    }
+}

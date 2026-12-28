@@ -252,6 +252,4 @@ export type RuntimeReport = {
   active_requests: number
   host_resources: HostResources
   counts: Record<string, number>
-  real_network_acceptance: string
-  network_report_at?: string
 }

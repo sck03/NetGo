@@ -409,5 +409,5 @@ fn vps_doctor(config: &std::path::Path) -> serde_json::Value {
     let root = config
         .parent()
         .unwrap_or(std::path::Path::new("/etc/netgo-vps"));
-    serde_json::json!({"version":netgo_domain::VERSION,"runtime":"rust-vps","checks":(["relay.json","tls.crt","tls.key","rathole.toml"].map(|name|serde_json::json!({"name":name,"status":if root.join(name).is_file(){"ok"}else{"missing"}}))),"network_acceptance":"NOT-RUN"})
+    serde_json::json!({"version":netgo_domain::VERSION,"runtime":"rust-vps","checks":(["relay.json","tls.crt","tls.key","rathole.toml"].map(|name|serde_json::json!({"name":name,"status":if root.join(name).is_file(){"ok"}else{"missing"}})))})
 }

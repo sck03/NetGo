@@ -26,5 +26,12 @@ function Set-NetGoProjectEnvironment {
     foreach($taskName in $taskEnvironment.Keys){
         [Environment]::SetEnvironmentVariable($taskName,$taskEnvironment[$taskName],'Process')
     }
+    $taskTools=Join-Path (Split-Path -Parent $PSScriptRoot) '.tools'
+    $taskCompiler=Join-Path $taskTools 'windows-sdk\fxc.exe'
+    if(Test-Path -LiteralPath $taskCompiler -PathType Leaf){$env:GPUI_FXC_PATH=$taskCompiler}
+    $taskNode=Join-Path $taskTools 'node-v26.15.1-win-x64'
+    if((Test-Path -LiteralPath (Join-Path $taskNode 'node.exe')) -and $taskNode -notin ($env:PATH -split ';')){
+        $env:PATH="$taskNode;$env:PATH"
+    }
 }
 if(-not $NoApply){Set-NetGoProjectEnvironment}

@@ -22,9 +22,11 @@ struct Media {
  unsigned width=0,height=0,fps=30,caps=0,quality=0,reportedWidth=0,reportedHeight=0;
  std::string textPending;size_t textOffset=0;
  std::deque<std::vector<uint8_t>> audio;
+ // The frame sink borrows pixels only until the callback returns.
+ std::vector<uint8_t> pixels;
  bool live() const {return netgo::desktop::desktopAvailable();}
  void ensureWorker(){if(!worker)worker=std::make_unique<netgo::video::MediaWorker>(mediaRuntime);}
- void close(){if(host)host->input.release();textPending.clear();textOffset=0;capture.reset();host.reset();decoder.reset();playback.reset();loopback.reset();audio.clear();worker.reset();}
+ void close(){if(host)host->input.release();textPending.clear();textOffset=0;capture.reset();host.reset();decoder.reset();playback.reset();loopback.reset();audio.clear();std::vector<uint8_t>().swap(pixels);worker.reset();}
 };
 void captureFrame(void *pointer,const netgo::capture::Surface &surface) noexcept {
  auto &media=*static_cast<Media *>(pointer);netgo::desktop::HostCapture::read(media.host.get(),surface);
@@ -51,7 +53,11 @@ EXPORT int32_t ng_media_viewer_open(void *pointer,uint32_t width,uint32_t height
  if(!media.decoder||media.width!=width||media.height!=height){media.decoder=std::make_unique<netgo::video::Codec>(mediaRuntime,netgo::video::Codec::Mode::decode,width,height,fps);media.width=width;media.height=height;media.fps=fps;}return 0;
 }catch(...){return -1;}}
 EXPORT int32_t ng_media_video(void *pointer,const uint8_t *bytes,size_t size,int64_t time){try{
- auto &media=*static_cast<Media *>(pointer);if(!media.decoder)return -1;media.decoder->decode(bytes,size,time,[&](const netgo::video::FrameView &frame){std::vector<uint8_t> pixels;netgo::video::nv12_to_bgra(frame,pixels);if(media.sink)media.sink(media.sinkContext,frame.width,frame.height,frame.width*4,pixels.data(),pixels.size(),1);});return 0;
+ auto &media=*static_cast<Media *>(pointer);if(!media.decoder)return -1;media.decoder->decode(bytes,size,time,[&](const netgo::video::FrameView &frame){
+    if(!media.sink)return;
+    netgo::video::nv12_to_bgra(frame,media.pixels);
+    media.sink(media.sinkContext,frame.width,frame.height,frame.width*4,media.pixels.data(),media.pixels.size(),1);
+ });return 0;
 }catch(...){return -1;}}
 EXPORT int32_t ng_media_audio(void *pointer,const uint8_t *bytes,size_t size){try{auto &media=*static_cast<Media *>(pointer);if(!media.playback)media.playback=std::make_unique<netgo::audio::Stream>(false);media.playback->play(bytes,size);return 0;}catch(...){return -1;}}
 EXPORT int32_t ng_media_host_open(void *pointer,uint32_t caps,uint32_t *width,uint32_t *height,uint32_t *fps){try{

@@ -2,11 +2,13 @@
 pub mod config;
 pub mod crypto;
 pub mod error;
+pub mod inventory;
 pub mod model;
 pub mod ticket;
 
 pub use config::*;
 pub use error::{Error, Result};
+pub use inventory::*;
 pub use model::*;
 
 pub const PROTOCOL: u32 = 3;
