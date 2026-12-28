@@ -12,7 +12,7 @@ Exact Rust dependencies and checksums are recorded in Cargo.lock; npm dependenci
 | rusqlite / bundled SQLite | Transactional local storage | MIT / SQLite public domain |
 | ed25519-dalek, RustCrypto, argon2 | Authentication, tickets and sealed receipts | MIT / Apache-2.0, individual crate licenses |
 | rathole 0.5.0 | Optional Noise reverse tunnel to VPS | Apache-2.0; retain matching release source and license |
-| nlohmann/json 3.12.0 | Native JSON buffers | MIT; pinned header checksum |
+| nlohmann/json 3.12.0 | Desktop media adapters | MIT; pinned header checksum |
 | Wintun 0.14.1 | Windows TUN driver | Official signed binary; distribute its LICENSE.txt and README. Prebuilt binary terms differ from source licensing |
 | GCC runtime | Windows native media runtime | GPL with GCC Runtime Library Exception |
 | Vue / Vite / TypeScript | Web management interface and build | MIT and npm dependency notices |

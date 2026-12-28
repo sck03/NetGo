@@ -22,10 +22,7 @@ pub struct DeviceHandle {
 }
 pub struct ViewerHandle(pub Arc<Viewer>);
 pub struct HostHandle(pub Arc<Host>);
-#[unsafe(no_mangle)]
-pub extern "C" fn ng_remote_monotonic_ms() -> u64 {
-    netgo_platform::clock::millis()
-}
+
 unsafe fn bytes<'a>(pointer: *const u8, length: usize) -> Result<&'a [u8]> {
     if length > 65_536 || pointer.is_null() {
         return Err(Error::Invalid("invalid_buffer"));

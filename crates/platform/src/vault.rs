@@ -7,15 +7,18 @@ pub trait Vault: Send + Sync {
 }
 pub struct NativeVault {
     root: PathBuf,
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     namespace: std::sync::OnceLock<String>,
 }
 impl NativeVault {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             namespace: std::sync::OnceLock::new(),
         }
     }
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     fn account(&self, scope: &str) -> Result<String> {
         if let Some(namespace) = self.namespace.get() {
             return Ok(format!("{namespace}/{scope}"));

@@ -106,7 +106,15 @@ EXPORT int32_t ng_media_host_poll(void *pointer,uint32_t *kind,uint8_t *out,size
  if(!media.audio.empty()){auto packet=std::move(media.audio.front());media.audio.pop_front();if(packet.size()>capacity)return -1;std::memcpy(out,packet.data(),packet.size());*kind=10;*length=packet.size();return 0;}
  if(media.host->packets.empty()&&media.host->pacing.due(netgo::Clock::now())){const auto now=netgo::Clock::now();const bool changed=captureNext(media);media.host->pacing.observe(now,changed);}
  if(media.reportedWidth!=media.width||media.reportedHeight!=media.height){const auto text=netgo::Json{{"width",media.width},{"height",media.height},{"fps",media.fps},{"capabilities",media.caps}}.dump();if(text.size()>capacity)return -1;std::memcpy(out,text.data(),text.size());*kind=4;*length=text.size();media.reportedWidth=media.width;media.reportedHeight=media.height;return 0;}
- if(!media.host->packets.empty()){auto packet=std::move(media.host->packets.front());media.host->packets.pop_front();if(packet.body.size()>capacity)return -1;std::memcpy(out,packet.body.data(),packet.body.size());*kind=5;*length=packet.body.size();}return 0;
+ if(!media.host->packets.empty()){
+  const auto &packet=media.host->packets.front();
+  if(packet.size()>capacity)return -1;
+  std::memcpy(out,packet.data(),packet.size());
+  *kind=5;
+  *length=packet.size();
+  media.host->packets.pop_front();
+ }
+ return 0;
 }catch(...){return -1;}}
 EXPORT int32_t ng_media_keyframe(void *pointer){if(!pointer)return -1;auto &media=*static_cast<Media *>(pointer);if(media.host)media.host->keyframeRequested=true;return 0;}
 EXPORT int32_t ng_media_input(void *pointer,const char *json,size_t length,int32_t (*active)(void *),void *context){try{

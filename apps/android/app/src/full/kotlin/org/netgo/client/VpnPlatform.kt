@@ -37,8 +37,8 @@ class VpnPlatform(private val service: NetGoVpnService) : Platform {
         try { output.write(cipher.iv); output.write(cipher.doFinal(bytes)); target.finishWrite(output) }
         catch (error: Exception) { target.failWrite(output); throw error }
     }
-    @Synchronized override fun configureNative(settings: String): Long {
-        val config = JSONObject(settings)
+    @Synchronized override fun configureNative(settings: ByteArray): Long {
+        val config = JSONObject(settings.decodeToString())
         val builder = service.Builder().setSession("NetGo").setMtu(1280)
             .addAddress(config.getString("address"), config.getInt("prefix"))
         val routes = config.getJSONArray("routes")

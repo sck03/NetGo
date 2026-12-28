@@ -65,9 +65,9 @@ class NativeRemote internal constructor(private val site: String, private val ho
     fun stop() { active = false; if (handle != 0L) cancelNative(handle); current.compareAndSet(this, null) }
     // The native core owns retry policy. Preserve terminal authorization errors
     // instead of letting JNI clear them into an indistinguishable transport error.
-    @Keep fun control(method: String, path: String, body: String, key: String, cleanupMs: Int): ByteArray = try {
+    @Keep fun control(method: String, path: String, body: ByteArray, key: String, cleanupMs: Int): ByteArray = try {
         val deadline = android.os.SystemClock.elapsedRealtime() + cleanupMs
-        checkNotNull(controlClient).call(method, path, body, key) {
+        checkNotNull(controlClient).call(method, path, body.decodeToString(), key) {
             if (cleanupMs > 0) android.os.SystemClock.elapsedRealtime() < deadline else active
         }.toByteArray(Charsets.UTF_8)
     } catch (error: Exception) {

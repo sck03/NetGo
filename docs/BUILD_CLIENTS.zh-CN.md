@@ -11,7 +11,7 @@ Windows 先将 GCC、CMake、Ninja 加入当前进程 PATH，通过以下入口�
 
 使用 GNU Rust 宿主工具链和 target、官方 Wintun 0.14.1 签名 DLL、Microsoft SDK FXC。仅向 MSVC 宿主安装 GNU target 会导致 GPUI 的资源编译格式不匹配；使用 `1.101.0-x86_64-pc-windows-gnu` 工具链。FXC 可通过 `GPUI_FXC_PATH` 指向项目内 `.tools/windows-sdk/fxc.exe`；其 DLL 从 SDK 同一 bin 目录提取。准备脚本验证原生 JSON 与 Wintun 归档校验和。外部下载 TLS 验证失败时保留错误，使用已经校验的项目内官方归档，不关闭 TLS 验证。
 
-Linux 服务端 / VPS：安装 musl-tools、C/C++ 编译器、CMake、Ninja、Python、Node；安装对应 Rust musl target。Linux GPUI 客户端需要 GTK4、GStreamer、FFmpeg、X11/XTest、fontconfig、Wayland、Vulkan 和 xkbcommon 开发包。
+Linux 服务端和 VPS 构建需要 musl-tools、C/C++ 编译器、CMake、Ninja、Python、Node 和对应 Rust musl target。Linux GPUI 客户端依赖 GTK4、GStreamer、FFmpeg、X11、XTest、XRandR（Ubuntu 的 `libxrandr-dev`）、fontconfig、Wayland、Vulkan 和 xkbcommon 开发包。首次构建 Linux 或 macOS 桌面端时运行一次 `python3 -B scripts/prepare-rust.py --native` 准备媒体库所需的 JSON 头文件。
 
 ```sh
 python3 -B scripts/build-rust.py --target linux-server --arch amd64
@@ -44,7 +44,7 @@ python3 -B scripts/build-rust.py --target ios --arch arm64
 | iOS | iphoneos、iphonesimulator 各一个 NetGo.app | 单一应用内提供直连与站点，含 AppIcon 资源目录和 NetGoTunnel 扩展。真机安装需签名与授权 |
 | Web | `apps/ui/dist` | Vite 生产输出，站点导航与浏览器图标使用 NetGo 标识 |
 
-Linux 桌面预编译包基于 Ubuntu 24.04。媒体库动态链接 `libavcodec.so.60`、`libavutil.so.58`、`libswscale.so.7`，还需要 GTK4、GStreamer 和 X11/XTest。桌面程序需要 XCB 和 xkbcommon。其他发行版若提供不同的 FFmpeg 主版本，建议在目标环境重新编译媒体库。Android 两种 APK 均包含 arm64 JNI 和对应的 C++ 运行库。
+Linux 桌面预编译包基于 Ubuntu 24.04。媒体库动态链接 `libavcodec.so.60`、`libavutil.so.58`、`libswscale.so.7`，还需要 GTK4、GStreamer、X11、XTest 和 XRandR。桌面程序需要 XCB 和 xkbcommon。其他发行版若提供不同的 FFmpeg 主版本，建议在目标环境重新编译媒体库。Android 两种 APK 均包含 arm64 JNI 和对应的 C++ 运行库。
 
 `BUILDINFO.json` 记录 Git 提交、目标、版本、架构和后端。`protocol`、`schema`、`remote_wire_version` 由 [build_config.py](../scripts/build_config.py) 读取 [Rust 版本常量](../crates/domain/src/lib.rs)。打包需要可解析的 Git HEAD。`SHA256SUMS` 覆盖同目录发布内容。两者位于桌面压缩包内，移动版与 APK 或应用压缩包同级。Android 仅收集 full 和 remote 各一个 release APK。构建任务的产物可在 [GitHub Actions](https://github.com/sck03/NetGo/actions/workflows/rust.yml) 里按提交下载。
 
@@ -54,7 +54,9 @@ Linux 桌面预编译包基于 Ubuntu 24.04。媒体库动态链接 `libavcodec.
 
 ## 定向验证与清理
 
-GitHub Actions 的 Rust workflow 检查格式、核心库、SDK 导出名称、管理台路由、生成契约和构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test` 并检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行主机清单、连接状态、隧道生命周期和下载任务测试。macOS 的 arm64 和 x86_64 分别在 ARM 和 Intel 机器构建，Cargo 并行度限制为 2。手动构建可通过 `macos_arch` 选择单一架构。
+GitHub Actions 先用 GCC 和 G++ 独立编译各个公开的 C11 和 C++20 头文件，并检查 SDK 导出名称与管理台路由。随后检查格式、核心库、生成契约和构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test`，覆盖 JNI 签名和主机清单，检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行主机清单、连接状态、隧道生命周期和下载任务测试。
+
+macOS 的 arm64 和 x86_64 两个任务均使用 Intel 构建机，Cargo 并行度限制为 2。Rust 与 CMake 分别指定目标架构。打包前通过 `xcrun lipo -verify_arch` 验证桌面主程序、媒体库和完整版的后台程序。手动构建可通过 `macos_arch` 选择单一架构。
 
 本地 Windows 可按变更范围选择命令。在同一个 PowerShell 进程加载项目环境。服务端会嵌入管理台静态资源，清理工作区后先生成 `apps/ui/dist`。
 
@@ -66,7 +68,7 @@ npm.cmd test
 cargo fmt --all --check
 cargo check --workspace --locked --all-targets
 cargo test --locked -p netgo-domain -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
-python -B scripts/check-rust.py
+python -B scripts/check-rust.py --native-headers
 python -B scripts/generate-contracts.py --check
 python -B -m unittest discover -s tests/build
 ```

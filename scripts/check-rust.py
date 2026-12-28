@@ -1,4 +1,5 @@
-"""Check source links and enforce the zero-Go runtime/build boundary."""
+"""Check source contracts and enforce the zero-Go runtime/build boundary."""
+import argparse
 import ast
 import json
 from pathlib import Path
@@ -25,6 +26,25 @@ def check_sdk_exports(errors):
         errors.append(f'Rust export without SDK declaration: {name}')
 
 
+def check_native_headers():
+    """Compile each public header alone so include order cannot hide a dependency."""
+    sdk = ROOT / 'crates/sdk/include'
+    headers = sorted(sdk.glob('*.h')) + [
+        ROOT / 'packages/platform-media/include/netgo_media.h',
+        ROOT / 'apps/apple/Bridge/NetGoApple.h',
+    ]
+    targets = [('gcc', 'c', 'c11', headers),
+               ('g++', 'c++', 'c++20', headers + sorted(sdk.glob('*.hpp')))]
+    for compiler, language, standard, paths in targets:
+        for path in paths:
+            subprocess.run(
+                [compiler, f'-std={standard}', '-pedantic-errors', '-I', str(sdk),
+                 '-fsyntax-only', '-x', language, '-'],
+                cwd=ROOT, text=True, input=f'#include "{path.relative_to(ROOT).as_posix()}"\n', check=True,
+            )
+        print(f'{standard}: {len(paths)} standalone header checks passed')
+
+
 def check_routes(errors):
     source = (ROOT / 'crates/service/src/http/routes.rs').read_text(encoding='utf-8')
     routes = set()
@@ -41,6 +61,9 @@ def check_routes(errors):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--native-headers', action='store_true', help='compile public headers with GCC and G++')
+    args = parser.parse_args()
     files=subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard'],cwd=ROOT,text=True).splitlines()
     files=[ROOT/file for file in files if (ROOT/file).exists()]
     errors=[]
@@ -58,5 +81,7 @@ def main():
     check_routes(errors)
     check_sdk_exports(errors)
     if errors:raise SystemExit('\n'.join(errors))
+    if args.native_headers:
+        check_native_headers()
     print('Rust source, configuration, SDK exports, admin routes and zero-Go checks passed')
 if __name__=='__main__':main()

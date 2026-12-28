@@ -1,6 +1,6 @@
 #pragma once
 #include "netgo_remote_host.h"
-#include "netgo_remote_clock.hpp"
+#include <chrono>
 #include <utility>
 #include <vector>
 
@@ -14,20 +14,20 @@ public:
     bool pending() const { return next_ < keys_.size(); }
     void clear() { keys_.clear(); next_ = 0; }
     void assign(std::vector<std::pair<Key, bool>> keys) { keys_ = std::move(keys); next_ = 0; }
-    template<class Emit, class Active, class Clock>
-    int step(Emit emit, Active active, Clock now) {
-        const auto end = now() + 8;
+    template<class Emit, class Active>
+    int step(Emit emit, Active active) {
+        // This local slice yields to the media loop. Rust checks the session
+        // deadline and authorization through active() before every key.
+        using Clock = std::chrono::steady_clock;
+        const auto end = Clock::now() + std::chrono::milliseconds(8);
         while (pending()) {
             if (!active()) { clear(); return NG_REMOTE_INPUT_INTERRUPTED; }
             const auto [key, down] = keys_[next_++];
             emit(key, down);
-            if (pending() && now() >= end) return NG_REMOTE_INPUT_PENDING;
+            if (pending() && Clock::now() >= end) return NG_REMOTE_INPUT_PENDING;
         }
         clear();
         return NG_REMOTE_INPUT_APPLIED;
-    }
-    template<class Emit, class Active> int step(Emit emit, Active active) {
-        return step(emit, active, monotonic_time_ms);
     }
 };
 }

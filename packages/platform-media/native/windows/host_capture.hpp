@@ -3,11 +3,11 @@
 #include "gpu_encoder.hpp"
 #include "host_input.hpp"
 #include "remote_capture_pacing.hpp"
-#include "remote_transport.hpp"
 #include "video_codec.hpp"
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <vector>
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -35,7 +35,7 @@ public:
     std::atomic_bool keyframeRequested{false};
     const remote::VideoProfile quality;
     remote::CapturePacing pacing;
-    std::deque<remote::Message> packets;
+    std::deque<std::vector<std::uint8_t>> packets;
     std::string error;
     std::function<bool()> allowed;
     std::function<void(std::string)> status;

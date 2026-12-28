@@ -7,19 +7,19 @@ interface RemoteActivity { fun controlActive(): Boolean }
 interface Platform {
     fun readKey(scope: String): ByteArray
     fun writeKey(scope: String, bytes: ByteArray)
-    fun configureNative(settings: String): Long
+    fun configureNative(settings: ByteArray): Long
     fun protectSocket(fd: Int): Boolean
 }
 
 class Client private constructor(@Volatile private var handle: Long) {
-    private external fun executeNative(handle: Long, request: String, active: RemoteActivity?): String
+    private external fun executeNative(handle: Long, request: String, active: RemoteActivity?): ByteArray
     private external fun cancelNative(handle: Long)
     private external fun closeNative(handle: Long): String
 
     private fun execute(request: JSONObject, active: RemoteActivity? = null): String {
         val current = handle
         check(current != 0L) { "client_closed" }
-        val result = executeNative(current, request.toString(), active)
+        val result = executeNative(current, request.toString(), active).decodeToString()
         val value = runCatching { JSONObject(result) }.getOrNull()
         if (value != null && !value.has("state") && value.optString("error").isNotEmpty()) error(value.getString("error"))
         return result

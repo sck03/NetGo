@@ -31,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - run: mkdir -p .cache/toolchain/tmp
+      - run: python3 -B scripts/check-rust.py --native-headers
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
@@ -41,7 +42,6 @@ jobs:
       - run: npm ci --ignore-scripts && npm test && npm run build
       - run: cargo fmt --all --check
       - run: cargo test --locked -p netgo-domain -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
-      - run: python3 -B scripts/check-rust.py
       - run: python3 -B scripts/generate-contracts.py --check
       - run: python3 -B -m unittest discover -s tests/build
   linux-server:
@@ -126,11 +126,13 @@ jobs:
     if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
     env:
       CARGO_BUILD_JOBS: '2'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
     strategy:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(inputs.macos_arch == 'arm64' && '["arm64"]' || inputs.macos_arch == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
-    runs-on: ${{ matrix.arch == 'x86_64' && 'macos-26-intel' || 'macos-26' }}
+    # Xcode and Rust support both targets on Intel, including when ARM runners are unavailable.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7.0.1
       - run: |
@@ -167,7 +169,7 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v4.0.4
       - run: sdkmanager 'ndk;30.0.16248370' 'cmake;3.31.6' 'platforms;android-37.2' 'build-tools;37.0.0'
-      - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target android --arch arm64
+      - run: python3 -B scripts/build-rust.py --target android --arch arm64
       - name: Verify Android inventory and status contracts
         working-directory: apps/android
         run: |

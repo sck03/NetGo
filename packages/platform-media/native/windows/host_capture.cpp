@@ -16,7 +16,7 @@ void HostCapture::enqueue(std::vector<video::Packet> output) {
             packet.timestamp >= std::chrono::duration_cast<std::chrono::nanoseconds>(forceSince_ - started_).count() / 100 &&
             remote::restart_frame(packet.h264)) forceSince_ = {};
         if (packets.size() >= 8) throw Error("remote_encoder_backpressure");
-        packets.push_back({remote::Kind::video, std::move(packet.h264)});
+        packets.push_back(std::move(packet.h264));
     }
 }
 void HostCapture::fallback() {

@@ -1,16 +1,15 @@
 #include <jni.h>
 #include "netgo_remote_direct.h"
 #include "netgo_remote.h"
-#include <nlohmann/json.hpp>
+#include "jni_support.hpp"
+#include <array>
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
-#include "remote_input.hpp"
-#include <cstring>
-#include <array>
-#include "jni_utf.hpp"
 static void clear_seed(std::array<uint8_t,32> &seed){volatile uint8_t *p=seed.data();for(size_t i=0;i<seed.size();++i)p[i]=0;}
 
 extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_00024Companion_fileNameValidNative(
@@ -25,24 +24,8 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_00024Co
 }
 
 namespace {
-using Json = nlohmann::json;
-struct Env {
-    JavaVM *vm;
-    JNIEnv *value = nullptr;
-    bool detach = false;
-    explicit Env(JavaVM *v) : vm(v) {
-        if (vm->GetEnv(reinterpret_cast<void **>(&value), JNI_VERSION_1_6) != JNI_OK) {
-            if (vm->AttachCurrentThread(&value, nullptr) == JNI_OK)
-                detach = true;
-            else
-                value = nullptr;
-        }
-    }
-    ~Env() {
-        if (detach)
-            vm->DetachCurrentThread();
-    }
-};
+using netgo::jni::Env;
+using netgo::jni::healthy;
 std::mutex identityMutex;
 std::unique_ptr<ng_direct_identity, decltype(&ng_direct_identity_destroy)> identity(nullptr, ng_direct_identity_destroy);
 ng_direct_identity *directIdentity() { std::lock_guard lock(identityMutex); return identity.get(); }
@@ -56,7 +39,8 @@ struct Session {
     std::atomic_bool active = true;
     std::mutex mutex;
     ng_remote_client *client = nullptr;
-    netgo::remote::InputQueue inputs;
+    std::unique_ptr<ng_remote_input, decltype(&ng_remote_input_destroy)> inputs{
+        ng_remote_input_create(), ng_remote_input_destroy};
 };
 std::mutex registryMutex;
 std::unordered_map<jlong, std::shared_ptr<Session>> sessions;
@@ -66,23 +50,8 @@ std::shared_ptr<Session> get(jlong handle) {
     auto found = sessions.find(handle);
     return found == sessions.end() ? nullptr : found->second;
 }
-bool healthy(JNIEnv *env) {
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        return false;
-    }
-    return true;
-}
-std::string text(JNIEnv *env, jstring value) {
-    return netgo_jni_utf8(env,value);
-}
 jmethodID method(JNIEnv *env, Session &s, const char *name, const char *signature) {
-    auto type = env->GetObjectClass(s.object);
-    if (!type)
-        return nullptr;
-    auto result = env->GetMethodID(type, name, signature);
-    env->DeleteLocalRef(type);
-    return result;
+    return netgo::jni::method(env, s.object, name, signature);
 }
 void status(Session &s, const char *code) {
     Env env(s.vm);
@@ -103,16 +72,17 @@ int32_t control(void *context, const char *action, const char *path, const char 
     if (!env.value)
         return -1;
     auto id = method(env.value, s, "control",
-                     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)[B");
+                     "(Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;I)[B");
     if (!id || !healthy(env.value))
         return -1;
-    auto a = env.value->NewStringUTF(action), p = env.value->NewStringUTF(path),
-         b = *body ? netgo_jni_json(env.value,body) : env.value->NewStringUTF(""), k = env.value->NewStringUTF(key);
+    auto a = env.value->NewStringUTF(action), p = env.value->NewStringUTF(path), k = env.value->NewStringUTF(key);
+    auto b = netgo_jni_bytes(env.value, body);
     const auto cleanup = ng_remote_control_cleanup_timeout(action, path, body);
-    auto result = static_cast<jbyteArray>(env.value->CallObjectMethod(s.object, id, a, p, b, k, jint(cleanup)));
-    for (auto value : {a, p, b, k})
-        if (value)
-            env.value->DeleteLocalRef(value);
+    auto result = a && p && b && k
+        ? static_cast<jbyteArray>(env.value->CallObjectMethod(s.object, id, a, p, b, k, jint(cleanup)))
+        : nullptr;
+    for (auto value : {a, p, k}) env.value->DeleteLocalRef(value);
+    env.value->DeleteLocalRef(b);
     if (!healthy(env.value) || !result)
         return -1;
     auto size = env.value->GetArrayLength(result);
@@ -184,7 +154,7 @@ void run(jlong handle, std::shared_ptr<Session> s) {
     o.control = control;
     o.sign = sign;
     o.input = [](void *p, char *output, size_t capacity, size_t *length) -> int32_t {
-        return static_cast<Session *>(p)->inputs.read(output, capacity, length);
+        return ng_remote_input_read(static_cast<Session *>(p)->inputs.get(), output, capacity, length);
     };
     o.event = [](void *p, const char *text) {
         auto &s = *static_cast<Session *>(p);
@@ -192,14 +162,11 @@ void run(jlong handle, std::shared_ptr<Session> s) {
         if (!env.value)
             return;
         auto id = method(env.value, s, "onEvent", "([B)V");
-        auto size = std::strlen(text);
-        auto bytes = env.value->NewByteArray(jsize(size));
-        if (id && bytes) {
-            env.value->SetByteArrayRegion(bytes, 0, jsize(size), reinterpret_cast<const jbyte *>(text));
+        auto bytes = id ? netgo_jni_bytes(env.value, text) : nullptr;
+        if (bytes) {
             env.value->CallVoidMethod(s.object, id, bytes);
-        }
-        if (bytes)
             env.value->DeleteLocalRef(bytes);
+        }
         healthy(env.value);
     };
     o.format = [](void *p, uint32_t w, uint32_t h, uint32_t rate, uint32_t caps) -> int32_t {
@@ -275,7 +242,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_netgo_client_NativeRemote_00024Com
     JNIEnv *env, jobject, jstring invitation) {
     try {
         char address[46]{};
-        if (ng_direct_invitation_address(directIdentity(), text(env, invitation).c_str(), address, sizeof(address)))
+        if (ng_direct_invitation_address(directIdentity(), netgo_jni_utf8(env, invitation).c_str(), address, sizeof(address)))
             return nullptr;
         return env->NewStringUTF(address);
     } catch (...) { return nullptr; }
@@ -285,14 +252,14 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_netgo_client_NativeRemote_startNativ
                                                                                   jstring host, jint capabilities, jboolean direct) {
     try {
         if (direct && !directIdentity()) return 0;
-        if ((capabilities & ~NG_REMOTE_ALL_CAPABILITIES) != 0 || !(capabilities & NG_REMOTE_VIEW)) return 0;
+        if (!ng_remote_capabilities_valid(uint32_t(capabilities))) return 0;
         auto s = std::make_shared<Session>();
+        if (!s->inputs || env->GetJavaVM(&s->vm) != JNI_OK) return 0;
         s->capabilities = uint32_t(capabilities);
-        env->GetJavaVM(&s->vm);
-        s->object = env->NewGlobalRef(object);
         s->direct = direct;
-        s->site = text(env, site);
-        s->host = text(env, host);
+        s->site = netgo_jni_utf8(env, site);
+        s->host = netgo_jni_utf8(env, host);
+        s->object = env->NewGlobalRef(object);
         if (s->object) {
             s->videoMethod = method(env, *s, "onVideo", "([BJ)I");
             s->videoReadyMethod = method(env, *s, "onVideoReady", "()I");
@@ -330,10 +297,10 @@ extern "C" JNIEXPORT void JNICALL Java_org_netgo_client_NativeRemote_cancelNativ
     std::lock_guard lock(s->mutex);
     if (s->client)
         ng_remote_client_cancel(s->client);
-    s->inputs.clear();
+    ng_remote_input_clear(s->inputs.get());
 }
 extern "C" JNIEXPORT jint JNICALL Java_org_netgo_client_NativeRemote_00024Companion_textLimitNative(JNIEnv *, jobject) {
-    return jint(netgo::remote::input_text_limit);
+    return jint(ng_remote_input_text_limit());
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_inputNative(JNIEnv *env, jobject,
                                                                                  jlong handle,
@@ -343,15 +310,14 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_inputNa
         if (!s || !s->active || !value)
             return JNI_FALSE;
         auto size = env->GetArrayLength(value);
-        if (size <= 0 || size > jint(netgo::remote::input_batch_limit))
+        if (size <= 0 || size_t(size) > ng_remote_input_batch_limit())
             return JNI_FALSE;
         std::string input(size_t(size), '\0');
         env->GetByteArrayRegion(value, 0, size, reinterpret_cast<jbyte *>(input.data()));
         if (!healthy(env))
             return JNI_FALSE;
-        auto event = Json::parse(input);
         std::lock_guard lock(s->mutex);
-        return (event.is_array() ? s->inputs.push_batch(std::move(event)) : s->inputs.push(std::move(event))) ? JNI_TRUE : JNI_FALSE;
+        return s->active && ng_remote_input_push(s->inputs.get(), input.data(), input.size()) == 0;
     } catch (...) {
         return JNI_FALSE;
     }
@@ -371,7 +337,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_netgo_client_NativeRemote_command
         if (!healthy(env))
             return false;
         std::lock_guard lock(s->mutex);
-        return s->client && ng_remote_client_command(s->client, text.data(), text.size()) == 0;
+        return s->active && s->client && ng_remote_client_command(s->client, text.data(), text.size()) == 0;
     } catch (...) {
         return false;
     }

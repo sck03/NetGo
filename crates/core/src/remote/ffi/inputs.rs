@@ -23,6 +23,10 @@ pub unsafe extern "C" fn ng_remote_input_clear(input: *mut InputQueue) {
 pub extern "C" fn ng_remote_input_text_limit() -> usize {
     input::TEXT_LIMIT
 }
+#[unsafe(no_mangle)]
+pub extern "C" fn ng_remote_input_batch_limit() -> usize {
+    input::BATCH_LIMIT
+}
 /// # Safety
 /// Borrow a live queue and keep `json` readable for `length` bytes.
 #[unsafe(no_mangle)]
@@ -31,6 +35,9 @@ pub unsafe extern "C" fn ng_remote_input_push(
     json: *const c_char,
     length: usize,
 ) -> i32 {
+    if length > input::BATCH_LIMIT {
+        return -1;
+    }
     let result = (|| -> Result<()> {
         let input = unsafe { input.as_ref() }.ok_or(Error::Invalid("invalid_input_handle"))?;
         input.push(serde_json::from_slice(unsafe {

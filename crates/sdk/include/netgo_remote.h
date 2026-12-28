@@ -20,9 +20,6 @@ enum ng_remote_capability {
     NG_REMOTE_ALL_CAPABILITIES = (1u << 6) - 1u
 };
 
-/* Suspend-aware platform counter shared by Rust and native input adapters. */
-uint64_t ng_remote_monotonic_ms(void);
-
 #ifdef __cplusplus
 }
 #endif

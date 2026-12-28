@@ -149,7 +149,12 @@ def build_server(args):
 def build_macos(args):
     target='aarch64-apple-darwin' if args.arch=='arm64' else 'x86_64-apple-darwin'
     binary=cargo(['netgo-desktop','netgo-core'],target)
-    native=media(CACHE/f'media-macos-{args.arch}',['-DCMAKE_OSX_ARCHITECTURES='+('arm64' if args.arch=='arm64' else 'x86_64'),'-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0'])
+    native=media(CACHE/f'media-macos-{args.arch}',[f'-DCMAKE_OSX_ARCHITECTURES={args.arch}','-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0'])
+    executables = [binary/'netgo-desktop', native/'libnetgo_media.dylib']
+    if not args.remote_only:
+        executables.append(binary/'netgo-agent')
+    for executable in executables:
+        run(['xcrun', 'lipo', executable, '-verify_arch', args.arch])
     folder=ROOT/'dist/macos-client';folder.mkdir(parents=True,exist_ok=True)
     for remote in (False,True):
         if args.remote_only and not remote: continue
