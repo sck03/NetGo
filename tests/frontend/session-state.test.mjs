@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { AdminSession } from '../../packages/ui/auth.ts'
 import { useAdminPage } from '../../apps/ui/src/useAdminPage.ts'
+import { useNavigation } from '../../apps/ui/src/navigation.ts'
 import { adminAPI } from '../../packages/ui/admin-api.ts'
 import { RequestError } from '../../packages/ui/errors.ts'
 import { ref, computed, watch, nextTick } from 'vue'
@@ -16,6 +17,7 @@ function app() {
     if (name==='vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:()=>{}}
     if(name.endsWith('/auth'))return {AdminSession}
     if(name.endsWith('/useAdminPage'))return {useAdminPage}
+    if(name.endsWith('/navigation'))return {useNavigation}
     if(name.endsWith('/admin-api'))return {adminAPI}
     if(name.endsWith('/errors'))return {RequestError}
     throw Error('Unmapped app import ' + name)
@@ -23,6 +25,17 @@ function app() {
   vm.runInNewContext(code,context)
   return context.exports.test
 }
+
+test('overview shortcuts select the right page and reset on ordinary navigation', async () => {
+  const { page, destination } = useNavigation()
+  for (const [target, section] of [['live', 'remote'], ['devices', 'sessions']]) {
+    destination.value = target
+    assert.equal(page.value, section)
+    page.value = 'overview'
+    page.value = section
+    assert.equal(destination.value, section)
+  }
+})
 
 test('failed navigation keeps committed rows and refresh cursor, diagnostics reopens at latest', async () => {
   const ui = app(), calls = []

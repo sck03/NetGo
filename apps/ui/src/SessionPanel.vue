@@ -1,16 +1,21 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { pollDelay, visiblePoll } from '../../../packages/ui/poll'
 import { LatestQuery } from '../../../packages/ui/query'
 import { adminAPI } from '../../../packages/ui/admin-api'
 import type { AdminSessionPage, AdminDevicePage, AdminRequest } from '../../../packages/ui/contracts'
 import AccessList from './AccessList.vue'
 
-const props = defineProps<{ request: AdminRequest }>()
+const props = defineProps<{ request: AdminRequest; devicesFirst?: boolean }>()
 const sessions = ref<AdminSessionPage>({ sessions: [], next_after: '' }), inventory = ref<AdminDevicePage>({ devices: [], next_after: '' })
 const sessionAfter = ref(''), deviceAfter = ref(''), busy = ref(false), actionError = ref(''), notice = ref('')
 const sessionError = ref(''), deviceError = ref('')
 const sessionLoaded = ref(false), deviceLoaded = ref(false)
+const order = props.devicesFirst ? ['devices', 'sessions'] as const : ['sessions', 'devices'] as const
+const lists = computed(() => ({
+  sessions: { rows: sessions.value.sessions, loaded: sessionLoaded.value, error: sessionError.value, after: sessionAfter.value, next: sessions.value.next_after },
+  devices: { rows: inventory.value.devices, loaded: deviceLoaded.value, error: deviceError.value, after: deviceAfter.value, next: inventory.value.next_after },
+}))
 const api = adminAPI((...args) => props.request(...args))
 const sessionQuery = LatestQuery.page(sessionAfter, api.sessions, value => { sessions.value = value; sessionError.value = ''; sessionLoaded.value = true })
 const deviceQuery = LatestQuery.page(deviceAfter, api.devices, value => { inventory.value = value; deviceError.value = ''; deviceLoaded.value = true })
@@ -71,10 +76,6 @@ onUnmounted(() => { mounted = false; stopPoll?.(); sessionQuery.invalidate(); de
 <template>
   <p v-if="actionError" class="alert error" role="alert">{{ actionError }}</p>
   <p v-if="notice" class="alert" role="status">{{ notice }}</p>
-  <AccessList kind="sessions" :rows="sessions.sessions" :loaded="sessionLoaded" :error="sessionError"
-    :after="sessionAfter" :next="sessions.next_after" :busy="busy"
-    @navigate="navigate('sessions', $event)" @revoke="revoke('sessions', $event)" />
-  <AccessList kind="devices" :rows="inventory.devices" :loaded="deviceLoaded" :error="deviceError"
-    :after="deviceAfter" :next="inventory.next_after" :busy="busy"
-    @navigate="navigate('devices', $event)" @revoke="revoke('devices', $event)" />
+  <AccessList v-for="kind in order" :key="kind" :kind="kind" v-bind="lists[kind]" :busy="busy"
+    @navigate="navigate(kind, $event)" @revoke="revoke(kind, $event)" />
 </template>

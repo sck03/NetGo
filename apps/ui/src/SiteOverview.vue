@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Page } from './navigation'
+import type { Destination } from './navigation'
 import type { AdminState } from '../../../packages/ui/contracts'
 import { requestError } from '../../../packages/ui/errors'
 
 const props = defineProps<{ state: AdminState; busy: boolean }>()
-defineEmits<{ navigate: [page: Page]; reconcile: []; exportSite: []; refresh: [] }>()
+defineEmits<{ navigate: [destination: Destination]; reconcile: []; exportSite: []; refresh: [] }>()
 const counters = [
   ['vpn_leases', '有效网络会话', 'sessions'],
-  ['devices', '已登记设备', 'sessions'],
-  ['remote_sessions', '已激活远控', 'remote'],
+  ['devices', '已登记设备', 'devices'],
+  ['remote_sessions', '已激活远控', 'live'],
   ['users', '站点账号', 'users'],
 ] as const
 const healthy = computed(() => props.state.runtime?.status === 'healthy')
@@ -29,7 +29,7 @@ const applied = computed(() => healthy.value && !props.state.gateway_recovering 
     </div>
   </section>
   <div class="stats overview-stats">
-    <button v-for="[key, label, page] in counters" :key="key" class="card metric" @click="$emit('navigate', page)">
+    <button v-for="[key, label, destination] in counters" :key="key" class="card metric" @click="$emit('navigate', destination)">
       <span>{{ label }} <b aria-hidden="true">↗</b></span>
       <strong>{{ state.counts?.[key] ?? '—' }}</strong>
     </button>
@@ -42,7 +42,7 @@ const applied = computed(() => healthy.value && !props.state.gateway_recovering 
       </div>
       <dl>
         <dt>局域网资源</dt><dd>{{ state.counts?.resources ?? '—' }}</dd>
-        <dt>网关版本 / 目标版本</dt><dd>{{ state.observed_revision ?? '—' }} / {{ state.revision }}</dd>
+        <dt>网关 / 目标版本</dt><dd>{{ state.observed_revision ?? '—' }} / {{ state.revision }}</dd>
       </dl>
       <p v-if="state.last_error" role="status">{{ requestError(state.last_error) }}</p>
       <p v-else>新账号默认无访问权限。修改权限会撤销相关会话，用户需重新连接。</p>

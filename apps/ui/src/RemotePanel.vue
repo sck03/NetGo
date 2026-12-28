@@ -9,10 +9,10 @@ import RemoteHistory from './RemoteHistory.vue'
 import ListPager from './ListPager.vue'
 import RemoteGrants from './RemoteGrants.vue'
 import type { RemoteHost as Host, RemoteInventory, AdminRequest } from '../../../packages/ui/contracts'
-const props = defineProps<{ request: AdminRequest }>()
+const props = defineProps<{ request: AdminRequest; openLive?: boolean }>()
 const inventory = ref<RemoteInventory>({ hosts: [], sessions: [], users: {}, next_after: '', next_generation: 0, server_unix_ms: 0 })
 const panes = { hosts: '远程主机', grants: '访问授权', live: '活动会话', history: '历史记录' } as const
-const pane = ref<keyof typeof panes>('hosts')
+const pane = ref<keyof typeof panes>(props.openLive ? 'live' : 'hosts')
 const openedGrants = ref(false)
 watch(pane, value => { if (value === 'grants') openedGrants.value = true })
 const after = ref('')
@@ -114,7 +114,11 @@ onUnmounted(() => { alive = false; query.invalidate(); clearTimeout(searchTimer)
   <div v-show="pane !== 'history'">
   <p v-if="error || loadError" class="alert error" role="alert">{{ error || loadError }}<span v-if="loaded && loadError"> · 当前显示上次成功获取的数据。</span></p>
   <p v-if="notice" class="alert" role="status">{{ notice }}</p>
-  <div v-if="pane === 'hosts'" class="stats remote-stats"><section class="card"><span>本页电脑</span><strong>{{ loaded ? inventory.hosts.length : '—' }}</strong></section><section class="card"><span>本页主机就绪</span><strong>{{ loaded ? readyCount : '—' }}</strong></section><section class="card"><span>本页会话</span><strong>{{ loaded ? activeSessions.length : '—' }}</strong></section></div>
+  <div v-if="pane === 'hosts'" class="stats remote-stats">
+    <section class="card"><span>本页电脑</span><strong>{{ loaded ? inventory.hosts.length : '—' }}</strong></section>
+    <section class="card"><span>本页就绪</span><strong>{{ loaded ? readyCount : '—' }}</strong></section>
+    <section class="card"><span>本页会话</span><strong>{{ loaded ? activeSessions.length : '—' }}</strong></section>
+  </div>
   <section v-if="pane === 'hosts'" class="card" :aria-busy="loading">
     <div class="panel-heading"><div><h3>远程主机</h3><p>桌面权限需要单独授予。这里只管理站点授权。独立直连由被控端在本机确认，不经过站点。</p></div><small class="muted" v-if="updated">更新于 {{ updated }}</small></div>
     <div class="filter-bar"><label class="search-field">查找电脑<input v-model="search" type="search" maxlength="128" placeholder="搜索所有电脑的名称或系统"></label><label>本页状态<select v-model="statusFilter"><option value="all">全部状态</option><option value="ready">主机就绪</option><option value="busy">正在使用</option><option value="offline">主机失联</option><option value="vpn_disconnected">VPN 未连接</option><option value="disabled">共享已关闭</option></select></label></div>

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { SessionAccess } from '../../../packages/ui/models.generated'
+import type { LiveSession, HistorySession } from '../../../packages/ui/models.generated'
 import { sessionPermissions } from '../../../packages/ui/remote'
 
-defineProps<{ session: SessionAccess }>()
+defineProps<{ session: LiveSession | HistorySession }>()
 </script>
 <template>
   <dl class="session-permissions">

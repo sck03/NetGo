@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { expiryInput, expiryPayload } from '../../packages/ui/editor.ts'
-import { sessionPermissions, sessionStates, hostAccessLabel, hostStatusLabel, remoteCapabilities } from '../../packages/ui/remote.ts'
+import { closeReasonLabel, sessionPermissions, sessionStates, hostAccessLabel, hostStatusLabel, remoteCapabilities } from '../../packages/ui/remote.ts'
 
 test('host inventory matches service, Android and iOS fields', () => {
   const { hosts } = JSON.parse(readFileSync(new URL('../contracts/remote-inventory.json', import.meta.url), 'utf8'))
@@ -72,8 +72,22 @@ test('unchanged grant expiry preserves seconds and fractions across edits', () =
 
 test('requested and policy permissions never count as confirmed access', () => {
   const pending = { requested_capabilities: 7, policy_capabilities: 3, capabilities: 3, activated_at: null }
-  assert.deepEqual(sessionPermissions(pending).map(row => row[1]), ['观看、键鼠输入、音频', '观看、键鼠输入', '未生效'])
+  assert.deepEqual(sessionPermissions(pending).map(row => row[1]), ['观看、键鼠输入、音频', '观看、键鼠输入', '尚未确认', '未生效'])
   assert.notEqual(sessionStates.issued, sessionStates.confirming)
   const active = { ...pending, capabilities: 1, activated_at: '2026-02-18T12:34:56Z' }
-  assert.equal(sessionPermissions(active)[2][1], '观看')
+  assert.equal(sessionPermissions(active)[2][1], new Date(active.activated_at).toLocaleString())
+  assert.deepEqual(sessionPermissions(active)[3], ['生效权限', '观看'])
+  const previous = { ...active, close_reason: 'host_closed' }
+  assert.deepEqual(sessionPermissions(previous)[3], ['当时生效', '观看'])
+  const declined = { ...pending, close_reason: 'declined' }
+  assert.deepEqual(sessionPermissions(declined).slice(2), [['主机确认', '已拒绝'], ['当时生效', '未生效']])
+  assert.equal(sessionPermissions({ ...pending, close_reason: 'capture_failed' })[2][1], '无确认记录')
+})
+
+test('remote history explains each early exit and keeps a fallback for unknown outcomes', () => {
+  assert.equal(closeReasonLabel('declined'), '被控端拒绝连接')
+  assert.equal(closeReasonLabel('setup_failed'), '会话初始化失败')
+  assert.equal(closeReasonLabel('capture_failed'), '被控端画面采集失败')
+  assert.equal(closeReasonLabel('decoder_failed'), '主控端画面解码失败')
+  assert.equal(closeReasonLabel('unknown'), '结束原因未知')
 })

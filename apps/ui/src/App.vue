@@ -4,7 +4,7 @@ import { AdminSession } from '../../../packages/ui/auth'
 import { useAdminPage } from './useAdminPage'
 import { RequestError } from '../../../packages/ui/errors'
 import { adminAPI } from '../../../packages/ui/admin-api'
-import { sections, type Page } from './navigation'
+import { sections, useNavigation } from './navigation'
 import SiteNavigation from './SiteNavigation.vue'
 import SiteOverview from './SiteOverview.vue'
 import RemotePanel from './RemotePanel.vue'
@@ -15,7 +15,8 @@ import SessionPanel from './SessionPanel.vue'
 import ListPager from './ListPager.vue'
 import type { User, AdminRequest } from '../../../packages/ui/contracts'
 import type { Resource } from '../../../packages/ui/resources'
-const page = ref<Page>('overview'), alias = ref(''), password = ref(''), error = ref(''), notice = ref(''), busy = ref(false), logged = ref(false)
+const { page, destination, heading } = useNavigation()
+const alias = ref(''), password = ref(''), error = ref(''), notice = ref(''), busy = ref(false), logged = ref(false)
 const initialPassword = ref(''), createdAlias = ref(''), revealed = ref(false)
 const origin = window.location?.host
 let sessionEpoch = 0
@@ -131,7 +132,7 @@ onUnmounted(() => admin.logout())
     <SiteNavigation v-if="logged" v-model="page" :version="serverVersion" />
     <main id="content">
       <header v-if="logged">
-        <div><small class="origin">{{ origin }}</small><h1>{{ sections[page].label }}</h1></div>
+        <div><small class="origin">{{ origin }}</small><h1 ref="heading" tabindex="-1">{{ sections[page].label }}</h1></div>
         <button class="secondary" :disabled="busy" @click="logout">退出登录</button>
       </header>
       <div v-if="error" class="alert error" role="alert">{{ error }}</div><div v-if="logged && notice" class="alert" role="status">{{ notice }}</div>
@@ -163,14 +164,12 @@ onUnmounted(() => admin.logout())
         <p>{{ error || readError ? '页面尚未加载，请重试。' : '正在加载页面…' }}</p>
         <button v-if="error || readError" class="secondary" @click="action(() => refresh(true))">重新加载</button>
       </section>
-    <SiteOverview v-else-if="page === 'overview'" :state="state" :busy="busy || readLoading"
-      @navigate="page = $event" @reconcile="reconcile" @export-site="exportSite" @refresh="refresh(true)" />
-      <template v-else-if="page === 'users'">
-      <UserPanel :request="request" :users="users" :resources="resourceLabels" :busy="busy" :create="createUser" :save="saveUser" :remove="deleteUser" />
-      </template>
+      <SiteOverview v-else-if="page === 'overview'" :state="state" :busy="busy || readLoading"
+        @navigate="destination = $event" @reconcile="reconcile" @export-site="exportSite" @refresh="refresh(true)" />
+      <UserPanel v-else-if="page === 'users'" :request="request" :users="users" :resources="resourceLabels" :busy="busy" :create="createUser" :save="saveUser" :remove="deleteUser" />
       <ResourcePanel v-else-if="page === 'resources' && state.network" :resources="resources" :network="state.network" :busy="busy" :save="saveResource" :remove="deleteResource" />
-      <SessionPanel v-else-if="page === 'sessions'" :request="request" />
-      <RemotePanel v-else-if="page === 'remote'" :request="request" />
+      <SessionPanel v-else-if="page === 'sessions'" :request="request" :devices-first="destination === 'devices'" />
+      <RemotePanel v-else-if="page === 'remote'" :request="request" :open-live="destination === 'live'" />
       <DiagnosticsPanel v-else-if="page === 'diagnostics'" :report="state.runtime" :audit="audit" :before="auditBefore" :busy="busy"
         @download="action(exportDiagnostics)" @navigate="before => action(() => auditPage(before))" />
       <ListPager v-if="logged && ['users','resources'].includes(page)" :after="listAfter" :next="state.next_after || ''" :busy="busy" @navigate="action(() => listPage($event))" />

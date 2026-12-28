@@ -37,7 +37,7 @@ Axum 监听器最多同时执行 64 次 TLS 握手，每次限时 5 秒。控制
 
 [HostSummary 和 HostStatus](../crates/domain/src/inventory.rs)定义主机列表。普通用户的 `capabilities` 为主机能力与有效授权的交集，管理台显示主机本身的能力。`status` 区分 disabled、offline、vpn_disconnected、busy 和 ready，`desktop_scope` 使用 logged_in_user。用户端还需检查 `connect_error` 和观看权限。站点切换后丢弃旧请求结果，同 ID 更新覆盖前一条，撤销观看权限的主机从列表移除。
 
-服务端测试将 Rust 序列化的主机与[共享样本](../tests/contracts/remote-inventory.json)逐项比较。Web、Kotlin、Swift 和 Rust 消费同一份样本。会话分别记录请求权限、策略允许权限、共享方确认权限和生效权限。尚未确认时不显示已获授权。历史记录与当前会话都解析主控账号。
+服务端测试将 Rust 序列化的主机与[共享样本](../tests/contracts/remote-inventory.json)逐项比较。Web、Kotlin、Swift 和 Rust 消费同一份样本。会话保留申请权限和策略上限。主机在采集初始化成功后提交确认，服务端同时记录激活时间和最终生效的权限子集。未激活时管理接口返回零权限。管理台将主机确认与生效权限分行展示，区分明确拒绝和未记录确认。历史记录和当前会话都解析主控账号。
 
 [契约生成器](../scripts/generate-contracts.py)从选定的 Rust 结构体、权限位、大小常量、[连接样本](../tests/contracts/connection.json)和[状态文案](../assets/i18n/remote-status.json)生成 TypeScript 模型及移动端常量、连接状态集合、错误翻译、PeerHealth 和 TransferProgress。移动主机清单仍由平台解析器读取。调整字段后运行生成器，再以 `--check` 校验。桌面直接使用 Rust 模型。
 

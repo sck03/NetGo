@@ -1,4 +1,4 @@
-import { RemoteCapability as cap, type RemotePhase, type SessionAccess } from './models.generated.ts'
+import { RemoteCapability as cap, type RemotePhase, type LiveSession, type HistorySession } from './models.generated.ts'
 
 export { cap }
 export const sessionStates: Record<RemotePhase, string> = {
@@ -12,11 +12,18 @@ export function permissionLabel(bits: number) {
   return remotePermissions.filter(p => (bits & p.bit) !== 0).map(p => p.name).join('、') || '无'
 }
 
-export function sessionPermissions(access: SessionAccess) {
+export function sessionPermissions(access: LiveSession | HistorySession) {
+  const history = 'close_reason' in access
+  // The host confirms the final subset at activation. An unactivated ticket
+  // is never evidence that the requested permissions were granted.
+  const confirmation = access.activated_at
+    ? new Date(access.activated_at).toLocaleString()
+    : !history ? '尚未确认' : access.close_reason === 'declined' ? '已拒绝' : '无确认记录'
   return [
     ['申请', permissionLabel(access.requested_capabilities)],
     ['策略上限', permissionLabel(access.policy_capabilities)],
-    ['主机确认生效', access.activated_at ? permissionLabel(access.capabilities) : '未生效'],
+    ['主机确认', confirmation],
+    [history ? '当时生效' : '生效权限', access.activated_at ? permissionLabel(access.capabilities) : '未生效'],
   ]
 }
 
@@ -24,6 +31,8 @@ export function hostStatusLabel(status: string): string {
   return ({ ready: '主机就绪', busy: '正在使用', offline: '主机失联', disabled: '共享已关闭', vpn_disconnected: 'VPN 未连接' } as Record<string, string>)[status] ?? '状态未知'
 }
 const closeReasons = new Map([
+  ['declined', '被控端拒绝连接'], ['setup_failed', '会话初始化失败'],
+  ['capture_failed', '被控端画面采集失败'], ['decoder_failed', '主控端画面解码失败'],
   ['controller_closed', '主控端结束'], ['host_closed', '被控端结束'], ['admin_stopped', '管理员停止'],
   ['host_changed', '主机共享状态变更'], ['grant_changed', '授权已变更'], ['grant_removed', '授权已撤销'],
   ['authorization_expired', '会话授权失效'], ['lease_replaced', '网络连接已被替换'],
