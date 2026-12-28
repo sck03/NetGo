@@ -1,5 +1,7 @@
 # 部署与运维
 
+本版站点 API 3、数据库 schema 12、远控传输协议 5。首次部署使用全新数据目录。升级开发环境时先核对各包 `BUILDINFO.json` 的提交和版本，停止旧服务并单独保留原配置、密钥和数据库快照。站点、helper、后台服务、媒体库与客户端应配套更新。旧 schema 不提供就地迁移，旧备份只能配合对应版本恢复。
+
 Linux 包含 netgo-server、netgo-helper、netgoctl、netgo-ddns 和 rathole。从新构建包运行 `sudo sh install-server.sh`，然后运行 `sudo ng` 进入配置菜单。HTTP 服务以 netgo 用户运行，helper 以特权身份运行；配置、密钥与数据库分离，数据在 `/var/lib/netgo`，配置在 `/etc/netgo`，helper socket 在 `/run/netgo`。
 
 ```sh
@@ -20,7 +22,11 @@ LAN 通过 `ng pair --host <VPS IP> --output <配对包>` 生成配对资料；�
 
 管理台的已登记设备只统计客户端终端，浏览器登录不占用设备配额。有效网络会话统计未到期的 VPN 租约，进行中的远控统计未关闭且未到期的授权会话。主机页只显示本页主机对应的会话。网关显示待同步时先确认 helper 已启动，再检查策略版本和网络任务状态，可在概览页执行「重新同步」。
 
+Linux helper 检测到网络任务退出后清理旧策略，退避重启并等待控制服务重新交付。持续恢复时检查 TUN、nftables、旁路由配置和 helper 日志。网关须同时满足运行中、策略已应用、未在恢复且修订号匹配。遇到 `gateway_apply_failed` 时先重新读取账号、授权与会话状态。数据库修改可能已经提交，服务会请求网关清空策略并回收受影响的新预留，避免直接重复创建资源。
+
 管理员撤销会话或用户替换连接后，原客户端不会自行申请新租约。临时断网时可等待恢复。若租约已到期或会话已结束，确认授权后手动连接。遇到连接数上限时，先核对同账号的在线设备，确认可以中断其他连接后再选择替换。
+
+系统 VPN 图标出现后仍需等待网关握手。持续协商或恢复时检查网关的最近收包和握手状态。部分对端不可达时，先看对应设备的直连或中继路径，再检查该主机的站点租约与授权。远控历史分别保留申请、策略允许、主机确认和实际生效的权限。独立直连在被控电脑本机授权，不进入站点审计。
 
 证书可通过 `ng certificate --certificate <PEM> --key <PEM>` 导入；或 `ng acme --domain <域名> --email <邮箱> --agree-terms` 使用 DNS-01。内置 netgo-dns-hook 使用 `/etc/netgo/ddns.json` 的 Cloudflare ZoneID、Name 与 TokenFile，Name 必须等于证书域名。也可指定 `--dns-hook <绝对脚本路径>` 对接其他提供商；hook 接收 `present / cleanup`、记录名、TXT 值三个参数。首次签发后重启服务并导出站点。安装器创建每日 ACME timer，距到期超过 30 天时跳过签发；只有证书配置发生变化才重启服务。
 

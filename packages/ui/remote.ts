@@ -1,9 +1,25 @@
-import { RemoteCapability as cap } from './models.generated.ts'
+import { RemoteCapability as cap, type RemotePhase, type SessionAccess } from './models.generated.ts'
 
+export { cap }
+export const sessionStates: Record<RemotePhase, string> = {
+  issued: '等待主机接入', confirming: '等待主机确认', active: '已连接', closed: '已结束',
+}
 export const remotePermissions = [
   { bit: cap.view, name: '观看' }, { bit: cap.input, name: '键鼠输入' }, { bit: cap.audio, name: '音频' },
   { bit: cap.clipboard, name: '剪贴板' }, { bit: cap.upload, name: '上传' }, { bit: cap.download, name: '下载' },
 ]
+export function permissionLabel(bits: number) {
+  return remotePermissions.filter(p => (bits & p.bit) !== 0).map(p => p.name).join('、') || '无'
+}
+
+export function sessionPermissions(access: SessionAccess) {
+  return [
+    ['申请', permissionLabel(access.requested_capabilities)],
+    ['策略上限', permissionLabel(access.policy_capabilities)],
+    ['主机确认生效', access.activated_at ? permissionLabel(access.capabilities) : '未生效'],
+  ]
+}
+
 export function hostStatusLabel(status: string): string {
   return ({ ready: '主机就绪', busy: '正在使用', offline: '主机失联', disabled: '共享已关闭', vpn_disconnected: 'VPN 未连接' } as Record<string, string>)[status] ?? '状态未知'
 }

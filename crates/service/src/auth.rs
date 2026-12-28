@@ -6,6 +6,18 @@ use netgo_store::{Kind, Selection, get, list, put, select, transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// The request as received, before decoding its body or normalizing its URI.
+#[derive(Clone, Copy)]
+pub(crate) struct SignedRequest<'a> {
+    pub method: &'a str,
+    pub uri: &'a str,
+    pub token: &'a str,
+    pub stamp: &'a str,
+    pub nonce: &'a str,
+    pub signature: &'a str,
+    pub bytes: &'a [u8],
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Begin {
@@ -46,6 +58,26 @@ pub fn password_hash(password: &str) -> Result<String> {
         .map(|hash: PasswordHash| hash.to_string())
         .map_err(|_| Error::Invalid("invalid_password"))
 }
+fn login_response(
+    user: &User,
+    device: &Device,
+    token: &str,
+    refresh: &str,
+    expires_at: DateTime<Utc>,
+) -> Result<Value> {
+    Ok(serde_json::to_value(LoginResponse {
+        token: token.into(),
+        refresh_token: refresh.into(),
+        expires_at,
+        user: LoginUser {
+            id: user.id.clone(),
+            name: user.name.clone(),
+            role: user.role.clone(),
+        },
+        device_id: device.id.clone(),
+    })?)
+}
+
 fn proof(auth: &Authentication) -> String {
     format!(
         "netgo-native-v1\n{}\n{}\n{}",
@@ -255,22 +287,23 @@ impl Service {
             )?;
             unit.delete(Kind::Operation, &format!("auth:{id}"))?;
             Self::audit(unit, &user.id, "auth.success", &device.id)?;
-            Ok(
-                json!({"token":token,"id_token":token,"refresh_token":refresh_token,"expires_at":expires,"user":user,"device_id":device.id}),
-            )
+            login_response(&user, &device, &token, &refresh_token, expires)
         })
     }
-    pub fn authenticate(
+    pub(crate) fn authenticate(
         &self,
-        method: &str,
-        uri: &str,
-        token: &str,
-        stamp: &str,
-        nonce: &str,
-        signature: &str,
-        bytes: &[u8],
+        request: SignedRequest<'_>,
         admin: bool,
     ) -> Result<Principal> {
+        let SignedRequest {
+            method,
+            uri,
+            token,
+            stamp,
+            nonce,
+            signature,
+            bytes,
+        } = request;
         let ts: i64 = stamp.parse().map_err(|_| Error::Unauthorized)?;
         if now().timestamp().abs_diff(ts) > 30 || !(32..=128).contains(&nonce.len()) {
             return Err(Error::Unauthorized);
@@ -360,7 +393,9 @@ impl Service {
                     now_ms: now().timestamp_millis(),
                 },
             )? {
-                if remote.state != "closed" && remote.controller_auth == principal.token_hash {
+                if remote.state != RemotePhase::Closed
+                    && remote.controller_auth == principal.token_hash
+                {
                     remote.controller_auth = crypto::hash(&token);
                     put(unit, Kind::Remote, &remote.id, &remote)?;
                 }
@@ -370,7 +405,8 @@ impl Service {
                 &format!("refresh:{}", current.device.id),
                 crypto::hash(&refresh).as_bytes(),
             )?;
-            let response = json!({"token":token,"id_token":token,"refresh_token":refresh,"expires_at":expires,"user":current.user,"device_id":current.device.id});
+            let response =
+                login_response(&current.user, &current.device, &token, &refresh, expires)?;
             let receipt = crypto::seal(refresh_token.as_bytes(), &serde_json::to_vec(&response)?)?;
             unit.put(Kind::Operation,&format!("refresh:{}",principal.token_hash),&json!({"user_id":current.user.id,"new_hash":crypto::hash(&token),"receipt":receipt,"expires_at":(now()+Duration::seconds(60)).min(principal.credential.expires_at)}))?;
             Ok(response)

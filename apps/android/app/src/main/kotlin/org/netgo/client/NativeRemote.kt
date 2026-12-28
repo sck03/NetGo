@@ -34,11 +34,11 @@ class NativeRemote internal constructor(private val site: String, private val ho
         return accepted
     }
     @Keep fun onEvent(bytes: ByteArray) {
-        runCatching {
+        try {
             val value = JSONObject(bytes.toString(Charsets.UTF_8))
             val completion = value.optBoolean("done") && value.optString("action") in listOf("upload", "download")
             main.post { if (active || completion) event?.invoke(value) }
-        }
+        } catch (_: org.json.JSONException) { onStatus("remote_invalid_message") }
     }
     private external fun startNative(site: String, host: String, capabilities: Int, direct: Boolean): Long
     private external fun cancelNative(handle: Long)
@@ -51,7 +51,7 @@ class NativeRemote internal constructor(private val site: String, private val ho
             if (!active) { cancelNative(handle); current.compareAndSet(this, null) }
         }
     }
-    private fun sendInput(value: String): Boolean = active && capabilities and 2 != 0 && handle != 0L && inputNative(handle, value.toByteArray(Charsets.UTF_8))
+    private fun sendInput(value: String): Boolean = active && capabilities and ClientContract.input != 0 && handle != 0L && inputNative(handle, value.toByteArray(Charsets.UTF_8))
     fun send(value: JSONObject): Boolean = sendInput(value.toString())
     fun key(vararg codes: Int): Boolean {
         val batch = JSONArray()
@@ -65,8 +65,11 @@ class NativeRemote internal constructor(private val site: String, private val ho
     fun stop() { active = false; if (handle != 0L) cancelNative(handle); current.compareAndSet(this, null) }
     // The native core owns retry policy. Preserve terminal authorization errors
     // instead of letting JNI clear them into an indistinguishable transport error.
-    @Keep fun control(method: String, path: String, body: String, key: String): ByteArray = try {
-        checkNotNull(controlClient).call(method, path, body, key) { active }.toByteArray(Charsets.UTF_8)
+    @Keep fun control(method: String, path: String, body: String, key: String, cleanupMs: Int): ByteArray = try {
+        val deadline = android.os.SystemClock.elapsedRealtime() + cleanupMs
+        checkNotNull(controlClient).call(method, path, body, key) {
+            if (cleanupMs > 0) android.os.SystemClock.elapsedRealtime() < deadline else active
+        }.toByteArray(Charsets.UTF_8)
     } catch (error: Exception) {
         JSONObject().put("error", error.message ?: "remote_invalid_control_response").toString().toByteArray(Charsets.UTF_8)
     }
@@ -76,7 +79,7 @@ class NativeRemote internal constructor(private val site: String, private val ho
             releaseMedia()
             audioUnavailable = false
             decoder = RemoteVideo(surface, width, height, fps, { active && presenting }, { onStatus("remote_decoder_failed"); stop() })
-            if (caps and 4 != 0) sound = RemoteAudio { audioUnavailable = true; if (active) viewerMessage.value = "音频设备不可用，继续显示画面" }
+            if (caps and ClientContract.audio != 0) sound = RemoteAudio { audioUnavailable = true; if (active) viewerMessage.value = "音频设备不可用，继续显示画面" }
             videoAspectRatio = width.toFloat() / height
             capabilities = caps
             main.post { if (active) { videoSizeChanged?.invoke(videoAspectRatio); capabilitiesChanged?.invoke(caps) } }
@@ -93,16 +96,16 @@ class NativeRemote internal constructor(private val site: String, private val ho
         val message = remoteAccessMessage(code)
         when (code) {
             "remote_connected", "remote_waiting_consent", "remote_closed", "remote_disconnected" -> Unit
-            else -> failure = if (message == code) remoteAccessMessage("remote_failed") else message
+            else -> if (failure == null) failure = if (message == code) remoteAccessMessage("remote_failed") else message
         }
-        viewerMessage.value = message +
-            if (code == "remote_connected" && audioUnavailable) "（声音不可用）" else ""
+        viewerMessage.value = failure ?: (message +
+            if (code == "remote_connected" && audioUnavailable) "（声音不可用）" else "")
     }
     private fun releaseMedia() {
         val codec = decoder; decoder = null
         val audio = sound; sound = null
-        runCatching { codec?.close() }
-        runCatching { audio?.close() }
+        try { codec?.close() } catch (_: Exception) { /* Continue closing remaining devices. */ }
+        try { audio?.close() } catch (_: Exception) { /* Continue closing remaining devices. */ }
     }
     @Keep fun onClosed() {
         if (!closed.compareAndSet(false, true)) return

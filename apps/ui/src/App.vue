@@ -4,6 +4,7 @@ import { AdminSession } from '../../../packages/ui/auth'
 import { useAdminPage } from './useAdminPage'
 import { RequestError } from '../../../packages/ui/errors'
 import { adminAPI } from '../../../packages/ui/admin-api'
+import { sections, type Page } from './navigation'
 import SiteNavigation from './SiteNavigation.vue'
 import SiteOverview from './SiteOverview.vue'
 import RemotePanel from './RemotePanel.vue'
@@ -14,12 +15,8 @@ import SessionPanel from './SessionPanel.vue'
 import ListPager from './ListPager.vue'
 import type { User, AdminRequest } from '../../../packages/ui/contracts'
 import type { Resource } from '../../../packages/ui/resources'
-const page = ref('overview'), alias = ref(''), password = ref(''), error = ref(''), notice = ref(''), busy = ref(false), logged = ref(false)
+const page = ref<Page>('overview'), alias = ref(''), password = ref(''), error = ref(''), notice = ref(''), busy = ref(false), logged = ref(false)
 const initialPassword = ref(''), createdAlias = ref(''), revealed = ref(false)
-const titles: Record<string, string> = {
-  overview: '站点概览', users: '账号与权限', resources: '局域网资源',
-  sessions: '设备与会话', remote: '远程桌面', diagnostics: '诊断与审计',
-}
 const origin = window.location?.host
 let sessionEpoch = 0
 const showPassword = computed(() => logged.value && page.value === 'users' && revealed.value && !!initialPassword.value)
@@ -102,7 +99,7 @@ async function saveResource(resource: Resource) {
   return action(async () => {
     const saved = await checkedEdit(api.saveResource(resource))
     if (page.value === 'resources') state.value.resources[saved.id] = saved
-    await refresh(true); notice.value = '资源已保存，服务会自动应用策略；请到账号与权限中勾选此资源。'
+    await refresh(true); notice.value = '资源已保存，服务会自动应用策略。请到账号与权限中勾选此资源。'
   })
 }
 async function deleteResource(resource: Resource) {
@@ -117,7 +114,7 @@ function reconcile() {
   return action(async () => {
     await api.reconcile()
     await refresh(true)
-    notice.value = '资源策略已应用。'
+    notice.value = '已请求重新同步，请核对网关版本。'
   })
 }
 function download(value: unknown, name: string) {
@@ -130,10 +127,11 @@ onUnmounted(() => admin.logout())
 </script>
 <template>
   <div class="shell" :class="{ welcome: !logged }">
+    <a v-if="logged" href="#content" class="skip">跳到主要内容</a>
     <SiteNavigation v-if="logged" v-model="page" :version="serverVersion" />
-    <main>
+    <main id="content">
       <header v-if="logged">
-        <div><small class="origin">{{ origin }}</small><h1>{{ titles[page] }}</h1></div>
+        <div><small class="origin">{{ origin }}</small><h1>{{ sections[page].label }}</h1></div>
         <button class="secondary" :disabled="busy" @click="logout">退出登录</button>
       </header>
       <div v-if="error" class="alert error" role="alert">{{ error }}</div><div v-if="logged && notice" class="alert" role="status">{{ notice }}</div>

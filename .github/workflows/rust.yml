@@ -42,6 +42,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo test --locked -p netgo-domain -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
       - run: python3 -B scripts/check-rust.py
+      - run: python3 -B scripts/generate-contracts.py --check
       - run: python3 -B -m unittest discover -s tests/build
   linux-server:
     if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'linux-server' || inputs.target == 'vps'
@@ -112,7 +113,7 @@ jobs:
       - run: |
           mkdir -p .cache/toolchain/tmp
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build libgtk-4-dev libavcodec-dev libavutil-dev libswscale-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxtst-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig1-dev
+          sudo apt-get install -y --no-install-recommends cmake ninja-build libgtk-4-dev libavcodec-dev libavutil-dev libswscale-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxtst-dev libxrandr-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
@@ -193,8 +194,12 @@ jobs:
       - name: Verify Swift inventory and status contracts
         run: |
           mkdir -p .cache/tests/ios
-          swiftc apps/apple/Shared/RemoteHostPage.swift apps/apple/tests/RemoteHostPageTests.swift -o .cache/tests/ios/inventory
+          swiftc apps/apple/Shared/ClientContract.swift apps/apple/Shared/RemoteHostPage.swift apps/apple/tests/RemoteHostPageTests.swift -o .cache/tests/ios/inventory
           .cache/tests/ios/inventory tests/contracts/remote-inventory.json assets/i18n/remote-status.json
+          swiftc apps/apple/Shared/ClientContract.swift apps/apple/iOS/TunnelLifecycle.swift apps/apple/tests/TunnelLifecycleTests.swift -o .cache/tests/ios/lifecycle
+          .cache/tests/ios/lifecycle tests/contracts/connection.json
+          swiftc apps/apple/Shared/{ClientContract,SiteSnapshot,RemoteDownloads,RemoteTransferAccess,TransferQueue}.swift apps/apple/tests/RemoteDownloadsTests.swift -o .cache/tests/ios/downloads
+          .cache/tests/ios/downloads .cache/tests/ios
       - run: python3 -B scripts/build-rust.py --target ios --arch arm64
       - uses: actions/upload-artifact@v7.0.2
         with:

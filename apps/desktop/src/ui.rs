@@ -1,5 +1,8 @@
 //! Shared desktop presentation. Business operations are sent to the Rust runtime.
+mod bookmarks;
+mod connection;
 mod devices;
+mod session;
 mod settings;
 mod sharing;
 mod shell;
@@ -24,7 +27,10 @@ use netgo_domain::{
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-actions!(netgo, [Fullscreen, Quit]);
+actions!(
+    netgo,
+    [Fullscreen, Quit, SearchDevices, ShowTransfers, ReleaseKeys]
+);
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Devices,
@@ -50,6 +56,12 @@ pub struct Workspace {
     shared_address: String,
     expanded: bool,
     recent: Vec<String>,
+    bookmarks: bookmarks::Bookmarks,
+    selected_host: String,
+    group: devices::Group,
+    viewer_window: Option<(AnyWindowHandle, WeakEntity<session::SessionWindow>)>,
+    next_file: String,
+    files_loaded: bool,
     stats: String,
     files: Vec<Value>,
     transfers: Vec<Value>,
@@ -66,7 +78,6 @@ pub struct Workspace {
     password: Entity<InputState>,
     bind: Entity<InputState>,
     site_json: Entity<InputState>,
-    text: Entity<InputState>,
     requested: u32,
     internet: bool,
     remember: bool,
@@ -76,11 +87,9 @@ pub struct Workspace {
     sharing: Option<RemoteJob>,
     viewer_state: SessionState,
     sharing_state: SessionState,
-    image: Option<Arc<RenderImage>>,
-    frame_sequence: u64,
-    viewport: Arc<Mutex<Bounds<Pixels>>>,
-    focus: FocusHandle,
-    modifiers: u32,
+    displays: Vec<crate::runtime::Display>,
+    display: u64,
+    scanning: bool,
     quality: u32,
 }
 fn input_state(
@@ -107,9 +116,17 @@ impl Workspace {
         window.set_window_title(if remote_only { "NetGo Remote" } else { "NetGo" });
         let host_filter = input_state(window, cx, "搜索已加载的设备名称、系统或编号", false);
         cx.observe(&host_filter, |_, _, cx| cx.notify()).detach();
+        let invitation = input_state(window, cx, "粘贴远程设备的邀请", false);
+        cx.observe(&invitation, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             host_filter,
             ready_only: false,
+            bookmarks: bookmarks::Bookmarks::load(&runtime.root),
+            selected_host: String::new(),
+            group: devices::Group::All,
+            viewer_window: None,
+            next_file: String::new(),
+            files_loaded: false,
             runtime,
             remote_only,
             page: Page::Devices,
@@ -135,12 +152,11 @@ impl Workspace {
             site_status: netgo_core::Status::default(),
             hosts: vec![],
             next_host: String::new(),
-            invitation: input_state(window, cx, "粘贴远程设备的邀请", false),
+            invitation,
             alias: input_state(window, cx, "账号", false),
             password: input_state(window, cx, "密码", true),
             bind: input_state(window, cx, "留空自动选择本机地址", false),
             site_json: input_state(window, cx, "粘贴管理员提供的站点配置", false),
-            text: input_state(window, cx, "向远程电脑输入文字", false),
             requested: CAP_VIEW,
             internet: false,
             remember: false,
@@ -150,11 +166,9 @@ impl Workspace {
             sharing: None,
             viewer_state: SessionState::default(),
             sharing_state: SessionState::default(),
-            image: None,
-            frame_sequence: 0,
-            viewport: Arc::new(Mutex::new(Bounds::default())),
-            focus: cx.focus_handle(),
-            modifiers: 0,
+            displays: Vec::new(),
+            display: 0,
+            scanning: false,
             quality: 0,
         };
         if !remote_only {
@@ -167,18 +181,6 @@ impl Workspace {
                 set_theme(this.dark, Some(window), cx);
                 cx.notify();
             }
-        })
-        .detach();
-        cx.observe_window_activation(window, |this, window, _| {
-            if !window.is_window_active() {
-                this.send_input(json!({"type":"release"}));
-                this.modifiers = 0;
-            }
-        })
-        .detach();
-        cx.on_blur(&this.focus, window, |this, _, _| {
-            this.send_input(json!({"type":"release"}));
-            this.modifiers = 0;
         })
         .detach();
         let weak = cx.weak_entity();
@@ -325,11 +327,6 @@ pub fn human(code: &str) -> String {
     }
     match code {
         "connected" => "已连接",
-        "control_cancelled" => "已取消",
-        "remote_clipboard_failed" => "无法访问远程剪贴板",
-        "remote_invalid_file_name" => "文件名无效，请重新选择",
-        "remote_file_offset" => "传输进度不一致，请重新传输",
-        "remote_input_interrupted" => "远程输入未送达，请重试",
         "site_trust_changed" => "站点信任信息有变更，请核对后重新导入",
         "disconnect_before_forget" => "请先断开当前站点，再清除登录信息",
         "disconnect_before_import" => "请先断开当前站点，再导入配置",
@@ -344,22 +341,22 @@ pub fn human(code: &str) -> String {
         "device_limit" => "已达到设备数上限，请联系管理员移除旧设备",
         "profile_too_large" => "站点配置不能超过 1 MiB",
         "session_conflict" => "已有在线会话，请确认是否替换",
-        "remote_command_busy" => "操作队列已满，请稍后重试",
-        "remote_site_disconnected" => "站点已断开，请重新连接",
         "invalid_remembered_login" | "not_found" => "未找到有效记录，请重新登录",
         "disconnecting" => "正在断开…",
         "failed" => "连接失败",
+        "degraded" => "部分路径不可用",
+        "configuring" => "正在配置网络…",
         "negotiating" => "正在建立网络路径…",
-        "remote_host_ready" => "本机共享已开启",
         "disconnected" => "连接已结束",
         "probing" | "authenticating" | "connecting" => "正在连接…",
         "recovering" => "正在恢复连接…",
         "network_service_unavailable" => "网络服务未启动，请先启动客户端后台服务",
+        "platform_media_incompatible" => "媒体组件版本不一致，请同步更新客户端和媒体库",
+        "remote_invalid_display" => "无法获取显示器，请重新选择",
         "platform_media_unavailable" => "媒体组件不可用，请重新安装客户端",
         "invalid_direct_invitation" => "邀请无效，请重新复制对方的邀请",
         "cannot_connect_this_device" => "请选择另一台远程设备",
         "unauthorized" => "登录已失效，请重新连接",
-        "forbidden" => "当前操作未获授权",
         _ => code,
     }
     .into()

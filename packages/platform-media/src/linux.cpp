@@ -15,6 +15,8 @@ struct Media {
  std::unique_ptr<netgo::desktop_linux::AudioPlayer> audio;
  ng_media_frame sink=nullptr;void *context=nullptr;
  GdkDisplay *display=nullptr;
+ uint32_t quality=0;
+ uint64_t selected=0;
  ~Media(){if(host)host->close();if(display)g_object_unref(display);}
 };
 }
@@ -22,7 +24,7 @@ extern "C" void *ng_media_create(){try{return new Media;}catch(...){return nullp
 extern "C" void ng_media_destroy(void *pointer){delete static_cast<Media *>(pointer);}
 extern "C" int32_t ng_media_session_active(void *pointer){if(!pointer)return 0;const auto session=std::getenv("XDG_SESSION_ID");if(!session||!*session)return 0;GError *error=nullptr;auto bus=g_bus_get_sync(G_BUS_TYPE_SYSTEM,nullptr,&error);if(!bus){if(error)g_error_free(error);return 0;}auto reply=g_dbus_connection_call_sync(bus,"org.freedesktop.login1","/org/freedesktop/login1","org.freedesktop.login1.Manager","GetSession",g_variant_new("(s)",session),G_VARIANT_TYPE("(o)"),G_DBUS_CALL_FLAGS_NONE,500,nullptr,&error);bool active=false;if(reply){const char *path=nullptr;g_variant_get(reply,"(&o)",&path);auto props=g_dbus_connection_call_sync(bus,"org.freedesktop.login1",path,"org.freedesktop.DBus.Properties","GetAll",g_variant_new("(s)","org.freedesktop.login1.Session"),G_VARIANT_TYPE("(a{sv})"),G_DBUS_CALL_FLAGS_NONE,500,nullptr,&error);if(props){GVariant *values=nullptr;g_variant_get(props,"(@a{sv})",&values);gboolean running=false,locked=true;g_variant_lookup(values,"Active","b",&running);g_variant_lookup(values,"LockedHint","b",&locked);active=running&&!locked;g_variant_unref(values);g_variant_unref(props);}g_variant_unref(reply);}if(error)g_error_free(error);g_object_unref(bus);return active?1:0;}
 extern "C" int32_t ng_media_prepare_host(void *pointer,uint32_t caps,int32_t (*active)(void *),void *context,uint32_t *actual){try{
- auto &media=*static_cast<Media *>(pointer);media.host=std::make_unique<netgo::desktop_linux::HostPlatform>();
+ auto &media=*static_cast<Media *>(pointer);media.host=std::make_unique<netgo::desktop_linux::HostPlatform>(media.quality,media.selected);
  *actual=media.host->prepare(caps,{},false,[active,context]{return active&&active(context);});return (*actual&1)?0:-1;
 }catch(...){return -1;}}
 extern "C" int32_t ng_media_host_open(void *pointer,uint32_t caps,uint32_t *width,uint32_t *height,uint32_t *fps){try{
@@ -33,7 +35,13 @@ extern "C" int32_t ng_media_viewer_open(void *pointer,uint32_t,uint32_t,uint32_t
 extern "C" int32_t ng_media_video(void *pointer,const uint8_t *bytes,size_t length,int64_t){try{auto &media=*static_cast<Media *>(pointer);if(!media.decoder)return -1;media.decoder->decode(bytes,length,[&](netgo::desktop_linux::Frame frame){if(media.sink)media.sink(media.context,frame.width,frame.height,frame.width*4,frame.bgra->data(),frame.bgra->size(),1);});return 0;}catch(...){return -1;}}
 extern "C" int32_t ng_media_audio(void *pointer,const uint8_t *bytes,size_t length){try{auto &media=*static_cast<Media *>(pointer);if(!media.audio)media.audio=std::make_unique<netgo::desktop_linux::AudioPlayer>();return media.audio->push(bytes,length)?0:-1;}catch(...){return -1;}}
 extern "C" int32_t ng_media_keyframe(void *pointer){auto &media=*static_cast<Media *>(pointer);if(media.host)media.host->requestKeyframe();return 0;}
-extern "C" int32_t ng_media_quality(void *,uint32_t quality){if(quality>4)return -1;netgo::desktop_linux::nextHostQuality.store(quality);return 0;}
+extern "C" int32_t ng_media_configure_host(void *pointer,uint32_t quality,uint64_t selected) {
+ if(!pointer || quality>4) return -1;
+ auto &media=*static_cast<Media *>(pointer);
+ media.quality=quality;
+ media.selected=selected;
+ return 0;
+}
 extern "C" int32_t ng_media_input(void *pointer,const char *text,size_t length,int32_t (*active)(void *),void *context){try{auto &media=*static_cast<Media *>(pointer);if(!media.host)return -1;return media.host->input(netgo::desktop_linux::Json::parse(text,text+length),[active,context]{return active&&active(context);});}catch(...){return -1;}}
 extern "C" void ng_media_close(void *pointer){if(pointer){auto &media=*static_cast<Media *>(pointer);if(media.host)media.host->close();media.host.reset();media.decoder.reset();media.audio.reset();}}
 extern "C" int32_t ng_media_clipboard(void *pointer,int32_t get,const char *text,size_t length,char *out,size_t capacity,size_t *size,int32_t (*active)(void *),void *context){try{

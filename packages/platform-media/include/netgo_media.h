@@ -9,6 +9,15 @@ typedef void (*ng_media_frame)(void *, uint32_t width, uint32_t height, uint32_t
 /* format 0=RGBA, 1=BGRA. Buffers are borrowed only until callback return. */
 void *ng_media_create(void);
 void ng_media_destroy(void *);
+/* A display id is local to the current desktop. Zero uses the platform default
+ * (the portal picker on Wayland). Enumeration never requests capture access. */
+typedef struct ng_media_display {
+    uint64_t id;
+    int32_t left, top;
+    uint32_t width, height;
+} ng_media_display;
+int32_t ng_media_displays(ng_media_display *, size_t);
+int32_t ng_media_configure_host(void *, uint32_t quality, uint64_t display);
 int32_t ng_media_prepare_host(void *, uint32_t, int32_t (*)(void *), void *, uint32_t *);
 int32_t ng_media_viewer_open(void *, uint32_t, uint32_t, uint32_t, uint32_t, ng_media_frame, void *);
 int32_t ng_media_video(void *, const uint8_t *, size_t, int64_t);

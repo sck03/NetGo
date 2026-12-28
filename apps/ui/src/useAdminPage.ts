@@ -1,11 +1,12 @@
 import { computed, ref, watch, type Ref } from 'vue'
+import type { Page } from './navigation.ts'
 import type { adminAPI } from '../../../packages/ui/admin-api.ts'
 import { emptyState, type AdminState, type AuditPage } from '../../../packages/ui/contracts.ts'
 import { LatestQuery } from '../../../packages/ui/query.ts'
 import { visiblePoll } from '../../../packages/ui/poll.ts'
 
 // Sessions and remote desktop own their queries and polling lifetimes.
-export function useAdminPage(api: ReturnType<typeof adminAPI>, page: Ref<string>, logged: Ref<boolean>, busy: Ref<boolean>) {
+export function useAdminPage(api: ReturnType<typeof adminAPI>, page: Ref<Page>, logged: Ref<boolean>, busy: Ref<boolean>) {
   const independentPage = computed(() => ['sessions', 'remote'].includes(page.value))
   const state = ref<AdminState>(emptyState())
   const readError = ref(''), readLoading = ref(false), pageReady = ref(false), serverVersion = ref('')

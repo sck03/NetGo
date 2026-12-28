@@ -127,9 +127,15 @@ mod linux {
         } else {
             String::new()
         };
+        // Replace the owned table atomically, including named sets. A table
+        // flush alone can leave old timeout elements in the leased set.
+        let elements = if members.is_empty() {
+            String::new()
+        } else {
+            format!("elements = {{ {} }};", members.join(", "))
+        };
         Ok(format!(
-            "flush table inet netgo\ntable inet netgo {{\nset leased4 {{ type ipv4_addr; flags timeout; elements = {{ {} }}; }}\nchain forward {{ type filter hook forward priority -10; policy accept;\niifname \"{}\" ip saddr != @leased4 drop\niifname \"{}\" ct state established,related accept\n{}\niifname \"{}\" drop\n}}\nchain nat {{ type nat hook postrouting priority srcnat; policy accept; ip saddr {} oifname \"{}\" masquerade; }}\n{bypass}\n}}\n",
-            members.join(", "),
+            "add table inet netgo\ndelete table inet netgo\ntable inet netgo {{\nset leased4 {{ type ipv4_addr; flags timeout; {elements} }}\nchain forward {{ type filter hook forward priority -10; policy accept;\niifname \"{}\" ip saddr != @leased4 drop\niifname \"{}\" ct state established,related accept\n{}\niifname \"{}\" drop\n}}\nchain nat {{ type nat hook postrouting priority srcnat; policy accept; ip saddr {} oifname \"{}\" masquerade; }}\n{bypass}\n}}\n",
             config.interface,
             config.interface,
             rules.join("\n"),
@@ -220,15 +226,6 @@ mod linux {
         if unsafe { libc::chown(path.as_ptr(), uid, uid) } != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
-        let status = Command::new("nft")
-            .args(["list", "table", "inet", "netgo"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if !status.success() {
-            run_nft("add table inet netgo\n")?;
-        }
-        let runtime = netgo_platform::runtime();
         let seed: [u8; 32] = std::fs::read(
             args.config
                 .parent()
@@ -237,7 +234,15 @@ mod linux {
         )?
         .try_into()
         .map_err(|_| Error::Invalid("invalid_gateway_key"))?;
-        let mut network = runtime.block_on(netgo_network::Network::gateway(seed, &config))?;
+        let mut supervisor = Supervisor::new(&config);
+        let result = supervisor.serve(listener, uid, seed);
+        supervisor.stop();
+        result
+    }
+    use netgo_network::Network;
+    use std::time::{Duration, Instant};
+
+    fn bypass_routes(config: &ServerConfig) -> Result<()> {
         if config.bypass.enabled {
             for (cidr, interface) in config
                 .local_cidrs
@@ -258,64 +263,188 @@ mod linux {
                 }
             }
         }
-        let mut revision = 0u64;
-        let mut applied = false;
-        for incoming in listener.incoming() {
-            let Ok(mut stream) = incoming else { continue };
-            if credential(&stream).ok() != Some(uid) {
-                continue;
-            }
-            stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
-            stream.set_write_timeout(Some(std::time::Duration::from_secs(3)))?;
-            let result = (|| -> Result<()> {
-                let mut line = String::new();
-                BufReader::new(stream.try_clone()?)
-                    .take(1_048_577)
-                    .read_line(&mut line)?;
-                if line.len() > 1_048_576 || !line.ends_with('\n') {
-                    return Err(Error::Invalid("invalid_helper_message"));
-                }
-                let request: serde_json::Value = serde_json::from_str(&line)?;
-                match request["operation"].as_str() {
-                    Some("apply") => {
-                        let policy: NetworkPolicy =
-                            serde_json::from_value(request["policy"].clone())?;
-                        if policy.revision < revision {
-                            return Err(Error::Conflict);
-                        }
-                        applied = false;
-                        run_nft(&render(&config, &policy)?)?;
-                        network.gateway_policy(&policy, &config.site.gateway_ip)?;
-                        revision = policy.revision;
-                        applied = true;
-                        Ok(())
-                    }
-                    Some("clear") => {
-                        applied = false;
-                        let policy = NetworkPolicy {
-                            revision,
-                            leases: vec![],
-                            remote_routes: vec![],
-                            peers: vec![],
-                        };
-                        run_nft(&render(&config, &policy)?)?;
-                        network.gateway_policy(&policy, &config.site.gateway_ip)?;
-                        Ok(())
-                    }
-                    Some("status") => Ok(()),
-                    _ => Err(Error::Invalid("invalid_helper_operation")),
-                }
-            })();
-            let reply = match result {
-                Ok(()) => {
-                    serde_json::json!({"ok":true,"revision":revision,"applied":applied && network.running()})
-                }
-                Err(error) => serde_json::json!({"ok":false,"error":error.to_string()}),
-            };
-            let _ = stream.write_all(serde_json::to_string(&reply)?.as_bytes());
-            let _ = stream.write_all(b"\n");
-        }
+
         Ok(())
+    }
+
+    struct Supervisor<'a> {
+        config: &'a ServerConfig,
+        network: Option<Network>,
+        revision: u64,
+        applied: bool,
+        attempts: u32,
+        retry_at: Instant,
+    }
+    impl<'a> Supervisor<'a> {
+        fn new(config: &'a ServerConfig) -> Self {
+            Self {
+                config,
+                network: None,
+                revision: 0,
+                applied: false,
+                attempts: 0,
+                retry_at: Instant::now(),
+            }
+        }
+        fn running(&self) -> bool {
+            self.network.as_ref().is_some_and(Network::running)
+        }
+        fn clear(&mut self) -> Result<()> {
+            self.applied = false;
+            let empty = NetworkPolicy {
+                revision: self.revision,
+                leases: vec![],
+                remote_routes: vec![],
+                peers: vec![],
+            };
+            let reset = self
+                .network
+                .as_mut()
+                .map(|n| n.gateway_policy(&empty, &self.config.site.gateway_ip))
+                .transpose();
+            run_nft(&render(self.config, &empty)?)?;
+            reset.map(|_| ())
+        }
+        fn stop(&mut self) {
+            if let Err(error) = self.clear() {
+                eprintln!("gateway clear: {error}");
+            }
+            if let Some(mut network) = self.network.take()
+                && let Err(error) = netgo_platform::runtime().block_on(network.stop())
+            {
+                eprintln!("gateway stop: {error}");
+            }
+        }
+        fn start(&mut self, seed: [u8; 32]) -> Result<()> {
+            self.clear()?;
+            self.network =
+                Some(netgo_platform::runtime().block_on(Network::gateway(seed, self.config))?);
+            bypass_routes(self.config)
+        }
+        fn supervise(&mut self, seed: [u8; 32]) {
+            if self.running() {
+                return;
+            }
+            if self.network.is_some() {
+                self.stop();
+            }
+            if Instant::now() < self.retry_at {
+                return;
+            }
+            if let Err(error) = self.start(seed) {
+                eprintln!("gateway restart: {error}");
+                self.stop();
+            }
+            // Repeated early exits also back off. Only successful policy
+            // delivery resets the retry window.
+            self.retry_at = Instant::now() + Duration::from_secs(1 << self.attempts.min(5));
+            self.attempts = self.attempts.saturating_add(1);
+        }
+        fn apply(&mut self, policy: NetworkPolicy) -> Result<()> {
+            if policy.revision < self.revision {
+                return Err(Error::Conflict);
+            }
+            if !self.running() {
+                return Err(Error::Unavailable("gateway_recovering"));
+            }
+            self.applied = false;
+            let script = render(self.config, &policy)?;
+            let network = self
+                .network
+                .as_mut()
+                .ok_or(Error::Unavailable("gateway_recovering"))?;
+            run_nft(&script)?;
+            network.gateway_policy(&policy, &self.config.site.gateway_ip)?;
+            if !network.running() {
+                return Err(Error::Unavailable("gateway_recovering"));
+            }
+            self.revision = policy.revision;
+            self.applied = true;
+            self.attempts = 0;
+            Ok(())
+        }
+        fn request(&mut self, stream: &UnixStream) -> Result<()> {
+            let mut line = String::new();
+            BufReader::new(stream)
+                .take(1_048_577)
+                .read_line(&mut line)?;
+            if line.len() > 1_048_576 || !line.ends_with('\n') {
+                return Err(Error::Invalid("invalid_helper_message"));
+            }
+            let mut request: serde_json::Value = serde_json::from_str(&line)?;
+            match request["operation"].as_str() {
+                Some("apply") => {
+                    let policy = serde_json::from_value(request["policy"].take())?;
+                    self.apply(policy).inspect_err(|_| {
+                        if !self.applied && self.clear().is_err() {
+                            self.stop();
+                        }
+                    })
+                }
+                Some("clear") => self.clear().inspect_err(|_| self.stop()),
+                Some("status") => Ok(()),
+                _ => Err(Error::Invalid("invalid_helper_operation")),
+            }
+        }
+        fn serve(&mut self, listener: UnixListener, uid: u32, seed: [u8; 32]) -> Result<()> {
+            use std::os::fd::AsRawFd;
+            let mut poll = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            listener.set_nonblocking(true)?;
+            loop {
+                self.supervise(seed);
+                // SAFETY: poll points to one live descriptor for this whole call.
+                let ready = unsafe { libc::poll(&mut poll, 1, 500) };
+                if ready < 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(error.into());
+                }
+                if ready == 0 {
+                    continue;
+                }
+                if poll.revents & libc::POLLIN == 0 {
+                    return Err(Error::Unavailable("helper_listener_failed"));
+                }
+                let (mut stream, _) = match listener.accept() {
+                    Ok(v) => v,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                if credential(&stream).ok() != Some(uid)
+                    || stream.set_nonblocking(false).is_err()
+                    || stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .is_err()
+                    || stream
+                        .set_write_timeout(Some(Duration::from_secs(3)))
+                        .is_err()
+                {
+                    continue;
+                }
+                let reply = match self.request(&stream) {
+                    Ok(()) => {
+                        let running = self.running();
+                        serde_json::json!({"ok":true,"revision":self.revision,"applied":self.applied && running,
+                        "running":running,"recovering":!running,"restart_attempts":self.attempts})
+                    }
+                    Err(error) => serde_json::json!({"ok":false,"error":error.to_string()}),
+                };
+                let _ = writeln!(stream, "{reply}");
+            }
+        }
     }
 }
 #[cfg(target_os = "linux")]

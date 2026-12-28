@@ -146,8 +146,6 @@ pub fn initialize(
             ca: pem,
             gateway_ip: "100.96.0.1".into(),
             gateway_peer_id: crypto::hash(&gateway_key),
-            local_relay: String::new(),
-            auxiliary_relay: String::new(),
             internet_dns: vec![],
             gateway_key,
             gateway_candidates: vec![std::net::SocketAddr::new(host_ip, 18500).to_string()],
@@ -173,7 +171,6 @@ pub fn initialize(
         ],
         lease_seconds: 30,
         bypass: Bypass::default(),
-        auxiliaries: vec![],
     };
     config.validate()?;
     private_write(&path, &serde_json::to_vec_pretty(&config)?)?;

@@ -6,15 +6,61 @@ use serde_json::{Value, json};
 
 const PENDING_POLICY: &str = "policy:pending";
 
+fn validate_endpoints(endpoints: &[String]) -> Result<()> {
+    if endpoints.len() > 8
+        || endpoints
+            .iter()
+            .any(|v| v.parse::<std::net::SocketAddr>().is_err())
+    {
+        return Err(Error::Invalid("invalid_peer_endpoints"));
+    }
+    Ok(())
+}
+
 impl Service {
-    pub fn register_peer(&self, principal: &Principal, endpoints: Vec<String>) -> Result<Peer> {
-        if endpoints.len() > 8
-            || endpoints
-                .iter()
-                .any(|v| v.parse::<std::net::SocketAddr>().is_err())
+    // A failed delivery happens after commit. Undo only the newly allocated
+    // slot, never restore a revoked lease or overwrite a later reservation.
+    pub(crate) fn reserve<T>(
+        &self,
+        kind: Kind,
+        action: impl FnOnce(&mut dyn UnitOfWork, &mut Option<String>) -> Result<T>,
+    ) -> Result<T> {
+        let mut created = None;
+        let result = transaction(self.repository.as_ref(), true, |unit| {
+            action(unit, &mut created)
+        });
+        if matches!(result, Err(Error::Unavailable("gateway_apply_failed")))
+            && let Some(id) = created
         {
-            return Err(Error::Invalid("invalid_peer_endpoints"));
+            let cleanup = transaction(self.repository.as_ref(), true, |unit| {
+                if unit.get(kind, &id)?.is_none() {
+                    return Ok(());
+                }
+                match kind {
+                    Kind::Remote => {
+                        self.close_remote_matching(unit, |r| r.id == id, "gateway_apply_failed")?
+                    }
+                    Kind::Lease => {
+                        unit.delete(kind, &id)?;
+                        self.close_remote_matching(
+                            unit,
+                            |r| r.controller_lease == id || r.host_lease == id,
+                            "gateway_apply_failed",
+                        )?;
+                    }
+                    _ => return Err(Error::Protocol),
+                }
+                Self::audit(unit, "system", "reservation.abort", &id)?;
+                self.apply_policy(unit)
+            });
+            if let Err(error) = cleanup {
+                tracing::warn!(%error, "reservation cleanup requires gateway reconciliation");
+            }
         }
+        result
+    }
+    pub fn register_peer(&self, principal: &Principal, endpoints: Vec<String>) -> Result<Peer> {
+        validate_endpoints(&endpoints)?;
         transaction(self.repository.as_ref(), true, |unit| {
             let current = Self::principal(unit, &principal.token_hash, false)?;
             if current.device.client_type == "admin" {
@@ -60,7 +106,7 @@ impl Service {
         if generation == 0 || key.is_empty() || key.len() > 128 {
             return Err(Error::Invalid("invalid_session_request"));
         }
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.reserve(Kind::Lease, |unit, created| {
             let current = Self::principal(unit, &principal.token_hash, false)?;
             if current.device.client_type == "admin" {
                 return Err(Error::Forbidden);
@@ -136,6 +182,7 @@ impl Service {
             unit.save_secret(&generation_key, &serde_json::to_vec(&generation)?)?;
             unit.put(Kind::Operation, &op_key, &json!({"fingerprint":fingerprint,"lease_id":lease.id,"user_id":current.user.id,"expires_at":now()+Duration::minutes(10)}))?;
             Self::audit(unit, &current.user.id, "session.acquire", &lease.id)?;
+            *created = Some(lease.id.clone());
             self.apply_policy(unit)?;
             Ok(lease)
         })
@@ -149,31 +196,42 @@ impl Service {
         expires
     }
     fn resources(unit: &dyn UnitOfWork, user: &User) -> Result<Vec<Resource>> {
-        user.resources
-            .iter()
-            .map(|id| get::<Resource>(unit, Kind::Resource, id))
-            .filter_map(|value| match value {
-                Ok(resource) if resource.enabled => Some(Ok(resource)),
-                Ok(_) | Err(Error::NotFound) => None,
-                Err(error) => Some(Err(error)),
-            })
-            .collect()
+        select(
+            unit,
+            Selection::Resources {
+                ids: &user.resources,
+            },
+        )
     }
-    pub fn renew_lease(&self, principal: &Principal, id: &str, generation: u64) -> Result<Lease> {
+    pub fn renew_lease(
+        &self,
+        principal: &Principal,
+        id: &str,
+        request: LeaseRenewal,
+    ) -> Result<NetworkPlan> {
+        if let Some(endpoints) = &request.endpoints {
+            validate_endpoints(endpoints)?;
+        }
         transaction(self.repository.as_ref(), true, |unit| {
             let current = Self::principal(unit, &principal.token_hash, false)?;
             let mut lease: Lease = get(unit, Kind::Lease, id)?;
-            let peer: Peer = get(unit, Kind::Peer, &lease.peer_id)?;
+            let mut peer: Peer = get(unit, Kind::Peer, &lease.peer_id)?;
             if lease.device_id != current.device.id
                 || lease.user_id != current.user.id
                 || lease.expires_at <= now()
-                || lease.generation != generation
-                || peer.last_seen + Duration::seconds(15) <= now()
+                || lease.generation != request.generation
+                || peer.device_id != current.device.id
+                || peer.user_id != current.user.id
                 || peer.public_key != current.device.wireguard_key
                 || peer.ip != lease.ip
             {
                 return Err(Error::Forbidden);
             }
+            peer.last_seen = now();
+            if let Some(endpoints) = request.endpoints {
+                peer.endpoints = endpoints;
+            }
+            put(unit, Kind::Peer, &peer.id, &peer)?;
             let expiry = self.lease_expiry(&current.user, &current.credential);
             let resources = Self::resources(unit, &current.user)?;
             let immediate = expiry < lease.expires_at || resources != lease.resources;
@@ -187,8 +245,13 @@ impl Service {
                 // deadline extensions. Access changes and revocations are synchronous.
                 unit.save_secret(PENDING_POLICY, b"1")?;
             }
-            Ok(lease)
-        })
+            Ok(())
+        })?;
+        let plan = self.plan(principal, &request.topology_id, request.renew_relay)?;
+        if plan.lease.id != id {
+            return Err(Error::Conflict);
+        }
+        Ok(plan)
     }
     pub fn revoke_lease(&self, principal: &Principal, id: &str, admin: bool) -> Result<Value> {
         transaction(self.repository.as_ref(), true, |unit| {
@@ -258,49 +321,37 @@ impl Service {
     }
     pub(crate) fn apply_policy(&self, unit: &mut dyn UnitOfWork) -> Result<()> {
         let gate = self.gate.clone();
-        unit.on_failure(std::sync::Arc::new(move || {
-            let _ = gate.fail_closed();
-        }));
         let now_ms = now().timestamp_millis();
-        let leases = select(unit, Selection::ActiveLeases { now_ms })?;
-        let mut routes = Vec::new();
-        for remote in select::<RemoteSession>(unit, Selection::Live)? {
-            if remote.state == "closed" || remote.expires_at <= now() {
-                continue;
-            }
-            if let (Ok(controller), Ok(host), Ok(info)) = (
-                get::<Device>(unit, Kind::Device, &remote.controller_id),
-                get::<Device>(unit, Kind::Device, &remote.host_id),
-                get::<Host>(unit, Kind::Host, &remote.host_id),
-            ) {
-                routes.push(RemoteRoute {
-                    id: remote.id,
-                    controller_ip: controller.ip,
-                    host_ip: host.ip,
-                    port: info.port,
-                });
-            }
-        }
-        let revision = unit.revision(true)?;
-        let peers = select(unit, Selection::LeasedPeers { now_ms })?;
+        let policy = NetworkPolicy {
+            revision: unit.revision(true)?,
+            leases: select(unit, Selection::ActiveLeases { now_ms })?,
+            remote_routes: select(
+                unit,
+                Selection::RemoteRoutes {
+                    now_ms,
+                    device: None,
+                },
+            )?,
+            peers: select(unit, Selection::LeasedPeers { now_ms })?,
+        };
         unit.remove_secret(PENDING_POLICY)?;
-        self.gate
-            .apply(&NetworkPolicy {
-                revision,
-                leases,
-                remote_routes: routes,
-                peers,
+        unit.after_commit(Box::new(move || {
+            gate.apply(&policy).map_err(|error| {
+                tracing::error!(%error, revision = policy.revision, "gateway policy delivery failed");
+                if let Err(clear) = gate.fail_closed() {
+                    tracing::error!(%clear, "gateway clear failed");
+                }
+                Error::Unavailable("gateway_apply_failed")
             })
-            .inspect_err(|_| {
-                let _ = self.gate.fail_closed();
-            })
+        }));
+        Ok(())
     }
     pub fn sweep(&self) -> Result<()> {
+        let status = self.gate.status();
         transaction(self.repository.as_ref(), true, |unit| {
             let mut changed = unit.secret(PENDING_POLICY)?.is_some();
-            if !changed && let Ok(status) = self.gate.status() {
-                changed = status["applied"] != true
-                    || status["revision"].as_u64() != Some(unit.revision(false)?);
+            if !changed && let Ok(status) = status {
+                changed = crate::gateway::verify_applied(&status, unit.revision(false)?).is_err();
             }
             let at = now();
             for kind in [Kind::Lease, Kind::Operation, Kind::Credential] {
@@ -324,7 +375,7 @@ impl Service {
                 unit.delete(Kind::Remote, &id)?;
             }
             for mut remote in select::<RemoteSession>(unit, Selection::Live)? {
-                if remote.state != "closed" && !self.remote_valid(unit, &remote)? {
+                if remote.state != RemotePhase::Closed && !self.remote_valid(unit, &remote)? {
                     remote.close(now(), "authorization_expired");
                     put(unit, Kind::Remote, &remote.id, &remote)?;
                     Self::audit(unit, "system", "remote.session.expire", &remote.id)?;

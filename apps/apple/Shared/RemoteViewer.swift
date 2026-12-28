@@ -2,6 +2,7 @@ import Foundation
 import NetGoApple
 
 final class RemoteViewer {
+    var drained: (@MainActor (UInt64) -> Void)?
     var ended: (@MainActor () -> Void)?
     static let textLimit = Int(ng_remote_input_text_limit())
     let media = MediaPlayer()
@@ -23,12 +24,12 @@ final class RemoteViewer {
     private var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return running }
     var changed: (@MainActor (String) -> Void)?
     // Retired transfers still release their resources, but cannot update UI.
-    var event: (@MainActor ([String:Any], Bool) -> Void)?
+    var event: (@MainActor ([String:Any], UInt64, Bool) -> Void)?
     var permissionsChanged: (@MainActor (UInt32) -> Void)?
     private(set) var site = ""
     private(set) var capabilities: UInt32 = 0
 
-    func start(site: String, host: String, requestedCapabilities: UInt32, direct: DirectDevice? = nil) {
+    func start(site: String, host: String, requestedCapabilities: UInt32, direct: DirectDevice? = nil) -> UInt64 {
         stop(); let selectedControl = control
         lock.lock(); let requested = generation; lock.unlock()
         queue.async { [self] in
@@ -67,8 +68,8 @@ final class RemoteViewer {
                 if let data=String(cString:json!).data(using:.utf8),let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] {
                     let epoch=v.sessionGeneration
                     DispatchQueue.main.async {
-                        let current = v.current(epoch) && v.isRunning
-                        if current || (["upload","download"].contains(object["action"] as? String ?? "") && object["done"] as? Bool==true) { v.event?(object,current) }
+                        let current = v.current(epoch)
+                        if current || (["upload","download"].contains(object["action"] as? String ?? "") && object["done"] as? Bool==true) { v.event?(object, epoch, current) }
                     }
                 }
             }
@@ -90,10 +91,14 @@ final class RemoteViewer {
                 DispatchQueue.main.async { if self.current(requested) { self.changed?("无法连接，请检查邀请或主机信息") } }
             }
             lock.lock(); client = nil; running = false; capabilities = 0; lock.unlock()
-            let ended=sessionGeneration
-            DispatchQueue.main.async { if self.current(ended) { self.permissionsChanged?(0); self.ended?() } }
             free(sitePointer); free(hostPointer); sitePointer = nil; hostPointer = nil; media.stop()
+            sessionControl = nil
+            DispatchQueue.main.async {
+                self.drained?(requested)
+                if self.current(requested) { self.permissionsChanged?(0); self.ended?() }
+            }
         }
+        return requested
     }
     private func call(_ method: String,_ path: String,_ body: String,_ key: String) throws -> String {
         guard let control = sessionControl else { throw NSError(domain:"NetGo",code:1) }
@@ -104,7 +109,7 @@ final class RemoteViewer {
     private func json(_ value: Any) throws -> String { String(decoding:try JSONSerialization.data(withJSONObject:value),as:UTF8.self) }
     @discardableResult func input(_ event: Any) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard running, capabilities & 2 != 0, let data = try? JSONSerialization.data(withJSONObject:event) else { return false }
+        guard running, capabilities & ClientContract.input != 0, let data = try? JSONSerialization.data(withJSONObject:event) else { return false }
         return data.withUnsafeBytes { bytes in
             ng_remote_input_push(inputs, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), bytes.count) == 0
         }

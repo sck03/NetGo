@@ -1,3 +1,4 @@
+use crate::views::{Access, AdminCreated, AdminPageState, AdminUser};
 use crate::{Principal, Service, auth::password_hash};
 use chrono::{DateTime, Utc};
 use netgo_domain::{crypto, *};
@@ -26,15 +27,6 @@ pub struct UpdateUser {
     pub max_remote_sessions: u32,
     pub resources: Vec<String>,
     pub edit_revision: u64,
-}
-fn admin_view(user: &User) -> Result<Value> {
-    let mut value = serde_json::to_value(user)?;
-    value["status"] = user.status(now()).into();
-    value
-        .as_object_mut()
-        .expect("serialized user")
-        .remove("auth_revision");
-    Ok(value)
 }
 fn protect_admin(unit: &dyn UnitOfWork, user: &User) -> Result<()> {
     if user.role == "admin"
@@ -141,7 +133,10 @@ impl Service {
             put(unit, Kind::User, &user.id, &user)?;
             unit.save_secret(&format!("password:{}", user.id), hash.as_bytes())?;
             Self::audit(unit, &actor.user.id, "user.create", &user.id)?;
-            let response = json!({"user":admin_view(&user)?,"initial_password":password});
+            let response = serde_json::to_value(AdminCreated {
+                user: user.into(),
+                initial_password: password,
+            })?;
             if !input.operation_key.is_empty() {
                 let receipt = crypto::seal(
                     input.operation_key.as_bytes(),
@@ -173,7 +168,7 @@ impl Service {
                 || user.max_sessions != input.max_sessions
                 || user.max_remote_sessions != input.max_remote_sessions;
             if user.name == input.name && !authority_changed {
-                return admin_view(&user);
+                return Ok(serde_json::to_value(AdminUser::from(user))?);
             }
             if user.role == "admin"
                 && (input.role != "admin" || input.disabled || !never(input.expires_at))
@@ -202,8 +197,10 @@ impl Service {
             user.validate()?;
             put(unit, Kind::User, id, &user)?;
             Self::audit(unit, &actor.user.id, "user.update", id)?;
-            self.apply_policy(unit)?;
-            admin_view(&user)
+            if authority_changed {
+                self.apply_policy(unit)?;
+            }
+            Ok(serde_json::to_value(AdminUser::from(user))?)
         })
     }
     pub fn delete_user(&self, principal: &Principal, id: &str, revision: u64) -> Result<Value> {
@@ -305,6 +302,7 @@ impl Service {
         self.config.validate_resource(&resource)?;
         transaction(self.repository.as_ref(), true, |unit| {
             let actor = Self::principal(unit, &principal.token_hash, true)?;
+            let mut access_changed = false;
             if let Some(old) = unit.get(Kind::Resource, id)? {
                 let old: Resource = serde_json::from_value(old)?;
                 if resource.edit_token.is_empty() || resource.edit_token != old.edit_token {
@@ -315,6 +313,7 @@ impl Service {
                 }
                 if !old.same_access(&resource) {
                     self.revoke_resource(unit, id)?;
+                    access_changed = true;
                 }
             } else if !resource.edit_token.is_empty() {
                 return Err(Error::EditConflict);
@@ -322,7 +321,9 @@ impl Service {
             resource.edit_token = crypto::id();
             put(unit, Kind::Resource, id, &resource)?;
             Self::audit(unit, &actor.user.id, "resource.put", id)?;
-            self.apply_policy(unit)?;
+            if access_changed {
+                self.apply_policy(unit)?;
+            }
             Ok(serde_json::to_value(resource)?)
         })
     }
@@ -353,37 +354,39 @@ impl Service {
     pub fn admin_state(&self, principal: &Principal, after: &str, kind: &str) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;
-            let mut users = serde_json::Map::new();
-            let mut resources = serde_json::Map::new();
-            let mut names = serde_json::Map::new();
-            let mut next = String::new();
+            let mut page = AdminPageState::default();
             if kind != "resources" {
                 let rows: Vec<User> = list(unit, Kind::User, None, after, 51)?;
                 if rows.len() > 50 {
-                    next = rows[49].id.clone();
+                    page.next_after = rows[49].id.clone();
                 }
+                let ids = rows
+                    .iter()
+                    .take(50)
+                    .flat_map(|user| user.resources.iter().map(String::as_str))
+                    .collect::<std::collections::BTreeSet<_>>();
+                let ids: Vec<_> = ids.into_iter().collect();
+                page.resource_names.extend(select::<(String, String)>(
+                    unit,
+                    Selection::Labels {
+                        kind: Kind::Resource,
+                        ids: &ids,
+                    },
+                )?);
                 for user in rows.into_iter().take(50) {
-                    for id in &user.resources {
-                        if let Ok(resource) = get::<Resource>(unit, Kind::Resource, id) {
-                            names.insert(id.clone(), resource.name.into());
-                        }
-                    }
-                    users.insert(user.id.clone(), admin_view(&user)?);
+                    page.users.insert(user.id.clone(), user.into());
                 }
             } else {
                 let rows: Vec<Resource> = list(unit, Kind::Resource, None, after, 51)?;
                 if rows.len() > 50 {
-                    next = rows[49].id.clone();
+                    page.next_after = rows[49].id.clone();
                 }
                 for resource in rows.into_iter().take(50) {
-                    resources.insert(resource.id.clone(), serde_json::to_value(resource)?);
+                    page.resources.insert(resource.id.clone(), resource);
                 }
+                page.network = Some(Access::from(&*self.config));
             }
-            Ok(
-                json!({"users":users,"resources":resources,"resource_names":names,"next_after":next,"network":{
-                "overlay_cidr":self.config.overlay_cidr,"lan_interface":self.config.lan_interface,"local_cidrs":self.config.local_cidrs,
-                "internet_enabled":self.config.bypass.enabled,"gateway":self.config.bypass.gateway,"dns":self.config.bypass.dns,"fake_ip_cidr":self.config.bypass.fake_ip_cidr}}),
-            )
+            Ok(serde_json::to_value(page)?)
         })
     }
 }

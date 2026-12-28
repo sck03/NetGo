@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct Candidate {
     #[serde(rename = "ID")]
@@ -14,12 +14,12 @@ pub struct Candidate {
     pub address: String,
     pub kind: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelayEndpoint {
     pub address: SocketAddr,
     pub ca: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct Profile {
     pub protocol: u32,
@@ -35,10 +35,6 @@ pub struct Profile {
     pub gateway_ip: String,
     #[serde(rename = "GatewayPeerID", default)]
     pub gateway_peer_id: String,
-    #[serde(default)]
-    pub local_relay: String,
-    #[serde(default)]
-    pub auxiliary_relay: String,
     #[serde(default, rename = "InternetDNS")]
     pub internet_dns: Vec<String>,
     #[serde(default)]
@@ -49,6 +45,23 @@ pub struct Profile {
     pub relays: Vec<RelayEndpoint>,
 }
 impl Profile {
+    /// An existing site can only change identity after an explicit trust decision.
+    pub fn validate_update(&self, previous: &Self, trusted: bool) -> Result<()> {
+        if self.id != previous.id {
+            return Err(Error::Invalid("invalid_profile"));
+        }
+        if self.config_revision < previous.config_revision {
+            return Err(Error::Invalid("profile_revision_rollback"));
+        }
+        if (self.origin != previous.origin || self.ca != previous.ca) && !trusted {
+            return Err(Error::Invalid("site_trust_changed"));
+        }
+        if self.config_revision == previous.config_revision && self != previous {
+            return Err(Error::Invalid("profile_revision_conflict"));
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.protocol != PROTOCOL {
             return Err(Error::Protocol);
@@ -128,14 +141,6 @@ pub struct Bypass {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Auxiliary {
-    pub id: String,
-    pub endpoint: SocketAddr,
-    pub relay: SocketAddr,
-    pub token_file: PathBuf,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub site: Profile,
     pub listen: SocketAddr,
@@ -151,8 +156,6 @@ pub struct ServerConfig {
     pub lease_seconds: u32,
     #[serde(default)]
     pub bypass: Bypass,
-    #[serde(default)]
-    pub auxiliaries: Vec<Auxiliary>,
 }
 impl ServerConfig {
     pub fn validate(&self) -> Result<()> {
@@ -244,12 +247,24 @@ mod tests {
     use super::*;
     #[test]
     fn native_profile_fields_and_default_https_candidate() {
-        let value = serde_json::json!({"Protocol":3,"ConfigRevision":1,"ID":"native-test","Name":"Test","Origin":"https://example.test:443","Candidates":[{"ID":"lan","Address":"127.0.0.1:443","Kind":"direct"}],"CA":"","GatewayIP":"100.96.0.1"});
-        let profile: Profile = serde_json::from_value(value).unwrap();
+        let profile: Profile =
+            serde_json::from_str(include_str!("../../../tests/contracts/profiles.json")).unwrap();
         profile.validate().unwrap();
         let wire = serde_json::to_value(&profile).unwrap();
         assert_eq!(wire["ID"], "native-test");
         assert_eq!(wire["CA"], "");
         assert!(wire.get("Id").is_none());
+        let mut next: Profile = serde_json::from_value(wire).unwrap();
+        next.validate_update(&profile, false).unwrap();
+        next.candidates[0].address = "wan.example:443".into();
+        assert!(next.validate_update(&profile, true).is_err());
+        next.config_revision += 1;
+        next.validate_update(&profile, false).unwrap();
+        assert!(profile.validate_update(&next, true).is_err());
+        next.origin = "https://new.example".into();
+        assert!(next.validate_update(&profile, false).is_err());
+        next.validate_update(&profile, true).unwrap();
+        next.protocol -= 1;
+        assert!(matches!(next.validate(), Err(Error::Protocol)));
     }
 }

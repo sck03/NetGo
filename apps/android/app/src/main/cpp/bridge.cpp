@@ -103,12 +103,13 @@ int32_t control(void *context, const char *action, const char *path, const char 
     if (!env.value)
         return -1;
     auto id = method(env.value, s, "control",
-                     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[B");
+                     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)[B");
     if (!id || !healthy(env.value))
         return -1;
     auto a = env.value->NewStringUTF(action), p = env.value->NewStringUTF(path),
          b = *body ? netgo_jni_json(env.value,body) : env.value->NewStringUTF(""), k = env.value->NewStringUTF(key);
-    auto result = static_cast<jbyteArray>(env.value->CallObjectMethod(s.object, id, a, p, b, k));
+    const auto cleanup = ng_remote_control_cleanup_timeout(action, path, body);
+    auto result = static_cast<jbyteArray>(env.value->CallObjectMethod(s.object, id, a, p, b, k, jint(cleanup)));
     for (auto value : {a, p, b, k})
         if (value)
             env.value->DeleteLocalRef(value);

@@ -13,7 +13,7 @@ struct RemoteDownload: Identifiable, Sendable {
 private actor DownloadStorage {
     let root: URL
     private var recovered = false
-    private let fileLimit: Int64 = 1 << 30 // Shared remote file protocol limit.
+    private let fileLimit = Int64(ClientContract.maxFileBytes)
     private let libraryLimit: Int64 = 4 << 30
     init(root: URL) { self.root = root.standardizedFileURL }
 

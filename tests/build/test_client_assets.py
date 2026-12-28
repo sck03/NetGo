@@ -5,13 +5,16 @@ import runpy
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from apple_project import check_ios_dependencies, create
+from build_config import model_contract
 
-linux_launcher = runpy.run_path(str(ROOT / 'scripts/build-rust.py'))['linux_launcher']
+build = runpy.run_path(str(ROOT / 'scripts/build-rust.py'))
+linux_launcher = build['linux_launcher']
 
 
 class ClientAssets(unittest.TestCase):
@@ -21,6 +24,18 @@ class ClientAssets(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(dir=parent)
         self.addCleanup(temporary.cleanup)
         self.output = Path(temporary.name)
+
+    def test_manifest_matches_rust_and_selected_release(self):
+        args = SimpleNamespace(target='windows', arch='amd64', version='0.5.0-rc.2')
+        build['manifest'](self.output, args)
+        info = (self.output / 'BUILDINFO.json').read_bytes()
+        metadata = json.loads(info)
+        self.assertEqual(metadata['version'], args.version)
+        self.assertEqual(set(model_contract()), {'protocol', 'schema', 'remote_wire_version'})
+        for field, value in model_contract().items():
+            self.assertEqual(metadata[field], value)
+        import hashlib
+        self.assertEqual((self.output/'SHA256SUMS').read_text(), f'{hashlib.sha256(info).hexdigest()}  BUILDINFO.json\n')
 
     def test_linux_launcher(self):
         for remote, app_id, binary in [(True, 'org.netgo.remote', 'netgo-remote'),

@@ -51,6 +51,7 @@ impl Workspace {
             caps,
             self.site_share && self.unattended,
             self.quality,
+            self.display,
         ) {
             Ok(job) => {
                 self.shared_address = address;
@@ -108,6 +109,93 @@ impl Workspace {
             )
     }
 
+    fn load_displays(&mut self, cx: &mut Context<Self>) {
+        if self.scanning || self.sharing.is_some() {
+            return;
+        }
+        self.scanning = true;
+        cx.spawn(async move |this, cx| {
+            let result = netgo_core::runtime()
+                .spawn_blocking(Runtime::displays)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.scanning = false;
+                match result {
+                    Ok(Ok(displays)) => {
+                        if displays.is_empty() {
+                            this.message = "由系统提供屏幕选择或使用默认桌面".into();
+                        }
+                        this.displays = displays;
+                    }
+                    Ok(Err(error)) => this.message = human(&error.to_string()),
+                    Err(_) => this.message = human("remote_invalid_display"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn display_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.displays.iter().find(|d| d.id == self.display);
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(if self.display == 0 {
+                        "共享范围 · 系统默认屏幕或系统选屏器"
+                    } else if selected.is_some() {
+                        "共享范围 · 仅所选屏幕"
+                    } else {
+                        "所选屏幕已断开，请重新选择"
+                    })
+                    .child(
+                        Button::new("displays")
+                            .label(if self.scanning {
+                                "读取中…"
+                            } else {
+                                "选择屏幕"
+                            })
+                            .disabled(self.scanning)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_displays(cx))),
+                    ),
+            )
+            .when(!self.displays.is_empty() || self.display != 0, |v| {
+                v.child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("default-display")
+                                .label("系统默认")
+                                .when(self.display == 0, |b| b.primary())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.display = 0;
+                                    cx.notify();
+                                })),
+                        )
+                        .children(self.displays.iter().enumerate().map(|(i, d)| {
+                            let id = d.id;
+                            Button::new(("display", i))
+                                .label(format!(
+                                    "屏幕 {} · {}×{} ({}, {})",
+                                    i + 1,
+                                    d.width,
+                                    d.height,
+                                    d.left,
+                                    d.top
+                                ))
+                                .when(id == self.display, |b| b.primary())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.display = id;
+                                    cx.notify();
+                                }))
+                        })),
+                )
+            })
+    }
+
     pub(super) fn sharing_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, _, _, _, muted) = self.colors();
         let active = self.sharing.is_some();
@@ -144,6 +232,7 @@ impl Workspace {
                             ),
                         ))
                     })
+                    .when(!active, |v| v.child(self.display_picker(cx)))
                     .when(!self.site_share && !active, |v| {
                         v.child(Input::new(&self.bind))
                     })
@@ -182,7 +271,15 @@ impl Workspace {
                                     Button::new("start")
                                         .primary()
                                         .label("开启共享")
-                                        .disabled(self.site_share && !self.site_connected())
+                                        .disabled(
+                                            self.scanning
+                                                || (self.site_share && !self.site_connected())
+                                                || (self.display != 0
+                                                    && !self
+                                                        .displays
+                                                        .iter()
+                                                        .any(|d| d.id == self.display)),
+                                        )
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.start_sharing(cx)),
                                         ),

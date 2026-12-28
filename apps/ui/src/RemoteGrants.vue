@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { pollDelay, visiblePoll } from '../../../packages/ui/poll'
-import { remoteCapabilities, remotePermissions as permissions } from '../../../packages/ui/remote'
+import { cap, permissionLabel, remoteCapabilities, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { expiryInput, expiryPayload } from '../../../packages/ui/editor'
 import { LatestQuery } from '../../../packages/ui/query'
 import { GrantDrafts } from '../../../packages/ui/grant-drafts'
@@ -10,12 +10,12 @@ import type { AdminRequest, RemoteHost as Host, RemoteGrant as Grant } from '../
 import type { GrantPage } from '../../../packages/ui/models.generated'
 import ListPager from './ListPager.vue'
 import UserPicker from './UserPicker.vue'
-const props = defineProps<{ request: AdminRequest; hosts: Host[]; hostId: string }>()
+const props = defineProps<{ request: AdminRequest; hosts: Host[]; hostId: string; active: boolean }>()
 const api = adminAPI((...args) => props.request(...args))
 const emit = defineEmits<{ 'update:hostId': [value: string]; changed: [grantID: string, revision?: number] }>()
 const selectedHost = computed(() => props.hosts.find(h => h.id === props.hostId))
 const page = ref<GrantPage>({ grants: [], users: {}, next_after: '' }), after = ref('')
-const form = ref({ user_id: '', capabilities: 1, expiry: '', edit_token: '' })
+const form = ref({ user_id: '', capabilities: Number(cap.view), expiry: '', edit_token: '' })
 const drafts = new GrantDrafts()
 const selectedGrant = ref<Grant>(), selectionReady = ref(false)
 const supported = computed(() => selectedHost.value?.capabilities ?? 0)
@@ -24,7 +24,6 @@ const availablePermissions = computed(() => permissions.filter(p => (supported.v
 const selectedLabel = ref('')
 const error = ref(''), actionError = ref(''), notice = ref(''), busy = ref(false), loading = ref(false)
 const stale = computed(() => selectionReady.value && form.value.edit_token !== (selectedGrant.value?.edit_token ?? ''))
-const label = (bits: number) => permissions.filter(p => bits & p.bit).map(p => p.name).join('、')
 const query = LatestQuery.page(after, (cursor, signal) => api.grants(props.hostId, { cursor }, signal), value => { page.value = value })
 const selection = new LatestQuery(signal => api.grants(props.hostId, { user: form.value.user_id }, signal), value => {
   acceptSelection(value.grants[0], value.users[form.value.user_id] || '')
@@ -42,15 +41,15 @@ function acceptSelection(grant: Grant | undefined, label: string) {
   }
   selectionReady.value = true
 }
-let alive = true, revision = 0, stopPoll: (() => void) | undefined
+let alive = true, revision = 0
 function reloadGrant() {
-  form.value.capabilities = selectedGrant.value?.capabilities ?? 1
+  form.value.capabilities = selectedGrant.value?.capabilities ?? cap.view
   form.value.expiry = expiryInput(selectedGrant.value?.expires_at ?? '')
   form.value.edit_token = selectedGrant.value?.edit_token ?? ''
   drafts.loaded(form.value)
 }
 async function refresh(cursor?: string) {
-  if (!props.hostId || busy.value || !alive || document.hidden) return
+  if (props.active === false || !props.hostId || busy.value || !alive || document.hidden) return
   const version = ++revision
   loading.value = true
   try {
@@ -129,8 +128,12 @@ watch(() => [props.hostId, form.value.user_id], ([host], [oldHost, oldUser]) => 
   if (host !== oldHost) { query.invalidate(); after.value = ''; page.value = { grants: [], users: {}, next_after: '' } }
   reloadGrant(); void refresh()
 }, { flush: 'sync' })
-onMounted(() => { stopPoll = visiblePoll(refresh, () => pollDelay(false, !!error.value)) })
-onUnmounted(() => { alive = false; query.invalidate(); selection.invalidate(); stopPoll?.() })
+onMounted(() => {
+  watch(() => props.active, (active, _, cleanup) => {
+    if (active) cleanup(visiblePoll(refresh, () => pollDelay(false, !!error.value)))
+  }, { immediate: true })
+})
+onUnmounted(() => { alive = false; query.invalidate(); selection.invalidate() })
 </script>
 <template>
   <section id="remote-grant" class="card">
@@ -140,19 +143,19 @@ onUnmounted(() => { alive = false; query.invalidate(); selection.invalidate(); s
     <p v-if="notice" class="alert" role="status">{{ notice }}</p>
     <form class="grant-form" @submit.prevent="save">
       <p v-if="stale" class="alert" role="status">授权已发生变化，草稿已保留。请载入最新设置并核对权限。<button type="button" class="secondary" :disabled="busy" @click="reloadGrant">载入最新设置</button></p>
-      <div class="form-columns"><UserPicker v-model="form.user_id" :label="page.users[form.user_id] || selectedLabel" :request="request" :disabled="busy" /><label>电脑<select :value="hostId" @change="emit('update:hostId', ($event.target as HTMLSelectElement).value)" :disabled="busy" required><option value="" disabled>选择电脑</option><option v-for="host in hosts" :key="host.id" :value="host.id">{{ host.name }}</option></select></label></div>
+      <div class="form-columns"><UserPicker v-model="form.user_id" :label="page.users[form.user_id] || selectedLabel" :request="request" :disabled="busy" /><label>电脑<select :value="hostId" @change="emit('update:hostId', ($event.target as HTMLSelectElement).value)" :disabled="busy" required><option value="" disabled>选择本页电脑</option><option v-for="host in hosts" :key="host.id" :value="host.id">{{ host.name }}</option></select></label></div>
       <template v-if="selectedHost">
-        <div class="preset-bar"><span>快捷选择</span><button type="button" class="secondary" :disabled="busy || !selectionReady" @click="preset(1)">仅观看</button><button v-if="supported & 2" type="button" class="secondary" :disabled="busy || !selectionReady" @click="preset(3)">观看并操作</button></div>
+        <div class="preset-bar"><span>快捷选择</span><button type="button" class="secondary" :disabled="busy || !selectionReady" @click="preset(cap.view)">仅观看</button><button v-if="supported & cap.input" type="button" class="secondary" :disabled="busy || !selectionReady" @click="preset(cap.view | cap.input)">观看并操作</button></div>
         <fieldset class="permission-list"><legend>允许的操作</legend>
           <label v-for="permission in availablePermissions" :key="permission.bit" class="check">
-            <input type="checkbox" :checked="!!(form.capabilities & permission.bit)" :disabled="busy || !selectionReady || permission.bit === 1" @change="toggle(permission.bit, ($event.target as HTMLInputElement).checked)">{{ permission.name }}{{ supported & permission.bit ? '' : '（暂不可用）' }}
+            <input type="checkbox" :checked="!!(form.capabilities & permission.bit)" :disabled="busy || !selectionReady || permission.bit === cap.view" @change="toggle(permission.bit, ($event.target as HTMLInputElement).checked)">{{ permission.name }}{{ supported & permission.bit ? '' : '（暂不可用）' }}
           </label>
         </fieldset>
         <small v-if="configured & ~supported" class="muted">主机恢复支持后，保留的权限会重新生效。取消勾选并保存会移除该权限。</small>
       </template>
-      <div class="form-columns"><label>到期时间（可留空）<input v-model="form.expiry" type="datetime-local" :disabled="busy || !selectionReady"><small class="muted">按当前浏览器时区填写，留空表示不设到期时间。</small></label><div class="actions"><button class="primary" :disabled="busy || loading || !selectionReady || stale || !form.user_id || !selectedHost || !(selectedHost.capabilities & 1)">{{ busy ? '处理中…' : '保存桌面授权' }}</button></div></div>
+      <div class="form-columns"><label>到期时间（可留空）<input v-model="form.expiry" type="datetime-local" :disabled="busy || !selectionReady"><small class="muted">按当前浏览器时区填写，留空表示不设到期时间。</small></label><div class="actions"><button class="primary" :disabled="busy || loading || !selectionReady || stale || !form.user_id || !selectedHost || !(selectedHost.capabilities & cap.view)">{{ busy ? '处理中…' : '保存桌面授权' }}</button></div></div>
     </form>
-    <div class="access-list"><div v-for="grant in page.grants" :key="grant.id" class="access-row"><div><strong>{{ page.users[grant.user_id] || grant.user_id }}</strong><small>访问 {{ selectedHost?.name || grant.host_id }}</small></div><div><span>{{ label(grant.capabilities) }}</span><small>{{ grant.active ? (expiryInput(grant.expires_at) ? '到期：' + expiryInput(grant.expires_at).replace('T', ' ') : '不设到期时间') : '授权已到期' }}</small></div><div class="actions"><button class="secondary" :disabled="busy" @click="editGrant(grant)">修改</button><button class="secondary danger-text" :disabled="busy" @click="revoke(grant)">撤销</button></div></div><p v-if="hostId && !loading && !page.grants.length" class="empty">尚未授予桌面访问权限。</p></div>
+    <div class="access-list"><div v-for="grant in page.grants" :key="grant.id" class="access-row"><div><strong>{{ page.users[grant.user_id] || grant.user_id }}</strong><small>访问 {{ selectedHost?.name || grant.host_id }}</small></div><div><span>{{ permissionLabel(grant.capabilities) }}</span><small>{{ grant.active ? (expiryInput(grant.expires_at) ? '到期：' + expiryInput(grant.expires_at).replace('T', ' ') : '不设到期时间') : '授权已到期' }}</small></div><div class="actions"><button class="secondary" :disabled="busy" @click="editGrant(grant)">修改</button><button class="secondary danger-text" :disabled="busy" @click="revoke(grant)">撤销</button></div></div><p v-if="hostId && !loading && !page.grants.length" class="empty">尚未授予桌面访问权限。</p></div>
     <ListPager :after="after" :next="page.next_after" :busy="busy || loading" @navigate="refresh" />
   </section>
 </template>

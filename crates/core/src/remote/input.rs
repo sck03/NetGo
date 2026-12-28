@@ -97,10 +97,9 @@ pub fn receipt(event: &Value, error: Option<&str>) -> Value {
 }
 impl InputQueue {
     pub fn push(&self, value: Value) -> Result<()> {
-        let values = if value.is_array() {
-            value.as_array().expect("array").clone()
-        } else {
-            vec![value]
+        let values = match value {
+            Value::Array(events) => events,
+            event => vec![event],
         };
         if values.is_empty() || values.len() > 128 || !values.iter().all(valid) {
             return Err(Error::Invalid("remote_invalid_input"));
@@ -110,7 +109,7 @@ impl InputQueue {
             .map(|v| serde_json::to_vec(v).map(|bytes| bytes.len() + 1))
             .collect::<std::result::Result<_, _>>()?;
         let bytes: usize = sizes.iter().sum();
-        if bytes > BATCH_LIMIT {
+        if bytes + 1 > BATCH_LIMIT {
             return Err(Error::Invalid("remote_input_too_large"));
         }
         let mut state = self
@@ -128,15 +127,18 @@ impl InputQueue {
                 .events
                 .back()
                 .is_some_and(|e| e.value["type"] == "move")
+            && let Some(last) = state.events.pop_back()
         {
-            if let Some(last) = state.events.pop_back() {
-                state.bytes -= last.bytes;
-            }
+            state.bytes -= last.bytes;
         }
         if state.events.len() + state.receipts.len() + values.len() > 128
-            || state.bytes + bytes > BATCH_LIMIT
+            || state.bytes + bytes + 1 > BATCH_LIMIT
         {
-            if values.len() == 1 && values[0]["type"] != "text" {
+            // A rejected batch can contain the only key-up for a previous key-down.
+            if values
+                .iter()
+                .any(|event| event["type"] == "release" || event["down"] == false)
+            {
                 state.release();
             }
             return Err(Error::Capacity("remote_input_full"));

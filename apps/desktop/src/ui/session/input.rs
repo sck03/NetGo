@@ -1,0 +1,206 @@
+//! Text remains editable until this viewer receives the matching acknowledgement.
+use super::*;
+
+pub(super) struct PendingText {
+    id: u64,
+    submitted: String,
+    queued: Instant,
+}
+
+impl SessionWindow {
+    pub(super) fn release(&mut self) {
+        self.send_input(json!({"type":"release"}));
+        self.modifiers = 0;
+    }
+    pub(super) fn send_input(&self, event: Value) {
+        if let Some(job) = self.session.upgrade()
+            && {
+                let caps = job.state.borrow().capabilities;
+                caps & CAP_INPUT != 0
+            }
+            && let Err(err) = job.input.push(event)
+        {
+            job.report_input_error(err);
+        }
+    }
+    pub(super) fn modifiers(&mut self, keys: &Modifiers) {
+        let mut current = 0u32;
+        for (bit, pressed, code) in [
+            (1, keys.control, 17),
+            (2, keys.alt, 18),
+            (4, keys.shift, 16),
+            (8, keys.platform, 91),
+        ] {
+            if pressed {
+                current |= bit;
+            }
+            if (self.modifiers & bit != 0) != pressed {
+                self.send_input(json!({"type":"key","code":code,"down":pressed}));
+            }
+        }
+        self.modifiers = current;
+    }
+    pub(super) fn key(&mut self, event: &Keystroke, down: bool) {
+        self.modifiers(&event.modifiers);
+        if let Some(code) = keycode(&event.key) {
+            self.send_input(json!({"type":"key","code":code,"down":down}));
+        }
+    }
+    pub(super) fn coordinates(&self, position: Point<Pixels>) -> Option<(u32, u32)> {
+        let (w, h) = self.frame_size;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let bounds = *self.viewport.lock().ok()?;
+        let width: f32 = bounds.size.width.into();
+        let height: f32 = bounds.size.height.into();
+        let x: f32 = (position.x - bounds.origin.x).into();
+        let y: f32 = (position.y - bounds.origin.y).into();
+        let scale = (width / w as f32).min(height / h as f32);
+        let shown = (w as f32 * scale, h as f32 * scale);
+        let offset = ((width - shown.0) / 2., (height - shown.1) / 2.);
+        if scale <= 0.
+            || x < offset.0
+            || y < offset.1
+            || x > offset.0 + shown.0
+            || y > offset.1 + shown.1
+        {
+            return None;
+        }
+        let normalized_x = ((x - offset.0) / shown.0 * 65535.)
+            .round()
+            .clamp(0., 65535.) as u32;
+        let normalized_y = ((y - offset.1) / shown.1 * 65535.)
+            .round()
+            .clamp(0., 65535.) as u32;
+        Some((normalized_x, normalized_y))
+    }
+
+    fn send_text(&mut self, cx: &mut Context<Self>) {
+        if self.pending_text.is_some() {
+            return;
+        }
+        let Some(job) = self.session.upgrade() else {
+            return;
+        };
+        if job.state.borrow().capabilities & CAP_INPUT == 0 {
+            return;
+        }
+        let submitted = self.text.read(cx).value().to_string();
+        let id = self.text_sequence.wrapping_add(1).max(1);
+        let event = json!({"type":"text", "text":submitted, "id":id});
+        if !netgo_core::remote::input::valid(&event) {
+            let limit = netgo_core::remote::input::TEXT_LIMIT;
+            self.with_owner(cx, |owner, cx| {
+                owner.message = format!("请发送 1 至 {limit} 字节的有效文字");
+                cx.notify();
+            });
+            return;
+        }
+        if let Err(error) = job.input.push(event) {
+            job.report_input_error(error);
+            return;
+        }
+        self.text_sequence = id;
+        self.pending_text = Some(PendingText {
+            id,
+            submitted,
+            queued: Instant::now(),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn expire_text(&mut self, cx: &mut Context<Self>) {
+        if self
+            .pending_text
+            .as_ref()
+            .is_some_and(|t| t.queued.elapsed() >= Duration::from_secs(11))
+        {
+            self.pending_text = None;
+            self.with_owner(cx, |owner, cx| {
+                owner.message = "未收到输入结果，文字已保留。请检查远端后再重试".into();
+                cx.notify();
+            });
+            cx.notify();
+        }
+    }
+
+    fn confirm_text(
+        &mut self,
+        id: u64,
+        success: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pending) = self.pending_text.take_if(|t| t.id == id) else {
+            return false;
+        };
+        if success && self.text.read(cx).value().as_ref() == pending.submitted.as_str() {
+            self.text
+                .update(cx, |field, cx| field.set_value("", window, cx));
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn tools(&self, caps: u32, cx: &mut Context<Self>) -> impl IntoElement {
+        let pending = self.pending_text.is_some();
+        h_flex()
+            .gap_2()
+            .p_2()
+            .flex_wrap()
+            .when(caps & CAP_INPUT != 0, |row| {
+                row.child(Input::new(&self.text).flex_1()).child(
+                    Button::new("send-text")
+                        .label(if pending {
+                            "等待输入结果…"
+                        } else {
+                            "发送文字"
+                        })
+                        .disabled(pending)
+                        .on_click(cx.listener(|this, _, _, cx| this.send_text(cx))),
+                )
+            })
+            .when(caps & CAP_CLIPBOARD != 0, |row| {
+                row.child(
+                    Button::new("clipboard-send")
+                        .label("发送剪贴板")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(text) =
+                                cx.read_from_clipboard().and_then(|item| item.text())
+                            {
+                                this.with_owner(cx, |owner, cx| {
+                                    owner.command(json!({"action":"clipboard.set","text":text}), cx)
+                                });
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("clipboard-receive")
+                        .label("获取剪贴板")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.with_owner(cx, |owner, cx| {
+                                owner.command(json!({"action":"clipboard.get"}), cx)
+                            });
+                        })),
+                )
+            })
+    }
+}
+
+impl Workspace {
+    pub(in crate::ui) fn confirm_text(&self, event: &Value, cx: &mut Context<Self>) -> bool {
+        let (Some(id), Some((handle, view))) = (event["id"].as_u64(), &self.viewer_window) else {
+            return false;
+        };
+        let success = event["error"].is_null();
+        handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.confirm_text(id, success, window, cx)
+                })
+                .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+}

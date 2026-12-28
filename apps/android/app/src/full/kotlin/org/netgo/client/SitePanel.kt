@@ -5,19 +5,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalContext
 import org.json.JSONObject
 
 private val panelWidth = Modifier.widthIn(max = 760.dp)
 
-@Composable internal fun SitePanel(model: SiteViewModel, connect: (String, String, String, Boolean, Boolean) -> Unit) {
+@Composable internal fun SitePanel(model: SiteViewModel, connect: (ConnectionRequest) -> Unit) {
     val profiles by NetGoRuntime.profiles.collectAsState()
     val status by NetGoRuntime.status.collectAsState()
+    val online by NetGoRuntime.online.collectAsState()
     val running by NetGoRuntime.running.collectAsState()
-    var site by rememberSaveable { mutableStateOf(NetGoRuntime.selectedSite) }
+    var site by remember { mutableStateOf(NetGoRuntime.selectedSite) }
     var select by remember { mutableStateOf(false) }
     val state = status.optString("state", "disconnected")
     val active = running || state !in listOf("disconnected", "failed")
@@ -34,8 +35,9 @@ private val panelWidth = Modifier.widthIn(max = 760.dp)
     }
     RemoteCard(profiles.firstOrNull { it.first == site }?.second ?: "添加站点",
         siteStatus(state, error), panelWidth) {
+        if (online == false) Text("系统网络不可用，等待 Wi-Fi 或蜂窝网络恢复")
         if (active) {
-            if (state == "connected") LinkSummary(status)
+            if (state in ClientContract.activeStates) LinkSummary(status)
             OutlinedButton(onClick = {
                 model.pending = null
                 model.closeSiteRemote()
@@ -55,22 +57,20 @@ private val panelWidth = Modifier.widthIn(max = 760.dp)
         }
     }
     if (!active && site.isNotEmpty()) key(site) {
-        SiteLogin(error == "session_conflict" && status.optString("site_id") == site, model.pending == null) {
-            alias, password, internet, replace -> connect(site, alias, password, internet, replace)
-        }
+        SiteLogin(site, error == "session_conflict" && status.optString("site_id") == site, model.pending == null, connect)
     }
-    if (status.remoteReadyFor(site)) key(site) { SiteHosts(model, site) }
 }
 
-@Composable private fun SiteLogin(conflict: Boolean, idle: Boolean, submit: (String, String, Boolean, Boolean) -> Unit) {
+@Composable private fun SiteLogin(site: String, conflict: Boolean, idle: Boolean, submit: (ConnectionRequest) -> Unit) {
+    var saveLogin by rememberSaveable { mutableStateOf(false) }
+    var confirmForget by remember { mutableStateOf(false) }
     var alias by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val password = remember { TextFieldState() }
     var internet by rememberSaveable { mutableStateOf(false) }
     var replace by remember(conflict, alias) { mutableStateOf(false) }
     RemoteCard("连接账号", modifier = panelWidth) {
         OutlinedTextField(alias, { alias = it }, label = { Text("账号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(password, { password = it }, label = { Text("密码") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+        OutlinedSecureTextField(state = password, label = { Text("密码") }, modifier = Modifier.fillMaxWidth())
         if (conflict) Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(replace, { replace = it })
             Text("断开此账号的其他连接并重试")
@@ -79,20 +79,43 @@ private val panelWidth = Modifier.widthIn(max = 760.dp)
             Checkbox(internet, { internet = it })
             Text("通过旁路由访问互联网（需授权）")
         }
-        Button(onClick = { submit(alias.trim(), password, internet, conflict && replace); password = "" },
-            enabled = idle && alias.isNotBlank() && password.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("连接网络") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(saveLogin, { saveLogin = it })
+            Text("在此设备加密保存登录信息")
+        }
+        Button(onClick = {
+            submit(ConnectionRequest(site, alias.trim(), password.text.toString(), internet, conflict && replace, saveLogin))
+            password.clearText()
+        },
+            enabled = idle && alias.isNotBlank() && password.text.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("连接网络") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = idle, onClick = { submit(ConnectionRequest(site, restore = true)) }) { Text("恢复登录") }
+            TextButton(enabled = idle, onClick = { confirmForget = true }) { Text("忘记登录") }
+        }
+        if (confirmForget) AlertDialog(onDismissRequest = { confirmForget = false },
+            title = { Text("忘记此站点的登录信息？") },
+            text = { Text("站点和设备身份会保留，下次连接需重新输入账号和密码。") },
+            confirmButton = { TextButton(onClick = { confirmForget = false; NetGoRuntime.forget(site) }) { Text("忘记") } },
+            dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("取消") } })
     }
 }
 
 @Composable private fun LinkSummary(status: JSONObject) {
     val data = status.optJSONObject("data") ?: return
-    val path = when (status.optString("path")) {
-        "direct" -> "直连"
-        "relay" -> "中继"
-        else -> "等待连接"
+    val peers = remember(data) { data.peerHealth() }
+    val gateway = peers.firstOrNull { it.gateway }
+    Text(data.optString("ip") + " · " + (gateway?.pathLabel() ?: "正在获取网关状态"),
+        style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    Text("接收 " + formatBytes(data.optLong("rx")) + "/s · 发送 " + formatBytes(data.optLong("tx")) + "/s")
+    Text("累计接收 " + formatBytes(data.optLong("total_rx")) + " · 发送 " + formatBytes(data.optLong("total_tx")))
+    if (data.optBoolean("stats_stale")) Text("正在刷新网络统计")
+    if (peers.isNotEmpty()) {
+        var showPeers by remember { mutableStateOf(false) }
+        TextButton(onClick = { showPeers = !showPeers }) {
+            Text("可达设备 " + peers.count { it.reachable } + " / " + peers.size + if (showPeers) " · 收起" else " · 展开")
+        }
+        if (showPeers) PeerList(peers)
     }
-    Text("${data.optString("ip")} · $path", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-    Text("累计接收 ${data.optLong("total_rx") / 1024} KiB · 发送 ${data.optLong("total_tx") / 1024} KiB")
     val entry = status.optString("control_candidate")
     if (entry.isNotEmpty()) Text("控制入口 $entry", style = MaterialTheme.typography.bodySmall)
     val resources = status.optJSONObject("lease")?.optJSONArray("resources") ?: return
@@ -104,46 +127,5 @@ private val panelWidth = Modifier.widthIn(max = 760.dp)
             if (status.optBoolean("internet")) "互联网出口已启用" else "互联网出口未启用"
         } else "${item.optString("cidr")} · ${item.optString("protocol").uppercase()}"
         Text("${item.optString("name")} · $target")
-    }
-}
-
-@Composable private fun SiteHosts(model: SiteViewModel, site: String) {
-    val inventory by NetGoRuntime.inventory.collectAsState()
-    val context = LocalContext.current
-    var selected by remember { mutableStateOf<String?>(null) }
-    var search by rememberSaveable { mutableStateOf("") }
-    var readyOnly by rememberSaveable { mutableStateOf(false) }
-    val hosts = remember(inventory.hosts, search, readyOnly) {
-        inventory.hosts.filter { (!readyOnly || it.ready) && it.name.contains(search.trim(), ignoreCase = true) }
-            .sortedByDescending { it.ready }
-    }
-    LaunchedEffect(site) { if (inventory.hosts.isEmpty() && !inventory.loading) NetGoRuntime.refreshHosts() }
-    RemoteCard("站点设备", "已加载 ${inventory.hosts.size} 台 · 仅列出有观看权限的主机", panelWidth) {
-        OutlinedTextField(search, { search = it }, label = { Text("搜索已加载的设备") },
-            singleLine = true, modifier = Modifier.fillMaxWidth())
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(readyOnly, { readyOnly = !readyOnly }, label = { Text("只看可连接") })
-            Spacer(Modifier.weight(1f))
-            TextButton(enabled = !inventory.loading, onClick = { NetGoRuntime.refreshHosts() }) { Text("刷新") }
-        }
-        if (hosts.isEmpty() && !inventory.loading) Text("当前没有匹配的设备")
-        hosts.forEach { host ->
-            key(host.id) {
-                val enabled = host.ready && !inventory.loading
-                OutlinedButton(enabled = enabled, modifier = Modifier.fillMaxWidth(), onClick = {
-                    selected = if (selected == host.id) null else host.id
-                }) { Text(host.label) }
-                if (selected == host.id && enabled) {
-                    var requested by remember(host.capabilities) { mutableIntStateOf(VIEW) }
-                    ViewerPermissions(requested, enabled, host.capabilities) { requested = it }
-                    Button(onClick = {
-                        model.connectHost(context, site, host, requested)
-                        selected = null
-                    }) { Text("连接此电脑") }
-                }
-            }
-        }
-        if (inventory.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (inventory.hasMore) OutlinedButton(onClick = { NetGoRuntime.loadMoreHosts() }, enabled = !inventory.loading) { Text("加载更多主机") }
     }
 }

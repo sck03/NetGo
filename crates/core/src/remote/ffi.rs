@@ -10,6 +10,11 @@ use std::{
     ffi::{c_char, c_void},
     sync::Arc,
 };
+mod direct;
+mod inputs;
+pub use direct::*;
+pub use inputs::*;
+
 pub struct IdentityHandle(pub Arc<Identity>);
 pub struct DeviceHandle {
     device: Device,
@@ -27,6 +32,27 @@ unsafe fn bytes<'a>(pointer: *const u8, length: usize) -> Result<&'a [u8]> {
     }
     Ok(unsafe { std::slice::from_raw_parts(pointer, length) })
 }
+// The caller owns one Box after success. On any error the out pointer stays null.
+unsafe fn create_handle<T>(out: *mut *mut T, make: impl FnOnce() -> Result<T>) -> i32 {
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return -1;
+    };
+    *out = std::ptr::null_mut();
+    match make() {
+        Ok(handle) => {
+            *out = Box::into_raw(Box::new(handle));
+            0
+        }
+        Err(_) => -1,
+    }
+}
+
+unsafe fn destroy<T>(handle: *mut T) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
 unsafe fn output(
     pointer: *mut c_char,
     capacity: usize,
@@ -59,6 +85,8 @@ pub extern "C" fn ng_remote_capabilities_valid(caps: u32) -> i32 {
 pub extern "C" fn ng_remote_capabilities_view_only(caps: u32) -> i32 {
     i32::from(caps == CAP_VIEW)
 }
+/// # Safety
+/// `name` must be readable for `length` bytes during this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_file_name_valid(name: *const c_char, length: usize) -> i32 {
     i32::from(
@@ -67,284 +95,6 @@ pub unsafe extern "C" fn ng_remote_file_name_valid(name: *const c_char, length: 
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .is_some_and(super::files::valid_name),
     )
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn ng_remote_input_create() -> *mut InputQueue {
-    Box::into_raw(Box::new(InputQueue::default()))
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_remote_input_destroy(input: *mut InputQueue) {
-    if !input.is_null() {
-        drop(unsafe { Box::from_raw(input) });
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_remote_input_clear(input: *mut InputQueue) {
-    if let Some(input) = unsafe { input.as_ref() } {
-        input.clear();
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn ng_remote_input_text_limit() -> usize {
-    super::input::TEXT_LIMIT
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_remote_input_push(
-    input: *mut InputQueue,
-    json: *const c_char,
-    length: usize,
-) -> i32 {
-    let result = (|| -> Result<()> {
-        let input = unsafe { input.as_ref() }.ok_or(Error::Invalid("invalid_input_handle"))?;
-        input.push(serde_json::from_slice(unsafe {
-            bytes(json.cast(), length)
-        }?)?)
-    })();
-    if result.is_ok() { 0 } else { -1 }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_remote_input_read(
-    input: *mut InputQueue,
-    out: *mut c_char,
-    capacity: usize,
-    length: *mut usize,
-) -> i32 {
-    if length.is_null() {
-        return -1;
-    }
-    unsafe { *length = 0 };
-    if capacity < super::input::BATCH_LIMIT {
-        return -1;
-    }
-    let result = (|| -> Result<Option<Vec<u8>>> {
-        let input = unsafe { input.as_ref() }.ok_or(Error::Invalid("invalid_input_handle"))?;
-        input
-            .take()?
-            .map(|value| serde_json::to_vec(&value).map_err(Into::into))
-            .transpose()
-    })();
-    match result {
-        Ok(Some(bytes)) => unsafe { output(out, capacity, length, &bytes, false) },
-        Ok(None) => 0,
-        Err(_) => -1,
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_identity_create(
-    seed: *const u8,
-    size: usize,
-) -> *mut IdentityHandle {
-    let seed = if seed.is_null() && size == 0 {
-        crypto::random_bytes::<32>()
-    } else {
-        match unsafe { bytes(seed, size) }.and_then(|bytes| {
-            bytes
-                .try_into()
-                .map_err(|_| Error::Invalid("invalid_identity"))
-        }) {
-            Ok(seed) => seed,
-            Err(_) => return std::ptr::null_mut(),
-        }
-    };
-    Box::into_raw(Box::new(IdentityHandle(Identity::new(seed))))
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_public_code(identity: *const IdentityHandle) -> *const c_char {
-    unsafe { identity.as_ref() }
-        .map(|identity| identity.0.code.as_ptr())
-        .unwrap_or(std::ptr::null())
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_identity_destroy(identity: *mut IdentityHandle) {
-    if !identity.is_null() {
-        drop(unsafe { Box::from_raw(identity) });
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_make_invitation(
-    identity: *const IdentityHandle,
-    address: *const c_char,
-    port: u16,
-    mapping: *const c_char,
-    out: *mut c_char,
-    capacity: usize,
-) -> i32 {
-    let result = (|| -> Result<String> {
-        let identity = unsafe { identity.as_ref() }.ok_or(Error::Invalid("invalid_identity"))?;
-        super::device::invitation(&identity.0, &unsafe { string(address) }?, port, &unsafe {
-            string(mapping)
-        }?)
-    })();
-    match result {
-        Ok(value) => unsafe { output(out, capacity, std::ptr::null_mut(), value.as_bytes(), true) },
-        Err(_) => -1,
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_invitation_address(
-    _identity: *const IdentityHandle,
-    invitation: *const c_char,
-    out: *mut c_char,
-    capacity: usize,
-) -> i32 {
-    match unsafe { string(invitation) }.and_then(|value| super::device::parse_invitation(&value)) {
-        Ok((address, _)) => unsafe {
-            output(
-                out,
-                capacity,
-                std::ptr::null_mut(),
-                address.ip().to_string().as_bytes(),
-                true,
-            )
-        },
-        Err(_) => -1,
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_create(
-    options: *const DeviceOptions,
-    out: *mut *mut DeviceHandle,
-) -> i32 {
-    if out.is_null() {
-        return -1;
-    }
-    unsafe { *out = std::ptr::null_mut() };
-    let Some(options) = (unsafe { options.as_ref() }) else {
-        return -1;
-    };
-    if options.struct_size < std::mem::size_of::<DeviceOptions>() as u32 || options.abi_version != 1
-    {
-        return -1;
-    }
-    match Device::new(*options) {
-        Ok(device) => {
-            let identity = IdentityHandle(device.identity.clone());
-            unsafe { *out = Box::into_raw(Box::new(DeviceHandle { device, identity })) };
-            0
-        }
-        Err(_) => -2,
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_destroy(device: *mut DeviceHandle) {
-    if !device.is_null() {
-        drop(unsafe { Box::from_raw(device) });
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_identity(
-    device: *const DeviceHandle,
-) -> *const IdentityHandle {
-    unsafe { device.as_ref() }
-        .map(|device| &device.identity as *const IdentityHandle)
-        .unwrap_or(std::ptr::null())
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_snapshot(
-    device: *mut DeviceHandle,
-    out: *mut c_char,
-    capacity: usize,
-    length: *mut usize,
-) -> i32 {
-    match unsafe { device.as_ref() }
-        .ok_or(Error::Invalid("invalid_device_handle"))
-        .and_then(|device| device.device.snapshot())
-        .and_then(|value| serde_json::to_vec(&value).map_err(Into::into))
-    {
-        Ok(value) => unsafe { output(out, capacity, length, &value, false) },
-        Err(_) => -2,
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_permits_at(
-    device: *mut DeviceHandle,
-    peer: *const c_char,
-    caps: u32,
-    at: i64,
-    expires: *mut i64,
-) -> i32 {
-    if !expires.is_null() {
-        unsafe { *expires = 0 };
-    }
-    let result = (|| -> Result<Option<i64>> {
-        let device = unsafe { device.as_ref() }.ok_or(Error::Invalid("invalid_device_handle"))?;
-        device.device.permits(&unsafe { string(peer) }?, caps, at)
-    })();
-    match result {
-        Ok(Some(value)) => {
-            if !expires.is_null() {
-                unsafe { *expires = value };
-            }
-            1
-        }
-        Ok(None) => 0,
-        Err(_) => -2,
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_permits(
-    device: *mut DeviceHandle,
-    peer: *const c_char,
-    caps: u32,
-    expires: *mut i64,
-) -> i32 {
-    unsafe {
-        ng_direct_device_permits_at(device, peer, caps, netgo_domain::now().timestamp(), expires)
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_remember(
-    device: *mut DeviceHandle,
-    peer: *const c_char,
-    caps: u32,
-    days: u32,
-) -> i32 {
-    let result = (|| -> Result<()> {
-        let device = unsafe { device.as_ref() }.ok_or(Error::Invalid("invalid_device_handle"))?;
-        device
-            .device
-            .remember(&unsafe { string(peer) }?, caps, days)
-    })();
-    if result.is_ok() { 0 } else { -2 }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_revoke(
-    device: *mut DeviceHandle,
-    peer: *const c_char,
-) -> i32 {
-    let result = (|| -> Result<()> {
-        let device = unsafe { device.as_ref() }.ok_or(Error::Invalid("invalid_device_handle"))?;
-        device.device.revoke(&unsafe { string(peer) }?)
-    })();
-    if result.is_ok() { 0 } else { -2 }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_expire_at(device: *mut DeviceHandle, at: i64) -> i32 {
-    match unsafe { device.as_ref() }
-        .ok_or(Error::Invalid("invalid_device_handle"))
-        .and_then(|d| d.device.expire(at))
-    {
-        Ok(changed) => i32::from(changed),
-        Err(_) => -2,
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_expire(device: *mut DeviceHandle) -> i32 {
-    unsafe { ng_direct_device_expire_at(device, netgo_domain::now().timestamp()) }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_device_set_resume(
-    device: *mut DeviceHandle,
-    address: *const c_char,
-    mapping: *const c_char,
-) -> i32 {
-    let result = (|| -> Result<()> {
-        let device = unsafe { device.as_ref() }.ok_or(Error::Invalid("invalid_device_handle"))?;
-        device
-            .device
-            .resume(&unsafe { string(address) }?, &unsafe { string(mapping) }?)
-    })();
-    if result.is_ok() { 0 } else { -2 }
 }
 unsafe fn client_options(pointer: *const ClientOptions) -> Result<ClientOptions> {
     let options = unsafe { pointer.as_ref() }.ok_or(Error::Invalid("invalid_options"))?;
@@ -361,16 +111,15 @@ unsafe fn host_options(pointer: *const HostOptions) -> Result<HostOptions> {
     }
     Ok(*options)
 }
+/// # Safety
+/// Pass a valid client options record with NUL-terminated strings and writable `out`.
+/// Callbacks and their context must stay valid until the viewer has stopped and joined.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_client_create(
     options: *const ClientOptions,
     out: *mut *mut ViewerHandle,
 ) -> i32 {
-    if out.is_null() {
-        return -1;
-    }
-    unsafe { *out = std::ptr::null_mut() };
-    let result = (|| -> Result<Arc<Viewer>> {
+    let create = || -> Result<Arc<Viewer>> {
         let options = unsafe { client_options(options) }?;
         Viewer::new(
             options,
@@ -379,15 +128,12 @@ pub unsafe extern "C" fn ng_remote_client_create(
                 host: unsafe { string(options.host_id) }?,
             },
         )
-    })();
-    match result {
-        Ok(viewer) => {
-            unsafe { *out = Box::into_raw(Box::new(ViewerHandle(viewer))) };
-            0
-        }
-        Err(_) => -1,
-    }
+    };
+    unsafe { create_handle(out, || create().map(ViewerHandle)) }
 }
+/// # Safety
+/// As for [`ng_remote_client_create`]. Keep `identity` live and `invitation`
+/// NUL-terminated until this call returns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_direct_client_create(
     options: *const ClientOptions,
@@ -395,11 +141,7 @@ pub unsafe extern "C" fn ng_direct_client_create(
     invitation: *const c_char,
     out: *mut *mut ViewerHandle,
 ) -> i32 {
-    if out.is_null() {
-        return -1;
-    }
-    unsafe { *out = std::ptr::null_mut() };
-    let result = (|| -> Result<Arc<Viewer>> {
+    let create = || -> Result<Arc<Viewer>> {
         let options = unsafe { client_options(options) }?;
         let identity = unsafe { identity.as_ref() }.ok_or(Error::Invalid("invalid_identity"))?;
         let (endpoint, key) = super::device::parse_invitation(&unsafe { string(invitation) }?)?;
@@ -411,15 +153,11 @@ pub unsafe extern "C" fn ng_direct_client_create(
                 key,
             },
         )
-    })();
-    match result {
-        Ok(viewer) => {
-            unsafe { *out = Box::into_raw(Box::new(ViewerHandle(viewer))) };
-            0
-        }
-        Err(_) => -1,
-    }
+    };
+    unsafe { create_handle(out, || create().map(ViewerHandle)) }
 }
+/// # Safety
+/// Run once per live viewer. Keep the handle and its callbacks live until return.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_client_run(viewer: *mut ViewerHandle) -> i32 {
     let Some(viewer) = (unsafe { viewer.as_ref() }) else {
@@ -431,6 +169,8 @@ pub unsafe extern "C" fn ng_remote_client_run(viewer: *mut ViewerHandle) -> i32 
         -2
     }
 }
+/// # Safety
+/// Keep the viewer live and `json` readable for `size` bytes during this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_client_command(
     viewer: *mut ViewerHandle,
@@ -445,28 +185,29 @@ pub unsafe extern "C" fn ng_remote_client_command(
     })();
     if result.is_ok() { 0 } else { -1 }
 }
+/// # Safety
+/// A non-null viewer must remain live during cancellation. Join before destruction.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_client_cancel(viewer: *mut ViewerHandle) {
     if let Some(viewer) = unsafe { viewer.as_ref() } {
         viewer.0.stop.cancel();
     }
 }
+/// # Safety
+/// Pass null or the unique owned viewer after all runs and commands have returned.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_client_destroy(viewer: *mut ViewerHandle) {
-    if !viewer.is_null() {
-        drop(unsafe { Box::from_raw(viewer) });
-    }
+    unsafe { destroy(viewer) };
 }
+/// # Safety
+/// Pass a valid host options record with NUL-terminated strings and writable `out`.
+/// Callbacks and their context must stay valid until the host has stopped and joined.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_host_create(
     options: *const HostOptions,
     out: *mut *mut HostHandle,
 ) -> i32 {
-    if out.is_null() {
-        return -1;
-    }
-    unsafe { *out = std::ptr::null_mut() };
-    let result = (|| -> Result<Arc<Host>> {
+    let create = || -> Result<Arc<Host>> {
         let options = unsafe { host_options(options) }?;
         Host::new(
             options,
@@ -478,15 +219,12 @@ pub unsafe extern "C" fn ng_remote_host_create(
             },
             unsafe { string(options.exchange_directory) }?,
         )
-    })();
-    match result {
-        Ok(host) => {
-            unsafe { *out = Box::into_raw(Box::new(HostHandle(host))) };
-            0
-        }
-        Err(_) => -1,
-    }
+    };
+    unsafe { create_handle(out, || create().map(HostHandle)) }
 }
+/// # Safety
+/// As for [`ng_remote_host_create`]. Borrow a live identity and NUL-terminated
+/// address during creation. The selection callback must outlive the host run.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_direct_host_create_selective(
     options: *const HostOptions,
@@ -496,11 +234,7 @@ pub unsafe extern "C" fn ng_direct_host_create_selective(
     select: Option<unsafe extern "C" fn(*mut c_void, *const c_char, u32, *mut i64) -> u32>,
     out: *mut *mut HostHandle,
 ) -> i32 {
-    if out.is_null() {
-        return -1;
-    }
-    unsafe { *out = std::ptr::null_mut() };
-    let result = (|| -> Result<Arc<Host>> {
+    let create = || -> Result<Arc<Host>> {
         let options = unsafe { host_options(options) }?;
         if options.unattended != 0 {
             return Err(Error::Invalid("direct_requires_local_grant"));
@@ -521,15 +255,12 @@ pub unsafe extern "C" fn ng_direct_host_create_selective(
             },
             unsafe { string(options.exchange_directory) }?,
         )
-    })();
-    match result {
-        Ok(host) => {
-            unsafe { *out = Box::into_raw(Box::new(HostHandle(host))) };
-            0
-        }
-        Err(_) => -1,
-    }
+    };
+    unsafe { create_handle(out, || create().map(HostHandle)) }
 }
+/// # Safety
+/// As for [`ng_remote_host_create`]. Keep `identity` live and `address`
+/// NUL-terminated during creation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_direct_host_create(
     options: *const HostOptions,
@@ -540,6 +271,8 @@ pub unsafe extern "C" fn ng_direct_host_create(
 ) -> i32 {
     unsafe { ng_direct_host_create_selective(options, identity, address, port, None, out) }
 }
+/// # Safety
+/// Run once per live host. Keep its handle and callback context live until return.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_host_run(host: *mut HostHandle) -> i32 {
     let Some(host) = (unsafe { host.as_ref() }) else {
@@ -551,18 +284,22 @@ pub unsafe extern "C" fn ng_remote_host_run(host: *mut HostHandle) -> i32 {
         -2
     }
 }
+/// # Safety
+/// A non-null host must remain live during cancellation. Join before destruction.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_host_cancel(host: *mut HostHandle) {
     if let Some(host) = unsafe { host.as_ref() } {
         host.0.stop.cancel();
     }
 }
+/// # Safety
+/// Pass null or the unique owned host after all host calls have returned.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_host_destroy(host: *mut HostHandle) {
-    if !host.is_null() {
-        drop(unsafe { Box::from_raw(host) });
-    }
+    unsafe { destroy(host) };
 }
+/// # Safety
+/// Provide readable NUL-terminated method and path strings for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_remote_control_cleanup_timeout(
     method: *const c_char,

@@ -13,13 +13,16 @@ open class ViewerActivity : ComponentActivity(), DocumentPicker {
     internal open val hasSite = false
     @Composable internal open fun ObserveSite() {}
     @Composable internal open fun SiteContent() {}
+    @Composable internal open fun DeviceContent(openNetwork: () -> Unit) {
+        ClientPage { InvitationCard(model) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             NetGoTheme {
                 ObserveSite()
-                ClientScreen(model, this@ViewerActivity, hasSite) { SiteContent() }
+                ClientScreen(model, this@ViewerActivity, hasSite, { open -> DeviceContent(open) }) { SiteContent() }
             }
         }
     }

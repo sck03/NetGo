@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { expiryInput, expiryPayload } from '../../packages/ui/editor.ts'
-import { hostAccessLabel, hostStatusLabel, remoteCapabilities } from '../../packages/ui/remote.ts'
+import { sessionPermissions, sessionStates, hostAccessLabel, hostStatusLabel, remoteCapabilities } from '../../packages/ui/remote.ts'
 
 test('host inventory matches service, Android and iOS fields', () => {
   const { hosts } = JSON.parse(readFileSync(new URL('../contracts/remote-inventory.json', import.meta.url), 'utf8'))
@@ -67,4 +67,13 @@ test('unchanged grant expiry preserves seconds and fractions across edits', () =
     const edited = expiryInput('2026-12-02T10:31:00Z')
     assert.equal(expiryPayload(edited, expiry), new Date(edited).toISOString())
   }
+})
+
+
+test('requested and policy permissions never count as confirmed access', () => {
+  const pending = { requested_capabilities: 7, policy_capabilities: 3, capabilities: 3, activated_at: null }
+  assert.deepEqual(sessionPermissions(pending).map(row => row[1]), ['观看、键鼠输入、音频', '观看、键鼠输入', '未生效'])
+  assert.notEqual(sessionStates.issued, sessionStates.confirming)
+  const active = { ...pending, capabilities: 1, activated_at: '2026-02-18T12:34:56Z' }
+  assert.equal(sessionPermissions(active)[2][1], '观看')
 })

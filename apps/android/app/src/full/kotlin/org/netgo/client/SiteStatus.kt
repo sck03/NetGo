@@ -6,6 +6,8 @@ internal fun siteStatus(state: String, error: String? = null): String {
         "connecting" -> "正在连接站点"
         "probing" -> "正在选择连接入口"
         "authenticating" -> "正在验证账号"
+        "configuring" -> "正在配置系统 VPN"
+        "degraded" -> "已连接 · 部分设备不可达"
         "negotiating" -> "正在建立网络连接"
         "connected" -> "已连接"
         "recovering" -> "正在恢复连接"
@@ -15,6 +17,9 @@ internal fun siteStatus(state: String, error: String? = null): String {
     }
     if (state != "recovering" && state != "failed") return label
     val detail = when (error) {
+        "network_unavailable" -> "等待系统网络恢复"
+        "not_found", "invalid_remembered_login" -> "没有已保存的登录信息，请输入账号和密码"
+        "unattended_trust_changed" -> "站点身份已变化，请核对站点后重新登录"
         "unauthorized" -> "请核对账号和密码后重新登录"
         "forbidden" -> "当前账号无权连接，请联系管理员"
         "session_conflict" -> "连接数已达上限，请先断开其他连接或选择替换"

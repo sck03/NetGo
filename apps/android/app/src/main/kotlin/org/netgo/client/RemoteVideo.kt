@@ -110,8 +110,8 @@ internal class RemoteVideo(
         handler.post {
             val decoder = codec; codec = null
             retainedOutput = null
-            runCatching { decoder?.stop() }
-            runCatching { decoder?.release() }
+            try { decoder?.stop() } catch (_: IllegalStateException) { /* Already stopped. */ }
+            try { decoder?.release() } catch (_: IllegalStateException) { /* Already stopped. */ }
             thread.quitSafely()
         }
         if (Thread.currentThread() !== thread) thread.join(2000)

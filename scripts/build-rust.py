@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import urllib.request
 import zipfile
+from build_config import ARCHITECTURES, config, write_buildinfo
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / '.cache' / 'toolchain'
@@ -43,13 +44,15 @@ def copy(source, target):
     target.parent.mkdir(parents=True,exist_ok=True)
     shutil.copy2(source,target)
 
-def manifest(folder, target, arch):
+def manifest(folder, args):
     folder=Path(folder)
-    version=(ROOT/'VERSION').read_text().strip()
-    commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
-    (folder/'BUILDINFO.json').write_text(json.dumps({'version':version,'source_commit':commit,'target':target,'arch':arch,'protocol':3,'schema':11,'backend':'Rust'},indent=2)+'\n',encoding='utf-8')
+    write_buildinfo(folder, args.target, args.version, args.arch)
     files=sorted(p for p in folder.rglob('*') if p.is_file() and p.name!='SHA256SUMS')
-    (folder/'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(folder).as_posix()}\n' for p in files),encoding='utf-8')
+    with (folder/'SHA256SUMS').open('w', encoding='utf-8', newline='\n') as checksums:
+        for path in files:
+            with path.open('rb') as stream:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+            checksums.write(f'{digest}  {path.relative_to(folder).as_posix()}\n')
 
 def zip_folder(folder, output, *, root_name=None):
     with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
@@ -100,7 +103,7 @@ def build_windows(args):
             copy(drivers[0],folder/'wintun.dll')
             licenses=list((ROOT/'.tools/wintun-package').rglob('LICENSE.txt'))
             if licenses:copy(licenses[0],folder/'WINTUN-LICENSE.txt')
-        manifest(folder,'windows',args.arch)
+        manifest(folder, args)
         zip_folder(folder,ROOT/'dist'/f'NetGo{"Remote" if remote else ""}-{args.version}-windows-amd64.zip')
 
 def linux_launcher(folder, remote):
@@ -128,7 +131,7 @@ def build_linux(args):
         if not remote: copy(binary/'netgo-agent',folder/'netgo-agent')
         copy(ROOT/'THIRD_PARTY_NOTICES.md',folder/'THIRD_PARTY_NOTICES.md')
         linux_launcher(folder, remote)
-        manifest(folder,'linux-client',args.arch)
+        manifest(folder, args)
         zip_folder(folder,ROOT/'dist'/f'NetGo{"Remote" if remote else ""}-{args.version}-linux-client-{args.arch}.zip')
 
 def build_server(args):
@@ -140,7 +143,7 @@ def build_server(args):
     copy(rathole(args.arch),folder/'rathole')
     for name in ('install-server.sh','install-vps.sh'): copy(ROOT/name,folder/name)
     copy(ROOT/'THIRD_PARTY_NOTICES.md',folder/'THIRD_PARTY_NOTICES.md')
-    manifest(folder,args.target,args.arch)
+    manifest(folder, args)
     zip_folder(folder,ROOT/'dist'/f'NetGo-{args.version}-{args.target}-{args.arch}.zip')
 
 def build_macos(args):
@@ -164,7 +167,7 @@ def build_macos(args):
             'NSLocalNetworkUsageDescription': '连接您授权的远程设备。',
             'NSScreenCaptureUsageDescription': '在您开启共享后采集当前用户桌面。',
         }))
-        manifest(app,'macos',args.arch)
+        manifest(app, args)
         zip_folder(app,folder/f'{name}-{args.version}-macos-{args.arch}.zip',root_name=app.name)
 
 def build_android(args):
@@ -178,8 +181,13 @@ def build_android(args):
     command=ROOT/'apps/android'/('gradlew.bat' if os.name=='nt' else 'gradlew')
     run([command,'--no-daemon','--console=plain',f'-PnetgoVersion={args.version}',f'-PnetgoVersionCode={args.version_code}','assembleFullRelease','assembleRemoteRelease'],cwd=ROOT/'apps/android')
     folder=ROOT/'dist/android-client';folder.mkdir(parents=True,exist_ok=True)
-    for file in (ROOT/'apps/android/app/build/outputs/apk').rglob('*.apk'): copy(file,folder/file.name)
-    manifest(folder,'android',args.arch)
+    for flavor in ('full', 'remote'):
+        release = ROOT/'apps/android/app/build/outputs/apk'/flavor/'release'
+        packages = list(release.glob('*.apk'))
+        if len(packages) != 1:
+            raise ValueError(f'Expected one {flavor} release APK in {release}')
+        copy(packages[0], folder/packages[0].name)
+    manifest(folder, args)
 
 def build_ios(args):
     from apple_project import check_ios_dependencies, create
@@ -204,14 +212,23 @@ def build_ios(args):
             report = subprocess.check_output(['xcrun', 'otool', '-L', executable], env=ENV, text=True)
             check_ios_dependencies(report)
         zip_folder(app,folder/f'NetGo-{args.version}-{kind}-{args.arch}.zip',root_name=app.name)
-    manifest(ROOT/'dist/ios-client','ios',args.arch)
+    manifest(ROOT/'dist/ios-client', args)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--target',required=True,choices=['windows','linux-client','linux-server','vps','macos','android','ios'])
-    parser.add_argument('--arch',default='amd64');parser.add_argument('--version',default=(ROOT/'VERSION').read_text().strip());parser.add_argument('--remote-only',action='store_true');parser.add_argument('--version-code',default='1');parser.add_argument('--build-number',default='1');parser.add_argument('--sdk',default='both',choices=['both','iphoneos','iphonesimulator']);parser.add_argument('--plan',action='store_true')
+    parser.add_argument('--target', required=True, choices=ARCHITECTURES)
+    parser.add_argument('--arch')
+    parser.add_argument('--version')
+    parser.add_argument('--remote-only', action='store_true')
+    parser.add_argument('--version-code', default='1')
+    parser.add_argument('--build-number', default='1')
+    parser.add_argument('--sdk', default='both', choices=['both','iphoneos','iphonesimulator'])
+    parser.add_argument('--plan', action='store_true')
     args=parser.parse_args()
-    if args.target in ('macos','android','ios') and args.arch=='amd64': args.arch='arm64'
+    try:
+        vars(args).update(config(args.target, args.version, args.arch))
+    except ValueError as error:
+        parser.error(str(error))
     if args.plan: print(json.dumps(vars(args),indent=2));return
     (ROOT/'dist').mkdir(exist_ok=True)
     {'windows':build_windows,'linux-client':build_linux,'linux-server':build_server,'vps':build_server,'macos':build_macos,'android':build_android,'ios':build_ios}[args.target](args)

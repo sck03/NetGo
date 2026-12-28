@@ -1,4 +1,17 @@
 use super::*;
+
+#[test]
+fn binding_reply_round_trips_both_address_families() {
+    let mut request = [0u8; 20];
+    request[..8].copy_from_slice(&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]);
+    request[8..].copy_from_slice(b"test-address");
+    for address in ["192.0.2.1:4567", "[2001:db8::42]:3456"] {
+        let address = address.parse().unwrap();
+        let reply = stun_reply(&request, address).unwrap();
+        assert_eq!(stun_mapped(&reply), Some((*b"test-address", address)));
+    }
+}
+
 #[tokio::test]
 async fn public_endpoint_probes_use_the_wireguard_socket_and_ipv6() {
     let server = socket(18500).unwrap();

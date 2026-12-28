@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { expiryInput, expiryPayload, idPattern, validID, submitDraft, userUpdateTooLarge } from '../../../packages/ui/editor'
 import type { User, AdminRequest } from '../../../packages/ui/contracts'
 import ResourcePicker from './ResourcePicker.vue'
@@ -8,6 +8,12 @@ const props = defineProps<{ users: User[]; resources: { id: string; name: string
 const draft = ref<User | null>(null), creating = ref(false)
 const validationError = ref('')
 const statusLabels: Record<string, string> = { active: '正常', disabled: '已停用', expired: '已到期' }
+const search = ref(''), filter = ref(''), editor = ref<HTMLElement>()
+const visibleUsers = computed(() => {
+  const text = search.value.trim().toLocaleLowerCase()
+  return props.users.filter(u => (!filter.value || u.status === filter.value) &&
+    [u.alias, u.name, u.email].some(value => value?.toLocaleLowerCase().includes(text)))
+})
 function validateName(name: string) {
   const bytes = new Blob([name.trim()]).size
   validationError.value = bytes > 256 ? '显示名称过长，请缩短后重试（最多 256 字节，约 85 个汉字）。' : ''
@@ -22,6 +28,7 @@ function edit(user: User) {
   validationError.value = ''
   expiry.value = expiryInput(user.expires_at)
   draft.value = { ...user, resources: [...user.resources] }
+  void nextTick(() => editor.value?.focus())
 }
 const prepared = computed(() => {
   if (!draft.value) return { user: null, error: '' }
@@ -61,11 +68,27 @@ async function remove(user: User) { if (await props.remove(user) && draft.value?
       </fieldset>
       <small id="alias-rule" class="muted">{{ aliasHint }}</small>
     </form>
-    <div v-for="user in users" :key="user.id" class="resource"><div><strong>{{ user.name || user.alias }}</strong><small>{{ user.email }}</small></div><span>{{ user.role === 'admin' ? '管理员' : '用户' }} · {{ statusLabels[user.status] || '状态未知' }} · {{ user.resources?.length || 0 }} 项资源</span><button class="secondary" :disabled="busy" @click="edit(user)">修改权限</button><button class="secondary" :disabled="busy" @click="remove(user)">删除</button></div>
+    <div class="filter-bar">
+      <label class="search-field">查找本页账号<input v-model="search" type="search" placeholder="用户名、显示名称或邮箱"></label>
+      <label>账号状态<select v-model="filter"><option value="">全部</option><option v-for="(label, key) in statusLabels" :key="key" :value="key">{{ label }}</option></select></label>
+      <span class="muted">本页 {{ visibleUsers.length }} / {{ users.length }}</span>
+    </div>
+    <div v-for="user in visibleUsers" :key="user.id" class="access-row">
+      <div><strong>{{ user.name || user.alias }}</strong><small>{{ user.alias }} · {{ user.email }}</small></div>
+      <div>
+        <span class="status-pill" :class="user.status === 'active' ? 'ready' : 'disabled'">{{ user.role === 'admin' ? '管理员' : '用户' }} · {{ statusLabels[user.status] || '状态未知' }}</span>
+        <small>{{ user.resources.length }} 项资源 · VPN 上限 {{ user.max_sessions }} · 远控上限 {{ user.max_remote_sessions }}</small>
+      </div>
+      <div class="actions">
+        <button class="secondary" :disabled="busy" @click="edit(user)">修改权限</button>
+        <button class="secondary danger" :disabled="busy" @click="remove(user)">删除</button>
+      </div>
+    </div>
+    <p v-if="!visibleUsers.length" class="empty">本页没有符合条件的账号。请调整筛选条件或翻页。</p>
   </section>
   <section v-if="draft" class="card">
-    <h3>{{ draft.alias }} 的访问权限</h3>
-    <details><summary>重置密码</summary><p>请管理员在服务端执行以下维护命令，按提示输入新密码。操作会中断当前连接。</p><code>ng reset-password --user-id {{ draft.id }}</code></details>
+    <h3 ref="editor" tabindex="-1">{{ draft.alias }} 的访问权限</h3>
+    <details><summary>重置密码</summary><p>请管理员在服务端执行以下维护命令，按提示输入新密码。操作会中断当前连接。</p><code>ng password --user-id {{ draft.id }}</code></details>
     <form @submit.prevent="save">
       <fieldset class="editor-fields" :disabled="busy">
       <label>用户名<input :value="draft.alias" readonly><small>登录名固定；可修改下方显示名称。</small></label><label>显示名称<input v-model="draft.name" placeholder="可留空，使用用户名"></label><label>角色<select v-model="draft.role"><option value="user">用户</option><option value="admin">管理员</option></select></label>

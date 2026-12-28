@@ -5,12 +5,19 @@ use super::*;
 pub(super) struct Session {
     pub lease: Lease,
     refresh: String,
-    auth_expires: chrono::DateTime<chrono::Utc>,
+    auth_expires: i64,
+    refresh_at: i64,
     internet: bool,
 }
 
 fn access_changed(old: &[Resource], new: &[Resource]) -> bool {
     old.len() != new.len() || !old.iter().zip(new).all(|(a, b)| a.same_access(b))
+}
+
+// Same schedule as packages/ui/auth-refresh.ts, expressed in server seconds.
+fn next_refresh(now: i64, previous: i64, expires: i64) -> i64 {
+    let lead = if expires <= previous { 30 } else { 120 };
+    expires.min((now + 30).max(expires - lead))
 }
 
 impl Session {
@@ -23,34 +30,38 @@ impl Session {
         Self {
             lease,
             refresh,
-            auth_expires,
+            auth_expires: auth_expires.timestamp(),
+            refresh_at: auth_expires.timestamp() - 120,
             internet,
         }
     }
 
-    pub async fn plan(&self, transport: &Transport) -> Result<Value> {
-        let mut plan = transport
-            .call("GET", "/netgo/v3/network/peers", None, "")
-            .await?;
-        if plan["lease"]["id"].as_str() != Some(self.lease.id.as_str()) {
+    fn decode(&self, value: Value) -> Result<NetworkPlan> {
+        let plan: NetworkPlan = serde_json::from_value(value)?;
+        if plan.lease.id != self.lease.id || plan.lease.generation != self.lease.generation {
             return Err(Error::Conflict);
         }
-        plan["control_ip"] = transport.address().ip().to_string().into();
-        if plan["relays"].as_array().is_some_and(|r| !r.is_empty()) {
-            plan["relay_ticket"] = transport
-                .call("GET", "/netgo/v3/network/relay-ticket", None, "")
-                .await?;
-        }
         Ok(plan)
+    }
+
+    pub async fn plan(&self, transport: &Transport) -> Result<NetworkPlan> {
+        self.decode(
+            transport
+                .call("GET", "/netgo/v3/network/peers", None, "")
+                .await?,
+        )
     }
 
     async fn renew(
         &mut self,
         connection: &Connection,
         network: &Network,
-    ) -> Result<(Lease, Value)> {
+        previous: &NetworkPlan,
+        probe: bool,
+        invalidate: bool,
+    ) -> Result<NetworkPlan> {
         let transport = &connection.transport;
-        if self.auth_expires - transport.server_now() < chrono::Duration::minutes(2) {
+        if transport.server_now().timestamp() >= self.refresh_at {
             let fresh = transport
                 .call(
                     "POST",
@@ -59,71 +70,108 @@ impl Session {
                     "",
                 )
                 .await?;
-            self.refresh = fresh["refresh_token"]
-                .as_str()
-                .ok_or(Error::Protocol)?
-                .into();
-            self.auth_expires = serde_json::from_value(fresh["expires_at"].clone())?;
+            let fresh: LoginResponse = serde_json::from_value(fresh)?;
+            if fresh.device_id != connection.device || fresh.user.id != connection.user {
+                return Err(Error::Protocol);
+            }
+            self.refresh = fresh.refresh_token;
+            let now = transport.server_now().timestamp();
+            let expires = fresh.expires_at.timestamp();
+            if expires <= now {
+                return Err(Error::Unauthorized);
+            }
+            self.refresh_at = next_refresh(now, self.auth_expires, expires);
+            self.auth_expires = expires;
             transport
-                .credentials(
-                    fresh["token"].as_str().ok_or(Error::Protocol)?.into(),
-                    connection.key.clone(),
-                )
+                .credentials(fresh.token, connection.key.clone())
                 .await;
         }
-        let endpoints = network.endpoints(transport.address().ip()).await?;
-        transport
-            .call(
-                "PUT",
-                "/netgo/v3/peer",
-                Some(json!({"endpoints":endpoints})),
-                "",
-            )
-            .await?;
-        let renewed = transport
+
+        let endpoints = if probe {
+            Some(network.endpoints(transport.address().ip()).await?)
+        } else {
+            None
+        };
+        let renew_relay = previous.relay_ticket.as_ref().is_none_or(|t| {
+            t.claims.expires_ms <= transport.server_now().timestamp_millis() + 12_000
+        });
+        let request = LeaseRenewal {
+            generation: self.lease.generation,
+            endpoints,
+            topology_id: if invalidate {
+                String::new()
+            } else {
+                previous.topology_id.clone()
+            },
+            renew_relay,
+        };
+        let response = transport
             .call(
                 "POST",
                 &format!("/netgo/v3/sessions/{}/renew", self.lease.id),
-                Some(json!({"generation":self.lease.generation})),
+                Some(serde_json::to_value(request)?),
                 "",
             )
             .await?;
-        let renewed: Lease = serde_json::from_value(renewed)?;
-        if renewed.id != self.lease.id || renewed.generation != self.lease.generation {
-            return Err(Error::Conflict);
-        }
-        Ok((renewed, self.plan(transport).await?))
+        self.decode(response)
     }
 
     pub async fn maintain(
         &mut self,
         client: &Client,
+        connection: &Connection,
         network: &mut Network,
-        profile: &Profile,
-        mut previous: Value,
+        mut previous: NetworkPlan,
         stop: &mut watch::Receiver<bool>,
+        mut changes: watch::Receiver<bool>,
     ) -> Result<()> {
-        let Some(connection) = client.connection.lock().await.clone() else {
-            return Ok(());
-        };
-        let interval = Duration::from_secs(5);
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut online = true;
+        let mut renewal = ticker(5000);
+        let mut sample = ticker(1000);
+        let mut last_probe = crate::network::clock::millis();
+        let mut health = Health::new(network.traffic_totals());
+        let mut recovering = false;
+        let mut invalidate = false;
         loop {
             tokio::select! {
                 biased;
                 _ = stop.changed() => return Ok(()),
-                _ = ticker.tick() => {}
+                signal = changes.changed() => {
+                    if signal.is_err() {return Ok(())}
+                    online = *changes.borrow_and_update();
+                    if !online {
+                        client.update(self.lease.generation, "recovering", "network_unavailable");
+                    }
+                    invalidate = true;
+                    network.invalidate_paths()?;
+                    recovering = true;
+                }
+                _ = renewal.tick() => {}
+                _ = sample.tick() => {
+                    if self.lease.expires_at<=connection.transport.server_now() {
+                        return Err(Error::Unavailable("session_ended"))
+                    }
+                    if !online { continue }
+                    if network.running() {
+                        if !recovering {health.sample(client,&self.lease,network);}
+                        continue;
+                    }
+                    client.update(self.lease.generation,"recovering","network_worker_stopped");
+                    recovering = true;
+                }
             }
-            if !network.running() {
-                return Err(Error::Unavailable("network_worker_stopped"));
+            if !online {
+                continue;
             }
+            let probe = invalidate
+                || !network.running()
+                || crate::network::clock::millis().saturating_sub(last_probe) >= 60_000;
             let result = tokio::select! {
                 biased;
                 _ = stop.changed() => return Ok(()),
-                result = self.renew(&connection, network) => result,
+                result = self.renew(connection,network,&previous,probe,invalidate || !network.running())=>result,
             };
-            let (renewed, plan) = match result {
+            let mut plan = match result {
                 Ok(v) => v,
                 Err(Error::NotFound) => return Err(Error::Unavailable("session_ended")),
                 Err(error) => {
@@ -134,50 +182,225 @@ impl Session {
                     {
                         return Err(error);
                     }
+                    recovering = true;
                     client.update(self.lease.generation, "recovering", &error.to_string());
                     continue;
                 }
             };
-            if renewed.ip != self.lease.ip
-                || access_changed(&renewed.resources, &self.lease.resources)
-                || (self.internet && plan["dns"] != previous["dns"])
-                || plan["overlay_cidr"] != previous["overlay_cidr"]
-            {
-                // Do not cancel a platform route change halfway through.
+            if *stop.borrow() {
+                return Ok(());
+            }
+            if probe {
+                last_probe = crate::network::clock::millis();
+            }
+            if plan.topology.is_none() && previous.topology_id != plan.topology_id {
+                return Err(Error::Protocol);
+            }
+            let restart = !network.running()
+                || plan.lease.ip != self.lease.ip
+                || access_changed(&plan.lease.resources, &self.lease.resources)
+                || network.routes_changed(
+                    &plan,
+                    connection.transport.address().ip(),
+                    self.internet,
+                )?;
+            if restart {
+                client.update(self.lease.generation, "configuring", "");
                 network.stop().await?;
                 if *stop.borrow() {
                     return Ok(());
                 }
+                if plan.topology.is_none() {
+                    plan.topology = previous.topology.take();
+                }
+                if plan.relay_ticket.is_none() {
+                    plan.relay_ticket = previous.relay_ticket.take();
+                }
                 network
                     .start(
-                        profile,
-                        &renewed,
                         &plan,
+                        connection.transport.address().ip(),
                         self.internet,
                         client.factory.clone(),
                     )
                     .await?;
+                health = Health::new(network.traffic_totals());
             } else {
-                network.update(&plan).await?;
-            }
-            self.lease = renewed;
-            previous = plan;
-            let (rx, tx, path) = network.stats();
-            client.status.send_modify(|status| {
-                if status.generation != self.lease.generation || *stop.borrow() {
-                    return;
+                network.update(&plan)?;
+                if plan.topology.is_none() {
+                    plan.topology = previous.topology.take();
+                    if plan.relay_ticket.is_none() {
+                        plan.relay_ticket = previous.relay_ticket.take();
+                    }
                 }
-                status.data.rx = rx.saturating_sub(status.data.total_rx);
-                status.data.tx = tx.saturating_sub(status.data.total_tx);
-                status.data.total_rx = rx;
-                status.data.total_tx = tx;
-                status.data.stats_stale = false;
-                status.data.path = path.clone();
-                status.path = path;
-                status.state = "connected".into();
-                status.error.clear();
-                status.lease = Some(self.lease.clone());
+            }
+            self.lease = plan.lease.clone();
+            previous = plan;
+            client.status.send_modify(|status| {
+                if status.generation == self.lease.generation && status.state != "disconnecting" {
+                    status.lease = Some(self.lease.clone());
+                }
             });
+            invalidate = false;
+            recovering = false;
+            if !changes.has_changed().unwrap_or(true) {
+                health.sample(client, &self.lease, network);
+            }
         }
     }
+}
+
+fn ticker(ms: u64) -> tokio::time::Interval {
+    let interval = Duration::from_millis(ms);
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker
+}
+
+struct Health {
+    started: u64,
+    sampled: u64,
+    counters: (u64, u64),
+    connected: bool,
+}
+impl Health {
+    fn new(counters: (u64, u64)) -> Self {
+        let tick = crate::network::clock::millis();
+        Self {
+            started: tick,
+            sampled: tick,
+            counters,
+            connected: false,
+        }
+    }
+    fn state(&mut self, peers: &[crate::network::PeerHealth], tick: u64) -> &'static str {
+        if peers.iter().any(|p| p.gateway && p.reachable) {
+            self.connected = true;
+            if peers.iter().any(|p| !p.gateway && !p.reachable) {
+                "degraded"
+            } else {
+                "connected"
+            }
+        } else if self.connected || tick.saturating_sub(self.started) > 15_000 {
+            "recovering"
+        } else {
+            "negotiating"
+        }
+    }
+    fn sample(&mut self, client: &Client, lease: &Lease, network: &Network) {
+        let stats = network.stats();
+        let tick = crate::network::clock::millis();
+        let state = self.state(&stats.peers, tick);
+        let elapsed = tick.saturating_sub(self.sampled).max(1);
+        let path = stats
+            .peers
+            .iter()
+            .find(|p| p.gateway && p.reachable)
+            .map(|p| p.path.clone())
+            .unwrap_or_default();
+        self.sampled = tick;
+        client.status.send_modify(|status| {
+            if status.generation != lease.generation || status.state == "disconnecting" {
+                return;
+            }
+            let data = &mut status.data;
+            data.rx = stats
+                .rx
+                .saturating_sub(self.counters.0)
+                .saturating_mul(1000)
+                / elapsed;
+            data.tx = stats
+                .tx
+                .saturating_sub(self.counters.1)
+                .saturating_mul(1000)
+                / elapsed;
+            self.counters = (stats.rx, stats.tx);
+            data.total_rx = stats.rx;
+            data.total_tx = stats.tx;
+            data.stats_stale = path.is_empty();
+            data.path.clone_from(&path);
+            data.state = state.into();
+            data.ip.clone_from(&lease.ip);
+            data.peers = stats.peers;
+            status.path = path;
+            status.state = state.into();
+            status.error = if state == "recovering" {
+                "network_path_unavailable".into()
+            } else {
+                String::new()
+            };
+        });
+    }
+}
+
+#[test]
+fn connection_contract() {
+    let contract: Value =
+        serde_json::from_str(include_str!("../../../../tests/contracts/connection.json")).unwrap();
+    for case in contract["refresh"].as_array().unwrap() {
+        let seconds = |key: &str| case[key].as_i64().unwrap();
+        assert_eq!(
+            next_refresh(seconds("now"), seconds("previous"), seconds("expires")),
+            seconds("next"),
+            "{case}"
+        );
+    }
+    let mut status = Status {
+        lease: Some(Lease {
+            id: "session".into(),
+            user_id: "u".into(),
+            device_id: "d".into(),
+            peer_id: "p".into(),
+            ip: "100.96.0.2".into(),
+            generation: 1,
+            expires_at: now(),
+            resources: Vec::new(),
+        }),
+        ..Default::default()
+    };
+    for case in contract["states"].as_array().unwrap() {
+        status.state = case["state"].as_str().unwrap().into();
+        status.remote_flags();
+        assert_eq!(
+            status.remote_active,
+            case["active"].as_bool().unwrap(),
+            "{case}"
+        );
+        assert_eq!(
+            status.remote_ready,
+            case["ready"].as_bool().unwrap(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn gateway_handshake_determines_connectivity() {
+    let mut health = Health::new((0, 0));
+    let at = health.started;
+    let mut peer = crate::network::PeerHealth {
+        id: "gateway".into(),
+        ip: "100.96.0.1".into(),
+        gateway: true,
+        path: String::new(),
+        last_rx_ms: None,
+        handshake_age_ms: None,
+        latency_ms: None,
+        reachable: false,
+    };
+    assert_eq!(health.state(&[], at), "negotiating");
+    assert_eq!(
+        health.state(std::slice::from_ref(&peer), at + 16_000),
+        "recovering"
+    );
+    peer.reachable = true;
+    assert_eq!(
+        health.state(std::slice::from_ref(&peer), at + 17_000),
+        "connected"
+    );
+    let mut down = peer.clone();
+    down.gateway = false;
+    down.reachable = false;
+    assert_eq!(health.state(&[peer, down], at + 18_000), "degraded");
+    assert_eq!(health.state(&[], at + 19_000), "recovering");
 }

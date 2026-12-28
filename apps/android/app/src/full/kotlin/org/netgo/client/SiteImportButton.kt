@@ -13,7 +13,7 @@ import java.io.InputStream
 import java.security.MessageDigest
 import org.json.JSONObject
 
-private const val MAX_PROFILE = 1024 * 1024
+private const val MAX_PROFILE = ClientContract.maxProfileBytes
 private data class Preview(val id: String, val raw: String, val details: String, val changed: Boolean = false)
 
 private fun preview(raw: String): Preview {

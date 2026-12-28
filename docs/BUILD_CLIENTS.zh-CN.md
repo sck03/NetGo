@@ -46,11 +46,15 @@ python3 -B scripts/build-rust.py --target ios --arch arm64
 
 Linux 桌面预编译包基于 Ubuntu 24.04。媒体库动态链接 `libavcodec.so.60`、`libavutil.so.58`、`libswscale.so.7`，还需要 GTK4、GStreamer 和 X11/XTest。桌面程序需要 XCB 和 xkbcommon。其他发行版若提供不同的 FFmpeg 主版本，建议在目标环境重新编译媒体库。Android 两种 APK 均包含 arm64 JNI 和对应的 C++ 运行库。
 
-`BUILDINFO.json` 记录源提交、版本、架构、后端及协议版本。`SHA256SUMS` 覆盖同目录发布内容。两者位于桌面压缩包内，移动版与 APK 或应用压缩包同级。构建任务的产物可在 [GitHub Actions](https://github.com/sck03/NetGo/actions/workflows/rust.yml) 里按提交下载。
+`BUILDINFO.json` 记录 Git 提交、目标、版本、架构和后端。`protocol`、`schema`、`remote_wire_version` 由 [build_config.py](../scripts/build_config.py) 读取 [Rust 版本常量](../crates/domain/src/lib.rs)。打包需要可解析的 Git HEAD。`SHA256SUMS` 覆盖同目录发布内容。两者位于桌面压缩包内，移动版与 APK 或应用压缩包同级。Android 仅收集 full 和 remote 各一个 release APK。构建任务的产物可在 [GitHub Actions](https://github.com/sck03/NetGo/actions/workflows/rust.yml) 里按提交下载。
+
+## 更新跨端契约
+
+修改 Rust 公共模型、权限常量、连接样本或共享文案后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。仅管理台使用的组合视图保留在 `packages/ui/admin-views.ts`。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。CI 使用 `--check` 校验生成物，不会代为更新文件。
 
 ## 定向验证与清理
 
-GitHub Actions 的 Rust workflow 检查格式、核心库、Rust 依赖边界、构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test` 并检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行同一契约的解析测试。macOS 的 arm64 和 x86_64 分别在 ARM 和 Intel 机器构建，Cargo 并行度限制为 2。手动构建可通过 `macos_arch` 选择单一架构。
+GitHub Actions 的 Rust workflow 检查格式、核心库、SDK 导出名称、管理台路由、生成契约和构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test` 并检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行主机清单、连接状态、隧道生命周期和下载任务测试。macOS 的 arm64 和 x86_64 分别在 ARM 和 Intel 机器构建，Cargo 并行度限制为 2。手动构建可通过 `macos_arch` 选择单一架构。
 
 本地 Windows 可按变更范围选择命令。在同一个 PowerShell 进程加载项目环境。服务端会嵌入管理台静态资源，清理工作区后先生成 `apps/ui/dist`。
 
@@ -63,6 +67,7 @@ cargo fmt --all --check
 cargo check --workspace --locked --all-targets
 cargo test --locked -p netgo-domain -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
 python -B scripts/check-rust.py
+python -B scripts/generate-contracts.py --check
 python -B -m unittest discover -s tests/build
 ```
 

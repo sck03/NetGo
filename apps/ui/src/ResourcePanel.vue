@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import NetworkSummary from './NetworkSummary.vue'
+import { computed, ref, nextTick } from 'vue'
 import { submitDraft } from '../../../packages/ui/editor'
 import { resourcePayload, resourcePresets, validateResourceNetwork, type NetworkAccess, type Resource, type ResourceForm } from '../../../packages/ui/resources'
 const props = defineProps<{ resources: Resource[]; network: NetworkAccess; busy: boolean; save: (resource: Resource) => Promise<boolean>; remove: (resource: Resource) => Promise<boolean> }>()
 const form = ref<ResourceForm | null>(null), preset = ref('web'), error = ref(''), editing = ref(false)
 const search = ref('')
+const editor = ref<HTMLElement>()
+function focusEditor() { void nextTick(() => editor.value?.focus()) }
 const latest = computed(() => props.resources.find(r => r.id === form.value?.id))
 const missing = computed(() => !!form.value && editing.value && !latest.value)
 const stale = computed(() => !!latest.value && (!editing.value || latest.value.edit_token !== form.value?.edit_token))
@@ -18,10 +21,12 @@ const groups = computed(() => {
 })
 const address = (resource: Resource) => resource.protocol === 'internet' ? '旁路由互联网出口' : resource.cidr.replace(/\/32$/, '')
 function add() {
+  focusEditor()
   editing.value = false; error.value = ''; preset.value = 'web'
   form.value = { id: 'resource-' + crypto.randomUUID(), name: '', cidr: '', protocol: 'tcp', ports: '443', enabled: true, edit_token: '' }
 }
 function edit(resource: Resource) {
+  focusEditor()
   editing.value = true; error.value = ''
   form.value = { ...resource, cidr: resource.cidr.endsWith('/32') ? resource.cidr.slice(0, -3) : resource.cidr, ports: resource.ports.join(',') }
   preset.value = resourcePresets.find(p => p.protocol === resource.protocol && p.ports === form.value!.ports)?.id || 'custom'
@@ -49,10 +54,7 @@ async function remove(resource: Resource) {
 }
 </script>
 <template>
-  <section class="network-summary" aria-label="服务器网络配置">
-    <article class="card"><div class="panel-heading"><h3>局域网访问</h3><span class="status-pill ready">按资源授权</span></div><p>设备地址需在以下网段内；只访问一台设备时填写它的 IP。</p><div class="capability-tags"><code v-for="cidr in network.local_cidrs" :key="cidr">{{ cidr }}</code></div><small class="muted">服务器网卡：{{ network.lan_interface }} · 网段在服务器菜单中设置</small></article>
-    <article class="card"><div class="panel-heading"><h3>旁路由互联网出口</h3><span class="status-pill" :class="network.internet_enabled ? 'ready' : 'disabled'">{{ network.internet_enabled ? '已配置' : '未配置' }}</span></div><template v-if="network.internet_enabled"><p>网关 <code>{{ network.gateway }}</code> · {{ network.fake_ip_cidr ? 'Fake-IP DNS' : '普通 DNS' }}</p><small class="muted">DNS：{{ network.dns.join('、') }}。配置不代表连通检测通过，可在服务器运行 ng check-network。</small></template><p v-else>在服务器菜单“高级网络与证书设置 → 互联网出口”配置后，再添加并授权互联网资源。</p></article>
-  </section>
+  <NetworkSummary :network="network" />
   <section class="card">
     <div class="panel-heading"><div><h3>允许访问哪些设备和服务</h3><p>选择常用服务并填写目标地址，再在“账号与权限”中授权给用户。</p></div><button class="primary" :disabled="busy" @click="add">添加资源</button></div>
     <p class="muted">NetGo 自带的屏幕控制请在“远程桌面”中设置；这里的 RDP 指设备上已有的 Windows RDP 服务。</p>
@@ -69,14 +71,14 @@ async function remove(resource: Resource) {
     <div v-if="!resources.length" class="empty">尚未开放资源。添加资源后，只向指定账号授权。</div>
   </section>
   <section v-if="form" class="card">
-    <h3>{{ editing ? '修改资源' : '添加资源' }}</h3>
+    <h3 ref="editor" tabindex="-1">{{ editing ? '修改资源' : '添加资源' }}</h3>
     <p v-if="error" class="alert error" role="alert">{{ error }}</p>
     <form @submit.prevent="save">
       <fieldset class="editor-fields resource-form" :disabled="busy">
       <label>资源名称<input v-model="form.name" required placeholder="例如：办公室文件服务器"></label>
       <label>服务类型<select v-model="preset" @change="applyPreset"><option v-for="item in resourcePresets" :key="item.id" :value="item.id">{{ item.name }}</option><option value="custom">自定义协议和端口</option></select></label>
       <label v-if="form.protocol !== 'internet'">设备 IP 或网段<input v-model="form.cidr" required placeholder="例如：192.168.18.20"><small class="muted">可用范围：{{ network.local_cidrs.join('、') }}</small></label>
-      <p v-else class="muted">需要先在服务器菜单“高级网络与证书设置 → 互联网出口”配置旁路由，再向账号授权。</p>
+      <p v-else class="muted">需要先在服务器使用 ng bypass 配置旁路由，再向账号授权。</p>
       <template v-if="preset === 'custom'"><label>协议<select v-model="form.protocol"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="icmp">ICMP</option></select></label><label v-if="['tcp', 'udp'].includes(form.protocol)">端口<input v-model="form.ports" required placeholder="例如：8080,8443"></label></template>
       <p v-else-if="form.ports" class="muted">将开放 {{ form.protocol.toUpperCase() }} {{ form.ports }}。需要其他端口时选择自定义。</p>
       <label class="check"><input v-model="form.enabled" type="checkbox">启用此资源</label>

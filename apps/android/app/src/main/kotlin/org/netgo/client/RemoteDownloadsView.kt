@@ -29,7 +29,7 @@ import java.io.File
             if (expanded) {
                 Text("退出远控后仍保留；导出成功后释放应用内空间。")
                 files.take(count).forEach { item ->
-                    Text("${item.file.name} · ${item.bytes / 1024} KiB")
+                    Text("${item.file.name} · ${formatBytes(item.bytes)}")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(enabled = !busy && exportPath == null, onClick = {
                             exportPath = item.file.absolutePath
@@ -42,6 +42,7 @@ import java.io.File
             }
         }
     }
+    else Text("没有已下载的文件。连接电脑并获得下载权限后，可在会话工具中下载。")
     deleting?.let { file -> AlertDialog(onDismissRequest = { deleting = null },
         title = { Text("删除下载文件？") }, text = { Text(file.name) },
         confirmButton = { TextButton(onClick = { store.discard(file); deleting = null }) { Text("删除") } },

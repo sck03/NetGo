@@ -13,9 +13,10 @@ import android.net.VpnService
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.MutableStateFlow
+import android.net.LinkProperties
 import org.netgo.runtime.Client
-import org.netgo.runtime.Mobile
 
 class NetGoVpnService : VpnService() {
     @Volatile private var engine: Client? = null
@@ -24,11 +25,24 @@ class NetGoVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var platform: VpnPlatform
     private lateinit var manager: ConnectivityManager
+    private val linkRevision = MutableStateFlow(0L)
     private val changes = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { engine?.networkChanged(true) }
-        override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) { engine?.networkChanged(true) }
-        override fun onLost(network: Network) { val available = manager.allNetworks.any { manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false }; engine?.networkChanged(available) }
+        private val links = linkedMapOf<Network, LinkProperties>()
+        private fun publish() {
+            platform.systemDns = links.values.firstNotNullOfOrNull { link ->
+                link.dnsServers.mapNotNull { it.hostAddress }.takeIf { it.isNotEmpty() }
+            }.orEmpty()
+            NetGoRuntime.online.value = links.isNotEmpty()
+            linkRevision.value++
+        }
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+            if (links.put(network, properties) != properties) publish()
+        }
+        override fun onLost(network: Network) {
+            if (links.remove(network) != null) publish()
+        }
     }
+
     override fun onCreate() {
         super.onCreate(); platform = VpnPlatform(this); manager = getSystemService(ConnectivityManager::class.java)
         serviceScope.launch {
@@ -36,30 +50,46 @@ class NetGoVpnService : VpnService() {
                 if (!active) withContext(Dispatchers.Main) { if (!NetGoRuntime.running.value) stopForeground(STOP_FOREGROUND_REMOVE) }
             }
         }
+        serviceScope.launch {
+            linkRevision.collectLatest { revision ->
+                if (revision == 0L) return@collectLatest
+                delay(350)
+                if (NetGoRuntime.running.value) {
+                    try { engine?.networkChanged(NetGoRuntime.online.value == true) }
+                    catch (error: CancellationException) { throw error }
+                    catch (_: Exception) { NetGoRuntime.message.value = "网络变化，正在等待站点恢复" }
+                }
+            }
+        }
         manager.registerNetworkCallback(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), changes)
         serviceScope.launch {
             try {
-                val value = Mobile.newClient(filesDir.absolutePath, platform, Build.VERSION.SDK_INT.toLong(), Build.MODEL)
+                val value = Client.create(filesDir.absolutePath, platform)
                 val accepted = synchronized(lifecycle) { if (destroyed) false else { engine=value; NetGoRuntime.attach(value); true } }
-                if (!accepted) runCatching { value.close() }
+                if (!accepted) value.close()
             } catch (error: Exception) { synchronized(lifecycle) { if (!destroyed) NetGoRuntime.message.value = error.message ?: "客户端启动失败" } }
         }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "connect") {
+            val request = NetGoRuntime.takeRequest(intent.getLongExtra("request", 0))
+                ?: return START_NOT_STICKY
             if (prepare(this) != null) { NetGoRuntime.message.value = "请先允许 VPN 连接"; stopSelf(); return START_NOT_STICKY }
             val notifications = getSystemService(NotificationManager::class.java)
             notifications.createNotificationChannel(NotificationChannel("netgo-vpn", "NetGo 网络连接", NotificationManager.IMPORTANCE_LOW))
             val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             val notification = NotificationCompat.Builder(this, "netgo-vpn").setSmallIcon(R.drawable.ic_launcher_foreground).setContentTitle("NetGo").setContentText("网络连接运行中").setContentIntent(open).setOngoing(true).build()
             if (Build.VERSION.SDK_INT >= 34) startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED) else startForeground(1, notification)
-            NetGoRuntime.connect(intent.getStringExtra("site") ?: "", intent.getStringExtra("alias") ?: "", intent.getStringExtra("password") ?: "", intent.getBooleanExtra("internet", false), intent.getBooleanExtra("replace", false)); intent.removeExtra("password")
+            NetGoRuntime.connect(request)
         }
         return START_NOT_STICKY
     }
     override fun onRevoke() { NetGoRuntime.disconnect(); stopSelf(); super.onRevoke() }
     override fun onDestroy() {
         synchronized(lifecycle) { destroyed=true; engine?.let { NetGoRuntime.detach(it) }; engine=null }
-        serviceScope.cancel(); manager.unregisterNetworkCallback(changes); super.onDestroy()
+        serviceScope.cancel()
+        manager.unregisterNetworkCallback(changes)
+        NetGoRuntime.online.value = null
+        super.onDestroy()
     }
 }

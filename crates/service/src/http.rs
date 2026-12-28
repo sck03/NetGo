@@ -13,9 +13,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::any,
 };
-use netgo_domain::crypto;
+mod routes;
+mod views;
 use netgo_domain::*;
-use netgo_store::{Kind, Selection, get, select, transaction};
+use netgo_store::{Kind, Selection, transaction};
 use serde_json::{Value, json};
 
 pub fn router(service: Service) -> Router {
@@ -81,6 +82,11 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
         .strip_prefix("/netgo/v3/")
         .unwrap_or("")
         .to_owned();
+    if (path == "remote" || path.starts_with("remote/"))
+        && !netgo_domain::remote_allowed(&method, &uri)
+    {
+        return response(Err(Error::Invalid("remote_invalid_operation")), 200);
+    }
     let query: std::collections::HashMap<String, String> =
         url::form_urlencoded::parse(parts.uri.query().unwrap_or("").as_bytes())
             .into_owned()
@@ -129,64 +135,20 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
     };
     let gate = service.gate.clone();
     metrics.active.fetch_add(1, Ordering::Relaxed);
-    let result=tokio::task::spawn_blocking(move || -> Result<Value> {
-        if health {return Ok(json!({"protocol":PROTOCOL,"site_id":service.config.site.id,"server_unix":now().timestamp(),"capabilities":["native-auth-v1","device-signature-v1","leases-v1","profile-revision-v1","admin-v1","diagnostics-v1","rust-network-v1"]}));}
-        let value: Value=if bytes.is_empty() {json!({})} else {serde_json::from_slice(&bytes)?};
-        let pieces:Vec<&str>=path.split('/').collect();
-        match (method.as_str(),pieces.as_slice()) {
-            ("POST",["auth","transactions"])=>return service.begin(serde_json::from_value::<Begin>(value)?),
-            ("POST",["auth","transactions",id,"complete"])=>return service.complete(id,serde_json::from_value::<Complete>(value)?),
-            ("POST",["auth","transactions",id,"exchange"])=>return service.exchange(id,serde_json::from_value::<Exchange>(value)?),
-            _=>{}
+    let result = tokio::task::spawn_blocking(move || {
+        routes::RequestData {
+            method,
+            uri,
+            path,
+            query,
+            headers,
+            bytes,
+            health,
         }
-        let header_value=|key:&str|headers.get(key).and_then(|v|v.to_str().ok()).unwrap_or("");
-        let token=header_value("Authorization").strip_prefix("Bearer ").ok_or(Error::Unauthorized)?;
-        let admin=pieces.first()==Some(&"admin");
-        let principal=service.authenticate(&method,&uri,token,header_value("X-NetGo-Time"),header_value("X-NetGo-Nonce"),header_value("X-NetGo-Signature"),&bytes,admin)?;
-        let after=query.get("after").map(String::as_str).unwrap_or("");
-        let host=query.get("host_id").map(String::as_str);
-        match (method.as_str(),pieces.as_slice()) {
-            ("GET",["site"])=>Ok(serde_json::to_value(&service.config.site)?),
-            ("POST",["auth","refresh"])=>service.refresh(&principal,text(&value,"refresh_token")),
-            ("PUT",["peer"])=>Ok(serde_json::to_value(service.register_peer(&principal,serde_json::from_value(value["endpoints"].clone())?)?)?),
-            ("GET",["network","peers"])=>service.network_peers(&principal),
-            ("GET",["network","relay-ticket"])=>transaction(service.repository.as_ref(),false,|unit|{let current=Service::principal(unit,&principal.token_hash,false)?;let lease=Service::active_lease_for_http(unit,&current.device)?;
-                let claims=RelayClaims {site_id:service.config.site.id.clone(),device_id:current.device.id,nonce:crypto::id(),issued_ms:now().timestamp_millis(),expires_ms:lease.expires_at.timestamp_millis().min(now().timestamp_millis()+30000)};
-                let signature=crypto::sign(&service.signing_key,&serde_json::to_vec(&claims)?);Ok(serde_json::to_value(RelayToken {claims,signature})?)}),
-            ("POST",["sessions"])=>Ok(serde_json::to_value(service.acquire_lease(&principal,text(&value,"peer_id"),number(&value,"generation"),value["replace"].as_bool().unwrap_or(false),header_value("Idempotency-Key"))?)?),
-            ("POST",["sessions",id,"renew"])=>Ok(serde_json::to_value(service.renew_lease(&principal,id,number(&value,"generation"))?)?),
-            ("DELETE",["sessions",id])=>service.revoke_lease(&principal,id,false),
-            ("GET",["admin","state"])=>service.admin_state(&principal,after,query.get("section").map(String::as_str).unwrap_or("users")),
-            ("POST",["admin","users"])=>service.create_user(&principal,serde_json::from_value::<NewUser>(value)?),
-            ("PUT",["admin","users",id])=>service.update_user(&principal,id,serde_json::from_value::<UpdateUser>(value)?),
-            ("DELETE",["admin","users",id])=>service.delete_user(&principal,id,number(&value,"edit_revision")),
-            ("DELETE",["admin","devices",id])=>service.delete_device(&principal,id),
-            ("PUT",["admin","resources",id])=>service.save_resource(&principal,id,serde_json::from_value(value)?),
-            ("DELETE",["admin","resources",id])=>service.delete_resource(&principal,id,text(&value,"edit_token")),
-            ("DELETE",["admin","sessions",id])=>service.revoke_lease(&principal,id,true),
-            ("POST",["admin","reconcile"])=>{transaction(service.repository.as_ref(),true,|unit|service.apply_policy(unit))?;Ok(json!({"reconciled":true}))},
-            ("GET",["admin","summary"])=>service.summary(&principal),
-            ("GET",["admin","devices"])=>service.admin_page(&principal,"devices",Selection::AdminDevices{after}),
-            ("GET",["admin","sessions"])=>service.admin_page(&principal,"sessions",Selection::AdminSessions{after,now_ms:now().timestamp_millis()}),
-            ("GET",["admin","audit"])=>transaction(service.repository.as_ref(),false,|unit|{Service::principal(unit,&principal.token_hash,true)?;let rows=unit.audit_page(query.get("before").and_then(|v|v.parse().ok()).unwrap_or(0),51)?; let next=if rows.len()>50 {number(&rows[49],"sequence")} else {0};Ok(json!({"events":rows.into_iter().take(50).collect::<Vec<_>>(),"next_before":next}))}),
-            ("GET",["admin","users","choices"])=>service.choices(&principal,Kind::User,after,query.get("q").map(String::as_str).unwrap_or("")),
-            ("GET",["admin","resources","choices"])=>service.choices(&principal,Kind::Resource,after,query.get("q").map(String::as_str).unwrap_or("")),
-            ("GET",["remote"])=>service.inventory(&principal,after,host,false),
-            ("GET",["admin","remote","inventory"])=>service.inventory_search(&principal,after,host,true,query.get("q").map(String::as_str).unwrap_or("")),
-            ("GET",["admin","remote","grants"])=>service.grant_page_filter(&principal,after,host,query.get("user_id").map(String::as_str)),
-            ("GET",["admin","remote","history"])=>service.history(&principal,query.get("before").map(String::as_str).unwrap_or("")),
-            ("PUT",["admin","remote","grants"])=>service.save_grant(&principal,serde_json::from_value::<GrantInput>(value)?),
-            ("DELETE",["admin","remote","grants",id])=>service.delete_grant(&principal,id,text(&value,"edit_token")),
-            ("PUT",["remote","host"])=>service.register_host(&principal,serde_json::from_value::<Host>(value)?),
-            ("POST",["remote","host","heartbeat"])=>service.heartbeat_host(&principal,text(&value,"id"),text(&value,"boot")),
-            ("POST",["remote","sessions"])=>Ok(serde_json::to_value(service.acquire_remote(&principal,serde_json::from_value::<RemoteRequest>(value)?,header_value("Idempotency-Key"))?)?),
-            ("GET",["remote","sessions",id])=>Ok(serde_json::to_value(service.inspect_remote(&principal,id)?)?),
-            ("POST",["remote","sessions",id,"renew"])=>Ok(serde_json::to_value(service.renew_remote(&principal,id,number(&value,"sequence"))?)?),
-            ("POST",["remote","sessions",id,"consume"])=>Ok(serde_json::to_value(service.consume_remote(&principal,id,number(&value,"sequence"),text(&value,"boot"),serde_json::from_value::<Possession>(value["proof"].clone())?)?)?),
-            ("DELETE",["remote","sessions",id])=>service.close_remote(&principal,id),
-            _=>Err(Error::NotFound)
-        }
-    }).await.unwrap_or_else(|error|Err(Error::Storage(error.to_string())));
+        .dispatch(service)
+    })
+    .await
+    .unwrap_or_else(|error| Err(Error::Storage(error.to_string())));
     metrics.active.fetch_sub(1, Ordering::Relaxed);
     if let Err(error) = &result {
         metrics.errors.fetch_add(1, Ordering::Relaxed);
@@ -195,7 +157,7 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
         }
     }
     if matches!(result, Err(Error::Storage(_) | Error::Platform(_))) {
-        let _ = gate.fail_closed();
+        let _ = tokio::task::spawn_blocking(move || gate.fail_closed()).await;
     }
     response(result, success)
 }
@@ -231,143 +193,4 @@ async fn web(request: Request<Body>) -> Response {
         asset.data.into_owned()
     };
     ([(header::CONTENT_TYPE,mime),(header::CONTENT_SECURITY_POLICY,"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")],bytes).into_response()
-}
-impl Service {
-    fn summary(&self, principal: &crate::Principal) -> Result<Value> {
-        let observed = self.gate.status();
-        let (counts, revision) = transaction(self.repository.as_ref(), false, |unit| {
-            Self::principal(unit, &principal.token_hash, true)?;
-            Ok((unit.counts()?, unit.revision(false)?))
-        })?;
-        let observed_revision = observed
-            .as_ref()
-            .ok()
-            .and_then(|value| value["revision"].as_u64());
-        let healthy = observed_revision == Some(revision)
-            && observed
-                .as_ref()
-                .is_ok_and(|value| value["applied"] == true);
-        let error = observed
-            .as_ref()
-            .err()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| {
-                if healthy {
-                    String::new()
-                } else {
-                    "gateway_revision_pending".into()
-                }
-            });
-        Ok(
-            json!({"counts":counts,"revision":revision,"observed_revision":observed_revision,"last_error":error,"runtime":{
-                "generated_at":now(),"sampled_at":now(),"version":VERSION,"site_id":self.config.site.id,"config_revision":self.config.site.config_revision,
-                "status":if healthy{"healthy"}else{"degraded"},"checks":[{"name":"storage","status":"ok"},{"name":"gateway","status":if healthy{"ok"}else{"unavailable"}}],"alerts":if healthy{vec![]}else{vec![json!({"code":"gateway_unavailable","severity":"critical","message":error})]},"requests":self.metrics.requests.load(std::sync::atomic::Ordering::Relaxed),"request_errors":self.metrics.errors.load(std::sync::atomic::Ordering::Relaxed),"authentication_failures_last_minute":self.metrics.auth_failures(),
-                "uptime_seconds":self.started.elapsed().as_secs(),"active_requests":self.metrics.active.load(std::sync::atomic::Ordering::Relaxed),"host_resources":self.metrics.sample(&self.config.database),
-                "counts":counts}}),
-        )
-    }
-    fn admin_page(
-        &self,
-        principal: &crate::Principal,
-        key: &str,
-        query: Selection<'_>,
-    ) -> Result<Value> {
-        transaction(self.repository.as_ref(), false, |unit| {
-            Self::principal(unit, &principal.token_hash, true)?;
-            let mut rows = unit.select(query)?;
-            let next = if rows.len() > 50 {
-                text(&rows[49], "id").to_owned()
-            } else {
-                String::new()
-            };
-            rows.truncate(50);
-            Ok(json!({(key):rows, "next_after":next}))
-        })
-    }
-    fn choices(
-        &self,
-        principal: &crate::Principal,
-        kind: Kind,
-        after: &str,
-        q: &str,
-    ) -> Result<Value> {
-        transaction(self.repository.as_ref(), false, |unit| {
-            Self::principal(unit, &principal.token_hash, true)?;
-            let rows = unit.select(Selection::Choices {
-                kind,
-                after,
-                search: q,
-            })?;
-            let next = if rows.len() > 50 {
-                text(&rows[49], "id").to_owned()
-            } else {
-                String::new()
-            };
-            let key = if matches!(kind, Kind::User) {
-                "users"
-            } else {
-                "resources"
-            };
-            let values:Vec<_>=rows.into_iter().take(50).map(|v|if matches!(kind,Kind::User) {json!({"id":v["id"],"name":v["name"],"alias":v["alias"]})} else {json!({"id":v["id"],"name":v["name"],"cidr":v["cidr"],"enabled":v["enabled"]})}).collect();
-            let mut output = json!({"next_after":next});
-            output[key] = values.into();
-            Ok(output)
-        })
-    }
-    pub fn network_peers(&self, principal: &crate::Principal) -> Result<Value> {
-        transaction(self.repository.as_ref(), false, |unit| {
-            let current = Self::principal(unit, &principal.token_hash, false)?;
-            let lease = Self::active_lease_for_http(unit, &current.device)?;
-            let at = now();
-            let remotes: Vec<RemoteSession> = select(
-                unit,
-                Selection::DeviceSessions {
-                    device: &current.device.id,
-                    now_ms: at.timestamp_millis(),
-                },
-            )?;
-            let mut ids = std::collections::BTreeSet::from([&current.device.id]);
-            let mut routes = Vec::new();
-            for remote in &remotes {
-                ids.insert(&remote.controller_id);
-                ids.insert(&remote.host_id);
-                let controller: Device = get(unit, Kind::Device, &remote.controller_id)?;
-                let host: Device = get(unit, Kind::Device, &remote.host_id)?;
-                let info: Host = get(unit, Kind::Host, &host.id)?;
-                routes.push(RemoteRoute {
-                    id: remote.id.clone(),
-                    controller_ip: controller.ip,
-                    host_ip: host.ip,
-                    port: info.port,
-                });
-            }
-            let mut peers = Vec::with_capacity(ids.len() + 1);
-            for id in ids {
-                if let Some(value) = unit.get(Kind::Peer, id)? {
-                    let peer: Peer = serde_json::from_value(value)?;
-                    if peer.last_seen + chrono::Duration::seconds(15) > at {
-                        peers.push(peer);
-                    }
-                }
-            }
-            peers.push(Peer {
-                id: self.config.site.gateway_peer_id.clone(),
-                user_id: String::new(),
-                device_id: self.config.site.gateway_peer_id.clone(),
-                public_key: self.config.site.gateway_key.clone(),
-                ip: self.config.site.gateway_ip.clone(),
-                endpoints: self.config.site.gateway_candidates.clone(),
-                last_seen: now(),
-            });
-            Ok(
-                json!({"peers":peers,"lease":lease,"remote_routes":routes,"overlay_cidr":self.config.overlay_cidr,"relays":self.config.site.relays,"server_unix_ms":now().timestamp_millis(),"revision":unit.revision(false)?,"gateway":self.config.site.gateway_ip,"dns":self.config.site.internet_dns,"auxiliaries":self.config.auxiliaries.iter().map(|a|json!({"id":a.id,"relay":a.relay})).collect::<Vec<_>>()}),
-            )
-        })
-    }
-    fn active_lease_for_http(unit: &dyn netgo_store::UnitOfWork, device: &Device) -> Result<Lease> {
-        Self::active_lease(unit, device).map_err(|err| match err {
-            Error::Unavailable("remote_host_unavailable") => Error::Forbidden,
-            other => other,
-        })
-    }
 }

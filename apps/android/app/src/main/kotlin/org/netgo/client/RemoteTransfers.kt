@@ -65,12 +65,12 @@ internal class RemoteTransfers(
 
     fun permissions(bits: Int) {
         capabilities = bits
-        if (bits and 16 == 0) { selecting = false; upload.cancel() }
-        if (bits and 32 == 0) download.cancel()
+        if (bits and ClientContract.upload == 0) { selecting = false; upload.cancel() }
+        if (bits and ClientContract.download == 0) download.cancel()
     }
 
     fun selectUpload(launch: () -> Unit) {
-        if (selecting || upload.pending.value || capabilities and 16 == 0) return
+        if (selecting || upload.pending.value || capabilities and ClientContract.upload == 0) return
         selecting = true
         try { launch() } catch (error: Exception) { selecting = false; throw error }
     }
@@ -82,7 +82,7 @@ internal class RemoteTransfers(
     }
 
     fun download(name: String) {
-        if (capabilities and 32 == 0) return
+        if (capabilities and ClientContract.download == 0) return
         download.prepare { accept -> downloads.prepare(name) { accept(it, name) } }
     }
 

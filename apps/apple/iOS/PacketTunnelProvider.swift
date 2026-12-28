@@ -13,10 +13,13 @@ private final class NetworkApplyReceipt: @unchecked Sendable {
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let bridge = TunnelBridge()
     private let queue = DispatchQueue(label:"org.netgo.tunnel")
+    private let cleanupQueue = DispatchQueue(label: "org.netgo.tunnel.cleanup")
+    private var stopping = false
+    private var stopped = false
+    private var completions: [() -> Void] = []
     private let requests = TunnelRequestQueue()
     private let monitor = NWPathMonitor()
     private var descriptor: Int32 = -1
-    private var interfaceName = ""
     private var lifecycle: TunnelLifecycle?
     private var statusTimer: DispatchSourceTimer?
     private lazy var networkUpdates = TunnelNetworkUpdates(apply: { [weak self] value, done in
@@ -29,17 +32,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         queue.async { [self] in
-            guard !requests.isClosed else { completionHandler(TunnelLifecycle.error("VPN 已停止")); return }
+            guard !requests.isClosed, lifecycle == nil else { completionHandler(TunnelLifecycle.error("VPN 无法重复启动")); return }
             lifecycle = TunnelLifecycle(completion: completionHandler) { [weak self] error in
                 guard let self = self else { return }
-                self.requests.close()
-                self.networkUpdates.close()
-                self.statusTimer?.cancel()
-                self.statusTimer = nil
-                self.monitor.cancel()
-                self.bridge.cancel()
+                self.beginShutdown()
                 self.cancelTunnelWithError(error)
-                self.queue.async { [self] in bridge.stop(); closeDescriptor() }
             }
             guard let options = options, let profile = options["profile"] as? String,
                   let alias = options["alias"] as? String, let password = options["password"] as? String else {
@@ -64,7 +61,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         var name = [CChar](repeating: 0, count: 32)
         descriptor = ng_apple_tunnel_descriptor(&name, name.count)
         guard descriptor >= 0 else { lifecycle?.fail(TunnelLifecycle.error("无法创建 VPN 接口")); return }
-        interfaceName = String(cString: name)
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("NetGo", isDirectory: true)
         do {
@@ -74,7 +70,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             values.isExcludedFromBackup = true
             try location.setResourceValues(values)
         } catch { lifecycle?.fail(error); return }
-        bridge.applyNetwork = { [weak self] ip, _, dns, routes in
+        bridge.applyNetwork = { [weak self] ip, dns, routes in
             guard let self else { return false }
             let receipt = NetworkApplyReceipt()
             self.queue.async { [weak self] in
@@ -94,7 +90,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             trusted: (options["trusted"] as? NSNumber)?.boolValue ?? false,
             replace: (options["replace"] as? NSNumber)?.boolValue ?? false,
             internet: (options["internet"] as? NSNumber)?.boolValue ?? false,
-            tunnelFD: descriptor, interfaceName: interfaceName)
+            remember: (options["remember"] as? NSNumber)?.boolValue ?? false,
+            restore: (options["restore"] as? NSNumber)?.boolValue ?? false,
+            tunnelFD: descriptor)
         guard result.isEmpty, !requests.isClosed else {
             lifecycle?.fail(TunnelLifecycle.error(result.isEmpty ? "VPN 已停止" : result)); return
         }
@@ -107,7 +105,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                   let state = status["state"] as? String else {
                 self.lifecycle?.fail(TunnelLifecycle.error("无法读取 VPN 状态")); return
             }
+            let starting = self.lifecycle?.starting == true
             self.lifecycle?.update(state: state, message: status["error"] as? String ?? "")
+            if starting, self.lifecycle?.starting == false {
+                self.statusTimer?.schedule(deadline: .now() + 2, repeating: .seconds(2), leeway: .milliseconds(250))
+            }
         }
         statusTimer = timer
         timer.resume()
@@ -150,17 +152,40 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         requests.close()
-        monitor.cancel()
-        bridge.cancel()
         queue.async { [self] in
-            statusTimer?.cancel()
-            networkUpdates.close()
-            statusTimer = nil
-            lifecycle?.stop()
-            lifecycle = nil
-            bridge.stop()
+            if stopped { completionHandler(); return }
+            completions.append(completionHandler)
+            beginShutdown()
+        }
+    }
+
+    // Only the provider queue changes lifecycle state. Resolve all outstanding
+    // OS callbacks before waiting for the worker that requested them.
+    private func beginShutdown() {
+        guard !stopping else { return }
+        stopping = true
+        requests.close()
+        statusTimer?.cancel()
+        statusTimer = nil
+        monitor.cancel()
+        networkUpdates.close()
+        lifecycle?.stop()
+        lifecycle = nil
+        bridge.cancel()
+        cleanupQueue.async { [self] in destroyClient() }
+    }
+
+    private func destroyClient() {
+        guard bridge.stop() else {
+            cleanupQueue.asyncAfter(deadline: .now() + 1) { [self] in destroyClient() }
+            return
+        }
+        queue.async { [self] in
             closeDescriptor()
-            completionHandler()
+            stopped = true
+            let callbacks = completions
+            completions.removeAll()
+            callbacks.forEach { $0() }
         }
     }
 }

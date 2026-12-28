@@ -34,7 +34,7 @@ internal suspend fun stageRemoteUpload(context: Context, uri: Uri, accept: (File
                         val count = source.read(buffer)
                         if (count < 0) break
                         total += count
-                        require(total <= 1024L * 1024 * 1024)
+                        require(total <= ClientContract.maxFileBytes)
                         out.write(buffer, 0, count)
                     }
                 }

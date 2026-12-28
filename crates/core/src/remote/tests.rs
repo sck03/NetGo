@@ -292,6 +292,35 @@ async fn direct_tls_input_and_file_exchange() {
         std::fs::read(host_directory.join("shared.bin")).unwrap(),
         bytes
     );
+    // A local name collision after opening the remote file must not leak any of
+    // the four available host slots. Each attempt uses a different transfer ID.
+    for attempt in 1..=5 {
+        viewer
+            .command(json!({"action":"download","name":"shared.bin","path":source}))
+            .unwrap();
+        wait(|| {
+            viewer_context
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e["action"] == "download" && e["done"] == true)
+                .count()
+                == attempt
+        })
+        .await;
+        assert_eq!(
+            viewer_context
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|e| e["action"] == "download" && e["done"] == true)
+                .unwrap()["error"],
+            "remote_file_exists"
+        );
+    }
     let target = root.join("received.bin");
     viewer
         .command(json!({"action":"download","name":"shared.bin","path":target}))
@@ -302,10 +331,21 @@ async fn direct_tls_input_and_file_exchange() {
             .lock()
             .unwrap()
             .iter()
-            .any(|e| e["action"] == "download" && e["done"] == true)
+            .any(|e| e["action"] == "download" && e["done"] == true && e["error"].is_null())
     })
     .await;
     assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    std::fs::write(root.join("empty"), []).unwrap();
+    viewer
+        .command(json!({"action":"upload","name":"empty","path":root.join("empty")}))
+        .unwrap();
+    wait(|| host_directory.join("empty").exists()).await;
+    assert_eq!(
+        std::fs::metadata(host_directory.join("empty"))
+            .unwrap()
+            .len(),
+        0
+    );
     viewer.stop.cancel();
     viewer_task.await.unwrap().unwrap();
     wait(|| server_context.closed.load(Ordering::SeqCst) > 0).await;
@@ -335,4 +375,63 @@ fn input_validation_and_focus_release() {
     let receipts = queue.take().unwrap().unwrap();
     assert_eq!(receipts[0]["error"], "remote_input_interrupted");
     assert_eq!(queue.take().unwrap().unwrap()[0]["type"], "release");
+}
+
+#[tokio::test]
+async fn frame_limits_apply_per_message_and_precede_allocation() {
+    use super::wire::*;
+    let mut stream = Vec::new();
+    for byte in 1..=3 {
+        send(
+            &mut stream,
+            &Message {
+                kind: FILE_DATA,
+                body: vec![byte; 32768],
+            },
+        )
+        .await
+        .unwrap();
+    }
+    stream.extend_from_slice(b"NGR5");
+    stream.extend_from_slice(&FILE_DATA.to_be_bytes());
+    stream.extend_from_slice(&u32::MAX.to_be_bytes());
+    let mut reader = stream.as_slice();
+    for byte in 1..=3 {
+        assert_eq!(receive(&mut reader).await.unwrap().body, vec![byte; 32768]);
+    }
+    assert!(matches!(
+        receive(&mut reader).await,
+        Err(netgo_domain::Error::Invalid("remote_invalid_message"))
+    ));
+}
+
+#[test]
+fn file_listing_resumes_after_last_name() {
+    let root = directory();
+    for i in 0..263 {
+        std::fs::write(root.join(format!("{i:03}")), []).unwrap();
+    }
+    let mut files = super::files::Files::new(root).unwrap();
+    let mut cursor = String::new();
+    let mut names = vec![];
+    loop {
+        let page = files
+            .execute(&json!({"action":"file.list","after":cursor}), || true)
+            .unwrap();
+        names.extend(
+            page["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| file["name"].as_str().unwrap().to_owned()),
+        );
+        cursor = page["next_after"].as_str().unwrap().to_string();
+        if cursor.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        names,
+        (0..263).map(|i| format!("{i:03}")).collect::<Vec<_>>()
+    );
 }

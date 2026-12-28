@@ -8,11 +8,13 @@ pub mod gateway;
 pub mod http;
 pub mod metrics;
 pub mod operations;
+mod plan;
 pub mod relay;
 pub mod remote;
 pub mod sessions;
 #[cfg(test)]
 mod tests;
+mod views;
 
 use ed25519_dalek::SigningKey;
 use netgo_domain::{Credential, Device, Error, Result, ServerConfig, User, now};

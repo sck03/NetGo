@@ -6,7 +6,7 @@ impl Workspace {
         let (_, surface, border, _, _) = self.colors();
         v_flex()
             .gap_4()
-            .p_5()
+            .p_4()
             .rounded_xl()
             .border_1()
             .border_color(rgb(border))
@@ -14,14 +14,6 @@ impl Workspace {
     }
     pub(super) fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
-            self.send_input(json!({"type":"release"}));
-            self.modifiers = 0;
-            if let Some(viewer) = &self.viewer {
-                viewer
-                    .context
-                    .display_frames
-                    .store(page == Page::Devices, std::sync::atomic::Ordering::Release);
-            }
             self.page = page;
             self.message.clear();
             cx.notify();
@@ -79,15 +71,15 @@ impl Workspace {
                             )),
                     ),
             )
-            .child(nav(
-                Page::Devices,
-                Symbol::Monitor,
-                if self.viewer.is_some() {
-                    "返回会话"
-                } else {
-                    "远程连接"
-                },
-            ))
+            .child(nav(Page::Devices, Symbol::Monitor, "设备与连接"))
+            .when(self.viewer.is_some(), |v| {
+                v.child(
+                    Button::new("return-view")
+                        .primary()
+                        .label("返回远程桌面")
+                        .on_click(cx.listener(|this, _, _, cx| this.raise_view(cx))),
+                )
+            })
             .child(nav(Page::Sharing, Symbol::MonitorUp, "共享本机"))
             .when(!self.remote_only, |v| {
                 v.child(nav(Page::Site, Symbol::Network, "站点网络"))
@@ -148,10 +140,8 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (bg, _, border, fg, muted) = self.colors();
-        let viewing = self.viewer.is_some() && self.page == Page::Devices;
         let (title, body) = match self.page {
-            Page::Devices if viewing => ("远程桌面", self.viewport(cx).into_any_element()),
-            Page::Devices => ("远程连接", self.devices(cx).into_any_element()),
+            Page::Devices => ("设备与连接", self.devices(cx).into_any_element()),
             Page::Sharing => ("共享本机", self.sharing_page(cx).into_any_element()),
             Page::Site => ("站点网络", self.site(cx).into_any_element()),
             Page::Transfers => ("文件传输", self.transfers(cx).into_any_element()),
@@ -165,44 +155,55 @@ impl Render for Workspace {
             .text_base()
             .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
-            .when(!viewing, |v| v.child(self.sidebar(cx)))
+            .key_context("Workspace")
+            .on_action(
+                cx.listener(|this, _: &ShowTransfers, _, cx| this.navigate(Page::Transfers, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SearchDevices, window, cx| {
+                this.navigate(Page::Devices, cx);
+                let field = if this.site_connected() && !this.hosts.is_empty() {
+                    &this.host_filter
+                } else {
+                    &this.invitation
+                };
+                field.update(cx, |state, cx| state.focus(window, cx));
+            }))
+            .child(self.sidebar(cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .gap_4()
-                    .when(!viewing, |v| {
-                        v.p_6().child(
-                            h_flex()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_2xl()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(title),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .text_sm()
-                                        .text_color(rgb(muted))
-                                        .child(div().size_2().rounded_full().bg(rgb(if ready {
-                                            self.accent()
-                                        } else {
-                                            muted
-                                        })))
-                                        .child(if ready {
-                                            "本机正在共享"
-                                        } else if self.sharing.is_some() {
-                                            "正在准备共享"
-                                        } else {
-                                            "本机未共享"
-                                        }),
-                                ),
-                        )
-                    })
-                    .when(viewing, |v| v.p_2())
+                    .p_6()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_sm()
+                                    .text_color(rgb(muted))
+                                    .child(div().size_2().rounded_full().bg(rgb(if ready {
+                                        self.accent()
+                                    } else {
+                                        muted
+                                    })))
+                                    .child(if ready {
+                                        "本机正在共享"
+                                    } else if self.sharing.is_some() {
+                                        "正在准备共享"
+                                    } else {
+                                        "本机未共享"
+                                    }),
+                            ),
+                    )
                     .when(!self.message.is_empty(), |v| {
                         v.child(
                             h_flex()
@@ -230,7 +231,7 @@ impl Render for Workspace {
                             .id(title)
                             .flex_1()
                             .min_h_0()
-                            .when(!viewing, |v| v.overflow_y_scroll())
+                            .overflow_y_scroll()
                             .child(body),
                     ),
             )

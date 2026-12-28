@@ -64,13 +64,13 @@ fn default_root(remote: bool) -> PathBuf {
     let name = if remote { "NetGoRemote" } else { "NetGo" };
     #[cfg(windows)]
     {
-        return PathBuf::from(std::env::var_os("APPDATA").unwrap_or_else(|| ".".into())).join(name);
+        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_else(|| ".".into())).join(name)
     }
     #[cfg(target_os = "macos")]
     {
-        return PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into()))
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into()))
             .join("Library/Application Support")
-            .join(name);
+            .join(name)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -103,6 +103,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui::set_theme(ui::is_dark(cx.window_appearance()), None, cx);
             cx.bind_keys([
                 KeyBinding::new("f11", ui::Fullscreen, None),
+                KeyBinding::new("ctrl-l", ui::SearchDevices, Some("Workspace")),
+                KeyBinding::new("cmd-l", ui::SearchDevices, Some("Workspace")),
+                KeyBinding::new("ctrl-shift-t", ui::ShowTransfers, None),
+                KeyBinding::new("ctrl-shift-escape", ui::ReleaseKeys, Some("Viewer")),
                 KeyBinding::new("ctrl-q", ui::Quit, None),
                 KeyBinding::new("cmd-q", ui::Quit, None),
             ]);

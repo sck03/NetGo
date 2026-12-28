@@ -39,7 +39,7 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
         if (amount != 0) session()?.wheel(amount, horizontal)
     }
     fun touch(event: MotionEvent): Boolean {
-        if (session()?.capabilities?.and(2) != 2) return false
+        if (session()?.capabilities?.and(ClientContract.input) != ClientContract.input) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestFocus()
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) { release(); return true }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
@@ -71,7 +71,7 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
         return true
     }
     fun motion(event: MotionEvent): Boolean {
-        if (session()?.capabilities?.and(2) != 2 || !event.isFromSource(InputDevice.SOURCE_MOUSE)) return false
+        if (session()?.capabilities?.and(ClientContract.input) != ClientContract.input || !event.isFromSource(InputDevice.SOURCE_MOUSE)) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_SCROLL -> {
                 move(event)
@@ -85,7 +85,7 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
         return true
     }
     fun key(event: KeyEvent): Boolean {
-        if (session()?.capabilities?.and(2) != 2 || (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP)) return false
+        if (session()?.capabilities?.and(ClientContract.input) != ClientContract.input || (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP)) return false
         val code = remoteKey(event.keyCode) ?: return false
         val extended = code in 33..40 || code == 45 || code == 46 || code == 91 || code == 92 || code == 111 || code == 144 || code == 163 || code == 165 || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
         if (!send(JSONObject().put("type", "key").put("code", code).put("extended", extended).put("down", event.action == KeyEvent.ACTION_DOWN))) {

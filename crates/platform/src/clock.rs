@@ -6,7 +6,7 @@ pub fn millis() -> u64 {
             fn GetTickCount64() -> u64;
         }
         // SAFETY: GetTickCount64 has no arguments and returns a system-owned counter.
-        return unsafe { GetTickCount64() };
+        unsafe { GetTickCount64() }
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

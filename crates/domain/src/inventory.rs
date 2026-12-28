@@ -94,19 +94,49 @@ pub struct RemoteHostPage {
     pub next_after: String,
 }
 
+fn valid_remote_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+/// Validate the raw request target before query decoding can merge duplicate keys.
+pub fn remote_allowed(method: &str, target: &str) -> bool {
+    let Some(path) = target.strip_prefix("/netgo/v3/remote") else {
+        return false;
+    };
+    match (method, path) {
+        ("GET", "") | ("PUT", "/host") | ("POST", "/host/heartbeat" | "/sessions") => return true,
+        ("GET", query) if query.starts_with('?') => {
+            return query
+                .strip_prefix("?after=")
+                .or_else(|| query.strip_prefix("?host_id="))
+                .is_some_and(valid_remote_id);
+        }
+        _ => {}
+    }
+    let Some(path) = path.strip_prefix("/sessions/") else {
+        return false;
+    };
+    let (id, action) = path
+        .split_once('/')
+        .map_or((path, None), |(id, action)| (id, Some(action)));
+    id.len() == 22
+        && valid_remote_id(id)
+        && matches!(
+            (method, action),
+            ("GET" | "DELETE", None) | ("POST", Some("consume" | "activate" | "renew"))
+        )
+}
+
 impl RemoteHostPage {
     pub fn valid_after(&self, after: &str) -> bool {
-        let valid_id = |id: &str| {
-            (1..=128).contains(&id.len())
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        };
         self.hosts.len() <= 50
-            && (after.is_empty() || valid_id(after))
-            && self.hosts.iter().all(|host| valid_id(&host.id))
+            && (after.is_empty() || valid_remote_id(after))
+            && self.hosts.iter().all(|host| valid_remote_id(&host.id))
             && (self.next_after.is_empty()
-                || (valid_id(&self.next_after) && self.next_after.as_str() > after))
+                || (valid_remote_id(&self.next_after) && self.next_after.as_str() > after))
     }
 
     /// A repeated id replaces the prior grant, including when view was revoked.
@@ -132,6 +162,22 @@ impl RemoteHostPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_and_service_remote_routes_match() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/contracts/connection.json")).unwrap();
+        for case in cases["paths"].as_array().unwrap() {
+            assert_eq!(
+                remote_allowed(
+                    case["method"].as_str().unwrap(),
+                    case["path"].as_str().unwrap()
+                ),
+                case["allow"].as_bool().unwrap(),
+                "{case}"
+            );
+        }
+    }
 
     #[test]
     fn inventory_merges_updates_and_removes_revoked_grants() {

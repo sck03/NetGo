@@ -53,9 +53,9 @@ import SwiftUI
 
     func attach(_ model: ClientModel) {
         model.systemPhase = { [weak self] in self?.phase ?? .offline }
-        model.connectAction = { [weak self, weak model] site, alias, password, internet, replace in
+        model.connectAction = { [weak self, weak model] login in
             guard let self, let model else { return }
-            self.connect(site, alias: alias, password: password, internet: internet, replace: replace, model: model)
+            self.connect(login, model: model)
         }
         model.disconnectAction = { [weak self, weak model] in
             if let model { self?.disconnect(model) }
@@ -113,7 +113,7 @@ import SwiftUI
         }
     }
 
-    private func connect(_ site: SiteItem, alias: String, password: String, internet: Bool, replace: Bool, model: ClientModel) {
+    private func connect(_ login: SiteLogin, model: ClientModel) {
         let version = begin(.starting, model: model)
         Task {
             do {
@@ -121,7 +121,7 @@ import SwiftUI
                 guard generation == version else { return }
                 let config = NETunnelProviderProtocol()
                 config.providerBundleIdentifier = Self.bundleID
-                config.serverAddress = site.name
+                config.serverAddress = login.site.name
                 target.protocolConfiguration = config
                 target.localizedDescription = "NetGo"
                 target.isEnabled = true
@@ -130,7 +130,7 @@ import SwiftUI
                 try await target.loadFromPreferences()
                 guard generation == version else { return }
                 install(target, model: model)
-                try target.connection.startVPNTunnel(options: ["profile": site.raw as NSString, "alias": alias as NSString, "password": password as NSString, "internet": NSNumber(value: internet), "replace": NSNumber(value: replace), "import_id": site.importID as NSString, "trusted": NSNumber(value: site.trusted)])
+                try target.connection.startVPNTunnel(options: login.options)
                 pending = nil
                 model.refresh()
             } catch { report(error, version: version, model: model) }

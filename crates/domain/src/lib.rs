@@ -12,7 +12,8 @@ pub use inventory::*;
 pub use model::*;
 
 pub const PROTOCOL: u32 = 3;
-pub const SCHEMA: u32 = 11;
+pub const SCHEMA: u32 = 12;
+pub const REMOTE_WIRE_VERSION: u32 = 5;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// One JSON control body, excluding the transport envelope.
 pub const MAX_CONTROL_BODY_BYTES: usize = 64 * 1024;

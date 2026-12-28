@@ -21,7 +21,7 @@ impl HelperClient {
             stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
             stream.set_write_timeout(Some(std::time::Duration::from_secs(3)))?;
             let bytes = serde_json::to_vec(value)?;
-            if bytes.len() > 1_048_576 {
+            if bytes.len() >= 1_048_576 {
                 return Err(Error::Capacity("gateway_capacity_exceeded"));
             }
             stream.write_all(&bytes)?;
@@ -43,8 +43,8 @@ impl HelperClient {
 }
 impl Gateway for HelperClient {
     fn apply(&self, policy: &NetworkPolicy) -> Result<()> {
-        self.request(&serde_json::json!({"operation":"apply","policy":policy}))
-            .map(|_| ())
+        let reply = self.request(&serde_json::json!({"operation":"apply","policy":policy}))?;
+        verify_applied(&reply, policy.revision)
     }
     fn fail_closed(&self) -> Result<()> {
         self.request(&serde_json::json!({"operation":"clear"}))
@@ -53,4 +53,29 @@ impl Gateway for HelperClient {
     fn status(&self) -> Result<serde_json::Value> {
         self.request(&serde_json::json!({"operation":"status"}))
     }
+}
+
+pub(crate) fn verify_applied(reply: &serde_json::Value, revision: u64) -> Result<()> {
+    if reply["running"] == true
+        && reply["applied"] == true
+        && reply["recovering"] != true
+        && reply["revision"].as_u64() == Some(revision)
+    {
+        Ok(())
+    } else {
+        Err(Error::Unavailable("gateway_apply_failed"))
+    }
+}
+
+#[test]
+fn delivery_requires_live_matching_revision() {
+    use serde_json::json;
+    let mut status = json!({"ok":true,"running":true,"applied":true,"revision":9});
+    assert!(verify_applied(&status, 9).is_ok());
+    assert!(verify_applied(&status, 8).is_err());
+    status["running"] = false.into();
+    assert!(verify_applied(&status, 9).is_err());
+    status["running"] = true.into();
+    status["applied"] = false.into();
+    assert!(verify_applied(&status, 9).is_err());
 }

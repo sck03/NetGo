@@ -4,18 +4,6 @@ import UIKit
 import SwiftUI
 import NetGoApple
 
-struct SiteItem: Identifiable, Equatable {
-    let id: String
-    let name: String
-    let raw: String
-    let importID: String
-    var trusted = false
-
-    static func sameAuthority(_ old: [String: Any], _ next: [String: Any]) -> Bool {
-        old["Origin"] as? String == next["Origin"] as? String &&
-        old["CA"] as? String == next["CA"] as? String
-    }
-}
 @MainActor final class ClientModel: ObservableObject {
     @Published var sites: [SiteItem] = []
     @Published private var inventory = RemoteHostInventory()
@@ -26,14 +14,17 @@ struct SiteItem: Identifiable, Equatable {
     @Published var selected = "" {
         didSet {
             guard selected != oldValue else { return }
-            siteRequest = 1
+            siteRequest = ClientContract.view
             replaceSessions = false
+            remember = false
             internet = false
             alias = ""
             password = ""
             if oldValue.isEmpty { invalidate() } else { disconnect() }
         }
     }
+    @Published var remember = false
+    @Published private(set) var forgetting = false
     @Published var replaceSessions = false
     @Published var resources: [String] = []
     private var epoch: UInt64 = 0
@@ -45,7 +36,8 @@ struct SiteItem: Identifiable, Equatable {
     private func invalidate() {
         epoch &+= 1
         clearHosts()
-        traffic = ""
+        traffic = nil
+        controlEntrance = ""
         resources = []
         connected = false
         remoteReady = false
@@ -56,15 +48,15 @@ struct SiteItem: Identifiable, Equatable {
     var remoteCapabilities: UInt32 { transfers.capabilities }
     private func updatePermissions(_ bits: UInt32) {
         transfers.update(bits)
-        if bits & 32 == 0 { transferFiles = [] }
+        if bits & ClientContract.download == 0 { queue.clearFiles() }
         if bits == 0 { videoStats = "" }
-        if bits & 2 == 0 { textInput.interrupt() }
+        if bits & ClientContract.input == 0 { textInput.interrupt() }
     }
     @Published private(set) var directDevice = DirectDevice()
     func retryDirectIdentity() {
         if directDevice.policy == nil { directDevice=DirectDevice() }
     }
-    @Published var directRequest: UInt32 = 1
+    @Published var directRequest = ClientContract.view
     enum ViewerSource { case direct, site }
     @Published private(set) var viewerSource: ViewerSource?
     @Published var viewerMessage = ""
@@ -82,8 +74,8 @@ struct SiteItem: Identifiable, Equatable {
         }
         beginViewing(.direct)
         viewer.control = nil
-        viewer.start(site: "", host: value, requestedCapabilities: directRequest, direct: directDevice)
-        directRequest = 1
+        queue.begin(viewer.start(site: "", host: value, requestedCapabilities: directRequest, direct: directDevice))
+        directRequest = ClientContract.view
     }
     func stopViewer() {
         guard viewing else { return }
@@ -107,44 +99,30 @@ struct SiteItem: Identifiable, Equatable {
     private var pendingImport: SiteItem?
     let viewer = RemoteViewer()
     let textInput = RemoteTextInput()
-    @Published var transferFiles:[String] = []
+    let queue = TransferQueue()
     @Published private(set) var videoStats = ""
-    @Published var siteRequest: UInt32 = 1
-    private var selectedUpload:URL?
-    private var uploadScoped = false
-    let downloads = RemoteDownloads()
+    @Published var siteRequest = ClientContract.view
     var request: ((String,String,String) throws -> String)?
     var remoteRequest: RemoteRequest?
-    var connectAction: ((SiteItem,String,String,Bool,Bool) -> Void)?
+    var connectAction: ((SiteLogin) -> Void)?
     var disconnectAction: (() -> Void)?
     private var timer: Timer?
-    private var visible = true
-    @Published private(set) var traffic = ""
-
-    private static func trafficSummary(_ status: [String:Any]) -> String {
-        guard let data = status["data"] as? [String:Any] else { return "" }
-        let candidate = status["control_candidate"] as? String ?? ""
-        let ip = data["ip"] as? String ?? ""
-        let entrance = candidate.isEmpty ? ip : "\(ip) · 控制入口 \(candidate)"
-        let route = ["direct": "直连", "relay": "中继"][data["path"] as? String ?? ""] ?? "等待连接"
-        func kib(_ key: String) -> Int64 { ((data[key] as? NSNumber)?.int64Value ?? 0) / 1024 }
-        let freshness = data["stats_stale"] as? Bool == true ? "（上次统计）" : ""
-        return "\(entrance) · \(route) · 接收 / 发送（KiB）\(freshness)\n本周期 \(kib("rx")) / \(kib("tx")) · 累计 \(kib("total_rx")) / \(kib("total_tx"))"
-    }
+    @Published private(set) var traffic: SiteSnapshot.Traffic?
+    @Published private(set) var controlEntrance = ""
 
     func setVisible(_ value: Bool) {
-        visible = value
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: value ? 2 : 15, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshIfNeeded() }
+        timer = nil
+        guard value else {
+            viewer.input(["type": "release"])
+            textInput.interrupt()
+            return
         }
-        if value { refresh() }
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        refresh()
     }
-
-    private func refreshIfNeeded() {
-        if visible || connected { refresh() }
-    }
-
 
     init() {
         let defaults = UserDefaults.standard
@@ -161,7 +139,10 @@ struct SiteItem: Identifiable, Equatable {
         viewer.ended = { [weak self] in self?.viewerSource = nil }
         viewer.changed = { [weak self] text in self?.viewerMessage = text }
         textInput.changed = { [weak self] text in self?.viewerMessage = text }
-        viewer.event = { [weak self] value,current in self?.exchangeEvent(value,current:current) }
+        viewer.event = { [weak self] value, session, current in
+            self?.exchangeEvent(value, session: session, current: current)
+        }
+        viewer.drained = { [weak self] session in self?.queue.drain(session) }
         viewer.permissionsChanged = { [weak self] bits in self?.updatePermissions(bits) }
     }
     private var importGeneration: UInt64 = 0
@@ -176,9 +157,9 @@ struct SiteItem: Identifiable, Equatable {
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
                 var data = Data()
-                while let chunk = try file.read(upToCount: min(8192, 1_048_577 - data.count)), !chunk.isEmpty {
+                while let chunk = try file.read(upToCount: min(8192, ClientContract.maxProfileBytes + 1 - data.count)), !chunk.isEmpty {
                     data.append(chunk)
-                    guard data.count <= 1_048_576 else {
+                    guard data.count <= ClientContract.maxProfileBytes else {
                         throw NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "站点配置不能超过 1 MiB"])
                     }
                 }
@@ -196,7 +177,7 @@ struct SiteItem: Identifiable, Equatable {
     func importSite(_ data: Data) {
         importGeneration &+= 1
         guard !connected else { message = "请先断开站点连接"; return }
-        guard data.count <= 1_048_576 else { message = "站点配置不能超过 1 MiB"; return }
+        guard data.count <= ClientContract.maxProfileBytes else { message = "站点配置不能超过 1 MiB"; return }
         let valid = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
             ng_profile_validate(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count) == 0
         }
@@ -242,40 +223,39 @@ struct SiteItem: Identifiable, Equatable {
         UserDefaults.standard.set(Dictionary(uniqueKeysWithValues:sites.map{($0.id,$0.importID)}),forKey:"siteImportIDs")
         UserDefaults.standard.set(sites.filter{$0.trusted}.map(\.id),forKey:"trustedSites")
     }
-    private static let connectionErrors = [
-        "session_conflict": "连接数已达上限，可在连接选项中选择替换",
-        "unauthorized": "账号或密码不正确",
-        "forbidden": "账号无连接权限，请联系管理员",
-        "device_limit": "设备已达上限，请联系管理员移除旧设备",
-        "network_worker_stopped": "网络进程已停止，请重新连接",
-        "internet_not_granted": "未获互联网出口授权，请关闭该选项",
-        "internet_not_configured": "站点尚未启用互联网出口",
-        "session_ended": "会话已撤销或替换，请重新登录",
-        "lease_expired": "连接已到期，请重新登录",
-        "no_trusted_control_entry": "找不到可用站点入口，请检查站点配置",
-        "control_unavailable": "暂时无法连接站点",
-        "profile_revision_rollback": "配置版本过旧，请从服务器重新导出",
-        "profile_revision_conflict": "同一版本的配置内容不一致",
-        "invalid_profile": "配置无效，请重新导入"
-    ]
-
     func reportDisconnect(_ error: Error) {
         let reason = error.localizedDescription
-        message = Self.connectionErrors[reason] ?? reason
+        message = SiteSnapshot.errors[reason] ?? reason
     }
 
-    func connect() {
-        guard let site = sites.first(where:{$0.id == selected}), !alias.isEmpty, !password.isEmpty else { message = "请选择站点并填写账号密码"; return }
+    func connect(restore: Bool = false) {
+        guard !connected, !forgetting, let site = sites.first(where: { $0.id == selected }) else { return }
+        guard restore || (!alias.isEmpty && !password.isEmpty) else { message = "请填写账号和密码"; return }
         guard let connectAction else { message = "系统隧道尚未就绪"; return }
+        let login = SiteLogin(site: site, alias: restore ? "" : alias, password: restore ? "" : password,
+                              internet: internet, replace: replaceSessions, remember: remember, restore: restore)
         invalidate()
         UserDefaults.standard.set(selected, forKey: "remoteSite")
-        let secret = password
         password = ""
-        message = "连接中…"
-        let replace = replaceSessions
         replaceSessions = false
-        connectAction(site, alias, secret, internet, replace)
+        remember = false
+        message = "连接中…"
+        connectAction(login)
     }
+
+    func forgetLogin() {
+        guard !connected, !forgetting, !selected.isEmpty, systemPhase?() == .offline else { return }
+        let id = selected, version = epoch
+        forgetting = true
+        Task {
+            let success = await Task.detached(priority: .userInitiated) { SiteLogin.forget(id) }.value
+            forgetting = false
+            guard id == selected, version == epoch, !connected else { return }
+            if success { remember = false; alias = ""; password = "" }
+            message = success ? "已清除本站保存的登录信息" : "无法清除登录信息，请稍后重试"
+        }
+    }
+
     func disconnect() {
         invalidate()
         disconnectAction?()
@@ -303,52 +283,47 @@ struct SiteItem: Identifiable, Equatable {
         DispatchQueue.global(qos:.utility).async { [weak self] in
             do {
                 let raw = try request("GET","/desktop/status","")
-                let object = try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any] ?? [:]
+                let snapshot = try JSONDecoder().decode(SiteSnapshot.self, from: Data(raw.utf8))
                 Task { @MainActor in
                     guard let self, self.finishRefresh(version) else { return }
-                    let state = object["state"] as? String ?? "disconnected"
-                    let recovering = self.lastSystemPhase == .recovering
-                    let connected = recovering || !["disconnected", "failed", "disconnecting"].contains(state)
-                    if self.connected != connected { self.connected = connected }
-                    if state == "connected", let id = object["site_id"] as? String,
-                       let index = self.sites.firstIndex(where: { $0.id == id && $0.trusted }) {
-                        self.sites[index].trusted = false
-                        self.persistSites()
-                    }
-                    let active = object["remote_active"] as? Bool == true && object["site_id"] as? String == self.selected
-                    let ready = active && !recovering && object["remote_ready"] as? Bool == true
-                    if self.remoteReady != ready { self.remoteReady = ready }
-                    let traffic = state == "connected" && !recovering ? Self.trafficSummary(object) : ""
-                    if self.traffic != traffic { self.traffic = traffic }
-                    let code = object["error"] as? String ?? ""
-                    let summary = recovering ? SystemTunnelPhase.recovering.message : Self.connectionErrors[code]
-                        ?? ["connected":"已连接", "probing":"正在选择入口", "connecting":"正在连接", "negotiating":"正在建立网络路径", "recovering":"正在恢复连接", "authenticating":"正在登录", "disconnecting":"正在断开", "failed":"连接失败，请检查网络与站点配置"][state]
-                        ?? (self.connected ? "正在连接" : "未连接")
-                    if summary != self.connectionSummary { self.connectionSummary=summary;self.message=summary }
-                    let resources = ((object["lease"] as? [String:Any])?["resources"] as? [[String:Any]] ?? [])
-                        .map { resource in
-                            let name = resource["name"] as? String ?? ""
-                            let kind = resource["protocol"] as? String ?? ""
-                            if kind == "internet" {
-                                return name + (object["internet"] as? Bool == true ? " · 互联网出口已启用" : " · 互联网出口未启用")
-                            }
-                            return name + " · " + (resource["cidr"] as? String ?? "") + " · " + kind.uppercased()
-                        }
-                    if self.resources != resources { self.resources = resources }
-                    if self.remoteActive && !active {
-                        self.clearHosts()
-                        self.stopRemote()
-                    }
-                    self.remoteActive = active
+                    self.apply(snapshot)
                 }
             } catch { Task { @MainActor in
                 guard let self, self.finishRefresh(version) else { return }
                 self.remoteReady = false
+                self.traffic = nil
+                self.controlEntrance = ""
                 self.connectionSummary = ""
                 self.message = "暂时无法读取连接状态"
             } }
         }
     }
+    private func apply(_ status: SiteSnapshot) {
+        let recovering = lastSystemPhase == .recovering
+        let sameSite = status.site_id == selected
+        let active = sameSite && ClientContract.activeStates.contains(status.state) && status.remote_active
+        let usable = sameSite && ClientContract.readyStates.contains(status.state) && !recovering
+        let ready = usable && active && status.remote_ready
+        if usable, let index = sites.firstIndex(where: { $0.id == selected && $0.trusted }) {
+            sites[index].trusted = false
+            persistSites()
+        }
+        if remoteReady != ready { remoteReady = ready }
+        let current = active && !recovering ? status.data : nil
+        if traffic != current { traffic = current }
+        let entrance = sameSite ? status.control_candidate : ""
+        if controlEntrance != entrance { controlEntrance = entrance }
+        let summary = recovering ? SystemTunnelPhase.recovering.message : status.label
+        if summary != connectionSummary { connectionSummary = summary; message = summary }
+        let available = sameSite ? status.resources : []
+        if resources != available { resources = available }
+        if remoteActive && !active {
+            clearHosts()
+            stopRemote()
+        }
+        remoteActive = active
+    }
+
     private func finishRefresh(_ version: UInt64) -> Bool {
         guard refreshEpoch == version else { return false }
         refreshEpoch = nil
@@ -384,60 +359,59 @@ struct SiteItem: Identifiable, Equatable {
             default: return try request("POST","/desktop/remote/call",body,active)
             }
         }
-        viewer.start(site: selected, host: host.id, requestedCapabilities: siteRequest & UInt32(host.capabilities))
-        siteRequest = 1
+        queue.begin(viewer.start(site: selected, host: host.id, requestedCapabilities: siteRequest & UInt32(host.capabilities)))
+        siteRequest = ClientContract.view
     }
-    private func exchangeEvent(_ value:[String:Any],current:Bool) {
-        // Completion owns resource cleanup even after stop/site/host changes.
-        if value["done"] as? Bool == true {
-            if value["action"] as? String == "upload", let url = selectedUpload, value["path"] as? String == url.path {
-                finishUpload(url)
-            }
-            if value["action"] as? String == "download", let path = value["path"] as? String {
-                downloads.finish(path: path, succeeded: value["error"] == nil)
-            }
+    private func exchangeEvent(_ value: [String: Any], session: UInt64, current: Bool) {
+        let action = value["action"] as? String
+        if action == "upload" || action == "download" {
+            queue.receive(value, for: session)
+            return
         }
         guard current else { return }
-        if value["action"] as? String == "video.stats" { videoStats = value["summary"] as? String ?? ""; return }
-        if value["action"] as? String == "input" { textInput.receive(value); return }
-        if let error=value["error"] as? String { viewerMessage = "操作失败："+error }
-        else if remoteCapabilities & 8 != 0, value["action"] as? String == "clipboard.get",let text=value["text"] as? String {
-            UIPasteboard.general.string=text
+        if action == "video.stats" { videoStats = value["summary"] as? String ?? ""; return }
+        if action == "input" { textInput.receive(value); return }
+        if let error = value["error"] as? String {
+            viewerMessage = remoteAccessMessage(error)
+        } else if remoteCapabilities & ClientContract.clipboard != 0, action == "clipboard.get",
+                  let text = value["text"] as? String {
+            UIPasteboard.general.string = text
             viewerMessage = "已复制远端剪贴板"
-        } else if remoteCapabilities & 32 != 0, let files=value["files"] as? [[String:Any]] { transferFiles=files.compactMap{$0["name"] as? String} }
-        else if let bytes=value["bytes"] as? NSNumber,let size=value["size"] as? NSNumber { viewerMessage = "文件传输：\(bytes) / \(size) 字节" }
-    }
-    func sendClipboard() {
-        let text=UIPasteboard.general.string ?? ""
-        viewer.command(["action":"clipboard.set","text":text])
-    }
-    func upload(_ url: URL, for version: UInt64) {
-        guard transfers.allowsUpload(version) else { return }
-        guard selectedUpload == nil else { viewerMessage = "请等待当前上传完成或取消"; return }
-        uploadScoped = url.startAccessingSecurityScopedResource()
-        selectedUpload = url
-        if !viewer.command(["action":"upload", "path":url.path, "name":url.lastPathComponent]) {
-            finishUpload(url)
-            viewerMessage = "远程连接不可用或任务队列已满"
+        } else if remoteCapabilities & ClientContract.download != 0, action == "file.list" {
+            queue.page(value)
         }
     }
-    private func finishUpload(_ url: URL) {
-        if uploadScoped { url.stopAccessingSecurityScopedResource() }
-        uploadScoped = false
-        selectedUpload = nil
+
+    func sendClipboard() {
+        guard remoteCapabilities & ClientContract.clipboard != 0 else { return }
+        viewer.command(["action": "clipboard.set", "text": UIPasteboard.general.string ?? ""])
     }
+
+    func upload(_ url: URL, for version: UInt64) {
+        guard transfers.allowsUpload(version) else { return }
+        guard queue.reserveUpload(url) else { viewerMessage = "请等待当前上传完成或取消"; return }
+        if !viewer.command(["action": "upload", "path": url.path, "name": url.lastPathComponent]) {
+            queue.releaseUpload()
+        }
+    }
+
     func download(_ name: String, for version: UInt64) {
         guard transfers.allowsDownload(version) else { return }
         Task {
             do {
-                let url = try await downloads.destination(name)
-                guard transfers.allowsDownload(version) else { downloads.finish(path: url.path, succeeded: false); return }
-                if !viewer.command(["action":"download","name":name,"path":url.path]) {
-                    downloads.finish(path: url.path, succeeded: false)
-                    viewerMessage = "远程连接不可用或任务队列已满"
+                let url = try await queue.downloads.destination(name)
+                guard transfers.allowsDownload(version),
+                      viewer.command(["action": "download", "name": name, "path": url.path]) else {
+                    queue.downloads.finish(path: url.path, succeeded: false)
+                    return
                 }
+                queue.reserveDownload(url)
             } catch { if transfers.allowsDownload(version) { viewerMessage = error.localizedDescription } }
         }
     }
-    func cancelTransfer() { transfers.cancel(); viewer.command(["action":"cancel"]) }
+
+    func cancelTransfer(id: UInt64? = nil) {
+        if let id { viewer.command(["action": "cancel", "transfer_id": id]) }
+        else { transfers.cancel(); viewer.command(["action": "cancel"]) }
+    }
 }

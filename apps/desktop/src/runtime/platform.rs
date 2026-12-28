@@ -95,7 +95,7 @@ impl Runtime {
             if instance.0 as usize <= 32 {
                 return Err(Error::Unavailable("network_service_start_cancelled"));
             }
-            return Ok(());
+            Ok(())
         }
         #[cfg(target_os = "macos")]
         {
@@ -118,7 +118,7 @@ impl Runtime {
             std::process::Command::new("osascript")
                 .args(["-e", &script])
                 .spawn()?;
-            return Ok(());
+            Ok(())
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -187,7 +187,7 @@ fn login_startup(root: &std::path::Path, enabled: bool) -> Result<()> {
         if enabled && !output.status.success() {
             return Err(Error::Invalid("direct_startup_failed"));
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -213,7 +213,7 @@ fn login_startup(root: &std::path::Path, enabled: bool) -> Result<()> {
         } else if file.exists() {
             std::fs::remove_file(file)?;
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

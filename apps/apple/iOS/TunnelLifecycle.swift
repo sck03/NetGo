@@ -9,6 +9,7 @@ final class TunnelLifecycle {
     private var networkReady = false
     private var connected = false
     private var ended = false
+    var starting: Bool { completion != nil }
 
     init(now: Date = Date(), completion: @escaping (Error?) -> Void, terminate: @escaping (Error) -> Void) {
         self.completion = completion
@@ -22,7 +23,7 @@ final class TunnelLifecycle {
     }
     func update(state: String, message: String, now: Date = Date()) {
         guard !ended else { return }
-        connected = state == "connected"
+        connected = ClientContract.readyStates.contains(state)
         if state == "failed" || state == "disconnected" {
             fail(Self.error(message.isEmpty ? "VPN 连接已结束" : message))
         } else if completion != nil && now >= deadline {

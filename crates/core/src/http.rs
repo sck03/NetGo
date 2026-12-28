@@ -23,20 +23,62 @@ impl Drop for Connection {
         self.task.abort();
     }
 }
-pub struct Transport {
-    profile: Profile,
-    address: SocketAddr,
-    tls: TlsConnector,
-    pool: Mutex<Vec<Connection>>,
-    slots: Semaphore,
-    token: Mutex<String>,
-    key: Mutex<Option<Arc<SigningKey>>>,
-    clock: std::sync::Mutex<(i64, u64)>,
-    protection: std::sync::Mutex<Option<Arc<dyn Fn(i32) -> Result<()> + Send + Sync>>>,
+const MAX_CONNECTIONS: usize = 8;
+type Credentials = (Arc<str>, Arc<SigningKey>);
+#[derive(Default)]
+struct Pool {
+    idle: Vec<Connection>,
+    epoch: u64,
+    closed: bool,
+    credentials: Option<Credentials>,
 }
-impl Transport {
-    pub fn new(profile: Profile, address: SocketAddr) -> Result<Arc<Self>> {
-        profile.validate()?;
+impl Pool {
+    fn invalidate(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.idle.clear();
+    }
+    fn recycle(&mut self, epoch: u64, connection: Connection) {
+        if !self.closed
+            && epoch == self.epoch
+            && !connection.sender.is_closed()
+            && self.idle.len() < MAX_CONNECTIONS
+        {
+            self.idle.push(connection);
+        }
+    }
+}
+/// Share the canonical TLS identity across all candidate socket addresses.
+pub(crate) struct Dialer {
+    authority: String,
+    server_name: ServerName<'static>,
+    tls: TlsConnector,
+    #[cfg(unix)]
+    factory: Arc<dyn crate::network::TunFactory>,
+}
+
+pub(crate) struct Transport {
+    dialer: Arc<Dialer>,
+    address: SocketAddr,
+    pool: Mutex<Pool>,
+    slots: Semaphore,
+    clock: std::sync::Mutex<(i64, u64)>,
+}
+impl Dialer {
+    pub fn new(
+        profile: &Profile,
+        factory: Arc<dyn crate::network::TunFactory>,
+    ) -> Result<Arc<Self>> {
+        #[cfg(not(unix))]
+        let _ = factory;
+        let origin =
+            url::Url::parse(&profile.origin).map_err(|_| Error::Invalid("invalid_origin"))?;
+        let server_name = match origin.host() {
+            Some(url::Host::Ipv6(ip)) => ServerName::IpAddress(ip.into()),
+            Some(url::Host::Ipv4(ip)) => ServerName::IpAddress(ip.into()),
+            Some(url::Host::Domain(name)) => ServerName::try_from(name.to_owned())
+                .map_err(|_| Error::Invalid("invalid_origin"))?,
+            None => return Err(Error::Invalid("invalid_origin")),
+        };
         let mut roots = rustls::RootCertStore::empty();
         if profile.ca.is_empty() {
             let native = rustls_native_certs::load_native_certs();
@@ -61,21 +103,26 @@ impl Transport {
         .with_root_certificates(roots)
         .with_no_client_auth();
         Ok(Arc::new(Self {
-            profile,
-            address,
+            authority: origin.authority().to_owned(),
+            server_name,
             tls: TlsConnector::from(Arc::new(tls)),
-            pool: Mutex::new(vec![]),
-            slots: Semaphore::new(8),
-            token: Mutex::new(String::new()),
-            key: Mutex::new(None),
-            clock: std::sync::Mutex::new((now().timestamp(), crate::clock::millis())),
-            protection: std::sync::Mutex::new(None),
+            #[cfg(unix)]
+            factory,
         }))
     }
-    async fn connection(&self) -> Result<Connection> {
-        if let Some(connection) = self.pool.lock().await.pop() {
-            return Ok(connection);
-        }
+    pub fn at(self: &Arc<Self>, address: SocketAddr) -> Arc<Transport> {
+        Arc::new(Transport {
+            dialer: self.clone(),
+            address,
+            pool: Mutex::new(Pool::default()),
+            slots: Semaphore::new(MAX_CONNECTIONS),
+            clock: std::sync::Mutex::new((now().timestamp(), crate::clock::millis())),
+        })
+    }
+}
+
+impl Transport {
+    async fn dial(&self) -> Result<Connection> {
         let socket = if self.address.is_ipv4() {
             tokio::net::TcpSocket::new_v4()?
         } else {
@@ -84,27 +131,17 @@ impl Transport {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
-            if let Some(protect) = self.protection.lock().ok().and_then(|v| v.clone()) {
-                protect(socket.as_raw_fd())?;
-            }
+            self.dialer.factory.protect_socket(socket.as_raw_fd())?;
         }
         let stream = socket
             .connect(self.address)
             .await
             .map_err(|e| Error::Transport(e.to_string()))?;
         stream.set_nodelay(true)?;
-        let origin =
-            url::Url::parse(&self.profile.origin).map_err(|_| Error::Invalid("invalid_origin"))?;
-        let name = ServerName::try_from(
-            origin
-                .host_str()
-                .ok_or(Error::Invalid("invalid_origin"))?
-                .to_owned(),
-        )
-        .map_err(|_| Error::Invalid("invalid_origin"))?;
         let tls = self
+            .dialer
             .tls
-            .connect(name, stream)
+            .connect(self.dialer.server_name.clone(), stream)
             .await
             .map_err(|e| Error::Transport(e.to_string()))?;
         let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
@@ -116,12 +153,9 @@ impl Transport {
         Ok(Connection { sender, task })
     }
     pub async fn credentials(&self, token: String, key: Arc<SigningKey>) {
-        *self.token.lock().await = token;
-        *self.key.lock().await = Some(key);
-    }
-    pub fn protection(&self, callback: Arc<dyn Fn(i32) -> Result<()> + Send + Sync>) {
-        if let Ok(mut protection) = self.protection.lock() {
-            *protection = Some(callback);
+        let mut pool = self.pool.lock().await;
+        if !pool.closed {
+            pool.credentials = Some((token.into(), key));
         }
     }
     pub fn anchor(&self, seconds: i64) {
@@ -159,24 +193,24 @@ impl Transport {
         }
         tokio::time::timeout(Duration::from_secs(15), async {
             let _slot = self.slots.acquire().await.map_err(|_| Error::Cancelled)?;
-            let token = self.token.lock().await.clone();
-            let key = self.key.lock().await.clone();
+            let (epoch, credentials, idle) = {
+                let mut pool = self.pool.lock().await;
+                if pool.closed {
+                    return Err(Error::Cancelled);
+                }
+                let idle = std::iter::from_fn(|| pool.idle.pop()).find(|c| !c.sender.is_closed());
+                (pool.epoch, pool.credentials.clone(), idle)
+            };
             let mut request = Request::builder()
                 .method(method)
                 .uri(path)
-                .header(
-                    "Host",
-                    url::Url::parse(&self.profile.origin)
-                        .map_err(|_| Error::Invalid("invalid_origin"))?
-                        .authority(),
-                )
+                .header("Host", &self.dialer.authority)
                 .header("Content-Type", "application/json")
                 .header("X-NetGo-Protocol", PROTOCOL.to_string());
             if !idempotency.is_empty() {
                 request = request.header("Idempotency-Key", idempotency);
             }
-            if !token.is_empty() {
-                let key = key.ok_or(Error::Unauthorized)?;
+            if let Some((token, key)) = credentials {
                 let stamp = self.timestamp();
                 let nonce = crypto::id();
                 request = request
@@ -195,7 +229,10 @@ impl Transport {
             let request = request
                 .body(Full::new(Bytes::from(bytes)))
                 .map_err(|_| Error::Invalid("invalid_control_request"))?;
-            let mut connection = self.connection().await?;
+            let mut connection = match idle {
+                Some(connection) => connection,
+                None => self.dial().await?,
+            };
             connection
                 .sender
                 .ready()
@@ -211,7 +248,7 @@ impl Transport {
                 .headers()
                 .get("X-NetGo-Protocol")
                 .and_then(|v| v.to_str().ok());
-            if version != Some("3") {
+            if version.and_then(|s| s.parse::<u32>().ok()) != Some(PROTOCOL) {
                 return Err(Error::Protocol);
             }
             let bytes = Limited::new(response.into_body(), 1_048_576)
@@ -220,9 +257,7 @@ impl Transport {
                 .map_err(|e| Error::Transport(e.to_string()))?
                 .to_bytes();
             let value: Value = serde_json::from_slice(&bytes)?;
-            if self.pool.lock().await.len() < 8 {
-                self.pool.lock().await.push(connection);
-            }
+            self.pool.lock().await.recycle(epoch, connection);
             if status.is_success() {
                 return Ok(value);
             }
@@ -235,12 +270,13 @@ impl Transport {
     }
     pub async fn close(&self) {
         self.slots.close();
-        self.pool.lock().await.clear();
-        self.token.lock().await.clear();
-        self.key.lock().await.take();
+        let mut pool = self.pool.lock().await;
+        pool.closed = true;
+        pool.invalidate();
+        pool.credentials.take();
     }
     pub async fn reset(&self) {
-        self.pool.lock().await.clear();
+        self.pool.lock().await.invalidate();
     }
     pub fn address(&self) -> SocketAddr {
         self.address

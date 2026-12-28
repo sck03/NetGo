@@ -1,7 +1,6 @@
-import type { User } from './models.generated'
+import { protocolVersion, type LoginResponse } from './models.generated.ts'
 import { RequestError } from './errors.ts'
 import { nextRefresh, retryDelay } from './auth-refresh.ts'
-type AuthResult = { token: string; refresh_token?: string; expires_at: string; user: User }
 type Health = { site_id: string; server_unix: number; protocol: number; capabilities: string[] }
 const enc = new TextEncoder()
 export const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
@@ -13,7 +12,7 @@ export function validateHealth(value: unknown, expectedSite = '') {
   const health = (value && typeof value === 'object' ? value : {}) as Partial<Health>
   const required = ['native-auth-v1', 'device-signature-v1', 'leases-v1', 'profile-revision-v1', 'admin-v1', 'diagnostics-v1']
   const capabilities = health.capabilities
-  if (health.protocol !== 3 || !Array.isArray(capabilities) || !required.every(x => capabilities.includes(x))) throw Error('服务端协议不兼容，请使用匹配版本的客户端和服务端')
+  if (health.protocol !== protocolVersion || !Array.isArray(capabilities) || !required.every(x => capabilities.includes(x))) throw Error('服务端协议不兼容，请使用匹配版本的客户端和服务端')
   if (typeof health.site_id !== 'string' || !health.site_id || (expectedSite && health.site_id !== expectedSite)) throw Error('站点身份不一致')
   {
     if (typeof health.server_unix !== 'number' || !Number.isSafeInteger(health.server_unix) || health.server_unix < 946684800 || health.server_unix > 4102444800) throw Error('服务端时间格式无效')
@@ -48,7 +47,7 @@ export class AdminSession {
     if (generation !== this.generation) throw Error('管理登录已取消')
     const token = this.token, key = this.key
     const body = input === undefined ? '' : JSON.stringify(input)
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-NetGo-Protocol': '3' }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-NetGo-Protocol': String(protocolVersion) }
     if (token && key) {
       const stamp = String(Math.floor(this.now() / 1000)), nonce = random()
       const message = [method, path, stamp, nonce, hex(await digest(body)), hex(await digest(token))].join('\n')
@@ -90,7 +89,7 @@ export class AdminSession {
     // before rotation, keeping new requests behind the same barrier.
     const pending = Promise.allSettled([...this.requests]).then(() => {
       if (generation !== this.generation) throw Error('管理登录已取消')
-      return this.send<AuthResult>('/netgo/v3/auth/refresh', 'POST', { refresh_token: refreshToken })
+      return this.send<LoginResponse>('/netgo/v3/auth/refresh', 'POST', { refresh_token: refreshToken })
     }).then(fresh => {
       if (generation !== this.generation) throw Error('管理登录已取消')
       this.token = fresh.token
@@ -152,7 +151,7 @@ export class AdminSession {
       const sign = async (s: string) => b64(new Uint8Array(await crypto.subtle.sign('Ed25519', key.privateKey, enc.encode(s))))
       await send('/netgo/v3/auth/transactions/' + tx.id + '/complete', 'POST', { Alias: alias, Password: password, Signature: await sign(proof) })
       password = ''
-      const result = await send<AuthResult>('/netgo/v3/auth/transactions/' + tx.id + '/exchange', 'POST', { Verifier: verifier, Signature: await sign(proof + '\nexchange\n' + verifier) })
+      const result = await send<LoginResponse>('/netgo/v3/auth/transactions/' + tx.id + '/exchange', 'POST', { Verifier: verifier, Signature: await sign(proof + '\nexchange\n' + verifier) })
       if (generation !== this.generation) throw Error('管理登录已取消')
       if (result.user.role !== 'admin') throw Error('此账号没有管理权限')
       this.token = result.token

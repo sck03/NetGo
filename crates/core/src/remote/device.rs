@@ -128,10 +128,10 @@ impl Device {
         self.options.write("devices", &serde_json::to_vec(state)?)
     }
     fn stop_resume(&self, state: &mut State) -> Result<()> {
-        if let Some(callback) = self.options.startup {
-            if unsafe { callback(self.options.context, 0) } != 0 {
-                return Err(Error::Invalid("direct_startup_failed"));
-            }
+        if let Some(callback) = self.options.startup
+            && unsafe { callback(self.options.context, 0) } != 0
+        {
+            return Err(Error::Invalid("direct_startup_failed"));
         }
         state.resume.clear();
         state.mapping.clear();

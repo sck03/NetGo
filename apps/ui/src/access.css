@@ -1,12 +1,11 @@
 /* Shared access-management layouts; no platform or network behavior here. */
-.network-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 20px; }
-.network-summary .card { min-width: 0; }
+.network-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: var(--gap); margin-bottom: var(--gap); }
+.network-summary .card { min-width: 0; margin: 0; }
 .network-summary .capability-tags { margin-bottom: 14px; }
 .network-summary code { overflow-wrap: anywhere; }
 .network-summary small { display: block; line-height: 1.7; }
-.remote-heading { margin-bottom: 22px; }
 .filter-bar { display: flex; align-items: end; flex-wrap: wrap; gap: 16px; margin: 22px 0; }
-.filter-bar label { margin: 0; min-width: 160px; }
+.filter-bar label { margin: 0; min-width: min(100%, 160px); }
 .filter-bar .search-field { flex: 1; }
 .filter-bar input, .filter-bar select { width: 100%; }
 .filter-bar > span { align-self: center; }
@@ -36,6 +35,8 @@ h4 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .preset-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; font-size: 13px; color: var(--muted); }
 .access-list { margin-top: 26px; }
 .access-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: 18px; padding: 18px 0; border-top: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.history-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr); }
+.access-row .status-pill + h4 { margin-top: 8px; }
 .access-row .actions { gap: 8px; }
 .danger-text { color: var(--error); }
 .resource-group { margin-top: 26px; }
@@ -43,4 +44,4 @@ h4 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .resource-group > p { margin: 8px 0 14px; }
 #remote-grant { scroll-margin-top: 24px; }
 @media(max-width: 980px) { .access-row { grid-template-columns: 1fr 1fr; } .access-row > :last-child { grid-column: 1 / -1; justify-self: start; } }
-@media(max-width: 700px) { .form-columns { grid-template-columns: 1fr; } .host-card .panel-heading { flex-direction: row; align-items: center; } .host-footer { flex-wrap: wrap; } .remote-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; } .remote-stats .card { padding: 10px; } .remote-stats .card strong { font-size: 26px; } .filter-bar label { min-width: 100%; } .access-row { gap: 12px; } }
+@media(max-width: 700px) { .form-columns, .access-row { grid-template-columns: minmax(0, 1fr); } .host-card .panel-heading { flex-direction: row; align-items: center; } .host-footer { flex-wrap: wrap; } .remote-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; } .remote-stats .card { padding: 10px; } .remote-stats .card strong { font-size: 26px; } .filter-bar label { min-width: 100%; } .access-row { gap: 12px; } }

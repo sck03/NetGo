@@ -130,7 +130,7 @@ fn password() -> Result<String, Box<dyn std::error::Error>> {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = Args::parse();
-    if is_vps() && args.config == PathBuf::from("/etc/netgo/site.json") {
+    if is_vps() && args.config == std::path::Path::new("/etc/netgo/site.json") {
         args.config = PathBuf::from("/etc/netgo-vps/relay.json");
     }
     match args.command.unwrap_or(Command::Menu) {

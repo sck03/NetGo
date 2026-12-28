@@ -38,6 +38,7 @@ struct Transfer {
 }
 impl Drop for Transfer {
     fn drop(&mut self) {
+        drop(self.file.take());
         if let Some(temp) = self.temp.take() {
             let _ = std::fs::remove_file(temp);
         }
@@ -47,6 +48,12 @@ pub struct Files {
     root: PathBuf,
     transfers: BTreeMap<String, Transfer>,
 }
+
+pub(super) struct Chunk {
+    pub bytes: Vec<u8>,
+    pub digest: Option<String>,
+}
+
 impl Files {
     pub fn new(root: PathBuf) -> Result<Self> {
         if !root.is_absolute() {
@@ -74,9 +81,123 @@ impl Files {
         }
         Ok(path)
     }
-    pub fn cancel(&mut self) {
-        self.transfers.clear();
+
+    fn reserve(&self, token: &str) -> Result<()> {
+        if token.len() != 43
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        {
+            return Err(Error::Invalid("remote_invalid_file_token"));
+        }
+        if self.transfers.len() >= 4 || self.transfers.contains_key(token) {
+            return Err(Error::Capacity("remote_file_busy"));
+        }
+        Ok(())
     }
+
+    pub(super) fn write(&mut self, token: &str, offset: u64, data: &[u8]) -> Result<u64> {
+        let transfer = self
+            .transfers
+            .get_mut(token)
+            .ok_or(Error::Invalid("remote_invalid_file_token"))?;
+        if transfer.temp.is_none()
+            || data.is_empty()
+            || data.len() > CHUNK
+            || offset != transfer.offset
+            || transfer.offset + data.len() as u64 > transfer.size
+        {
+            return Err(Error::Invalid("remote_invalid_file_chunk"));
+        }
+        transfer
+            .file
+            .as_mut()
+            .ok_or(Error::Invalid("remote_file_closed"))?
+            .write_all(data)?;
+        transfer.hash.update(data);
+        transfer.offset += data.len() as u64;
+
+        Ok(transfer.offset)
+    }
+
+    pub(super) fn read(&mut self, token: &str, offset: u64) -> Result<Chunk> {
+        let transfer = self
+            .transfers
+            .get_mut(token)
+            .ok_or(Error::Invalid("remote_invalid_file_token"))?;
+        if transfer.temp.is_some()
+            || offset != transfer.offset
+            || transfer
+                .file
+                .as_ref()
+                .ok_or(Error::Invalid("remote_file_closed"))?
+                .metadata()?
+                .len()
+                != transfer.size
+        {
+            return Err(Error::Invalid("remote_file_changed"));
+        }
+        let mut data = vec![0; CHUNK.min((transfer.size - transfer.offset) as usize)];
+        transfer
+            .file
+            .as_mut()
+            .ok_or(Error::Invalid("remote_file_closed"))?
+            .read_exact(&mut data)?;
+        transfer.hash.update(&data);
+        transfer.offset += data.len() as u64;
+        let done = transfer.offset == transfer.size;
+
+        let digest = done.then(|| hex::encode(transfer.hash.clone().finalize()));
+        if done {
+            self.transfers.remove(token);
+        }
+        Ok(Chunk {
+            bytes: data,
+            digest,
+        })
+    }
+
+    fn list(&self, after: &str) -> Result<Value> {
+        const PAGE: usize = 100;
+        // Directory order is platform dependent. Keep only the next sorted page and lookahead.
+        let mut page = BTreeMap::new();
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.as_str() <= after
+                || !valid_name(&name)
+                || (page.len() > PAGE && page.last_key_value().is_some_and(|(max, _)| name > *max))
+            {
+                continue;
+            }
+            let metadata = match entry.path().symlink_metadata() {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if metadata.is_file() && metadata.len() <= MAX_FILE {
+                page.insert(name, metadata.len());
+                if page.len() > PAGE + 1 {
+                    page.pop_last();
+                }
+            }
+        }
+        let more = page.len() > PAGE;
+        let files: Vec<_> = page
+            .into_iter()
+            .take(PAGE)
+            .map(|(name, size)| json!({"name":name, "size":size}))
+            .collect();
+        let next = if more {
+            files[PAGE - 1]["name"].as_str().unwrap_or("")
+        } else {
+            ""
+        };
+        Ok(json!({"files":files,"next_after":next}))
+    }
+
     pub fn execute(&mut self, request: &Value, allowed: impl Fn() -> bool) -> Result<Value> {
         if !allowed() {
             return Err(Error::Forbidden);
@@ -96,29 +217,13 @@ impl Files {
         };
         match action {
             "file.cancel" => {
-                self.cancel();
+                self.transfers.remove(text("token")?);
                 Ok(json!({"done":true}))
             }
-            "file.list" => {
-                let mut rows = Vec::new();
-                for entry in std::fs::read_dir(&self.root)? {
-                    let entry = entry?;
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let metadata = entry.path().symlink_metadata()?;
-                    if valid_name(&name) && metadata.is_file() && metadata.len() <= MAX_FILE {
-                        rows.push(json!({"name":name,"size":metadata.len()}));
-                    }
-                    if rows.len() >= 256 {
-                        break;
-                    }
-                }
-                rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-                Ok(json!({"files":rows}))
-            }
+            "file.list" => self.list(request["after"].as_str().unwrap_or("")),
             "file.begin" => {
-                if self.transfers.len() >= 4 {
-                    return Err(Error::Capacity("remote_file_busy"));
-                }
+                let token = text("token")?.to_owned();
+                self.reserve(&token)?;
                 let size = integer("size")?;
                 if size > MAX_FILE {
                     return Err(Error::Invalid("remote_file_too_large"));
@@ -127,8 +232,8 @@ impl Files {
                 if target.exists() {
                     return Err(Error::Invalid("remote_file_exists"));
                 }
-                let token = crypto::id();
-                let temp = self.root.join(format!(".netgo-{token}.part"));
+
+                let temp = self.root.join(format!(".netgo-{}.part", crypto::id()));
                 let mut options = OpenOptions::new();
                 options.write(true).create_new(true);
                 #[cfg(unix)]
@@ -150,33 +255,7 @@ impl Files {
                 );
                 Ok(json!({"token":token,"offset":0}))
             }
-            "file.write" => {
-                let data = crypto::decode(text("data")?)?;
-                let transfer = self
-                    .transfers
-                    .get_mut(text("token")?)
-                    .ok_or(Error::Invalid("remote_invalid_file_token"))?;
-                if transfer.temp.is_none()
-                    || data.is_empty()
-                    || data.len() > CHUNK
-                    || integer("offset")? != transfer.offset
-                    || transfer.offset + data.len() as u64 > transfer.size
-                {
-                    return Err(Error::Invalid("remote_invalid_file_chunk"));
-                }
-                transfer
-                    .file
-                    .as_mut()
-                    .ok_or(Error::Invalid("remote_file_closed"))?
-                    .write_all(&data)?;
-                transfer.hash.update(&data);
-                transfer.offset += data.len() as u64;
-                if !allowed() {
-                    self.cancel();
-                    return Err(Error::Cancelled);
-                }
-                Ok(json!({"offset":transfer.offset}))
-            }
+
             "file.commit" => {
                 let token = text("token")?;
                 let transfer = self
@@ -196,7 +275,7 @@ impl Files {
                     .sync_all()?;
                 drop(transfer.file.take());
                 if !allowed() {
-                    self.cancel();
+                    self.transfers.remove(token);
                     return Err(Error::Cancelled);
                 }
                 let temp = transfer.temp.as_ref().expect("upload");
@@ -208,16 +287,15 @@ impl Files {
                 Ok(json!({"done":true}))
             }
             "file.open" => {
-                if self.transfers.len() >= 4 {
-                    return Err(Error::Capacity("remote_file_busy"));
-                }
+                let token = text("token")?.to_owned();
+                self.reserve(&token)?;
                 let target = self.path(text("name")?)?;
                 let file = File::open(&target)?;
                 let metadata = file.metadata()?;
                 if !metadata.is_file() || metadata.len() > MAX_FILE {
                     return Err(Error::Invalid("remote_file_too_large"));
                 }
-                let token = crypto::id();
+
                 let size = metadata.len();
                 self.transfers.insert(
                     token.clone(),
@@ -232,44 +310,7 @@ impl Files {
                 );
                 Ok(json!({"token":token,"size":size}))
             }
-            "file.read" => {
-                let token = text("token")?;
-                let transfer = self
-                    .transfers
-                    .get_mut(token)
-                    .ok_or(Error::Invalid("remote_invalid_file_token"))?;
-                if transfer.temp.is_some()
-                    || integer("offset")? != transfer.offset
-                    || transfer
-                        .file
-                        .as_ref()
-                        .ok_or(Error::Invalid("remote_file_closed"))?
-                        .metadata()?
-                        .len()
-                        != transfer.size
-                {
-                    return Err(Error::Invalid("remote_file_changed"));
-                }
-                let offset = transfer.offset;
-                let mut data = vec![0; CHUNK.min((transfer.size - transfer.offset) as usize)];
-                transfer
-                    .file
-                    .as_mut()
-                    .ok_or(Error::Invalid("remote_file_closed"))?
-                    .read_exact(&mut data)?;
-                transfer.hash.update(&data);
-                transfer.offset += data.len() as u64;
-                let done = transfer.offset == transfer.size;
-                let mut result = json!({"offset":offset,"data":crypto::encode(&data),"done":done});
-                if done {
-                    result["sha256"] = hex::encode(transfer.hash.clone().finalize()).into();
-                    self.transfers.remove(token);
-                }
-                if !allowed() {
-                    return Err(Error::Cancelled);
-                }
-                Ok(result)
-            }
+
             _ => Err(Error::Invalid("remote_invalid_command")),
         }
     }
@@ -286,7 +327,10 @@ pub fn command_valid(command: &Value) -> bool {
         "clipboard.set" => command["text"]
             .as_str()
             .is_some_and(|v| v.len() <= 8192 && !v.contains('\0')),
-        "clipboard.get" | "file.list" | "cancel" => true,
+        "file.list" => command
+            .get("after")
+            .is_none_or(|v| v.as_str().is_some_and(|s| s.is_empty() || valid_name(s))),
+        "clipboard.get" | "cancel" => true,
         _ => false,
     }
 }

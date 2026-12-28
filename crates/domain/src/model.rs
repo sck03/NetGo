@@ -64,6 +64,22 @@ impl User {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct LoginUser {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LoginResponse {
+    pub token: String,
+    pub refresh_token: String,
+    pub expires_at: DateTime<Utc>,
+    pub user: LoginUser,
+    pub device_id: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Resource {
     pub edit_token: String,
@@ -142,6 +158,24 @@ pub struct RemoteGrant {
     pub expires_at: DateTime<Utc>,
     pub revision: u64,
 }
+/// Only the sharing device may advance a verified request to Active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemotePhase {
+    Issued,
+    Confirming,
+    Active,
+    Closed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteActivation {
+    pub boot: String,
+    pub sequence: u64,
+    pub capabilities: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteSession {
     pub id: String,
@@ -154,6 +188,9 @@ pub struct RemoteSession {
     pub generation: u64,
     pub policy_revision: u64,
     pub sequence: u64,
+    pub requested_capabilities: u32,
+    pub policy_capabilities: u32,
+    /// Ticket ceiling while pending, actual approved permissions after activation.
     pub capabilities: u32,
     pub require_consent: bool,
     pub created_at: DateTime<Utc>,
@@ -162,18 +199,42 @@ pub struct RemoteSession {
     pub close_reason: String,
     pub issued_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
-    pub state: String,
+    pub state: RemotePhase,
     pub controller_lease: String,
     pub host_lease: String,
     #[serde(default)]
     pub controller_auth: String,
 }
 impl RemoteSession {
+    pub fn effective_capabilities(&self) -> u32 {
+        if never(self.activated_at) {
+            0
+        } else {
+            self.capabilities
+        }
+    }
+
+    pub fn activate(&mut self, approval: RemoteActivation, at: DateTime<Utc>) -> Result<()> {
+        if self.state != RemotePhase::Confirming
+            || approval.boot != self.host_boot
+            || approval.sequence != self.sequence
+            || self.expires_at <= at
+            || !crate::capabilities_valid(approval.capabilities)
+            || approval.capabilities & !self.capabilities != 0
+        {
+            return Err(Error::Forbidden);
+        }
+        self.capabilities = approval.capabilities;
+        self.activated_at = at;
+        self.state = RemotePhase::Active;
+        Ok(())
+    }
+
     pub fn close(&mut self, at: DateTime<Utc>, reason: &str) -> bool {
-        if self.state == "closed" {
+        if self.state == RemotePhase::Closed {
             return false;
         }
-        self.state = "closed".into();
+        self.state = RemotePhase::Closed;
         self.closed_at = at;
         self.close_reason = reason.into();
         self.controller_auth.clear();
@@ -207,14 +268,14 @@ pub struct NetworkPolicy {
     pub remote_routes: Vec<RemoteRoute>,
     pub peers: Vec<Peer>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteRoute {
     pub id: String,
     pub controller_ip: String,
     pub host_ip: String,
     pub port: u16,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelayClaims {
     pub site_id: String,
     pub device_id: String,
@@ -222,8 +283,40 @@ pub struct RelayClaims {
     pub issued_ms: i64,
     pub expires_ms: i64,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelayToken {
     pub claims: RelayClaims,
     pub signature: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeaseRenewal {
+    pub generation: u64,
+    pub endpoints: Option<Vec<String>>,
+    pub topology_id: String,
+    pub renew_relay: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NetworkTopology {
+    pub peers: Vec<Peer>,
+    pub remote_routes: Vec<RemoteRoute>,
+    pub overlay_cidr: ipnet::Ipv4Net,
+    pub gateway: String,
+    pub relays: Vec<crate::RelayEndpoint>,
+    pub dns: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NetworkPlan {
+    pub lease: Lease,
+    pub revision: u64,
+    pub server_unix_ms: i64,
+    pub topology_id: String,
+    /// Omitted when the caller already holds this exact topology.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topology: Option<NetworkTopology>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay_ticket: Option<RelayToken>,
 }

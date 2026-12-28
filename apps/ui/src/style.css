@@ -56,7 +56,15 @@ button:disabled { opacity: .56; cursor: not-allowed; }
 .shell { display: grid; min-height: 100dvh; grid-template-columns: 224px minmax(0, 1fr); }
 aside { display: flex; flex-direction: column; padding: 28px 16px; position: sticky; top: 0; height: 100dvh; overflow: auto; background: var(--surface); border-right: 1px solid var(--line); }
 .brand { display: flex; gap: 10px; align-items: center; font-size: 23px; line-height: 1; font-weight: 700; letter-spacing: -.04em; }
-aside .brand { margin: 0 10px 34px; }
+aside .brand { margin: 0 10px 28px; }
+.skip { position: fixed; top: -80px; left: 16px; padding: 10px; background: var(--surface); z-index: 11; color: var(--accent); }
+.skip:focus { top: 12px; }
+.nav-group { display: grid; gap: 4px; }
+.nav-group small { margin: 18px 12px 4px; font-size: 12px; }
+.switcher { display: flex; flex-wrap: wrap; gap: 4px; border-radius: 10px; padding: 4px; border: 1px solid var(--line); background: var(--surface); }
+.switcher button { color: var(--muted); background: transparent; }
+.switcher button[aria-pressed="true"] { background: var(--selected); color: var(--accent); }
+.switcher button:hover { border-color: var(--control); }
 nav { display: grid; gap: 5px; }
 nav button { display: flex; align-items: center; gap: 12px; background: transparent; color: var(--muted); padding: 11px 12px; }
 nav button[aria-current] { color: var(--accent); background: var(--selected); font-weight: 650; }
@@ -126,8 +134,10 @@ summary { color: var(--accent); }
   aside { height: auto; padding: 12px 16px 0; border: 0; border-bottom: 1px solid var(--line); z-index: 10; }
   aside .brand { margin: 0; font-size: 20px; }
   aside img { width: 30px; height: 30px; }
-  .aside-bottom { display: none; }
-  nav { display: flex; overflow-x: auto; padding: 10px 2px; }
+  .aside-bottom, .nav-group small { display: none; }
+  .nav-group { display: contents; }
+  .switcher button { flex: 1 1 auto; font-size: 13px; padding: 8px; }
+  nav { display: flex; overflow-x: auto; padding: 10px 6px; }
   nav button { flex-shrink: 0; gap: 6px; padding: 8px; font-size: 13px; }
   main { padding: 20px 15px; }
   h1 { font-size: 1.45rem; }

@@ -19,7 +19,7 @@ import org.json.JSONObject
 
 @Composable internal fun RemoteScreen(state: RemoteSessionState, picker: DocumentPicker, onClose: () -> Unit) {
     val message by viewerMessage.collectAsState()
-    var toolsOpen by remember { mutableStateOf(false) }
+    var toolsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -33,7 +33,7 @@ import org.json.JSONObject
                 }
                 Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (!state.finished) TextButton(onClick = { toolsOpen = !toolsOpen }) { Text(if (toolsOpen) "收起" else "工具") }
+            if (!state.finished) TextButton(onClick = { NativeRemote.releaseCurrentInput(); toolsOpen = !toolsOpen }) { Text(if (toolsOpen) "收起" else "工具") }
             if (state.finished) Button(onClick = onClose) { Text("返回") }
             else OutlinedButton(onClick = onClose, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("结束观看") }
         }
@@ -76,10 +76,10 @@ import org.json.JSONObject
 }
 
 @Composable private fun RemoteTools(state: RemoteSessionState, picker: DocumentPicker, modifier: Modifier) = with(state) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var input by textInput::value
     val textLimit = remember { NativeRemote.textLimitNative() }
-    var showFiles by remember(capabilities and 32) { mutableStateOf(false) }
+    var showFiles by remember(capabilities and ClientContract.download) { mutableStateOf(false) }
     val uploadPending by transfers.uploadPending.collectAsState()
     val downloadPending by transfers.downloadPending.collectAsState()
     val upload = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -92,42 +92,61 @@ import org.json.JSONObject
         else -> "已授权 · 观看及 ${Integer.bitCount(capabilities) - 1} 项"
     }
     RemoteCard("会话工具", summary, modifier) {
-        TabRow(selectedTabIndex = tab) {
+        if (capabilities and ClientContract.input != 0) {
+            TextButton(onClick = { NativeRemote.releaseCurrentInput() }) { Text("释放所有按键") }
+        }
+        PrimaryTabRow(selectedTabIndex = tab) {
             listOf("键鼠", "剪贴板", "文件").forEachIndexed { index, title ->
-                Tab(selected = tab == index, onClick = { tab = index }, text = { Text(title) })
+                Tab(selected = tab == index, onClick = { NativeRemote.releaseCurrentInput(); tab = index }, text = { Text(title) })
             }
         }
         when (tab) {
             0 -> {
-                if (phase == RemotePhase.CONNECTED && capabilities and 2 == 0) Text("本次未授予键鼠权限。", style = MaterialTheme.typography.bodySmall)
+                if (phase == RemotePhase.CONNECTED && capabilities and ClientContract.input == 0) Text("本次未授予键鼠权限。", style = MaterialTheme.typography.bodySmall)
                 val tooLong = remember(input.text) { input.text.toByteArray(Charsets.UTF_8).size > textLimit }
-                OutlinedTextField(input, enabled = capabilities and 2 != 0, onValueChange = { input = it },
+                OutlinedTextField(input, enabled = capabilities and ClientContract.input != 0, onValueChange = { input = it },
                     isError = tooLong, label = { Text("发送文字") }, modifier = Modifier.fillMaxWidth())
                 Text("每次最多 $textLimit UTF-8 字节", style = MaterialTheme.typography.labelSmall)
-                Button(enabled = !textInput.pending && capabilities and 2 != 0 && input.composition == null && input.text.isNotEmpty() && !tooLong,
+                Button(enabled = !textInput.pending && capabilities and ClientContract.input != 0 && input.composition == null && input.text.isNotEmpty() && !tooLong,
                     onClick = { textInput.send(remote) }) { Text(if (textInput.pending) "等待输入结果…" else "发送文字") }
-                RemoteInputBar(remote, capabilities and 2 != 0)
+                RemoteInputBar(remote, capabilities and ClientContract.input != 0)
             }
             1 -> {
-                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and 8 != 0, onClick = {
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and ClientContract.clipboard != 0, onClick = {
                     val manager = context.getSystemService(android.content.ClipboardManager::class.java)
                     val text = manager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
                     remote?.command(JSONObject().put("action", "clipboard.set").put("text", text))
                 }) { Text("发送本机剪贴板") }
-                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and 8 != 0,
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and ClientContract.clipboard != 0,
                     onClick = { remote?.command(JSONObject().put("action", "clipboard.get")) }) { Text("获取远端剪贴板") }
             }
             2 -> {
-                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and 16 != 0 && !uploadPending,
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and ClientContract.upload != 0 && !uploadPending,
                     onClick = { transfers.selectUpload { picker.openDocument { upload.launch(arrayOf("*/*")) } } }) { Text("上传文件") }
-                Box {
-                    OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and 32 != 0 && !downloadPending,
-                        onClick = { if (remote?.command(JSONObject().put("action", "file.list")) == true) showFiles = true }) { Text("下载文件") }
-                    DropdownMenu(showFiles, onDismissRequest = { showFiles = false }) {
-                        files.forEach { name -> DropdownMenuItem(text = { Text(name) }, onClick = { showFiles = false; transfers.download(name) }) }
-                    }
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and ClientContract.download != 0 &&
+                    !downloadPending && !listing, onClick = { listFiles(); showFiles = true }) { Text("浏览远端文件") }
+                if (showFiles) AlertDialog(onDismissRequest = { showFiles = false },
+                    title = { Text("选择下载文件") },
+                    text = {
+                        when {
+                            listing -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                            files.isEmpty() -> Text("此页没有可下载的文件")
+                            else -> androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                                items(files.size) { index ->
+                                    val name = files[index]
+                                    TextButton(onClick = { showFiles = false; transfers.download(name) }) { Text(name) }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        if (nextAfter.isNotEmpty()) TextButton(onClick = { listFiles(nextAfter) }) { Text("下一页") }
+                    },
+                    dismissButton = { TextButton(onClick = { showFiles = false }) { Text("关闭") } })
+                if (uploadPending || downloadPending) {
+                    OutlinedButton(onClick = { cancelTransfer() }) { Text("取消全部传输") }
                 }
-                OutlinedButton(enabled = capabilities != 0, onClick = state::cancelTransfer) { Text("取消传输") }
+                TransferRows(queue) { cancelTransfer(it) }
                 RemoteDownloadsView(remember { RemoteDownloads.shared(context) }, picker)
             }
         }

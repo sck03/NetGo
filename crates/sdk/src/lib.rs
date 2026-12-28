@@ -7,7 +7,7 @@ use netgo_core::{
 };
 use netgo_domain::{Error, Result, crypto};
 use std::{
-    ffi::{CStr, c_char, c_void},
+    ffi::{c_char, c_void},
     path::PathBuf,
     sync::Arc,
 };
@@ -30,10 +30,19 @@ unsafe impl Sync for PlatformOptions {}
 struct Platform {
     options: PlatformOptions,
 }
+// iOS permits the containing app to forget a saved login while the tunnel is stopped.
+// Only login items live in the shared access group. Device keys stay provider-private.
+fn storage_account(scope: &str) -> std::ffi::CString {
+    #[cfg(target_os = "ios")]
+    if let Some(site) = scope.strip_prefix("remember:") {
+        return netgo_core::remote::callbacks::cstring(&format!("login_{site}"));
+    }
+    netgo_core::remote::callbacks::cstring(&format!("key_{}", crypto::challenge(scope)))
+}
+
 impl Vault for Platform {
     fn read(&self, scope: &str) -> Result<Option<Vec<u8>>> {
-        let name =
-            netgo_core::remote::callbacks::cstring(&format!("key_{}", crypto::challenge(scope)));
+        let name = storage_account(scope);
         let callback = self
             .options
             .read
@@ -65,8 +74,7 @@ impl Vault for Platform {
             .options
             .write
             .ok_or(Error::Invalid("platform_storage_required"))?;
-        let name =
-            netgo_core::remote::callbacks::cstring(&format!("key_{}", crypto::challenge(scope)));
+        let name = storage_account(scope);
         if unsafe {
             callback(
                 self.options.context,
@@ -108,10 +116,10 @@ impl TunFactory for Platform {
         Ok(())
     }
     fn protect_socket(&self, fd: i32) -> Result<()> {
-        if let Some(callback) = self.options.protect {
-            if unsafe { callback(self.options.context, fd) } != 1 {
-                return Err(Error::Invalid("socket_protection_failed"));
-            }
+        if let Some(callback) = self.options.protect
+            && unsafe { callback(self.options.context, fd) } != 1
+        {
+            return Err(Error::Invalid("socket_protection_failed"));
         }
         Ok(())
     }
@@ -136,18 +144,9 @@ pub unsafe extern "C" fn ng_profile_validate(json: *const u8, size: usize) -> i3
     }
 }
 
-unsafe fn text(pointer: *const c_char) -> Result<String> {
-    if pointer.is_null() {
-        return Err(Error::Invalid("invalid_string"));
-    }
-    let value = unsafe { CStr::from_ptr(pointer) }
-        .to_str()
-        .map_err(|_| Error::Invalid("invalid_utf8"))?;
-    if value.len() > 65_536 {
-        return Err(Error::Invalid("string_too_large"));
-    }
-    Ok(value.into())
-}
+/// # Safety
+/// Provide a NUL-terminated root, valid platform record and writable handle slot.
+/// Keep platform callbacks and their context alive until successful destruction.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_client_create(
     root: *const c_char,
@@ -167,7 +166,11 @@ pub unsafe extern "C" fn ng_client_create(
         }
         let platform = Arc::new(Platform { options: *options });
         Client::new(
-            PathBuf::from(unsafe { text(root) }?),
+            if root.is_null() {
+                return Err(Error::Invalid("invalid_string"));
+            } else {
+                PathBuf::from(unsafe { netgo_core::remote::callbacks::string(root) }?)
+            },
             platform.clone(),
             platform,
         )
@@ -180,6 +183,10 @@ pub unsafe extern "C" fn ng_client_create(
         Err(_) => -1,
     }
 }
+/// # Safety
+/// Borrow a live client and `size` readable JSON bytes. Provide `capacity` writable
+/// output bytes and a separate writable length slot. Keep the optional activity
+/// callback and its context valid for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_client_execute_with_active(
     handle: *mut ClientHandle,
@@ -208,11 +215,33 @@ pub unsafe extern "C" fn ng_client_execute_with_active(
             .clone();
         let request = serde_json::from_slice(unsafe { std::slice::from_raw_parts(json, size) })?;
         netgo_core::client::check_request(&request, size)?;
-        if active.is_none() {
+        let Some(active) = active else {
             return netgo_core::runtime().block_on(client.execute(request));
-        }
-        netgo_core::runtime().block_on(async {let future=client.execute(request);tokio::pin!(future);let mut ticker=tokio::time::interval(std::time::Duration::from_millis(20));loop {tokio::select!{result=&mut future=>return result,_=ticker.tick()=>if active.is_some_and(|callback|unsafe {callback(context)}!=1){return Err(Error::Cancelled);}}}})
+        };
+        netgo_core::runtime().block_on(async {
+            let future = client.execute(request);
+            tokio::pin!(future);
+            let mut ticker = tokio::time::interval(std::time::Duration::from_millis(20));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    result = &mut future => return result,
+                    _ = ticker.tick() => {
+                        if unsafe { active(context) } != 1 { return Err(Error::Cancelled); }
+                    }
+                }
+            }
+        })
     })();
+    unsafe { write_response(result, out, capacity, length) }
+}
+
+unsafe fn write_response(
+    result: Result<serde_json::Value>,
+    out: *mut u8,
+    capacity: usize,
+    length: *mut usize,
+) -> i32 {
     let code = if result.is_ok() { 0 } else { -1 };
     let value = match result {
         Ok(value) => value,
@@ -230,6 +259,8 @@ pub unsafe extern "C" fn ng_client_execute_with_active(
     }
     code
 }
+/// # Safety
+/// The handle and buffer requirements of [`ng_client_execute_with_active`] apply.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_client_execute(
     handle: *mut ClientHandle,
@@ -252,12 +283,17 @@ pub unsafe extern "C" fn ng_client_execute(
         )
     }
 }
+/// # Safety
+/// A non-null client must remain live for this call. Cancellation does not join it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_client_cancel(handle: *mut ClientHandle) {
     if let Some(handle) = unsafe { handle.as_ref() } {
         handle.client.cancel();
     }
 }
+/// # Safety
+/// Keep the client and platform callbacks live until shutdown returns. Do not
+/// start new operations while shutting down.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_client_shutdown(handle: *mut ClientHandle) -> i32 {
     if let Some(handle) = unsafe { handle.as_ref() } {
@@ -271,6 +307,9 @@ pub unsafe extern "C" fn ng_client_shutdown(handle: *mut ClientHandle) -> i32 {
     }
     -1
 }
+/// # Safety
+/// Pass null or a uniquely owned client after all concurrent calls have returned.
+/// On failure the handle remains owned by the caller and its callbacks must stay live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_client_destroy(handle: *mut ClientHandle) -> i32 {
     if handle.is_null() {

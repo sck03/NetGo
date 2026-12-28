@@ -66,7 +66,7 @@ test('a failed revocation retains the device when the list cannot refresh', asyn
     return { devices: [{ id: 'd' }] }
   })
   await ui.refresh()
-  await ui.revoke('devices', 'd')
+  await ui.revoke('devices', ['d'])
   assert.equal(ui.inventory.value.devices[0].id, 'd')
   assert.equal(ui.actionError.value, 'device still in use')
   assert.equal(ui.error.value, 'offline')
@@ -100,7 +100,7 @@ test('device and lease pages retain independent cursors and owner labels', async
 test('leaving the page during revocation does not schedule new reads', async () => {
   const deleted=Promise.withResolvers(),calls=[]
   const ui=panel((path,method)=>{calls.push(path);return method==='DELETE'?deleted.promise:Promise.resolve({})})
-  const saving=ui.revoke('devices','obsolete')
+  const saving=ui.revoke('devices', ['obsolete', 'remaining'])
   ui.stop()
   deleted.resolve({deleted:true})
   await saving
@@ -119,7 +119,7 @@ test('recovered reads clear read failures but retain failed revocations', async 
   offline = false
   await ui.refresh()
   assert.equal(ui.error.value, '')
-  await ui.revoke('devices', 'device')
+  await ui.revoke('devices', ['device'])
   await ui.refresh()
   assert.equal(ui.actionError.value, 'revoke failed')
   assert.equal(ui.error.value, '')
@@ -135,10 +135,33 @@ test('successful device revocation survives failed refresh', async () => {
     return {devices:[{id:'device'}]}
   })
   await ui.refresh()
-  await ui.revoke('devices', 'device')
+  await ui.revoke('devices', ['device'])
   assert.equal(ui.sessions.value.sessions.length, 0)
   assert.equal(ui.inventory.value.devices.length, 0)
   assert.equal(ui.actionError.value, '')
   assert.equal(ui.error.value, 'refresh offline')
+  ui.stop()
+})
+
+
+test('partial batch revocation does not repeat a write or discard the failed row when offline', async () => {
+  const deleted = []
+  const ui = panel(async (path, method) => {
+    if (method === 'DELETE') {
+      deleted.push(path.split('/').at(-1))
+      if (path.endsWith('/b')) throw Error('not available')
+      return {deleted:true}
+    }
+    if (deleted.length) throw Error('offline')
+    if (path.includes('/sessions?')) return {sessions:[{id:'lease',device_id:'a'}],next_after:''}
+    return {devices:[{id:'a'}, {id:'b'}, {id:'c'}], next_after:''}
+  })
+  await ui.refresh()
+  await ui.revoke('devices', ['a', 'b', 'a', 'c'])
+  assert.deepEqual(deleted, ['a', 'b', 'c'])
+  assert.deepEqual(Array.from(ui.inventory.value.devices, row => row.id), ['b'])
+  assert.equal(ui.sessions.value.sessions.length, 0)
+  assert.match(ui.notice.value, /2 项/)
+  assert.match(ui.actionError.value, /1 项.*not available/)
   ui.stop()
 })

@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import type { Page } from './navigation'
 import type { AdminState } from '../../../packages/ui/contracts'
 import { requestError } from '../../../packages/ui/errors'
 
 const props = defineProps<{ state: AdminState; busy: boolean }>()
-defineEmits<{ navigate: [page: string]; reconcile: []; exportSite: []; refresh: [] }>()
+defineEmits<{ navigate: [page: Page]; reconcile: []; exportSite: []; refresh: [] }>()
 const counters = [
   ['vpn_leases', '有效网络会话', 'sessions'],
   ['devices', '已登记设备', 'sessions'],
-  ['remote_sessions', '进行中的远控', 'remote'],
+  ['remote_sessions', '已激活远控', 'remote'],
   ['users', '站点账号', 'users'],
 ] as const
 const healthy = computed(() => props.state.runtime?.status === 'healthy')
-const applied = computed(() => !props.state.last_error && props.state.observed_revision === props.state.revision)
+const applied = computed(() => healthy.value && !props.state.gateway_recovering && !props.state.last_error && props.state.observed_revision === props.state.revision)
 </script>
 
 <template>
@@ -37,7 +38,7 @@ const applied = computed(() => !props.state.last_error && props.state.observed_r
     <section class="card">
       <div class="panel-heading">
         <h3>访问策略</h3>
-        <span class="status-pill" :class="applied ? 'ready' : 'busy'">{{ applied ? '已生效' : '待同步' }}</span>
+        <span class="status-pill" :class="applied ? 'ready' : 'busy'">{{ state.gateway_recovering ? '恢复中' : applied ? '已生效' : '待同步' }}</span>
       </div>
       <dl>
         <dt>局域网资源</dt><dd>{{ state.counts?.resources ?? '—' }}</dd>
@@ -46,13 +47,13 @@ const applied = computed(() => !props.state.last_error && props.state.observed_r
       <p v-if="state.last_error" role="status">{{ requestError(state.last_error) }}</p>
       <p v-else>新账号默认无访问权限。修改权限会撤销相关会话，用户需重新连接。</p>
       <div class="actions">
-        <button v-if="!applied" class="primary" :disabled="busy" @click="$emit('reconcile')">重新同步</button>
+        <button v-if="!applied && !state.gateway_recovering" class="primary" :disabled="busy" @click="$emit('reconcile')">重新同步</button>
         <button class="secondary" @click="$emit('navigate', 'resources')">管理资源</button>
         <button class="secondary" @click="$emit('navigate', 'users')">账号授权</button>
       </div>
     </section>
     <section class="card">
-      <div class="panel-heading"><h3>服务检查</h3><small>最近一次采样</small></div>
+      <div class="panel-heading"><h3>服务检查</h3><small v-if="state.runtime">采样于 {{ new Date(state.runtime.sampled_at).toLocaleTimeString() }}</small></div>
       <dl>
         <dt>累计请求 / 错误</dt><dd>{{ state.runtime?.requests }} / {{ state.runtime?.request_errors }}</dd>
         <dt>近一分钟认证失败</dt><dd>{{ state.runtime?.authentication_failures_last_minute }}</dd>

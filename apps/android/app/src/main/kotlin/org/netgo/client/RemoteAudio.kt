@@ -40,7 +40,7 @@ internal class RemoteAudio(private val unavailable: () -> Unit) : AutoCloseable 
     private fun disable() { close(); unavailable() }
     override fun close() {
         val output = track; track = null; size = 0
-        runCatching { output?.stop() }
-        runCatching { output?.release() }
+        try { output?.stop() } catch (_: IllegalStateException) { /* Already stopped. */ }
+        try { output?.release() } catch (_: IllegalStateException) { /* Already stopped. */ }
     }
 }

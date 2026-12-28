@@ -55,17 +55,12 @@ pub async fn provision(
         && config.site.origin == format!("https://{domain}:{}", config.listen.port())
     {
         use rustls::pki_types::pem::PemObject;
-        if let Ok(bytes) = std::fs::read(&config.tls_certificate) {
-            if let Some(Ok(cert)) = rustls::pki_types::CertificateDer::pem_slice_iter(&bytes).next()
-            {
-                if let Ok((_, cert)) = x509_parser::parse_x509_certificate(cert.as_ref()) {
-                    if cert.validity().not_after.timestamp()
-                        > netgo_domain::now().timestamp() + 30 * 86400
-                    {
-                        return Ok(());
-                    }
-                }
-            }
+        if let Ok(bytes) = std::fs::read(&config.tls_certificate)
+            && let Some(Ok(cert)) = rustls::pki_types::CertificateDer::pem_slice_iter(&bytes).next()
+            && let Ok((_, cert)) = x509_parser::parse_x509_certificate(cert.as_ref())
+            && cert.validity().not_after.timestamp() > netgo_domain::now().timestamp() + 30 * 86400
+        {
+            return Ok(());
         }
     }
     let account_path = root.join(if staging {
@@ -112,26 +107,27 @@ pub async fn provision(
         .map_err(error)?;
     let mut records = Vec::new();
     let result = async {
-        let mut authorizations = order.authorizations();
-        while let Some(auth) = authorizations.next().await {
-            let mut auth = auth.map_err(error)?;
-            if auth.status == AuthorizationStatus::Valid {
-                continue;
+        {
+            let mut authorizations = order.authorizations();
+            while let Some(auth) = authorizations.next().await {
+                let mut auth = auth.map_err(error)?;
+                if auth.status == AuthorizationStatus::Valid {
+                    continue;
+                }
+                if auth.status != AuthorizationStatus::Pending {
+                    return Err(Error::Invalid("acme_authorization_invalid"));
+                }
+                let mut challenge = auth
+                    .challenge(ChallengeType::Dns01)
+                    .ok_or(Error::Invalid("acme_dns_challenge_missing"))?;
+                let name = format!("_acme-challenge.{}", challenge.identifier());
+                let value = challenge.key_authorization().dns_value();
+                records.push((name.clone(), value.clone()));
+                hook(dns_hook, "present", &name, &value).await?;
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                challenge.set_ready().await.map_err(error)?;
             }
-            if auth.status != AuthorizationStatus::Pending {
-                return Err(Error::Invalid("acme_authorization_invalid"));
-            }
-            let mut challenge = auth
-                .challenge(ChallengeType::Dns01)
-                .ok_or(Error::Invalid("acme_dns_challenge_missing"))?;
-            let name = format!("_acme-challenge.{}", challenge.identifier());
-            let value = challenge.key_authorization().dns_value();
-            records.push((name.clone(), value.clone()));
-            hook(dns_hook, "present", &name, &value).await?;
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            challenge.set_ready().await.map_err(error)?;
         }
-        drop(authorizations);
         if order
             .poll_ready(&RetryPolicy::default())
             .await

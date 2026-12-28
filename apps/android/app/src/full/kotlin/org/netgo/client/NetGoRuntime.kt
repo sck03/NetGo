@@ -25,6 +25,20 @@ object NetGoRuntime {
     @Volatile var selectedSite = ""
         set(value) { if (field != value) { field=value; disconnect() } }
     private var polling: Job? = null
+    val online = MutableStateFlow<Boolean?>(null)
+    private var pending: ConnectionRequest? = null
+    private var requestId = 0L
+
+    @Synchronized internal fun stage(request: ConnectionRequest): Long {
+        pending = request
+        return ++requestId
+    }
+
+    @Synchronized internal fun takeRequest(id: Long): ConnectionRequest? {
+        if (id != requestId) return null
+        return pending.also { pending = null }
+    }
+
     val running = MutableStateFlow(false)
     private val visible = MutableStateFlow(false)
     private val starting = AtomicLong()
@@ -59,8 +73,9 @@ object NetGoRuntime {
                         val wasActive = status.value.remoteActiveFor(selectedSite)
                         lastWire = wire
                         lastSnapshot = next
-                        status.value = next
                         val state = next.optString("state")
+                        if ((starting.get() == 0L || state !in listOf("failed", "disconnected")) &&
+                            !(state == "disconnected" && status.value.optString("state") == "failed")) status.value = next
                         if (starting.get() == 0L && (state == "disconnected" || state == "failed")) running.value = false
                         if (wasActive && !next.remoteActiveFor(selectedSite)) { clearHosts(); NativeRemote.stopSiteSession() }
                         val revision = next.optLong("profiles_revision")
@@ -76,10 +91,9 @@ object NetGoRuntime {
                         message.value = "暂时无法读取连接状态"
                     }
                 }
-                delay(2000)
+                delay(if (visible.value || starting.get() != 0L) 2000 else 5000)
             }
         }
-        message.value = "导入站点后使用已有账号连接"
     }
     fun refreshProfiles(value: Client) {
         val data = JSONArray(value.profiles())
@@ -100,7 +114,17 @@ object NetGoRuntime {
         message.value = "站点已导入"
         true
     }
-    fun connect(site: String, alias: String, password: String, internet: Boolean, replace: Boolean) {
+    fun forget(site: String) = execute { client ->
+        connections.withLock {
+            if (selectedSite == site && !running.value) {
+                client.forget(site)
+                message.value = "已忘记此站点的登录信息"
+            }
+        }
+    }
+
+    internal fun connect(request: ConnectionRequest) {
+        val site = request.site
         selectedSite = site
         val version = epoch.incrementAndGet()
         starting.set(version); running.value = true; clearHosts(); NativeRemote.stopSiteSession()
@@ -110,7 +134,12 @@ object NetGoRuntime {
                 val value = ready()
                 connections.withLock {
                     if (version != epoch.get() || client !== value) return@withLock
-                    value.connectMode(site, alias, password, replace, internet)
+                    if (request.restore) value.restore(site)
+                    else value.connect(site, request.alias, request.password, request.replace, request.internet, request.remember)
+                    if (version == epoch.get()) {
+                        status.value = JSONObject(value.status())
+                        message.value = ""
+                    }
                     if (version != epoch.get()) value.disconnect()
                 }
             } catch (error: CancellationException) { throw error }
@@ -124,13 +153,14 @@ object NetGoRuntime {
         }
     }
     fun disconnect() {
+        synchronized(this) { pending = null }
         val version=epoch.incrementAndGet(); clearHosts(); NativeRemote.stopSiteSession()
         status.value = JSONObject().put("state", "disconnected")
         // Cancellation must never wait for initialization or an ordinary UI job.
         starting.set(0); running.value = false
         val value = client ?: return
         value.cancel()
-        scope.launch { connections.withLock { if (version == epoch.get() && client === value) runCatching { value.disconnect() } } }
+        scope.launch { connections.withLock { if (version == epoch.get() && client === value) try { value.disconnect() } catch (_: Exception) { message.value = "断开网络失败，请检查系统 VPN 状态" } } }
     }
     fun refreshHosts() = loadHosts(false)
     fun loadMoreHosts() = loadHosts(true)
@@ -172,6 +202,6 @@ object NetGoRuntime {
             epoch.incrementAndGet(); starting.set(0); running.value=false; clearHosts(); NativeRemote.stopSiteSession(); polling?.cancel(); polling=null; client=null
             status.value=JSONObject().put("state", "disconnected")
         }
-        scope.launch { runCatching { value.close() } }
+        scope.launch { try { value.close() } catch (_: Exception) { message.value = "网络引擎清理失败" } }
     }
 }

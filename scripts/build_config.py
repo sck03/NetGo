@@ -38,9 +38,9 @@ def config(target, selected_version=None, arch=None):
 
 def model_contract(root=ROOT):
     source = (root / 'crates/domain/src/lib.rs').read_text(encoding='utf-8')
-    constants = re.findall(r'pub const (PROTOCOL|SCHEMA): u32 = ([0-9]+);', source)
-    if len(constants) != 2:
-        raise ValueError('Cannot resolve the Rust protocol/schema')
+    constants = re.findall(r'pub const (PROTOCOL|SCHEMA|REMOTE_WIRE_VERSION): u32 = ([0-9]+);', source)
+    if len(constants) != 3:
+        raise ValueError('Cannot resolve the Rust protocol, schema and remote wire versions')
     return {name.lower(): int(value) for name, value in constants}
 
 def source_commit(require_git=False):
@@ -49,9 +49,9 @@ def source_commit(require_git=False):
     if require_git: raise ValueError('发布需要可核验的 Git 提交')
     return 'local-source-snapshot'
 
-def write_buildinfo(folder, target, selected_version=None, arch=None, **details):
+def write_buildinfo(folder, target, selected_version=None, arch=None):
     data = config(target, selected_version, arch)
-    data.update(schema=1, source_commit=source_commit(), **details)
+    data.update(model_contract(), source_commit=source_commit(require_git=True), backend='Rust')
     path = Path(folder) / 'BUILDINFO.json'
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return path

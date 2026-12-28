@@ -14,10 +14,10 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 pub fn endpoint(root: &Path) -> String {
     #[cfg(windows)]
     {
-        return format!(
+        format!(
             "\\\\.\\pipe\\NetGo-Rust-{}",
             &crypto::hash(root.to_string_lossy().as_bytes())[..24]
-        );
+        )
     }
     #[cfg(not(windows))]
     {
@@ -34,19 +34,11 @@ impl AgentClient {
         let token = std::fs::read_to_string(&self.token_file)
             .map_err(|_| Error::Unavailable("network_service_unavailable"))?;
         #[cfg(unix)]
-        {
-            let stream = tokio::net::UnixStream::connect(&self.endpoint)
-                .await
-                .map_err(|_| Error::Unavailable("network_service_unavailable"))?;
-            return exchange(stream, json!({"token":token,"request":request})).await;
-        }
+        let stream = tokio::net::UnixStream::connect(&self.endpoint).await;
         #[cfg(windows)]
-        {
-            let stream = tokio::net::windows::named_pipe::ClientOptions::new()
-                .open(&self.endpoint)
-                .map_err(|_| Error::Unavailable("network_service_unavailable"))?;
-            return exchange(stream, json!({"token":token,"request":request})).await;
-        }
+        let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(&self.endpoint);
+        let stream = stream.map_err(|_| Error::Unavailable("network_service_unavailable"))?;
+        exchange(stream, json!({"token":token,"request":request})).await
     }
 }
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
@@ -133,6 +125,9 @@ pub async fn run(
     }
     let token = Arc::new(crypto::id());
     atomic_write(token_file, token.as_bytes())?;
+    let mut requests = tokio::task::JoinSet::new();
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -156,10 +151,21 @@ pub async fn run(
                 return Err(std::io::Error::last_os_error().into());
             }
         }
+        // SAFETY: getuid takes no arguments and returns the current process UID.
+        let owner = owner_uid.unwrap_or_else(|| unsafe { libc::getuid() });
         loop {
-            tokio::select! {_=tokio::signal::ctrl_c()=>break,incoming=listener.accept()=>{let (stream,_)=incoming?;let uid=stream.peer_cred()?.uid();if uid!=owner_uid.unwrap_or_else(||unsafe {libc::getuid()}){continue;}
-            let client=client.clone();let token=token.clone();crate::runtime().spawn(async move{let _=serve(stream,client,token).await;});}}
+            tokio::select! {
+                _ = &mut shutdown => break,
+                _ = requests.join_next(), if !requests.is_empty() => {}
+                incoming = listener.accept() => {
+                    let (stream, _) = incoming?;
+                    if stream.peer_cred()?.uid() == owner {
+                        requests.spawn(serve(stream, client.clone(), token.clone()));
+                    }
+                }
+            }
         }
+        requests.shutdown().await;
         client.disconnect().await?;
         std::fs::remove_file(socket)?;
         Ok(())
@@ -168,9 +174,20 @@ pub async fn run(
     {
         let _ = owner_uid;
         loop {
-            tokio::select! {_=tokio::signal::ctrl_c()=>break,result=server.connect()=>{result?;let connected=server;server=tokio::net::windows::named_pipe::ServerOptions::new().reject_remote_clients(true).create(endpoint)?;
-            let client=client.clone();let token=token.clone();crate::runtime().spawn(async move{let _=serve(connected,client,token).await;});}}
+            tokio::select! {
+                _ = &mut shutdown => break,
+                _ = requests.join_next(), if !requests.is_empty() => {}
+                result = server.connect() => {
+                    result?;
+                    let connected = server;
+                    server = tokio::net::windows::named_pipe::ServerOptions::new()
+                        .reject_remote_clients(true)
+                        .create(endpoint)?;
+                    requests.spawn(serve(connected, client.clone(), token.clone()));
+                }
+            }
         }
+        requests.shutdown().await;
         client.disconnect().await
     }
 }

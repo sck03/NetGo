@@ -41,7 +41,8 @@ impl Workspace {
             .gap_4()
             .child(
                 h_flex()
-                    .gap_3()
+                    .gap_2()
+                    .flex_wrap()
                     .child(
                         Button::new("upload")
                             .primary()
@@ -51,7 +52,7 @@ impl Workspace {
                     )
                     .child(
                         Button::new("list-files")
-                            .label("刷新远程文件")
+                            .label("远程文件首页")
                             .disabled(self.viewer_state.capabilities & CAP_DOWNLOAD == 0)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.command(json!({"action":"file.list"}), cx)
@@ -59,7 +60,7 @@ impl Workspace {
                     )
                     .child(
                         Button::new("cancel-transfer")
-                            .label("取消传输")
+                            .label("取消全部")
                             .disabled(self.viewer.is_none() || ongoing == 0)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.command(json!({"action":"cancel"}), cx)
@@ -85,25 +86,6 @@ impl Workspace {
                         .child("先连接远程设备，再使用已授权的文件传输。"),
                 )
             })
-            .children(self.files.iter().map(|file| {
-                let name = file["name"].as_str().unwrap_or("").to_owned();
-                h_flex()
-                    .p_4()
-                    .gap_3()
-                    .bg(rgb(surface))
-                    .border_1()
-                    .border_color(rgb(border))
-                    .rounded_lg()
-                    .child(div().flex_1().child(name.clone()))
-                    .child(
-                        Button::new(name.clone())
-                            .label("下载")
-                            .disabled(self.viewer_state.capabilities & CAP_DOWNLOAD == 0)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.transfer(false, Some(name.clone()), cx)
-                            })),
-                    )
-            }))
             .when(!self.transfers.is_empty(), |v| {
                 v.child(
                     h_flex()
@@ -126,9 +108,14 @@ impl Workspace {
                     human(err)
                 } else if event["done"] == true {
                     "已完成".into()
+                } else if event["queued"] == true {
+                    "排队中".into()
                 } else {
                     "传输中".into()
                 };
+                let id = event["transfer_id"]
+                    .as_u64()
+                    .filter(|_| event["done"] != true);
                 let bytes = event["bytes"].as_u64().unwrap_or_default();
                 let total = event["size"].as_u64().unwrap_or_default();
                 let progress = (bytes as f32 / total.max(1) as f32).clamp(0., 1.);
@@ -144,15 +131,45 @@ impl Workspace {
                     .bg(rgb(surface))
                     .child(
                         h_flex()
-                            .gap_3()
+                            .gap_2()
+                            .flex_wrap()
                             .child(action)
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .child(event["name"].as_str().unwrap_or_default().to_owned()),
                             )
-                            .child(detail),
+                            .child(detail)
+                            .when_some(id, |row, id| {
+                                row.child(
+                                    Button::new(format!("cancel-{id}"))
+                                        .ghost()
+                                        .label("取消")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.command(
+                                                json!({"action":"cancel","transfer_id":id}),
+                                                cx,
+                                            )
+                                        })),
+                                )
+                            }),
                     )
+                    .when(id.is_some(), |row| {
+                        let speed = event["bytes_per_second"].as_u64().unwrap_or_default();
+                        let eta = event["eta_seconds"]
+                            .as_u64()
+                            .map_or(String::new(), |s| format!(" · 剩余约 {s} 秒"));
+                        row.when(speed > 0, |v| {
+                            v.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(muted))
+                                    .child(format!("{}{eta}", connection::rate(speed))),
+                            )
+                        })
+                    })
                     .when(total > 0, |row| {
                         row.child(
                             div()
@@ -178,5 +195,44 @@ impl Workspace {
                         )
                     })
             }))
+            .when(self.files_loaded, |v| {
+                v.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if self.files.is_empty() {
+                            "远程交换目录为空"
+                        } else {
+                            "远程交换目录"
+                        }),
+                )
+            })
+            .children(self.files.iter().map(|file| {
+                let name = file["name"].as_str().unwrap_or("").to_owned();
+                h_flex()
+                    .p_3()
+                    .gap_3()
+                    .bg(rgb(surface))
+                    .border_1()
+                    .border_color(rgb(border))
+                    .rounded_lg()
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(
+                        Button::new(name.clone())
+                            .label("下载")
+                            .disabled(self.viewer_state.capabilities & CAP_DOWNLOAD == 0)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.transfer(false, Some(name.clone()), cx)
+                            })),
+                    )
+            }))
+            .when(!self.next_file.is_empty(), |v| {
+                v.child(
+                    Button::new("more-files")
+                        .label("下一页文件")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.command(json!({"action":"file.list","after":this.next_file}), cx)
+                        })),
+                )
+            })
     }
 }

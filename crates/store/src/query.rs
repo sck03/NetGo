@@ -12,7 +12,6 @@ CREATE INDEX IF NOT EXISTS client_devices ON devices(owner) WHERE coalesce(json_
 CREATE INDEX IF NOT EXISTS live_controller_sessions ON remote_sessions(live_controller) WHERE state!='closed';
 CREATE INDEX IF NOT EXISTS session_generation ON remote_sessions(json_extract(data,'$.controller_id'),json_extract(data,'$.generation'));
 CREATE INDEX IF NOT EXISTS live_user_sessions ON remote_sessions(owner,expires_ms) WHERE state!='closed';
-CREATE INDEX IF NOT EXISTS live_sessions ON remote_sessions(host) WHERE state!='closed';
 CREATE INDEX IF NOT EXISTS grant_host ON remote_grants(host,id);
 CREATE INDEX IF NOT EXISTS history_cursor ON remote_sessions(replace(json_extract(data,'$.created_at'),'Z','+00:00') DESC,id DESC) WHERE state='closed';";
 
@@ -53,7 +52,22 @@ pub enum Selection<'a> {
     LeasedPeers {
         now_ms: i64,
     },
+    RemoteRoutes {
+        now_ms: i64,
+        device: Option<&'a str>,
+    },
+    DevicePeers {
+        device: &'a str,
+        now_ms: i64,
+    },
     OccupiedIps,
+    Labels {
+        kind: Kind,
+        ids: &'a [&'a str],
+    },
+    Resources {
+        ids: &'a [String],
+    },
     PermanentAdmins,
     DeviceIds {
         owner: &'a str,
@@ -74,6 +88,10 @@ pub enum Selection<'a> {
         owner: Option<&'a str>,
     },
     Live,
+    Reservations {
+        host: &'a str,
+        owner: &'a str,
+    },
     ActiveCount {
         owner: &'a str,
         now_ms: i64,
@@ -136,6 +154,18 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
         Selection::ActiveLeases {now_ms} => rows("SELECT data FROM vpn_leases WHERE expires_ms>?",params![now_ms]),
         Selection::LeasedPeers {now_ms} => rows(
             "SELECT p.data FROM vpn_leases l JOIN peers p ON p.id=json_extract(l.data,'$.peer_id') AND p.device_id=l.device_id WHERE l.expires_ms>?",params![now_ms]),
+        Selection::DevicePeers {device,now_ms} => rows(
+            "SELECT p.data FROM peers p WHERE p.device_id IN (
+                SELECT CASE WHEN live_controller=?1 THEN host ELSE live_controller END
+                FROM remote_sessions WHERE state!='closed' AND (live_controller=?1 OR host=?1) AND expires_ms>?2
+             ) ORDER BY p.id", params![device, now_ms]),
+        Selection::RemoteRoutes {now_ms,device} => rows(
+            "SELECT json_object('id',r.id,'controller_ip',json_extract(c.data,'$.ip'),
+              'host_ip',json_extract(h.data,'$.ip'),'port',json_extract(s.data,'$.port'))
+             FROM remote_sessions r JOIN devices c ON c.id=r.live_controller
+             JOIN devices h ON h.id=r.host JOIN hosts s ON s.id=r.host
+             WHERE r.state!='closed' AND r.expires_ms>?1 AND (?2 IS NULL OR r.live_controller=?2 OR r.host=?2)
+             ORDER BY r.id",params![now_ms,device]),
         Selection::PermanentAdmins => rows("SELECT data FROM users WHERE json_extract(data,'$.role')='admin' AND expires_ms=?",params![zero_time().timestamp_millis()]),
         Selection::DeviceIds {owner} => rows("SELECT json_quote(id) FROM devices WHERE owner=? AND coalesce(json_extract(data,'$.client_type'),'')!='admin'",params![owner]),
         Selection::OccupiedIps => rows("SELECT json_quote(json_extract(data,'$.ip')) FROM peers",params![]),
@@ -148,12 +178,29 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
             now_ms,
         } => {
             let never = zero_time().timestamp_millis();
-            rows("SELECT h.data FROM hosts h WHERE h.id>?1 AND (?2 IS NULL OR h.id=?2)
-                AND (?3 IS NULL OR EXISTS (SELECT 1 FROM remote_grants g WHERE g.owner=?3 AND g.host=h.id
-                  AND (g.expires_ms=?4 OR g.expires_ms>?5) AND (json_extract(g.data,'$.capabilities') & ?6)!=0))
+            rows("SELECT json_object('id',h.id,'host',json(h.data),'owner',d.owner,'grant',json(g.data),
+                    'leased',EXISTS (SELECT 1 FROM vpn_leases l WHERE l.device_id=d.id AND l.owner=d.owner
+                       AND l.expires_ms>?5 AND json_extract(l.data,'$.peer_id')=json_extract(d.data,'$.peer_id')
+                       AND json_extract(l.data,'$.ip')=json_extract(d.data,'$.ip')))
+                FROM hosts h JOIN devices d ON d.id=h.id LEFT JOIN remote_grants g ON g.owner=?3 AND g.host=h.id
+                WHERE h.id>?1 AND (?2 IS NULL OR h.id=?2)
+                AND (?3 IS NULL OR ((g.expires_ms=?4 OR g.expires_ms>?5) AND (json_extract(g.data,'$.capabilities') & ?6)!=0))
                 AND (?7='' OR instr(lower(h.id||' '||json_extract(h.data,'$.name')||' '||json_extract(h.data,'$.platform')),lower(?7))>0)
                 ORDER BY h.id LIMIT 51",params![after,host,owner,never,now_ms,CAP_VIEW,search])
         }
+        Selection::Labels { kind, ids } => {
+            let (table, key) = match kind {
+                Kind::User => ("users","alias"),
+                Kind::Host => ("hosts","name"),
+                Kind::Resource => ("resources","name"),
+                _ => return Err(netgo_domain::Error::Schema),
+            };
+            rows(&format!("SELECT json_array(id,json_extract(data,'$.{key}')) FROM {table} WHERE id IN (SELECT value FROM json_each(?))"),
+                params![serde_json::to_string(ids)?])
+        }
+        Selection::Resources { ids } => rows(
+            "SELECT r.data FROM json_each(?) item JOIN resources r ON r.id=item.value WHERE json_extract(r.data,'$.enabled') ORDER BY item.key",
+            params![serde_json::to_string(ids)?]),
         Selection::Grants { after, host, owner } => rows(
             "SELECT data FROM remote_grants WHERE id>?1 AND (?2 IS NULL OR host=?2) AND (?3 IS NULL OR owner=?3) ORDER BY id LIMIT 51",
             params![after, host, owner],
@@ -161,6 +208,10 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
         Selection::ActiveCount { owner, now_ms } => rows(
             "SELECT CAST(count(*) AS TEXT) FROM remote_sessions WHERE state!='closed' AND owner=? AND expires_ms>?",
             params![owner, now_ms],
+        ),
+        Selection::Reservations { host, owner } => rows(
+            "SELECT data FROM remote_sessions WHERE state!='closed' AND (host=?1 OR owner=?2)",
+            params![host,owner],
         ),
         Selection::Live => rows(
             "SELECT data FROM remote_sessions WHERE state!='closed'",

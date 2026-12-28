@@ -11,6 +11,7 @@ namespace {
 struct AudioState {std::atomic_uint pending{0};};
 struct Media {
  void *host=nullptr;
+ uint32_t quality=0, display=0;
  VTDecompressionSessionRef decoder=nullptr;
  CMVideoFormatDescriptionRef format=nullptr;
  std::vector<uint8_t> sps,pps;
@@ -43,10 +44,28 @@ extern "C" int32_t ng_media_session_active(void *){@autoreleasepool{NSDictionary
 extern "C" int32_t ng_media_prepare_host(void *pointer,uint32_t caps,int32_t (*active)(void *),void *context,uint32_t *actual){
  if(!pointer||!active||!active(context))return -1;*actual=caps&ng_apple_host_capabilities(1);return (*actual&1)?0:-1;
 }
-extern "C" int32_t ng_media_host_open(void *pointer,uint32_t caps,uint32_t *width,uint32_t *height,uint32_t *fps){auto &media=*static_cast<Media *>(pointer);if(!media.host)media.host=ng_apple_host_media_create();return media.host?ng_apple_host_media_open(media.host,caps,width,height,fps):-1;}
+extern "C" int32_t ng_media_host_open(void *pointer,uint32_t caps,uint32_t *width,uint32_t *height,uint32_t *fps){auto &media=*static_cast<Media *>(pointer);if(!media.host)media.host=ng_apple_host_media_create();return media.host?ng_apple_host_media_open(media.host,caps,media.quality,media.display,width,height,fps):-1;}
 extern "C" int32_t ng_media_host_poll(void *pointer,uint32_t *kind,uint8_t *bytes,size_t capacity,size_t *length){auto &media=*static_cast<Media *>(pointer);return media.host?ng_apple_host_media_poll(media.host,kind,bytes,capacity,length):-1;}
 extern "C" int32_t ng_media_keyframe(void *pointer){auto &media=*static_cast<Media *>(pointer);return media.host?ng_apple_host_media_request_keyframe(media.host):-1;}
-extern "C" int32_t ng_media_quality(void *,uint32_t quality){if(quality>4)return -1;[[NSUserDefaults standardUserDefaults] setInteger:quality forKey:@"remoteQuality"];return 0;}
+extern "C" int32_t ng_media_displays(ng_media_display *out, size_t capacity) {
+ CGDirectDisplayID ids[32];
+ uint32_t count=0;
+ if (!out || CGGetActiveDisplayList(32,ids,&count)!=kCGErrorSuccess) return -1;
+ if (count>capacity) count=uint32_t(capacity);
+ for(uint32_t i=0;i<count;++i) {
+  auto bounds=CGDisplayBounds(ids[i]);
+  out[i]={ids[i], int32_t(bounds.origin.x),int32_t(bounds.origin.y),
+          uint32_t(bounds.size.width),uint32_t(bounds.size.height)};
+ }
+ return int32_t(count);
+}
+extern "C" int32_t ng_media_configure_host(void *pointer,uint32_t quality,uint64_t display) {
+ if(!pointer || quality>4 || display>UINT32_MAX) return -1;
+ auto &media=*static_cast<Media *>(pointer);
+ media.quality=quality;
+ media.display=uint32_t(display);
+ return 0;
+}
 extern "C" int32_t ng_media_input(void *pointer,const char *text,size_t size,int32_t (*active)(void *),void *context){auto &media=*static_cast<Media *>(pointer);return media.host?ng_apple_host_media_input(media.host,text,size,active,context):-1;}
 extern "C" int32_t ng_media_clipboard(void *pointer,int32_t get,const char *text,size_t size,char *output,size_t capacity,size_t *length,int32_t (*active)(void *),void *context){auto &media=*static_cast<Media *>(pointer);return ng_apple_host_clipboard(media.host,get,text,size,output,capacity,length,active,context);}
 extern "C" int32_t ng_media_viewer_open(void *pointer,uint32_t,uint32_t,uint32_t,uint32_t,ng_media_frame sink,void *context){auto &media=*static_cast<Media *>(pointer);media.sink=sink;media.context=context;return 0;}

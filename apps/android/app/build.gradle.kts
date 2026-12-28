@@ -5,9 +5,10 @@ plugins {
 
 android {
   namespace = "org.netgo.client"
-  sourceSets.getByName("test").resources.srcDir(rootProject.file("../../tests/contracts"))
-  sourceSets.getByName("test").resources.srcDir(rootProject.file("../../assets/i18n"))
+  sourceSets.getByName("test").resources.directories += rootProject.file("../../tests/contracts").path
+  sourceSets.getByName("test").resources.directories += rootProject.file("../../assets/i18n").path
   compileSdk { version = release(37) { minorApiLevel = 2 } }
+  buildToolsVersion = "37.0.0"
   ndkVersion = "30.0.16248370"
   defaultConfig {
     applicationId = "org.netgo.client"

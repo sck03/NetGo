@@ -5,7 +5,12 @@ import androidx.compose.runtime.*
 import org.netgo.runtime.Client
 import org.netgo.runtime.RemoteActivity
 
-internal data class ConnectionRequest(val site: String, val alias: String, val password: String, val internet: Boolean, val replace: Boolean)
+// Explicitly kept out of intents, logs and saved state.
+internal class ConnectionRequest(
+    val site: String, val alias: String = "", val password: String = "",
+    val internet: Boolean = false, val replace: Boolean = false,
+    val remember: Boolean = false, val restore: Boolean = false
+)
 
 private class SiteClient(private val site: String, private val client: Client) : SiteControl {
     override fun call(method: String, path: String, body: String, key: String, active: () -> Boolean): String {
@@ -18,7 +23,6 @@ private class SiteClient(private val site: String, private val client: Client) :
 }
 
 internal class SiteViewModel : ClientViewModel() {
-    var siteRequested by mutableStateOf(NetGoRuntime.client != null || NetGoRuntime.running.value)
     var pending by mutableStateOf<ConnectionRequest?>(null)
 
     fun connectHost(context: Context, site: String, host: RemoteHost, permissions: Int) {

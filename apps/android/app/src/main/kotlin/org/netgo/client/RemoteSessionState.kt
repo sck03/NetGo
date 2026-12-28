@@ -31,6 +31,11 @@ internal class RemoteSessionState(
         private set
     var capabilities by mutableStateOf(0)
         private set
+    val queue = TransferQueue()
+    var nextAfter by mutableStateOf("")
+        private set
+    var listing by mutableStateOf(false)
+        private set
     var files by mutableStateOf<List<String>>(emptyList())
         private set
     var texture: SurfaceTexture? = null
@@ -60,8 +65,8 @@ internal class RemoteSessionState(
                 if (it != 0) phase = RemotePhase.CONNECTED
                 capabilities = it
                 transfers.permissions(it)
-                if (it and 32 == 0) files = emptyList()
-                if (it and 2 == 0) textInput.interrupt()
+                if (it and ClientContract.download == 0) { files = emptyList(); nextAfter = ""; listing = false }
+                if (it and ClientContract.input == 0) textInput.interrupt()
             }
             session.event = ::receive
             session.finished = ::finish
@@ -76,6 +81,7 @@ internal class RemoteSessionState(
         endReason = failure ?: "可以返回主机列表或使用邀请重新连接。"
         remote = null
         transfers.drained()
+        queue.drain()
         videoStats = ""
         releaseTextureIfUnused()
     }
@@ -91,28 +97,35 @@ internal class RemoteSessionState(
         if (value.optBoolean("done") && value.has("path")) {
             transfers.complete(value.optString("action"), value.optString("path"), !value.has("error"))
         }
+        if (value.has("transfer_id")) { queue.receive(value); return }
         if (closed || finished) return
+        if (value.optString("action") == "file.list") listing = false
         if (value.optString("action") == "video.stats") { videoStats = value.optString("summary"); return }
         if (value.optString("action") == "input") { textInput.receive(value); return }
         when {
-            value.has("error") -> viewerMessage.value = "操作失败：" + value.optString("error")
-            value.optString("action") == "clipboard.get" && capabilities and 8 != 0 -> {
+            value.has("error") -> viewerMessage.value = remoteAccessMessage(value.optString("error"))
+            value.optString("action") == "clipboard.get" && capabilities and ClientContract.clipboard != 0 -> {
                 context.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("NetGo", value.optString("text")))
                 viewerMessage.value = "已复制远端剪贴板"
             }
-            value.has("files") && capabilities and 32 != 0 -> {
+            value.has("files") && capabilities and ClientContract.download != 0 -> {
                 val list = value.getJSONArray("files")
                 files = (0 until list.length()).map { list.getJSONObject(it).getString("name") }
+                nextAfter = value.optString("next_after")
             }
-            value.has("bytes") -> viewerMessage.value =
-                "传输：${value.optLong("bytes")} / ${value.optLong("size")} 字节"
         }
     }
 
-    fun cancelTransfer() {
-        transfers.cancelPreparation()
-        remote?.command(JSONObject().put("action", "cancel"))
+    fun listFiles(after: String = "") {
+        if (listing || capabilities and ClientContract.download == 0) return
+        listing = remote?.command(JSONObject().put("action", "file.list").put("after", after)) == true
+        if (listing) { files = emptyList(); nextAfter = "" }
+    }
+
+    fun cancelTransfer(id: Long? = null) {
+        if (id == null) transfers.cancelPreparation()
+        remote?.command(JSONObject().put("action", "cancel").put("transfer_id", id))
     }
 
     private fun releaseTextureIfUnused() {

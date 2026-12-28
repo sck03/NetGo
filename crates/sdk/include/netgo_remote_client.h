@@ -67,8 +67,7 @@ typedef struct ng_remote_client_options {
 enum {
     NG_REMOTE_CLIENT_OK = 0,
     NG_REMOTE_CLIENT_INVALID = -1,
-    NG_REMOTE_CLIENT_FAILED = -2,
-    NG_REMOTE_CLIENT_BUSY = -3
+    NG_REMOTE_CLIENT_FAILED = -2
 };
 int32_t ng_remote_client_create(const ng_remote_client_options *options, ng_remote_client **output);
 /* File IO has its own bounded worker; event callbacks remain on the run caller.

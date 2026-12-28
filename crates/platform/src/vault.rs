@@ -108,18 +108,18 @@ impl Vault for NativeVault {
             unsafe {
                 CredFree(credential.cast());
             }
-            return Ok(Some(bytes));
+            Ok(Some(bytes))
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            return match security_framework::passwords::get_generic_password(
+            match security_framework::passwords::get_generic_password(
                 "org.netgo.rust",
                 &self.account(scope)?,
             ) {
                 Ok(bytes) => Ok(Some(bytes)),
                 Err(error) if error.code() == -25300 => Ok(None),
                 Err(error) => Err(Error::Platform(error.to_string())),
-            };
+            }
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
         {
@@ -144,7 +144,7 @@ impl Vault for NativeVault {
                 .encode_utf16()
                 .collect();
             let mut user: Vec<u16> = "NetGo\0".encode_utf16().collect();
-            let mut credential = CREDENTIALW {
+            let credential = CREDENTIALW {
                 Type: CRED_TYPE_GENERIC,
                 TargetName: PWSTR(target.as_mut_ptr()),
                 CredentialBlobSize: bytes
@@ -157,18 +157,16 @@ impl Vault for NativeVault {
                 ..Default::default()
             };
             // SAFETY: all pointers remain alive through the synchronous CredWrite call.
-            unsafe { CredWriteW(&mut credential, 0) }
-                .map_err(|e| Error::Platform(e.to_string()))?;
-            return Ok(());
+            unsafe { CredWriteW(&credential, 0) }.map_err(|e| Error::Platform(e.to_string()))
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            return security_framework::passwords::set_generic_password(
+            security_framework::passwords::set_generic_password(
                 "org.netgo.rust",
                 &self.account(scope)?,
                 bytes,
             )
-            .map_err(|e| Error::Platform(e.to_string()));
+            .map_err(|e| Error::Platform(e.to_string()))
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
         {

@@ -10,7 +10,10 @@
   ],
   "states": [
     {"state":"connected", "active":true, "ready":true},
-    {"state":"negotiating", "active":true, "ready":true},
+    {"state":"negotiating", "active":true, "ready":false},
+    {"state":"degraded", "active":true, "ready":true},
+    {"state":"configuring", "active":false, "ready":false},
+    {"state":"probing", "active":false, "ready":false},
     {"state":"recovering", "active":true, "ready":false},
     {"state":"authenticating", "active":false, "ready":false},
     {"state":"disconnecting", "active":false, "ready":false},
@@ -22,6 +25,12 @@
     {"method":"GET", "path":"/netgo/v3/remote?after=next_1", "allow":true},
     {"method":"GET", "path":"/netgo/v3/remote?host_id=host-1", "allow":true},
     {"method":"GET", "path":"/netgo/v3/remote?after=a&host_id=b", "allow":false},
+    {"method":"GET", "path":"/netgo/v3/remote?after=a&after=b", "allow":false},
+    {"method":"GET", "path":"/netgo/v3/remote?host_id=", "allow":false},
+    {"method":"GET", "path":"/netgo/v3/remote?after=a.b", "allow":false},
+    {"method":"GET", "path":"/netgo/v3/remote?unknown=abc", "allow":false},
+    {"method":"GET", "path":"/netgo/v3/remote/sessions/abc", "allow":false},
+    {"method":"DELETE", "path":"/netgo/v3/remote/sessions/abcdefghijklmnopqrstuv/", "allow":false},
     {"method":"PUT", "path":"/netgo/v3/remote/host", "allow":true},
     {"method":"POST", "path":"/netgo/v3/remote/host/heartbeat", "allow":true},
     {"method":"POST", "path":"/netgo/v3/remote/sessions", "allow":true},
@@ -29,6 +38,8 @@
     {"method":"DELETE", "path":"/netgo/v3/remote/sessions/abcdefghijklmnopqrstuv", "allow":true},
     {"method":"POST", "path":"/netgo/v3/remote/sessions/abcdefghijklmnopqrstuv/renew", "allow":true},
     {"method":"POST", "path":"/netgo/v3/remote/sessions/abcdefghijklmnopqrstuv/consume", "allow":true},
+    {"method":"POST", "path":"/netgo/v3/remote/sessions/abcdefghijklmnopqrstuv/activate", "allow":true},
+    {"method":"GET", "path":"/netgo/v3/remote/sessions/abcdefghijklmnopqrstuv/activate", "allow":false},
     {"method":"GET", "path":"/netgo/v3/remote/sessions/abcdefghijklmnopqrstuv/renew", "allow":false},
     {"method":"POST", "path":"/netgo/v3/admin/users", "allow":false}
   ]

@@ -2,6 +2,22 @@ import Foundation
 
 @main struct RemoteDownloadsTests {
     @MainActor static func main() async throws {
+        let queue = TransferQueue()
+        let event: [String: Any] = ["action": "upload", "name": "notes.txt", "transfer_id": UInt64(1),
+                                    "bytes": 5, "size": 10, "bytes_per_second": 5, "eta_seconds": 1]
+        queue.begin(10)
+        queue.receive(event, for: 10)
+        precondition(queue.rows.first?.progress.etaSeconds == 1)
+        queue.begin(11)
+        queue.receive(event, for: 11)
+        queue.drain(10)
+        queue.receive(event.merging(["done": true]) { _, new in new }, for: 10)
+        precondition(queue.rows.count == 1 && !queue.rows[0].done)
+        queue.drain(11)
+        precondition(queue.rows[0].error == "remote_transfer_cancelled")
+        queue.clearFinished()
+        precondition(queue.rows.isEmpty)
+
         var access = RemoteTransferAccess()
         precondition(!access.allowsUpload(access.epoch) && !access.allowsDownload(access.epoch))
         access.update(49)

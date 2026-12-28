@@ -11,6 +11,7 @@
 #include <X11/XKBlib.h>
 #include <X11/keysym.h>
 #include <X11/extensions/XTest.h>
+#include <X11/extensions/Xrandr.h>
 #include <unistd.h>
 #include <chrono>
 #include <atomic>
@@ -147,6 +148,34 @@ void response(GDBusConnection *, const gchar *, const gchar *, const gchar *, co
     r.done = true;
 }
 } // namespace
+namespace {
+struct Screens {
+    XRRMonitorInfo *items = nullptr;
+    int count = 0;
+    explicit Screens(Display *display) {
+        int major = 0, minor = 0;
+        if (display && XRRQueryVersion(display,&major,&minor) && (major>1 || (major==1 && minor>=5)))
+            items = XRRGetMonitors(display, DefaultRootWindow(display), True, &count);
+    }
+    ~Screens() { if (items) XRRFreeMonitors(items); }
+};
+}
+
+extern "C" int32_t ng_media_displays(ng_media_display *out, size_t capacity) {
+    if (!out) return -1;
+    if (g_getenv("WAYLAND_DISPLAY")) return 0; // Portal owns selection.
+    std::unique_ptr<Display, decltype(&XCloseDisplay)> display(XOpenDisplay(nullptr), &XCloseDisplay);
+    if (!display) return -1;
+    Screens screens(display.get());
+    size_t count=0;
+    for (int i=0; i<screens.count && count<capacity; ++i) {
+        const auto &s=screens.items[i];
+        if (s.name && s.width>0 && s.height>0)
+            out[count++]={s.name,s.x,s.y,uint32_t(s.width),uint32_t(s.height)};
+    }
+    return int32_t(count);
+}
+
 struct HostPlatform::Impl {
     netgo::remote::VideoProfile quality = netgo::remote::defaultProfile;
     std::function<bool()> active;
@@ -154,7 +183,23 @@ struct HostPlatform::Impl {
     bool persistent = false;
     bool wayland = false;
     Display *display = nullptr;
-    int screen = 0;
+    int screen = 0, left = 0, top = 0;
+    uint64_t selected = 0;
+    void selectScreen() {
+        if (!selected) return;
+        require(!wayland && display, "remote_invalid_display");
+        Screens screens(display);
+        for (int i=0;i<screens.count;++i) {
+            const auto &s=screens.items[i];
+            if (s.name!=selected || s.width<=0 || s.height<=0 || s.x<0 || s.y<0) continue;
+            sourceWidth=uint32_t(s.width);
+            sourceHeight=uint32_t(s.height);
+            left=s.x;
+            top=s.y;
+            return;
+        }
+        throw std::runtime_error("remote_invalid_display");
+    }
     netgo::remote::WheelAccumulator wheel;
     uint32_t width = 0, height = 0, sourceWidth = 0, sourceHeight = 0, node = 0;
     GDBusConnection *bus = nullptr;
@@ -387,6 +432,7 @@ struct HostPlatform::Impl {
         close();
         caps = c;
         require(!wayland || !session.empty(), "remote_portal_unavailable");
+        selectScreen();
         auto scale = std::min(1.0, std::min(1280.0 / sourceWidth, 720.0 / sourceHeight));
         width = uint32_t(sourceWidth * scale) & ~1u;
         height = uint32_t(sourceHeight * scale) & ~1u;
@@ -394,7 +440,10 @@ struct HostPlatform::Impl {
         std::string source = wayland ? "pipewiresrc fd=" + std::to_string(fd) +
                                            " path=" + std::to_string(node) + " do-timestamp=true"
                                      : "ximagesrc use-damage=false show-pointer=true";
-        quality = netgo::remote::selectedProfile(nextHostQuality.load());
+        if (selected) {
+            source += " startx=" + std::to_string(left) + " starty=" + std::to_string(top)
+                + " endx=" + std::to_string(left+sourceWidth-1) + " endy=" + std::to_string(top+sourceHeight-1);
+        }
         const auto bitrate = std::to_string(quality.bitrate(width, height) / 1000);
         const auto frames = std::to_string(quality.fps);
         std::vector<std::string> codecs = {
@@ -436,7 +485,11 @@ struct HostPlatform::Impl {
         throw std::runtime_error("remote_linux_encoder_unavailable");
     }
 };
-HostPlatform::HostPlatform() : impl_(std::make_unique<Impl>()) {}
+HostPlatform::HostPlatform(uint32_t quality, uint64_t display) : impl_(std::make_unique<Impl>()) {
+    impl_->quality = netgo::remote::selectedProfile(quality);
+    impl_->selected = display;
+    impl_->selectScreen();
+}
 HostPlatform::~HostPlatform() = default;
 uint32_t HostPlatform::prepare(uint32_t caps, const std::filesystem::path &path, bool persistent,
                                std::function<bool()> active) {
@@ -513,7 +566,7 @@ int32_t HostPlatform::input(const Json &e, const std::function<bool()> &active) 
             p.notify("NotifyPointerMotionAbsolute",
                      g_variant_new("(o@a{sv}udd)", p.session.c_str(), options(), p.node, x, y));
         else {
-            XTestFakeMotionEvent(p.display, p.screen, int(x), int(y), CurrentTime);
+            XTestFakeMotionEvent(p.display, p.screen, p.left + int(x), p.top + int(y), CurrentTime);
             XFlush(p.display);
         }
         return NG_REMOTE_INPUT_APPLIED;

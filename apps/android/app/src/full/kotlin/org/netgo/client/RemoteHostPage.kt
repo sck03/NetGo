@@ -4,26 +4,27 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal fun JSONObject.remoteActiveFor(site: String) =
-    site.isNotEmpty() && opt("site_id") == site && opt("remote_active") == true
+    site.isNotEmpty() && opt("site_id") == site && opt("remote_active") == true && optString("state") in ClientContract.activeStates
 
-internal fun JSONObject.remoteReadyFor(site: String) = remoteActiveFor(site) && opt("remote_ready") == true
+internal fun JSONObject.remoteReadyFor(site: String) = remoteActiveFor(site) && opt("remote_ready") == true && optString("state") in ClientContract.readyStates
 
 data class RemoteHost(val id: String, val name: String, val status: String, val capabilities: Int,
                       val desktopScope: String = "", val connectError: String = "", val requireConsent: Boolean? = null) {
     private val consent get() = when (requireConsent) { true -> "需本机确认"; false -> "授权免确认"; null -> "确认方式未知" }
-    val ready get() = status == "ready" && capabilities and 1 != 0 && connectError.isEmpty()
-    val label get() = name + " · " + (if (connectError.isNotEmpty()) remoteAccessMessage(connectError) else when (status) {
+    val ready get() = status == "ready" && capabilities and ClientContract.view != 0 && connectError.isEmpty()
+    val availability get() = if (connectError.isNotEmpty()) remoteAccessMessage(connectError) else when (status) {
         "ready" -> "可连接"; "busy" -> "正在使用"; "offline" -> "主机失联"; "vpn_disconnected" -> "VPN 未连接"; "disabled" -> "共享已关闭"; else -> "状态未知"
-    }) + " · $consent · " + if (desktopScope == "logged_in_user") "已登录用户桌面" else "桌面范围未知"
+    }
+    val label get() = "$name · $availability · $consent · " + if (desktopScope == "logged_in_user") "已登录用户桌面" else "桌面范围未知"
 }
 
 class RemoteHostPage private constructor(private val changes: List<RemoteHost>, val after: String) {
     fun merged(previous: List<RemoteHost> = emptyList()): List<RemoteHost> {
         val byId = previous.associateByTo(linkedMapOf()) { it.id }
         for (host in changes) {
-            if (host.capabilities and 1 != 0 || host.id in byId) byId[host.id] = host
+            if (host.capabilities and ClientContract.view != 0 || host.id in byId) byId[host.id] = host
         }
-        return byId.values.filter { it.capabilities and 1 != 0 }
+        return byId.values.filter { it.capabilities and ClientContract.view != 0 }
     }
 
     companion object {

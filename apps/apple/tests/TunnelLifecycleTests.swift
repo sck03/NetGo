@@ -1,7 +1,18 @@
 import Foundation
 
 @main struct TunnelLifecycleTests {
-    static func main() {
+    static func main() throws {
+        struct Fixture: Decodable {
+            struct State: Decodable { let state: String; let active: Bool; let ready: Bool }
+            let states: [State]
+        }
+        let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: data)
+        for sample in fixture.states {
+            precondition(ClientContract.activeStates.contains(sample.state) == sample.active)
+            precondition(ClientContract.readyStates.contains(sample.state) == sample.ready)
+        }
+
         var completed = 0, terminated = 0
         let ready = TunnelLifecycle(completion: { error in precondition(error == nil); completed += 1 }, terminate: { _ in terminated += 1 })
         ready.update(state: "probing", message: "")
@@ -15,6 +26,14 @@ import Foundation
         ready.update(state: "failed", message: "lease_expired")
         ready.update(state: "failed", message: "lease_expired")
         precondition(completed == 1 && terminated == 1)
+        var degradedReady = false
+        let degraded = TunnelLifecycle(completion: { error in precondition(error == nil); degradedReady = true },
+                                       terminate: { _ in preconditionFailure("usable path must stay active") })
+        degraded.networkApplied()
+        degraded.update(state: "negotiating", message: "")
+        precondition(!degradedReady)
+        degraded.update(state: "degraded", message: "")
+        precondition(degradedReady)
         let failed = TunnelLifecycle(completion: { error in precondition(error != nil); completed += 1 }, terminate: { _ in terminated += 1 })
         failed.update(state: "failed", message: "invalid_password")
         failed.stop()

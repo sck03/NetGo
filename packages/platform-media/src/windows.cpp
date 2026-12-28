@@ -20,6 +20,7 @@ struct Media {
  std::unique_ptr<netgo::desktop::HostCapture> host;
  ng_media_frame sink=nullptr;void *sinkContext=nullptr;
  unsigned width=0,height=0,fps=30,caps=0,quality=0,reportedWidth=0,reportedHeight=0;
+ std::wstring display;
  std::string textPending;size_t textOffset=0;
  std::deque<std::vector<uint8_t>> audio;
  // The frame sink borrows pixels only until the callback returns.
@@ -28,6 +29,18 @@ struct Media {
  void ensureWorker(){if(!worker)worker=std::make_unique<netgo::video::MediaWorker>(mediaRuntime);}
  void close(){if(host)host->input.release();textPending.clear();textOffset=0;capture.reset();host.reset();decoder.reset();playback.reset();loopback.reset();audio.clear();std::vector<uint8_t>().swap(pixels);worker.reset();}
 };
+struct DisplayList {
+ ng_media_display *out;
+ size_t capacity, count;
+};
+BOOL CALLBACK appendDisplay(HMONITOR monitor, HDC, LPRECT bounds, LPARAM context) {
+ auto &list = *reinterpret_cast<DisplayList *>(context);
+ if (list.count < list.capacity) {
+  list.out[list.count++] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(monitor)),
+   bounds->left, bounds->top, uint32_t(bounds->right - bounds->left), uint32_t(bounds->bottom - bounds->top)};
+ }
+ return TRUE;
+}
 void captureFrame(void *pointer,const netgo::capture::Surface &surface) noexcept {
  auto &media=*static_cast<Media *>(pointer);netgo::desktop::HostCapture::read(media.host.get(),surface);
  media.width=media.host->frame.width;media.height=media.host->frame.height;
@@ -46,7 +59,25 @@ EXPORT void *ng_media_create(){try{return new Media;}catch(...){return nullptr;}
 EXPORT void ng_media_destroy(void *pointer){delete static_cast<Media *>(pointer);}
 EXPORT int32_t ng_media_prepare_host(void *pointer,uint32_t caps,int32_t (*active)(void *),void *context,uint32_t *actual){if(!pointer||!actual||!active||!active(context)||!static_cast<Media *>(pointer)->live())return -1;*actual=caps;return 0;}
 EXPORT int32_t ng_media_session_active(void *pointer){return pointer&&static_cast<Media *>(pointer)->live()?1:0;}
-EXPORT int32_t ng_media_quality(void *pointer,uint32_t quality){if(!pointer||quality>4)return -1;static_cast<Media *>(pointer)->quality=quality;return 0;}
+EXPORT int32_t ng_media_displays(ng_media_display *out, size_t capacity) {
+ DisplayList list{out, capacity, 0};
+ if (!out || !EnumDisplayMonitors(nullptr, nullptr, appendDisplay, reinterpret_cast<LPARAM>(&list))) return -1;
+ return int32_t(list.count);
+}
+EXPORT int32_t ng_media_configure_host(void *pointer, uint32_t quality, uint64_t display) {
+ try {
+  if (!pointer || quality > 4) return -1;
+  auto &media = *static_cast<Media *>(pointer);
+  media.quality = quality;
+  if (display) {
+   MONITORINFOEXW info{};
+   info.cbSize = sizeof(info);
+   if (!GetMonitorInfoW(reinterpret_cast<HMONITOR>(uintptr_t(display)), &info)) return -1;
+   media.display = info.szDevice;
+  }
+  return 0;
+ } catch (...) { return -1; }
+}
 EXPORT void ng_media_close(void *pointer){if(pointer)static_cast<Media *>(pointer)->close();}
 EXPORT int32_t ng_media_viewer_open(void *pointer,uint32_t width,uint32_t height,uint32_t fps,uint32_t caps,ng_media_frame sink,void *context){try{
  auto &media=*static_cast<Media *>(pointer);media.ensureWorker();media.sink=sink;media.sinkContext=context;media.caps=caps;
@@ -62,8 +93,9 @@ EXPORT int32_t ng_media_video(void *pointer,const uint8_t *bytes,size_t size,int
 EXPORT int32_t ng_media_audio(void *pointer,const uint8_t *bytes,size_t size){try{auto &media=*static_cast<Media *>(pointer);if(!media.playback)media.playback=std::make_unique<netgo::audio::Stream>(false);media.playback->play(bytes,size);return 0;}catch(...){return -1;}}
 EXPORT int32_t ng_media_host_open(void *pointer,uint32_t caps,uint32_t *width,uint32_t *height,uint32_t *fps){try{
  auto &media=*static_cast<Media *>(pointer);if(!media.live())return -1;media.ensureWorker();media.caps=caps;
+ media.width=media.height=0;
  media.host=std::make_unique<netgo::desktop::HostCapture>(mediaRuntime,netgo::remote::selectedProfile(media.quality));media.host->allowed=[&media]{return media.live();};
- media.capture=std::make_unique<netgo::capture::DesktopCapture>();if(media.capture->open()!=netgo::capture::Result::frame)return -1;
+ media.capture=std::make_unique<netgo::capture::DesktopCapture>();if(media.capture->open(media.display)!=netgo::capture::Result::frame)return -1;
  const auto until=netgo::Clock::now()+std::chrono::seconds(3);while((!media.width||!media.height)&&netgo::Clock::now()<until)captureNext(media);
  if(!media.width||!media.height)return -1;media.fps=media.host->quality.fps;*width=media.width;*height=media.height;*fps=media.fps;media.reportedWidth=media.width;media.reportedHeight=media.height;
  if(caps&4){try{media.loopback=std::make_unique<netgo::audio::Stream>(true);}catch(...){media.loopback.reset();}}return 0;

@@ -17,15 +17,50 @@ class RemoteHostPageTest {
     }
 
     @Test fun remoteActionsRequireActiveSelectedSite() {
-        val status = JSONObject().put("site_id", "alpha").put("remote_active", true).put("remote_ready", true)
+        val status = JSONObject().put("state", "connected").put("site_id", "alpha").put("remote_active", true).put("remote_ready", true)
         assertTrue(status.remoteReadyFor("alpha"))
         assertFalse(status.remoteActiveFor("beta"))
         assertFalse(status.remoteReadyFor(""))
-        status.put("remote_ready", false)
+        status.put("state", "negotiating")
+        assertFalse(status.remoteReadyFor("alpha"))
+        status.put("state", "degraded")
+        assertTrue(status.remoteReadyFor("alpha"))
+        status.put("state", "recovering").put("remote_ready", false)
         assertTrue(status.remoteActiveFor("alpha")) // recovering: keep the existing session only
         assertFalse(status.remoteReadyFor("alpha"))
-        status.put("remote_ready", true).put("remote_active", "true")
+        status.put("state", "connected").put("remote_ready", true).put("remote_active", "true")
         assertFalse(status.remoteReadyFor("alpha"))
+    }
+
+    @Test fun rustConnectionStateContract() {
+        val states = JSONObject(checkNotNull(javaClass.getResourceAsStream("/connection.json"))
+            .bufferedReader().use { it.readText() }).getJSONArray("states")
+        for (i in 0 until states.length()) {
+            val state = states.getJSONObject(i)
+            val status = JSONObject().put("state", state.getString("state")).put("site_id", "site")
+                .put("remote_active", true).put("remote_ready", true)
+            assertEquals(state.getBoolean("active"), status.remoteActiveFor("site"))
+            assertEquals(state.getBoolean("ready"), status.remoteReadyFor("site"))
+        }
+    }
+
+    @Test fun transferProgressUsesTaskIdentityAndNullableEta() {
+        val queue = TransferQueue()
+        val event = JSONObject().put("action", "download").put("transfer_id", 1).put("name", "file")
+            .put("queued", true).put("bytes", 0).put("size", 0).put("bytes_per_second", 0)
+            .put("eta_seconds", JSONObject.NULL)
+        queue.receive(event)
+        assertEquals(null, queue.rows.single().progress.etaSeconds)
+        queue.receive(event.put("queued", false).put("size", 122880).put("bytes", 81920)
+            .put("bytes_per_second", 40960).put("eta_seconds", 1))
+        assertEquals(1L, queue.rows.single().progress.etaSeconds)
+        queue.receive(event.put("done", true))
+        queue.receive(event.put("done", false).put("transfer_id", 2))
+        queue.drain()
+        assertEquals(2, queue.rows.size)
+        assertTrue(queue.rows.all { it.done })
+        assertEquals("remote_transfer_cancelled", queue.rows.first().error)
+        assertEquals("", queue.rows.last().error)
     }
 
     @Test fun remoteStatusContract() {

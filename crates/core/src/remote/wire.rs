@@ -1,4 +1,4 @@
-//! Pinned TLS 1.3 and bounded NGR3 framing. Only complete pictures reach a decoder.
+//! Pinned TLS 1.3 and bounded NGR5 framing. Only complete pictures reach a decoder.
 use ed25519_dalek::{SigningKey, pkcs8::EncodePrivateKey};
 use netgo_domain::{Error, Result};
 use rustls::{
@@ -31,6 +31,9 @@ pub const INPUT_RESULT: u32 = 13;
 pub const INPUT_RELEASE: u32 = 14;
 pub const KEYFRAME: u32 = 15;
 pub const FRAGMENT: u32 = 16;
+pub const FILE_WRITE: u32 = 17;
+pub const FILE_DATA: u32 = 18;
+pub const FILE_METADATA: usize = 1024;
 pub const MAX_PICTURE: usize = 4 * 1024 * 1024;
 pub const FRAGMENT_BYTES: usize = 32768;
 #[derive(Clone, Debug)]
@@ -296,19 +299,7 @@ impl Listener {
     }
 }
 pub async fn send<W: AsyncWrite + Unpin>(writer: &mut W, message: &Message) -> Result<()> {
-    validate(message.kind, message.body.len())?;
-    let mut header = [0; 12];
-    header[..4].copy_from_slice(b"NGR3");
-    header[4..8].copy_from_slice(&message.kind.to_be_bytes());
-    header[8..12].copy_from_slice(&(message.body.len() as u32).to_be_bytes());
-    tokio::time::timeout(Duration::from_secs(3), async {
-        writer.write_all(&header).await?;
-        writer.write_all(&message.body).await?;
-        Ok::<_, std::io::Error>(())
-    })
-    .await
-    .map_err(|_| Error::Unavailable("remote_transport_timeout"))??;
-    Ok(())
+    send_authorized(writer, message, &|_| true).await
 }
 async fn send_authorized<W: AsyncWrite + Unpin>(
     writer: &mut W,
@@ -317,7 +308,7 @@ async fn send_authorized<W: AsyncWrite + Unpin>(
 ) -> Result<()> {
     validate(message.kind, message.body.len())?;
     let mut header = [0; 12];
-    header[..4].copy_from_slice(b"NGR3");
+    header[..4].copy_from_slice(b"NGR5");
     header[4..8].copy_from_slice(&message.kind.to_be_bytes());
     header[8..12].copy_from_slice(&(message.body.len() as u32).to_be_bytes());
     let started = crate::clock::millis();
@@ -328,7 +319,15 @@ async fn send_authorized<W: AsyncWrite + Unpin>(
         let write = writer.write_all(chunk);
         tokio::pin!(write);
         loop {
-            tokio::select! {result=&mut write=>{result?;break;},_=tokio::time::sleep(Duration::from_millis(50))=>{if !allowed(message){return Err(Error::Forbidden);}if crate::clock::millis().saturating_sub(started)>3000{return Err(Error::Unavailable("remote_transport_timeout"));}}}
+            tokio::select! {
+                result = &mut write => { result?; break; },
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                    if !allowed(message) { return Err(Error::Forbidden); }
+                    if crate::clock::millis().saturating_sub(started) > 3000 {
+                        return Err(Error::Unavailable("remote_transport_timeout"));
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -338,7 +337,7 @@ pub async fn receive<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message> {
     reader.read_exact(&mut header[..1]).await?;
     tokio::time::timeout(Duration::from_secs(3), async {
         reader.read_exact(&mut header[1..]).await?;
-        if &header[..4] != b"NGR3" {
+        if &header[..4] != b"NGR5" {
             return Err(Error::Protocol);
         }
         let kind = u32::from_be_bytes(header[4..8].try_into().expect("header"));
@@ -352,7 +351,9 @@ pub async fn receive<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message> {
     .map_err(|_| Error::Unavailable("remote_transport_timeout"))?
 }
 fn validate(kind: u32, length: usize) -> Result<()> {
-    if !(1..=16).contains(&kind)
+    if !(HELLO..=FILE_DATA).contains(&kind)
+        || (matches!(kind, FILE_WRITE | FILE_DATA)
+            && !(3..=2 + FILE_METADATA + super::files::CHUNK).contains(&length))
         || length > MAX_PICTURE
         || (kind != VIDEO && length > 65536)
         || (kind == KEYFRAME && length != 0)
@@ -369,9 +370,6 @@ pub struct Channels {
     tasks: Vec<JoinHandle<()>>,
 }
 impl Channels {
-    pub fn new(stream: TlsStream<TcpStream>) -> Self {
-        Self::authorized(stream, Arc::new(|_| true))
-    }
     pub fn authorized(
         stream: TlsStream<TcpStream>,
         allowed: Arc<dyn Fn(&Message) -> bool + Send + Sync>,
@@ -390,7 +388,23 @@ impl Channels {
                 }
             }
         });
-        let write=crate::runtime().spawn(async move {loop {let message=tokio::select!{biased;message=high.recv()=>message,message=low.recv()=>message};let Some(message)=message else{break};if let Err(error)=send_authorized(&mut writer,&message,allowed.as_ref()).await{let _=errors.send(Err(error)).await;break;}}});
+        let write = crate::runtime().spawn(async move {
+            loop {
+                let message = tokio::select! {
+                    biased;
+                    message = high.recv() => message,
+                    message = low.recv() => message,
+                };
+                let Some(message) = message else { break };
+                if let Err(error) = send_authorized(&mut writer, &message, allowed.as_ref()).await {
+                    let _ = errors.send(Err(error)).await;
+                    break;
+                }
+                if message.kind == CLOSE {
+                    break;
+                }
+            }
+        });
         Self {
             urgent,
             bulk,
@@ -398,30 +412,33 @@ impl Channels {
             tasks: vec![read, write],
         }
     }
-    pub async fn picture(&self, bytes: Arc<Vec<u8>>) -> Result<()> {
-        if bytes.is_empty() || bytes.len() > MAX_PICTURE {
-            return Err(Error::Invalid("remote_invalid_video"));
-        }
-        for (index, fragment) in bytes.chunks(FRAGMENT_BYTES).enumerate() {
-            let mut body = Vec::with_capacity(fragment.len() + 8);
-            body.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-            body.extend_from_slice(&((index * FRAGMENT_BYTES) as u32).to_be_bytes());
-            body.extend_from_slice(fragment);
-            self.bulk
-                .send(Message {
-                    kind: FRAGMENT,
-                    body,
-                })
-                .await
-                .map_err(|_| Error::Cancelled)?;
-        }
-        Ok(())
+    /// Reliable control traffic must be queued before its deadline or reset the session.
+    pub async fn send_control(&self, message: Message) -> Result<()> {
+        self.urgent
+            .send_timeout(message, Duration::from_millis(250))
+            .await
+            .map_err(|error| match error {
+                mpsc::error::SendTimeoutError::Timeout(_) => {
+                    Error::Unavailable("remote_control_timeout")
+                }
+                mpsc::error::SendTimeoutError::Closed(_) => Error::Cancelled,
+            })
     }
     pub async fn stop(mut self) {
-        let _ = self.urgent.try_send(Message {
-            kind: CLOSE,
-            body: vec![],
-        });
+        if self
+            .urgent
+            .try_send(Message {
+                kind: CLOSE,
+                body: vec![],
+            })
+            .is_ok()
+            && let Some(writer) = self.tasks.last_mut()
+            && tokio::time::timeout(Duration::from_millis(100), writer)
+                .await
+                .is_ok()
+        {
+            self.tasks.pop();
+        }
         for task in self.tasks.drain(..) {
             task.abort();
             let _ = task.await;
@@ -435,19 +452,30 @@ impl Drop for Channels {
         }
     }
 }
+pub async fn send_picture(queue: &mpsc::Sender<Message>, bytes: &[u8]) -> Result<()> {
+    if bytes.is_empty() || bytes.len() > MAX_PICTURE {
+        return Err(Error::Invalid("remote_invalid_video"));
+    }
+    for (index, fragment) in bytes.chunks(FRAGMENT_BYTES).enumerate() {
+        let mut body = Vec::with_capacity(fragment.len() + 8);
+        body.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        body.extend_from_slice(&((index * FRAGMENT_BYTES) as u32).to_be_bytes());
+        body.extend_from_slice(fragment);
+        queue
+            .send(Message {
+                kind: FRAGMENT,
+                body,
+            })
+            .await
+            .map_err(|_| Error::Cancelled)?;
+    }
+    Ok(())
+}
+#[derive(Default)]
 pub struct Picture {
     bytes: Vec<u8>,
     total: usize,
     started: u64,
-}
-impl Default for Picture {
-    fn default() -> Self {
-        Self {
-            bytes: vec![],
-            total: 0,
-            started: 0,
-        }
-    }
 }
 impl Picture {
     pub fn accept(&mut self, body: &[u8]) -> Result<Option<Vec<u8>>> {

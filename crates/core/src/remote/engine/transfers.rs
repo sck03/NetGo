@@ -1,9 +1,12 @@
+//! File I/O is serialized on each side. A window bounds both memory and outstanding work.
 use super::*;
 
+const WINDOW: usize = 4;
+type Replies = mpsc::Sender<TransferPacket>;
+
 pub(super) struct Rpc {
-    urgent: mpsc::Sender<Message>,
-    bulk: mpsc::Sender<Message>,
-    pending: tokio::sync::Mutex<BTreeMap<u64, oneshot::Sender<Value>>>,
+    queue: mpsc::Sender<Message>,
+    pending: Mutex<Option<(u64, Replies)>>,
     next: AtomicU64,
     gate: Arc<Gate>,
 }
@@ -11,284 +14,298 @@ pub(super) struct Rpc {
 impl Rpc {
     pub(super) fn new(channels: &Channels, gate: Arc<Gate>) -> Arc<Self> {
         Arc::new(Self {
-            urgent: channels.urgent.clone(),
-            bulk: channels.bulk.clone(),
-            pending: tokio::sync::Mutex::new(BTreeMap::new()),
+            queue: channels.bulk.clone(),
+            pending: Mutex::default(),
             next: AtomicU64::new(1),
             gate,
         })
     }
-    pub(super) async fn complete(&self, response: Value) {
-        if let Some(id) = response["id"].as_u64()
-            && let Some(waiter) = self.pending.lock().await.remove(&id)
+
+    pub(super) fn complete(&self, response: TransferPacket) -> Result<()> {
+        let id = response.meta["id"].as_u64().ok_or(Error::Protocol)?;
+        if let Some((waiting, tx)) = self.pending.lock().map_err(|_| Error::Cancelled)?.as_ref()
+            && *waiting == id
+            && let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(response)
         {
-            let _ = waiter.send(response);
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+
+    // The sole file worker issues one window at a time. Cancellation travels through
+    // the same FIFO as opens/writes so it can never overtake its own reservation.
+    fn exchange(
+        &self,
+        requests: Vec<TransferPacket>,
+        stop: &CancellationToken,
+    ) -> Result<Vec<TransferPacket>> {
+        let count = requests.len();
+        let writing = requests[0].meta["action"] == "file.write";
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, mut rx) = mpsc::channel(WINDOW);
+        *self.pending.lock().map_err(|_| Error::Cancelled)? = Some((id, tx));
+        let exchange = async {
+            for (index, mut packet) in requests.into_iter().enumerate() {
+                packet.meta["id"] = id.into();
+                let kind = if writing {
+                    packet.meta["ack"] = Value::Bool(index + 1 == count);
+                    wire::FILE_WRITE
+                } else {
+                    wire::COMMAND
+                };
+                self.queue
+                    .send(packet.encode(kind)?)
+                    .await
+                    .map_err(|_| Error::Cancelled)?;
+            }
+            let mut result = Vec::with_capacity(count);
+            for _ in 0..if writing { 1 } else { count } {
+                let mut packet = rx.recv().await.ok_or(Error::Cancelled)?;
+                if let Some(code) = packet.meta["error"].as_str() {
+                    return Err(Error::remote(code));
+                }
+                packet.meta = packet.meta["result"].take();
+                if !packet.meta.is_object() {
+                    return Err(Error::Protocol);
+                }
+                result.push(packet);
+            }
+            Ok(result)
+        };
+        let result = crate::runtime().block_on(async {
+            tokio::select! {
+                biased;
+                _ = self.gate.stop.cancelled() => Err(Error::Cancelled),
+                _ = stop.cancelled() => Err(Error::Cancelled),
+                _ = tokio::time::sleep(Duration::from_secs(8)) => Err(Error::Unavailable("remote_command_timeout")),
+                result = exchange => result,
+            }
+        });
+        self.pending.lock().map_err(|_| Error::Cancelled)?.take();
+        result
+    }
+
+    fn call(&self, meta: Value, stop: &CancellationToken) -> Result<Value> {
+        Ok(self
+            .exchange(vec![TransferPacket::json(meta)], stop)?
+            .remove(0)
+            .meta)
+    }
+}
+
+/// Shared by all native clients, including queued and terminal snapshots.
+#[derive(Default, serde::Serialize)]
+pub struct TransferProgress {
+    pub bytes: u64,
+    pub size: u64,
+    pub bytes_per_second: u64,
+    pub eta_seconds: Option<u64>,
+}
+
+struct Progress<'a> {
+    job: &'a Job,
+    events: &'a mpsc::Sender<Value>,
+    started: u64,
+    previous: u64,
+    bytes: u64,
+    size: u64,
+}
+
+impl Progress<'_> {
+    fn snapshot(&self, now: u64) -> Value {
+        let speed = self.bytes * 1000 / now.saturating_sub(self.started).max(1);
+        json!(TransferProgress {
+            bytes: self.bytes,
+            size: self.size,
+            bytes_per_second: speed,
+            eta_seconds: (speed != 0).then(|| self.size.saturating_sub(self.bytes).div_ceil(speed)),
+        })
+    }
+
+    fn advance(&mut self, offset: u64) {
+        self.bytes = offset;
+        let now = crate::clock::millis();
+        if now.saturating_sub(self.previous) >= 150 {
+            let mut event = self.snapshot(now);
+            event["done"] = false.into();
+            let _ = self.events.try_send(self.job.event(event));
+            self.previous = now;
         }
     }
-    async fn call(&self, mut request: Value, epoch: u64) -> Result<Value> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        request["id"] = id.into();
-        let message = Message::json(wire::COMMAND, &request)?;
-        let queue = if request["action"] == "file.write" {
-            &self.bulk
+
+    fn execute(&mut self, rpc: &Rpc) -> Result<Value> {
+        let command = &self.job.command;
+        let action = command["action"].as_str().unwrap_or("");
+        if self.job.stop.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if !rpc.gate.allows(request_capability(action)) {
+            return Err(Error::Forbidden);
+        }
+        if !matches!(action, "upload" | "download") {
+            return rpc.call(command.clone(), &self.job.stop);
+        }
+        let token = crypto::id();
+        let result = self.transfer(rpc, action == "upload", &token);
+        if result.is_err() && !rpc.gate.stop.is_cancelled() {
+            // The token is allocated locally, even an unacknowledged open can be undone.
+            let _ = rpc.call(
+                json!({"action":"file.cancel","token":token}),
+                &rpc.gate.stop,
+            );
+        }
+        result?;
+        Ok(self.snapshot(crate::clock::millis()))
+    }
+
+    fn transfer(&mut self, rpc: &Rpc, upload: bool, token: &str) -> Result<()> {
+        let job = self.job;
+        let name = &job.command["name"];
+        let path = PathBuf::from(
+            job.command["path"]
+                .as_str()
+                .ok_or(Error::Invalid("remote_invalid_path"))?,
+        );
+        let mut local = Files::new(
+            path.parent()
+                .ok_or(Error::Invalid("remote_invalid_path"))?
+                .to_path_buf(),
+        )?;
+        let local_name = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or(Error::Invalid("remote_invalid_file_name"))?;
+        let allowed = || {
+            !job.stop.is_cancelled()
+                && rpc
+                    .gate
+                    .allows(if upload { CAP_UPLOAD } else { CAP_DOWNLOAD })
+        };
+        let call = |meta| rpc.call(meta, &job.stop);
+        let open = |name: &str| json!({"action":"file.open","token":token,"name":name});
+        let remote_name = name
+            .as_str()
+            .ok_or(Error::Invalid("remote_invalid_file_name"))?;
+        let info = if upload {
+            local.execute(&open(local_name), allowed)?
         } else {
-            &self.urgent
+            call(open(remote_name))?
         };
-        let (sender, response) = oneshot::channel();
-        self.pending.lock().await.insert(id, sender);
-        let exchange = async {
-            queue.send(message).await.map_err(|_| Error::Cancelled)?;
-            let value = response.await.map_err(|_| Error::Cancelled)?;
-            if let Some(code) = value["error"].as_str() {
-                return Err(Error::Transport(code.into()));
+        self.size = info["size"]
+            .as_u64()
+            .filter(|n| *n <= files::MAX_FILE)
+            .ok_or(Error::Protocol)?;
+        let begin = json!({"action":"file.begin","token":token,"name":if upload {remote_name} else {local_name},"size":self.size});
+        if upload {
+            call(begin)?;
+        } else {
+            local.execute(&begin, allowed)?;
+        }
+        let mut digest = None;
+        // A zero-length file still has a final block carrying its digest.
+        loop {
+            if !allowed() {
+                return Err(Error::Cancelled);
             }
-            Ok(value["result"].clone())
-        };
-        let cancelled = async {
-            while self.gate.epoch.load(Ordering::Acquire) == epoch {
-                tokio::time::sleep(Duration::from_millis(25)).await;
+            let mut requests = Vec::with_capacity(WINDOW);
+            let mut end = self.bytes;
+            for _ in 0..WINDOW {
+                if upload {
+                    let chunk = local.read(token, end)?;
+                    digest = chunk.digest;
+                    if !chunk.bytes.is_empty() {
+                        requests.push(TransferPacket {
+                            meta: json!({"action":"file.write","token":token,"offset":end}),
+                            data: chunk.bytes,
+                        });
+                    }
+                } else {
+                    requests.push(TransferPacket::json(
+                        json!({"action":"file.read","token":token,"offset":end}),
+                    ));
+                }
+                end = (end + files::CHUNK as u64).min(self.size);
+                if end == self.size {
+                    break;
+                }
             }
-        };
-        // The deadline includes time spent waiting for outbound queue capacity.
-        let result = tokio::select! {
-            biased;
-            _ = self.gate.stop.cancelled() => Err(Error::Cancelled),
-            _ = cancelled => Err(Error::Cancelled),
-            _ = tokio::time::sleep(Duration::from_secs(8)) => Err(Error::Unavailable("remote_command_timeout")),
-            result = exchange => result,
-        };
-        self.pending.lock().await.remove(&id);
-        result
+            if upload {
+                if !requests.is_empty()
+                    && rpc.exchange(requests, &job.stop)?[0].meta["offset"] != end
+                {
+                    return Err(Error::Invalid("remote_file_offset"));
+                }
+            } else {
+                let mut offset = self.bytes;
+                for reply in rpc.exchange(requests, &job.stop)? {
+                    if !allowed() {
+                        return Err(Error::Cancelled);
+                    }
+                    if reply.meta["offset"] != offset
+                        || reply.data.len() as u64 != (self.size - offset).min(files::CHUNK as u64)
+                    {
+                        return Err(Error::Invalid("remote_file_offset"));
+                    }
+                    if !reply.data.is_empty() {
+                        offset = local.write(token, offset, &reply.data)?;
+                    }
+                    digest = reply.meta["sha256"].as_str().map(str::to_owned);
+                }
+                if offset != end {
+                    return Err(Error::Invalid("remote_file_offset"));
+                }
+            }
+            self.advance(end);
+            if end == self.size {
+                break;
+            }
+        }
+        let commit =
+            json!({"action":"file.commit","token":token,"sha256":digest.ok_or(Error::Protocol)?});
+        if upload {
+            call(commit)?;
+        } else {
+            local.execute(&commit, allowed)?;
+        }
+        Ok(())
     }
 }
 
 pub(super) fn viewer_files(
     rpc: Arc<Rpc>,
-    commands: std::sync::mpsc::Receiver<Value>,
+    jobs: Arc<Jobs>,
+    commands: std::sync::mpsc::Receiver<Job>,
     events: mpsc::Sender<Value>,
 ) {
-    let mut transfer_id = 0u64;
-    while let Ok(command) = commands.recv() {
-        transfer_id += 1;
+    while let Ok(job) = commands.recv() {
         if rpc.gate.stop.is_cancelled() {
             break;
         }
-        let action = command["action"].as_str().unwrap_or("");
-        let epoch = rpc.gate.epoch.load(Ordering::Acquire);
-        let required = match action {
-            "upload" => CAP_UPLOAD,
-            "download" | "file.list" => CAP_DOWNLOAD,
-            "cancel" => CAP_VIEW,
-            _ => CAP_CLIPBOARD,
+        let started = crate::clock::millis();
+        let mut progress = Progress {
+            job: &job,
+            events: &events,
+            started,
+            previous: started,
+            bytes: 0,
+            size: 0,
         };
-        let mut offset = 0u64;
-        let mut size = 0u64;
-        let mut progress = crate::clock::millis();
-        let mut execute = || -> Result<Value> {
-            if !rpc.gate.allows(required) {
-                return Err(Error::Forbidden);
-            }
-            let call = |value| crate::runtime().block_on(rpc.call(value, epoch));
-            if action == "cancel" {
-                return call(json!({"action":"file.cancel"}));
-            }
-            if action == "clipboard.get" || action == "clipboard.set" || action == "file.list" {
-                return call(command.clone());
-            }
-            let path = PathBuf::from(
-                command["path"]
-                    .as_str()
-                    .ok_or(Error::Invalid("remote_invalid_path"))?,
-            );
-            let name = command["name"]
-                .as_str()
-                .ok_or(Error::Invalid("remote_invalid_file_name"))?;
-            let mut local = Files::new(
-                path.parent()
-                    .ok_or(Error::Invalid("remote_invalid_path"))?
-                    .to_path_buf(),
-            )?;
-            let local_name = path
-                .file_name()
-                .and_then(|v| v.to_str())
-                .ok_or(Error::Invalid("remote_invalid_file_name"))?;
-            let mut offset_local = 0u64;
-            if action == "upload" {
-                let info = local
-                    .execute(&json!({"action":"file.open","name":local_name}), || {
-                        rpc.gate.allows(required)
-                    })?;
-                let total = info["size"].as_u64().ok_or(Error::Protocol)?;
-                size = total;
-                let remote = call(json!({"action":"file.begin","name":name,"size":total}))?;
-                let token = remote["token"].as_str().ok_or(Error::Protocol)?;
-                loop {
-                    let chunk = local.execute(
-                        &json!({"action":"file.read","token":info["token"],"offset":offset_local}),
-                        || rpc.gate.allows(required),
-                    )?;
-                    let bytes = crypto::decode(chunk["data"].as_str().ok_or(Error::Protocol)?)?;
-                    if !bytes.is_empty() {
-                        let written = call(
-                            json!({"action":"file.write","token":token,"offset":offset_local,"data":chunk["data"]}),
-                        )?;
-                        offset_local += bytes.len() as u64;
-                        offset = offset_local;
-                        if written["offset"] != offset_local {
-                            return Err(Error::Invalid("remote_file_offset"));
-                        }
-                    }
-                    if crate::clock::millis().saturating_sub(progress) > 150 {
-                        let _ = events.blocking_send(
-                            json!({"action":action,"transfer_id":transfer_id,"name":command["name"],"done":false,"bytes":offset_local,"size":total}),
-                        );
-                        progress = crate::clock::millis();
-                    }
-                    if chunk["done"] == true {
-                        call(
-                            json!({"action":"file.commit","token":token,"sha256":chunk["sha256"]}),
-                        )?;
-                        break;
-                    }
-                }
-                Ok(json!({"bytes":offset_local,"size":total}))
+        let mut event = progress.execute(&rpc).unwrap_or_else(|error| {
+            let mut event = progress.snapshot(crate::clock::millis());
+            event["error"] = if job.stop.is_cancelled() {
+                "remote_transfer_cancelled".into()
             } else {
-                let info = call(json!({"action":"file.open","name":name}))?;
-                let total = info["size"].as_u64().ok_or(Error::Protocol)?;
-                size = total;
-                let local_info = local.execute(
-                    &json!({"action":"file.begin","name":local_name,"size":total}),
-                    || rpc.gate.allows(required),
-                )?;
-                loop {
-                    let chunk = call(
-                        json!({"action":"file.read","token":info["token"],"offset":offset_local}),
-                    )?;
-                    if chunk["offset"] != offset_local {
-                        return Err(Error::Invalid("remote_file_offset"));
-                    }
-                    let data = crypto::decode(chunk["data"].as_str().ok_or(Error::Protocol)?)?;
-                    if !data.is_empty() {
-                        local.execute(&json!({"action":"file.write","token":local_info["token"],"offset":offset_local,"data":chunk["data"]}),||rpc.gate.allows(required))?;
-                        offset_local += data.len() as u64;
-                        offset = offset_local;
-                    }
-                    if crate::clock::millis().saturating_sub(progress) > 150 {
-                        let _ = events.blocking_send(
-                            json!({"action":action,"transfer_id":transfer_id,"name":command["name"],"done":false,"bytes":offset_local,"size":total}),
-                        );
-                        progress = crate::clock::millis();
-                    }
-                    if chunk["done"] == true {
-                        local.execute(&json!({"action":"file.commit","token":local_info["token"],"sha256":chunk["sha256"]}),||rpc.gate.allows(required))?;
-                        break;
-                    }
-                }
-                Ok(json!({"bytes":offset_local,"size":total}))
-            }
-        };
-        let mut event = match execute() {
-            Ok(mut value) => {
-                value["action"] = action.into();
-                value["done"] = true.into();
-                value
-            }
-            Err(error) => {
-                json!({"action":action,"done":true,"error":error.to_string(),"bytes":offset,"size":size})
-            }
-        };
-        if command["path"].is_string() {
-            event["path"] = command["path"].clone();
-            event["name"] = command["name"].clone();
-            event["transfer_id"] = transfer_id.into();
-        }
-        let _ = events.blocking_send(event);
-    }
-}
-pub(super) fn host_commands(
-    options: Arc<HostOptions>,
-    gate: Arc<Gate>,
-    directory: String,
-    requests: std::sync::mpsc::Receiver<Value>,
-    high: mpsc::Sender<Message>,
-    bulk: mpsc::Sender<Message>,
-) {
-    let mut files = None;
-    while let Ok(request) = requests.recv() {
-        if gate.stop.is_cancelled() {
+                error.to_string().into()
+            };
+            event
+        });
+        event["done"] = true.into();
+        jobs.finish(job.id);
+        if events.blocking_send(job.event(event)).is_err() {
             break;
         }
-        let epoch = gate.epoch.load(Ordering::Acquire);
-        let action = request["action"].as_str().unwrap_or("");
-        let required = match action {
-            "file.begin" | "file.write" | "file.commit" => CAP_UPLOAD,
-            "file.list" | "file.open" | "file.read" => CAP_DOWNLOAD,
-            "file.cancel" => CAP_VIEW,
-            _ => CAP_CLIPBOARD,
-        };
-        let execute = (|| -> Result<Value> {
-            if !gate.allows(required) {
-                return Err(Error::Forbidden);
-            }
-            if action.starts_with("clipboard.") {
-                let callback = options
-                    .clipboard
-                    .ok_or(Error::Unavailable("remote_clipboard_unavailable"))?;
-                let context = ActiveContext {
-                    gate: gate.clone(),
-                    cap: CAP_CLIPBOARD,
-                    epoch,
-                };
-                let text = request["text"].as_str().unwrap_or("");
-                if text.len() > 8192 || text.contains('\0') {
-                    return Err(Error::Invalid("remote_clipboard_too_large"));
-                }
-                let mut output = vec![0; 8192];
-                let mut length = 0;
-                if unsafe {
-                    callback(
-                        options.context,
-                        i32::from(action == "clipboard.get"),
-                        text.as_ptr().cast(),
-                        text.len(),
-                        output.as_mut_ptr().cast(),
-                        output.len(),
-                        &mut length,
-                        Some(active),
-                        (&context as *const ActiveContext).cast_mut().cast(),
-                    )
-                } != 0
-                    || length > output.len()
-                {
-                    return Err(Error::Unavailable("remote_clipboard_failed"));
-                }
-                return Ok(if action == "clipboard.get" {
-                    json!({"text":std::str::from_utf8(&output[..length]).map_err(|_|Error::Invalid("invalid_utf8"))?})
-                } else {
-                    json!({"done":true})
-                });
-            }
-            if directory.is_empty() {
-                return Err(Error::Unavailable("remote_files_unavailable"));
-            }
-            if files.is_none() {
-                files = Some(Files::new(PathBuf::from(&directory))?);
-            }
-            files.as_mut().expect("created").execute(&request, || {
-                gate.allows(required) && gate.epoch.load(Ordering::Acquire) == epoch
-            })
-        })();
-        let value = match execute {
-            Ok(value) => json!({"id":request["id"],"result":value,"_required_cap":required}),
-            Err(error) => {
-                json!({"id":request["id"],"error":error.to_string(),"_required_cap":CAP_VIEW})
-            }
-        };
-        let queue = if action == "file.read" { &bulk } else { &high };
-        if let Ok(message) = Message::json(wire::RESPONSE, &value) {
-            if queue.blocking_send(message).is_err() {
-                break;
-            }
-        }
     }
 }
+
+mod receiver;
+pub(super) use receiver::host_commands;

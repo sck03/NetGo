@@ -13,6 +13,8 @@ internal data class DirectRequest(val invite: String, val capabilities: Int)
 internal open class ClientViewModel : ViewModel() {
     var pendingDirect by mutableStateOf<DirectRequest?>(null)
     var directInvitation by mutableStateOf("")
+    var lastTransfers by mutableStateOf<TransferQueue?>(null)
+        private set
     var documentPickerActive = false
     var remote by mutableStateOf<RemoteSessionState?>(null)
         private set
@@ -29,7 +31,7 @@ internal open class ClientViewModel : ViewModel() {
     }
 
     fun closeRemote() {
-        remote?.close()
+        remote?.let { lastTransfers = it.queue; it.close() }
         remote = null
         documentPickerActive = false
     }

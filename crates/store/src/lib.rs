@@ -6,8 +6,13 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -52,7 +57,8 @@ pub trait UnitOfWork {
     fn select(&self, query: Selection<'_>) -> Result<Vec<Value>>;
     fn generation(&self, controller: &str) -> Result<u64>;
     fn remote_count(&self) -> Result<u64>;
-    fn on_failure(&mut self, hook: Arc<dyn Fn() + Send + Sync>);
+    /// Run in commit order after releasing the writer. No hook runs on rollback.
+    fn after_commit(&mut self, hook: Box<dyn FnOnce() -> Result<()> + Send>);
     fn get(&self, kind: Kind, id: &str) -> Result<Option<Value>>;
     fn list(
         &self,
@@ -70,7 +76,7 @@ pub trait UnitOfWork {
     fn audit(&mut self, actor: &str, action: &str, object: &str, at: &str) -> Result<()>;
     fn audit_page(&self, before: i64, limit: usize) -> Result<Vec<Value>>;
     fn revision(&mut self, advance: bool) -> Result<u64>;
-    fn counts(&self) -> Result<Value>;
+    fn counts(&self) -> Result<BTreeMap<String, u64>>;
 }
 pub fn transaction<T>(
     repository: &dyn Repository,
@@ -109,6 +115,9 @@ pub fn put<T: Serialize>(unit: &mut dyn UnitOfWork, kind: Kind, id: &str, value:
 }
 pub struct Sqlite {
     connection: Mutex<Connection>,
+    readers: [Mutex<Connection>; 2],
+    next_reader: AtomicUsize,
+    deliveries: Mutex<Option<mpsc::Receiver<()>>>,
 }
 fn sql_error(error: rusqlite::Error) -> Error {
     Error::Storage(error.to_string())
@@ -185,9 +194,9 @@ impl Sqlite {
                 CREATE UNIQUE INDEX user_email ON users(lower(json_extract(data,'$.email')));
                 CREATE UNIQUE INDEX peer_wireguard_key ON peers(json_extract(data,'$.public_key'));
                 CREATE UNIQUE INDEX grant_binding ON remote_grants(owner,host);
-                CREATE UNIQUE INDEX remote_host_active ON remote_sessions(host) WHERE state IN ('issued','active');
+                CREATE UNIQUE INDEX remote_host_active ON remote_sessions(host) WHERE state!='closed';
                 CREATE INDEX remote_history ON remote_sessions(state,json_extract(data,'$.closed_at'),id);
-                PRAGMA application_id=1313296947; PRAGMA user_version=11; COMMIT;").map_err(sql_error)?;
+                PRAGMA application_id=1313296947; PRAGMA user_version=12; COMMIT;").map_err(sql_error)?;
         }
         connection
             .execute_batch(query::INDEXES)
@@ -197,7 +206,19 @@ impl Sqlite {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         }
+        let reader = || -> Result<_> {
+            let connection =
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(sql_error)?;
+            connection
+                .busy_timeout(std::time::Duration::from_secs(5))
+                .map_err(sql_error)?;
+            Ok(Mutex::new(connection))
+        };
         Ok(Self {
+            readers: [reader()?, reader()?],
+            next_reader: AtomicUsize::new(0),
+            deliveries: Mutex::default(),
             connection: Mutex::new(connection),
         })
     }
@@ -219,7 +240,7 @@ impl Sqlite {
 }
 struct SqlUnit<'a> {
     connection: &'a Connection,
-    hooks: Vec<Arc<dyn Fn() + Send + Sync>>,
+    hooks: Vec<Box<dyn FnOnce() -> Result<()> + Send>>,
 }
 impl Repository for Sqlite {
     fn run(
@@ -227,10 +248,13 @@ impl Repository for Sqlite {
         write: bool,
         action: &mut dyn FnMut(&mut dyn UnitOfWork) -> Result<()>,
     ) -> Result<()> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|_| Error::Storage("poisoned lock".into()))?;
+        let mut connection = if write {
+            &self.connection
+        } else {
+            &self.readers[self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len()]
+        }
+        .lock()
+        .map_err(|_| Error::Storage("poisoned lock".into()))?;
         let transaction = connection
             .transaction_with_behavior(if write {
                 TransactionBehavior::Immediate
@@ -245,19 +269,33 @@ impl Repository for Sqlite {
         let action = action(&mut unit);
         let hooks = std::mem::take(&mut unit.hooks);
         drop(unit);
-        let result = match action {
-            Ok(()) => transaction.commit().map_err(sql_error),
-            Err(error) => {
-                let _ = transaction.rollback();
-                Err(error)
-            }
-        };
-        if result.is_err() {
-            for hook in hooks {
-                hook();
-            }
+        action?;
+        if !write && !hooks.is_empty() {
+            return Err(Error::Storage(
+                "read transaction cannot schedule work".into(),
+            ));
         }
-        result
+        transaction.commit().map_err(sql_error)?;
+        if hooks.is_empty() {
+            return Ok(());
+        }
+        // Link deliveries while the commit order is known. The sender's drop
+        // unblocks the next writer even on an error or unwind.
+        let (turn, next) = mpsc::channel();
+        let previous = self
+            .deliveries
+            .lock()
+            .map_err(|_| Error::Storage("delivery queue poisoned".into()))?
+            .replace(next);
+        drop(connection);
+        if let Some(previous) = previous {
+            let _ = previous.recv();
+        }
+        for hook in hooks {
+            hook()?;
+        }
+        drop(turn);
+        Ok(())
     }
 }
 impl UnitOfWork for SqlUnit<'_> {
@@ -269,14 +307,16 @@ impl UnitOfWork for SqlUnit<'_> {
     }
     fn remote_count(&self) -> Result<u64> {
         self.connection
-            .query_row("SELECT count(*) FROM remote_sessions", [], |row| {
-                row.get::<_, i64>(0)
-            })
+            .query_row(
+                "SELECT count(*) FROM remote_sessions WHERE state!='closed' AND expires_ms>?",
+                [netgo_domain::now().timestamp_millis()],
+                |row| row.get::<_, i64>(0),
+            )
             .map_err(sql_error)?
             .try_into()
             .map_err(|_| Error::Storage("negative counter".into()))
     }
-    fn on_failure(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
+    fn after_commit(&mut self, hook: Box<dyn FnOnce() -> Result<()> + Send>) {
         self.hooks.push(hook);
     }
     fn get(&self, kind: Kind, id: &str) -> Result<Option<Value>> {
@@ -412,8 +452,8 @@ impl UnitOfWork for SqlUnit<'_> {
             .try_into()
             .map_err(|_| Error::Storage("negative revision".into()))
     }
-    fn counts(&self) -> Result<Value> {
-        let mut output = serde_json::Map::new();
+    fn counts(&self) -> Result<BTreeMap<String, u64>> {
+        let mut output = BTreeMap::new();
         for kind in [
             Kind::User,
             Kind::Resource,
@@ -426,12 +466,15 @@ impl UnitOfWork for SqlUnit<'_> {
             let count: i64 = match kind {
                 Kind::Device => self.connection.query_row("SELECT count(*) FROM devices WHERE coalesce(json_extract(data,'$.client_type'),'')!='admin'", [], |row|row.get(0)),
                 Kind::Lease => self.connection.query_row("SELECT count(*) FROM vpn_leases WHERE expires_ms>?",[netgo_domain::now().timestamp_millis()],|row|row.get(0)),
-                Kind::Remote => self.connection.query_row("SELECT count(*) FROM remote_sessions WHERE state!='closed' AND expires_ms>?",[netgo_domain::now().timestamp_millis()],|row|row.get(0)),
+                Kind::Remote => self.connection.query_row("SELECT count(*) FROM remote_sessions WHERE state='active' AND expires_ms>?",[netgo_domain::now().timestamp_millis()],|row|row.get(0)),
                 _ => self.connection.query_row(&format!("SELECT count(*) FROM {}",kind.table()), [], |row|row.get(0)),
             }.map_err(sql_error)?;
-            output.insert(kind.table().into(), count.into());
+            output.insert(
+                kind.table().into(),
+                count.try_into().map_err(|_| Error::Schema)?,
+            );
         }
-        Ok(output.into())
+        Ok(output)
     }
 }
 #[cfg(test)]
@@ -484,13 +527,61 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), before);
     }
     #[test]
-    fn commit_failure_runs_policy_rollback_hook() {
+    fn delayed_delivery_releases_the_writer_and_preserves_order() {
+        let store = Sqlite::open(&path("ordered")).unwrap();
+        let (sent, received) = mpsc::channel();
+        let (ready, wait) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let first = sent.clone();
+            let db = &store;
+            scope.spawn(move || {
+                transaction(db, true, |unit| {
+                    unit.revision(true)?;
+                    unit.after_commit(Box::new(move || {
+                        ready.send(()).unwrap();
+                        blocked
+                            .recv_timeout(std::time::Duration::from_secs(3))
+                            .unwrap();
+                        first.send(1).unwrap();
+                        Ok(())
+                    }));
+                    Ok(())
+                })
+                .unwrap()
+            });
+            wait.recv().unwrap();
+            assert_eq!(
+                transaction(db, false, |unit| unit.revision(false)).unwrap(),
+                1
+            );
+            assert_eq!(
+                transaction(db, true, |unit| unit.revision(true)).unwrap(),
+                2
+            );
+            scope.spawn(move || {
+                transaction(db, true, |unit| {
+                    unit.after_commit(Box::new(move || {
+                        sent.send(2).unwrap();
+                        Ok(())
+                    }));
+                    Ok(())
+                })
+                .unwrap()
+            });
+            release.send(()).unwrap();
+        });
+        assert_eq!(received.into_iter().collect::<Vec<_>>(), vec![1, 2]);
+    }
+    #[test]
+    fn commit_failure_never_delivers_policy() {
         let store = Sqlite::open(&path("fence")).unwrap();
-        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let hook = closed.clone();
         let result = transaction(&store, true, |unit| {
-            unit.on_failure(Arc::new(move || {
-                hook.store(true, std::sync::atomic::Ordering::SeqCst)
+            unit.after_commit(Box::new(move || {
+                hook.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
             }));
             unit.put(
                 Kind::Device,
@@ -499,6 +590,6 @@ mod tests {
             )
         });
         assert!(result.is_err());
-        assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!closed.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

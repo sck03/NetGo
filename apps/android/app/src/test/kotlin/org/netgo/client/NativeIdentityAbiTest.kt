@@ -14,4 +14,11 @@ class NativeIdentityAbiTest {
         assertTrue(Modifier.isNative(method.modifiers))
         assertEquals(java.lang.Boolean.TYPE, method.returnType)
     }
+
+    @Test fun cleanupDeadlineIsPassedThroughJni() {
+        val viewer = Class.forName("org.netgo.client.NativeRemote", false, javaClass.classLoader)
+        val method = viewer.getDeclaredMethod("control", String::class.java, String::class.java,
+            String::class.java, String::class.java, Integer.TYPE)
+        assertEquals(ByteArray::class.java, method.returnType)
+    }
 }

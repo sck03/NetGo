@@ -17,8 +17,14 @@ class MainActivity : ViewerActivity() {
         else NetGoRuntime.message.value = "VPN 授权已取消"
     }
     private fun startConnection(value: ConnectionRequest) {
-        ContextCompat.startForegroundService(this, Intent(this, NetGoVpnService::class.java).setAction("connect")
-            .putExtra("site", value.site).putExtra("alias", value.alias).putExtra("password", value.password).putExtra("internet", value.internet).putExtra("replace", value.replace))
+        val token = NetGoRuntime.stage(value)
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, NetGoVpnService::class.java)
+                .setAction("connect").putExtra("request", token))
+        } catch (_: IllegalStateException) {
+            NetGoRuntime.takeRequest(token)
+            NetGoRuntime.message.value = "系统未允许启动 VPN，请在前台重试"
+        }
     }
 
     @Composable internal override fun ObserveSite() {
@@ -29,19 +35,12 @@ class MainActivity : ViewerActivity() {
         }
     }
 
+    @Composable internal override fun DeviceContent(openNetwork: () -> Unit) {
+        SiteDevices(model, openNetwork)
+    }
+
     @Composable internal override fun SiteContent() {
-        LaunchedEffect(Unit) {
-            if (!model.siteRequested) {
-                try {
-                    startService(Intent(this@MainActivity, NetGoVpnService::class.java))
-                    model.siteRequested = true
-                } catch (_: IllegalStateException) {
-                    NetGoRuntime.message.value = "网络服务启动失败，请返回前台后重新打开站点网络"
-                }
-            }
-        }
-        SitePanel(model) { site, alias, password, internet, replace ->
-            val request = ConnectionRequest(site, alias, password, internet, replace)
+        SitePanel(model) { request ->
             val approval = VpnService.prepare(this@MainActivity)
             if (approval == null) startConnection(request) else {
                 model.pending = request
@@ -52,7 +51,11 @@ class MainActivity : ViewerActivity() {
     override fun onStart() {
         super.onStart()
         NetGoRuntime.setVisible(true)
-        if (model.siteRequested) startService(Intent(this, NetGoVpnService::class.java))
+        try {
+            startService(Intent(this, NetGoVpnService::class.java))
+        } catch (_: IllegalStateException) {
+            NetGoRuntime.message.value = "网络服务未启动，请返回前台后重试"
+        }
     }
     override fun onStop() {
         NetGoRuntime.setVisible(false)

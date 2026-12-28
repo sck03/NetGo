@@ -39,8 +39,6 @@ fn setup() -> Service {
             gateway_key: netgo_network::public_key([3; 32]),
             gateway_candidates: vec!["127.0.0.1:18500".into()],
             relays: vec![],
-            local_relay: String::new(),
-            auxiliary_relay: String::new(),
             internet_dns: vec![],
         },
         listen: "127.0.0.1:10443".parse().unwrap(),
@@ -55,7 +53,6 @@ fn setup() -> Service {
         local_cidrs: vec!["192.168.1.0/24".parse().unwrap()],
         lease_seconds: 30,
         bypass: Bypass::default(),
-        auxiliaries: vec![],
     };
     let service = Service {
         repository: Arc::new(Sqlite::open(&config.database).unwrap()),
@@ -116,6 +113,35 @@ fn principal(service: &Service, auth: &Value) -> Principal {
     .unwrap()
 }
 #[test]
+fn delivery_failure_releases_only_the_new_lease() {
+    struct Offline;
+    impl crate::gateway::Gateway for Offline {
+        fn apply(&self, _: &NetworkPolicy) -> Result<()> {
+            Err(Error::Unavailable("test_offline"))
+        }
+        fn fail_closed(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+    let mut service = setup();
+    let auth = login_type(&service, &SigningKey::from_bytes(&[7; 32]), "");
+    let client = principal(&service, &auth);
+    let peer = service.register_peer(&client, vec![]).unwrap();
+    service.gate = Arc::new(Offline);
+    assert!(matches!(
+        service.acquire_lease(&client, &peer.id, 1, false, &crypto::id()),
+        Err(Error::Unavailable("gateway_apply_failed"))
+    ));
+    assert!(matches!(
+        service.network_peers(&client),
+        Err(Error::Forbidden)
+    ));
+    service.gate = Arc::new(Gate);
+    service
+        .acquire_lease(&client, &peer.id, 2, false, &crypto::id())
+        .unwrap();
+}
+#[test]
 fn lease_renewals_coalesce_and_revocation_is_terminal() {
     let service = setup();
     let auth = login_type(&service, &SigningKey::from_bytes(&[7; 32]), "");
@@ -126,10 +152,7 @@ fn lease_renewals_coalesce_and_revocation_is_terminal() {
     let lease = service
         .acquire_lease(&client, &peer.id, 1, false, &crypto::id())
         .unwrap();
-    assert_eq!(
-        service.network_peers(&client).unwrap()["lease"]["id"],
-        lease.id
-    );
+    assert_eq!(service.network_peers(&client).unwrap().lease.id, lease.id);
     let revision = || {
         transaction(service.repository.as_ref(), false, |unit| {
             unit.revision(false)
@@ -137,15 +160,25 @@ fn lease_renewals_coalesce_and_revocation_is_terminal() {
         .unwrap()
     };
     let first = revision();
+    let initial = service.network_peers(&client).unwrap();
+    assert!(initial.topology.is_some());
+    let renewal = || LeaseRenewal {
+        generation: 1,
+        endpoints: None,
+        topology_id: initial.topology_id.clone(),
+        renew_relay: false,
+    };
     for _ in 0..2 {
-        service.renew_lease(&client, &lease.id, 1).unwrap();
+        let next = service.renew_lease(&client, &lease.id, renewal()).unwrap();
+        assert!(next.topology.is_none());
+        assert_eq!(next.lease.id, lease.id);
     }
     assert_eq!(revision(), first);
     service.sweep().unwrap();
     assert_eq!(revision(), first + 1);
     service.revoke_lease(&client, &lease.id, true).unwrap();
     assert!(matches!(
-        service.renew_lease(&client, &lease.id, 1),
+        service.renew_lease(&client, &lease.id, renewal()),
         Err(Error::NotFound)
     ));
     assert!(matches!(
@@ -200,32 +233,17 @@ fn signed_authentication_replay_and_refresh_response_recovery() {
     let message =
         crypto::request_message("GET", "/netgo/v3/admin/summary", &stamp, &nonce, &[], token);
     let signature = crypto::sign(&key, message.as_bytes());
-    let first = service
-        .authenticate(
-            "GET",
-            "/netgo/v3/admin/summary",
-            token,
-            &stamp,
-            &nonce,
-            &signature,
-            &[],
-            true,
-        )
-        .unwrap();
-    assert!(
-        service
-            .authenticate(
-                "GET",
-                "/netgo/v3/admin/summary",
-                token,
-                &stamp,
-                &nonce,
-                &signature,
-                &[],
-                true
-            )
-            .is_err()
-    );
+    let request = crate::auth::SignedRequest {
+        method: "GET",
+        uri: "/netgo/v3/admin/summary",
+        token,
+        stamp: &stamp,
+        nonce: &nonce,
+        signature: &signature,
+        bytes: &[],
+    };
+    let first = service.authenticate(request, true).unwrap();
+    assert!(service.authenticate(request, true).is_err());
     let refresh = auth["refresh_token"].as_str().unwrap();
     let fresh = service.refresh(&first, refresh).unwrap();
     let nonce = crypto::id();
@@ -238,18 +256,16 @@ fn signed_authentication_replay_and_refresh_response_recovery() {
         &body,
         token,
     );
-    let recovered = service
-        .authenticate(
-            "POST",
-            "/netgo/v3/auth/refresh",
-            token,
-            &stamp,
-            &nonce,
-            &crypto::sign(&key, message.as_bytes()),
-            &body,
-            false,
-        )
-        .unwrap();
+    let request = crate::auth::SignedRequest {
+        method: "POST",
+        uri: "/netgo/v3/auth/refresh",
+        token,
+        stamp: &stamp,
+        nonce: &nonce,
+        signature: &crypto::sign(&key, message.as_bytes()),
+        bytes: &body,
+    };
+    let recovered = service.authenticate(request, false).unwrap();
     assert_eq!(service.refresh(&recovered, refresh).unwrap(), fresh);
 }
 #[test]

@@ -8,10 +8,10 @@ pub(super) unsafe extern "C" fn active(pointer: *mut c_void) -> i32 {
     if context.stop.load(Ordering::Acquire) {
         return 0;
     }
-    if let Ok(media) = context.media.try_lock() {
-        if let Some(media) = media.as_ref() {
-            return unsafe { (media.scope)(media.handle) };
-        }
+    if let Ok(media) = context.media.try_lock()
+        && let Some(media) = media.as_ref()
+    {
+        return unsafe { (media.scope)(media.handle) };
     }
     1
 }
@@ -71,7 +71,6 @@ unsafe extern "C" fn frame(
 ) {
     let context = unsafe { context(pointer) };
     if context.stop.load(Ordering::Acquire)
-        || !context.display_frames.load(Ordering::Acquire)
         || width == 0
         || height == 0
         || width > 8192
@@ -291,10 +290,10 @@ unsafe extern "C" fn host_clipboard(
         .unwrap_or(-1)
 }
 unsafe extern "C" fn host_close(pointer: *mut c_void) {
-    if let Ok(mut media) = unsafe { context(pointer) }.media.lock() {
-        if let Some(media) = media.as_mut() {
-            unsafe { (media.close)(media.handle) };
-        }
+    if let Ok(mut media) = unsafe { context(pointer) }.media.lock()
+        && let Some(media) = media.as_mut()
+    {
+        unsafe { (media.close)(media.handle) };
     }
 }
 unsafe extern "C" fn keyframe(pointer: *mut c_void) -> i32 {
@@ -365,10 +364,9 @@ pub(super) unsafe extern "C" fn select_access(
                         .runtime
                         .device
                         .permits(code, allowed, netgo_domain::now().timestamp())
+                    && !expires.is_null()
                 {
-                    if !expires.is_null() {
-                        unsafe { *expires = until };
-                    }
+                    unsafe { *expires = until };
                 }
             }
             return allowed;

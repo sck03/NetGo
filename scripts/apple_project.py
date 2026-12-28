@@ -44,13 +44,15 @@ def create(output, native, rust_archive, selected_version=None, build_number='1'
     tunnel_sources={'PacketTunnelProvider.swift','TunnelRequestQueue.swift','TunnelLifecycle.swift','TunnelNetworkUpdates.swift'}
     app_sources=sorted(p for p in (ROOT/'apps/apple/iOS').glob('*.swift') if p.name not in tunnel_sources)
     specs=[('NetGo',shared+app_sources,'app')]
-    specs.append(('NetGoTunnel',[ROOT/'apps/apple/iOS'/name for name in sorted(tunnel_sources)]+[ROOT/'apps/apple/iOS/TunnelBridge.m'],'appex'))
+    specs.append(('NetGoTunnel',[ROOT/'apps/apple/iOS'/name for name in sorted(tunnel_sources)]+[ROOT/'apps/apple/iOS/TunnelBridge.m', ROOT/'apps/apple/Shared/ClientContract.swift'],'appex'))
     target_map={name:ident('target'+name) for name,files,extension in specs}
+    login_group='$(AppIdentifierPrefix)org.netgo.client.ios.login'
     for name,files,extension in specs:
         sources=[]
         for path in files:
             ref=add(str(path),{'isa':'PBXFileReference','path':str(path),'sourceTree':'<absolute>','lastKnownFileType':'sourcecode.swift' if path.suffix=='.swift' else 'sourcecode.c.objc'})
-            refs.append(ref);sources.append(add(name+str(path)+'build',{'isa':'PBXBuildFile','fileRef':ref}))
+            if ref not in refs: refs.append(ref)
+            sources.append(add(name+str(path)+'build',{'isa':'PBXBuildFile','fileRef':ref}))
         source_phase=add(name+'sources',{'isa':'PBXSourcesBuildPhase','buildActionMask':'2147483647','files':sources,'runOnlyForDeploymentPostprocessing':'0'})
         product=add(name+'product',{'isa':'PBXFileReference','explicitFileType':'wrapper.application' if extension=='app' else 'wrapper.app-extension','path':name+'.'+extension,'sourceTree':'BUILT_PRODUCTS_DIR'})
         product_refs.append(product);phases=[source_phase];dependencies=[]
@@ -69,12 +71,12 @@ def create(output, native, rust_archive, selected_version=None, build_number='1'
             # Xcode's generated-plist settings only support selected keys;
             # merge an explicit plist so the full SemVer survives packaging.
             app_info=output/(name+'-Info.plist')
-            app_info.write_bytes(plistlib.dumps({'NetGoBuildVersion':app_version, 'NSLocalNetworkUsageDescription':'通过您输入的邀请连接局域网中的远程桌面。', 'UIApplicationSupportsIndirectInputEvents':True}))
+            app_info.write_bytes(plistlib.dumps({'NetGoBuildVersion':app_version, 'NetGoLoginGroup':login_group, 'NSLocalNetworkUsageDescription':'通过您输入的邀请连接局域网中的远程桌面。', 'UIApplicationSupportsIndirectInputEvents':True}))
             settings.update(INFOPLIST_FILE=str(app_info), ASSETCATALOG_COMPILER_APPICON_NAME='AppIcon')
         settings.update(SDKROOT='iphoneos',IPHONEOS_DEPLOYMENT_TARGET='17.0',TARGETED_DEVICE_FAMILY='1,2',CODE_SIGN_ENTITLEMENTS=str(ROOT/'apps/apple/iOS/NetGo.entitlements'))
         if extension=='appex':
             tunnel_info=plistlib.loads((ROOT/'apps/apple/iOS/TunnelInfo.plist').read_bytes())
-            tunnel_info.update(CFBundleShortVersionString=marketing,CFBundleVersion=str(build_number),NetGoBuildVersion=app_version)
+            tunnel_info.update(NetGoLoginGroup=login_group,CFBundleShortVersionString=marketing,CFBundleVersion=str(build_number),NetGoBuildVersion=app_version)
             tunnel_path=output/'TunnelInfo.plist';tunnel_path.write_bytes(plistlib.dumps(tunnel_info))
             settings.update(INFOPLIST_FILE=str(tunnel_path),GENERATE_INFOPLIST_FILE='NO',SWIFT_OBJC_BRIDGING_HEADER=str(ROOT/'apps/apple/iOS/TunnelBridge.h'),APPLICATION_EXTENSION_API_ONLY='YES',SKIP_INSTALL='YES')
         else:

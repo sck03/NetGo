@@ -34,47 +34,84 @@ struct RemoteCard<Content: View>: View {
 // Presentation owns its selected tool only. Session, input and transfer lifetimes stay in ClientModel.
 struct RemoteSessionView: View {
     @ObservedObject var model: ClientModel
-    let stageHeight: CGFloat
     let upload: () -> Void
     private enum Tool: String, CaseIterable { case keyboard = "键鼠", clipboard = "剪贴板", files = "文件" }
     @State private var tool = Tool.keyboard
+    @State private var expanded = false
+
     var body: some View {
-        RemoteCard("远程会话") {
-            HStack {
-                Label(model.remoteCapabilities == 0 ? "连接中" : model.remoteCapabilities == 1 ? "仅观看" : "已连接", systemImage: "display")
-                    .font(.subheadline).foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Label(status, systemImage: "display")
+                    .font(.subheadline).lineLimit(1)
                 Spacer()
-                Button(model.remoteCapabilities == 0 ? "取消连接" : "结束观看", role: .destructive) { model.stopViewer() }
+                if model.remoteCapabilities != 0 {
+                    Button {
+                        model.viewer.input(["type": "release"])
+                        expanded.toggle()
+                    } label: { Label(expanded ? "收起" : "工具", systemImage: "slider.horizontal.3") }
+                }
+                Button(model.remoteCapabilities == 0 ? "取消" : "结束", role: .destructive) { model.stopViewer() }
             }
-            ZStack {
-                ScreenView(viewer: model.viewer)
-                if model.remoteCapabilities == 0 {
-                    VStack(spacing: 12) {
-                        ProgressView().tint(.white)
-                        Text("正在等待远程画面").font(.headline)
-                    }.foregroundStyle(.white.opacity(0.8)).allowsHitTesting(false)
+            .padding(.horizontal, 16).frame(minHeight: 48)
+            GeometryReader { proxy in
+                let side = proxy.size.width >= 700 && proxy.size.width > proxy.size.height
+                let layout = side ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                layout {
+                    stage
+                    if expanded && model.remoteCapabilities != 0 {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                Picker("会话工具", selection: $tool) {
+                                    ForEach(Tool.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                                }.pickerStyle(.segmented)
+                                tools
+                            }.padding(16)
+                        }
+                        .frame(width: side ? 300 : nil, height: side ? nil : min(320, proxy.size.height * 0.48))
+                        .background(RemotePalette.surface)
+                    }
                 }
             }
-            .frame(height: stageHeight).background(RemotePalette.stage)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            if !model.videoStats.isEmpty { Text(model.videoStats).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
-            if !model.viewerMessage.isEmpty { Text(model.viewerMessage).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-            if model.remoteCapabilities != 0 {
-                Picker("会话工具", selection: $tool) {
-                    ForEach(Tool.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
-                tools
+            VStack(alignment: .leading, spacing: 4) {
+                if !model.videoStats.isEmpty { Text(model.videoStats).monospacedDigit() }
+                if !model.viewerMessage.isEmpty { Text(model.viewerMessage).textSelection(.enabled) }
+            }.font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                .padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(RemotePalette.canvas)
+        .onChange(of: tool) { _, _ in model.viewer.input(["type": "release"]) }
+        .onDisappear { model.viewer.input(["type": "release"]) }
+    }
+
+    private var status: String {
+        if model.remoteCapabilities == 0 { return "连接中" }
+        return model.remoteCapabilities == ClientContract.view ? "仅观看" : "已连接"
+    }
+
+    private var stage: some View {
+        ZStack {
+            ScreenView(viewer: model.viewer)
+            if model.remoteCapabilities == 0 {
+                VStack(spacing: 12) {
+                    ProgressView().tint(.white)
+                    Text("正在等待远程画面").font(.headline)
+                }.foregroundStyle(.white.opacity(0.8)).allowsHitTesting(false)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RemotePalette.stage)
     }
+
     @ViewBuilder private var tools: some View {
         switch tool {
         case .keyboard:
             VStack(alignment: .leading, spacing: 12) {
-                if model.remoteCapabilities & 2 == 0 { Text("未获得键鼠权限，连接前可申请。").font(.caption).foregroundStyle(.secondary) }
-                HStack { RemoteTextField(input: model.textInput, viewer: model.viewer, enabled: model.remoteCapabilities & 2 != 0) }
+                if model.remoteCapabilities & ClientContract.input == 0 { Text("未获得键鼠权限，连接前可申请。").font(.caption).foregroundStyle(.secondary) }
+                HStack { RemoteTextField(input: model.textInput, viewer: model.viewer, enabled: model.remoteCapabilities & ClientContract.input != 0) }
                 Text("每次最多 \(RemoteViewer.textLimit) UTF-8 字节，超限请分段发送").font(.caption).foregroundStyle(.secondary)
                 HStack {
+                    Button("松键") { model.viewer.input(["type": "release"]) }
                     Button("退格") { if !model.viewer.key(8) { model.viewerMessage = "按键尚未发送，请重试" } }
                     Button("回车") { if !model.viewer.key(13) { model.viewerMessage = "按键尚未发送，请重试" } }
                     Menu("鼠标") {
@@ -83,34 +120,20 @@ struct RemoteSessionView: View {
                         Button("向上滚动") { model.viewer.input(["type": "wheel", "delta": 120]) }
                         Button("向下滚动") { model.viewer.input(["type": "wheel", "delta": -120]) }
                     }
-                }.disabled(model.remoteCapabilities & 2 == 0)
+                }.disabled(model.remoteCapabilities & ClientContract.input == 0)
             }
         case .clipboard:
             VStack(alignment: .leading, spacing: 12) {
-                Button("发送本机剪贴板") { model.sendClipboard() }.disabled(model.remoteCapabilities & 8 == 0)
-                Button("获取远端剪贴板") { model.viewer.command(["action": "clipboard.get"]) }.disabled(model.remoteCapabilities & 8 == 0)
+                Button("发送本机剪贴板") { model.sendClipboard() }.disabled(model.remoteCapabilities & ClientContract.clipboard == 0)
+                Button("获取远端剪贴板") { model.viewer.command(["action": "clipboard.get"]) }.disabled(model.remoteCapabilities & ClientContract.clipboard == 0)
             }
         case .files:
-            TransferTools(model: model, upload: upload)
+            TransferTools(model: model, queue: model.queue, upload: upload)
         }
     }
     private func mouseButton(_ button: Int) {
         if !model.viewer.input([["type": "button", "button": button, "down": true], ["type": "button", "button": button, "down": false]]) {
             model.viewerMessage = "鼠标操作尚未发送，请重试"
         }
-    }
-}
-
-struct TransferTools: View {
-    @ObservedObject var model: ClientModel
-    let upload: () -> Void
-    var body: some View {
-        Button("上传文件", action: upload).disabled(model.remoteCapabilities & 16 == 0)
-        Menu("下载文件") {
-            let version = model.transfers.epoch
-            Button("刷新列表") { if model.transfers.allowsDownload(version) { model.viewer.command(["action": "file.list"]) } }
-            ForEach(model.transferFiles, id: \.self) { name in Button(name) { model.download(name, for: version) } }
-        }.disabled(model.remoteCapabilities & 32 == 0)
-        Button("取消传输") { model.cancelTransfer() }.disabled(model.remoteCapabilities == 0)
     }
 }

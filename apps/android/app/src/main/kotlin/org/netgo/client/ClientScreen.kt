@@ -18,16 +18,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private enum class Destination(val label: String, val icon: Int) {
-    DEVICES("远程连接", R.drawable.ic_devices),
-    NETWORK("站点网络", R.drawable.ic_network),
-    FILES("文件", R.drawable.ic_files),
-    DEVICE("本机", R.drawable.ic_identity)
+    DEVICES("设备", R.drawable.ic_devices),
+    NETWORK("网络", R.drawable.ic_network),
+    FILES("传输", R.drawable.ic_files),
+    DEVICE("我的", R.drawable.ic_identity)
 }
 
 @Composable internal fun ClientScreen(
     model: ClientViewModel,
     picker: DocumentPicker,
     hasSite: Boolean,
+    deviceContent: @Composable (() -> Unit) -> Unit,
     siteContent: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -53,10 +54,10 @@ private enum class Destination(val label: String, val icon: Int) {
                 }
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     pages.SaveableStateProvider(current.name) {
-                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                            .padding(if (wide) 24.dp else 16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        Column(Modifier.weight(1f).fillMaxWidth()
+                            .padding(horizontal = if (wide) 24.dp else 16.dp).padding(top = 16.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            val panel = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                            val panel = Modifier.widthIn(max = if (current == Destination.DEVICES) 1120.dp else 760.dp).fillMaxWidth()
                             Column(panel) {
                                 Text(if (hasSite) "NetGo" else "NetGo Remote",
                                     color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
@@ -64,16 +65,19 @@ private enum class Destination(val label: String, val icon: Int) {
                             }
                             if (message.isNotEmpty()) Surface(panel, shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                Text(message, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
+                                Text(message, Modifier.padding(12.dp), maxLines = 3, style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            when (current) {
-                                Destination.DEVICES -> RemoteCard("使用邀请连接", "可直接连接，无需站点账号", panel) { DirectPanel(model) }
+                            if (current == Destination.DEVICES) {
+                                deviceContent { if (hasSite) current = Destination.NETWORK }
+                            } else ClientPage {
+                                when (current) {
                                 Destination.NETWORK -> siteContent()
-                                Destination.FILES -> RemoteCard("已下载文件", modifier = panel) {
+                                Destination.FILES -> RemoteCard("文件传输", "上次会话的任务和保存在本机的下载文件", panel) {
+                                    model.lastTransfers?.let { TransferRows(it) }
                                     RemoteDownloadsView(remember { RemoteDownloads.shared(context) }, picker)
                                 }
-                                Destination.DEVICE -> RemoteCard("本机设备码", "供对方核对本次连接的设备身份", panel) {
+                                else -> RemoteCard("本机设备码", "供对方核对本次连接的设备身份", panel) {
                                     val ready by DirectIdentityStore.ready.collectAsState()
                                     val status by DirectIdentityStore.status.collectAsState()
                                     LaunchedEffect(context) {
@@ -83,6 +87,7 @@ private enum class Destination(val label: String, val icon: Int) {
                                     else Text(status)
                                     HorizontalDivider()
                                     Text("默认仅观看。每次连接前可单独请求键鼠、声音、剪贴板与文件权限。")
+                                }
                                 }
                             }
                         }
@@ -97,4 +102,14 @@ private enum class Destination(val label: String, val icon: Int) {
             }
         }
     }
+}
+
+
+@Composable internal fun ClientPage(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.widthIn(max = 760.dp).fillMaxSize().verticalScroll(rememberScrollState())
+        .padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+}
+
+@Composable internal fun InvitationCard(model: ClientViewModel) {
+    RemoteCard("使用邀请连接", "直连电脑，无需站点账号") { DirectPanel(model) }
 }

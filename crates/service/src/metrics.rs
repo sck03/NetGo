@@ -1,4 +1,5 @@
-use serde_json::{Value, json};
+use crate::views::HostResources;
+use chrono::{DateTime, Utc};
 use std::{
     collections::VecDeque,
     path::Path,
@@ -8,6 +9,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+type HostSample = (DateTime<Utc>, HostResources);
+
 #[derive(Default)]
 pub struct Metrics {
     pub requests: AtomicU64,
@@ -15,7 +19,7 @@ pub struct Metrics {
     pub active: AtomicU64,
     peak_rss: AtomicU64,
     failures: Mutex<VecDeque<Instant>>,
-    host: Mutex<Option<(Instant, Value)>>,
+    host: Mutex<Option<(Instant, HostSample)>>,
 }
 impl Metrics {
     pub fn failed_auth(&self) {
@@ -38,7 +42,7 @@ impl Metrics {
         }
         failures.len()
     }
-    pub fn sample(&self, database: &Path) -> Value {
+    pub fn sample(&self, database: &Path) -> HostSample {
         let mut cached = self.host.lock().ok();
         if let Some((at, value)) = cached.as_deref().and_then(|c| c.as_ref())
             && at.elapsed() < Duration::from_secs(5)
@@ -67,8 +71,16 @@ impl Metrics {
                 .filter(|d| database.starts_with(d.mount_point()))
                 .max_by_key(|d| d.mount_point().as_os_str().len())
         });
-        let value = json!({"process_cpu_seconds":cpu,"process_max_rss_bytes":self.peak_rss.load(Ordering::Relaxed),"process_rss_bytes":rss,
-            "database_disk_available_bytes":disk.map(|d|d.available_space()),"database_disk_total_bytes":disk.map(|d|d.total_space())});
+        let value = (
+            Utc::now(),
+            HostResources {
+                process_cpu_seconds: cpu,
+                process_max_rss_bytes: self.peak_rss.load(Ordering::Relaxed),
+                process_rss_bytes: rss,
+                database_disk_available_bytes: disk.map(|d| d.available_space()),
+                database_disk_total_bytes: disk.map(|d| d.total_space()),
+            },
+        );
         if let Some(cache) = cached.as_deref_mut() {
             *cache = Some((Instant::now(), value.clone()));
         }

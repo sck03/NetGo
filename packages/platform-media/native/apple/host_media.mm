@@ -339,7 +339,8 @@ extern "C" uint32_t ng_apple_host_capabilities(int32_t request) {
     // Screen, clipboard and file exchange do not require input trust.
     return 57u | (AXIsProcessTrusted() ? 2u : 0u);
 }
-extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w, uint32_t *height,
+extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t quality, uint32_t selected,
+                                            uint32_t *w, uint32_t *height,
                                             uint32_t *fps) {
     @autoreleasepool {
         auto &h = *static_cast<HostMedia *>(p);
@@ -347,7 +348,7 @@ extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w,
         if (!CGPreflightScreenCaptureAccess() || ((caps & 2) && !AXIsProcessTrusted()))
             return -1;
         h.failed = false;
-        h.quality = netgo::remote::selectedProfile([[NSUserDefaults standardUserDefaults] integerForKey:@"remoteQuality"]);
+        h.quality = netgo::remote::selectedProfile(quality);
         h.caps = caps;
         __block SCShareableContent *content = nil;
         dispatch_semaphore_t ready = dispatch_semaphore_create(0);
@@ -361,12 +362,14 @@ extern "C" int32_t ng_apple_host_media_open(void *p, uint32_t caps, uint32_t *w,
         if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) ||
             !content.displays.count)
             return -1;
-        SCDisplay *display = content.displays.firstObject;
+        SCDisplay *display = nil;
+        const auto target = selected ? selected : CGMainDisplayID();
         for (SCDisplay *d in content.displays)
-            if (d.displayID == CGMainDisplayID()) {
+            if (d.displayID == target) {
                 display = d;
                 break;
             }
+        if (!display) return -1;
         h.bounds = CGDisplayBounds(display.displayID);
         double scale = std::min(1.0, std::min(1280.0 / display.width, 720.0 / display.height));
         h.width = uint32_t(display.width * scale) & ~1u;

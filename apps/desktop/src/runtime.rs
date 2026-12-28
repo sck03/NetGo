@@ -42,6 +42,7 @@ mod media;
 mod platform;
 
 use callbacks::{active, client_options, host_options, select_access};
+pub use media::Display;
 use media::Media;
 use platform::{DeviceStore, MemoryVault, hostname, read_device, startup, write_device};
 pub struct Runtime {
@@ -92,13 +93,11 @@ impl Runtime {
             runtime: self.clone(),
             site,
             stop: AtomicBool::new(false),
-            display_frames: AtomicBool::new(true),
             state,
             input: InputQueue::default(),
             media: Mutex::new(None),
             events: Mutex::default(),
             access: Mutex::default(),
-            quality: std::sync::atomic::AtomicU32::new(0),
         })
     }
     pub fn view(
@@ -135,6 +134,10 @@ impl Runtime {
             thread: Some(thread),
         })
     }
+    pub fn displays() -> Result<Vec<Display>> {
+        Media::displays()
+    }
+
     pub fn share(
         self: &Arc<Self>,
         address: &str,
@@ -142,9 +145,9 @@ impl Runtime {
         caps: u32,
         unattended: bool,
         quality: u32,
+        display: u64,
     ) -> Result<RemoteJob> {
         let context = self.context(site.clone());
-        context.quality.store(quality, Ordering::Release);
         let options = host_options(&context, caps, unattended);
         let mode = if let Some(site) = site {
             HostMode::Site {
@@ -182,7 +185,9 @@ impl Runtime {
                 let mut actual = caps;
                 let pointer = Arc::as_ptr(&owned).cast_mut().cast();
                 let prepared = owned.with_media(|media| unsafe {
-                    (media.quality)(media.handle, owned.quality.load(Ordering::Acquire));
+                    if (media.configure)(media.handle, quality, display) != 0 {
+                        return -1;
+                    }
                     (media.prepare)(media.handle, caps, Some(active), pointer, &mut actual)
                 })?;
                 if prepared != 0 || !netgo_domain::capabilities_valid(actual) || actual & !caps != 0
@@ -219,13 +224,11 @@ pub struct Context {
     runtime: Arc<Runtime>,
     pub site: Option<String>,
     pub stop: AtomicBool,
-    pub display_frames: AtomicBool,
     pub state: watch::Sender<SessionState>,
     pub input: InputQueue,
     media: Mutex<Option<Media>>,
     events: Mutex<VecDeque<Value>>,
     access: Mutex<AccessRequest>,
-    quality: std::sync::atomic::AtomicU32,
 }
 impl Context {
     fn with_media<T>(&self, operation: impl FnOnce(&mut Media) -> T) -> Result<T> {
@@ -251,6 +254,14 @@ impl Context {
             .lock()
             .map(|mut pending| std::mem::take(&mut *pending))
             .unwrap_or_default()
+    }
+    pub fn report_input_error(&self, error: Error) {
+        if let Ok(mut events) = self.events.lock()
+            && events.len() < 128
+        {
+            events.push_back(json!({"action":"input","error":error.to_string()}));
+        }
+        self.state.send_modify(|_| {});
     }
     fn finish(&self, result: Result<()>) {
         self.media.lock().ok().and_then(|mut media| media.take());
@@ -294,10 +305,10 @@ impl RemoteJob {
         match &self.owner {
             Owner::Viewer(viewer) => viewer.stop.cancel(),
             Owner::Host(host) => {
-                if let Ok(host) = host.lock() {
-                    if let Some(host) = host.as_ref() {
-                        host.stop.cancel();
-                    }
+                if let Ok(host) = host.lock()
+                    && let Some(host) = host.as_ref()
+                {
+                    host.stop.cancel();
                 }
             }
         }

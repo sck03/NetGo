@@ -319,7 +319,6 @@ pub fn pair(
         address: relay_address,
         ca: certificate,
     }];
-    config.site.auxiliary_relay = host.to_string();
     write_config(config_path, &config)
 }
 pub fn import_vps(input: &Path, root: &Path) -> Result<()> {

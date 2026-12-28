@@ -2,12 +2,7 @@
 use netgo_domain::{Error, RelayToken, Result, crypto, now};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
-use std::{
-    net::{IpAddr, SocketAddr},
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio_rustls::TlsAcceptor;
 #[derive(Clone, Serialize, Deserialize)]
@@ -157,41 +152,72 @@ pub async fn run(config: RelayConfig) -> Result<()> {
     let acceptor = TlsAcceptor::from(Arc::new(tls));
     let config = Arc::new(config);
     let listener = TcpListener::bind(config.listen).await?;
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(256));
     let stun = UdpSocket::bind(config.stun).await?;
-    let stun_task = tokio::spawn(async move {
-        let mut bytes = [0; 256];
-        loop {
-            let Ok((length, address)) = stun.recv_from(&mut bytes).await else {
-                break;
-            };
-            if let Some(reply) = stun_response(&bytes[..length], address) {
-                let _ = stun.send_to(&reply, address).await;
+    let mut connections = tokio::task::JoinSet::new();
+    let shutdown = tokio::signal::ctrl_c();
+    let binding = serve_stun(stun);
+    tokio::pin!(shutdown, binding);
+    loop {
+        tokio::select! {
+            result = &mut shutdown => break result?,
+            result = &mut binding => return result,
+            _ = connections.join_next(), if !connections.is_empty() => {}
+            incoming = listener.accept() => {
+                let (stream, _) = incoming?;
+                if connections.len() < 256 {
+                    connections.spawn(route_connection(stream, acceptor.clone(), config.clone()));
+                }
             }
         }
-    });
-    loop {
-        tokio::select! {_=tokio::signal::ctrl_c()=>break,incoming=listener.accept()=>{let (mut stream,_)=incoming?;let Ok(permit)=semaphore.clone().try_acquire_owned()else{continue};let config=config.clone();let acceptor=acceptor.clone();tokio::spawn(async move{let _permit=permit;let mut bytes=vec![0;65536];let route=tokio::time::timeout(Duration::from_secs(5),async{loop{let length=stream.peek(&mut bytes).await?;if length==0{return Ok::<_,std::io::Error>(false);}if let Some(route)=is_relay(&bytes[..length]){return Ok(route);}tokio::time::sleep(Duration::from_millis(5)).await;}}).await;
-            if matches!(route,Ok(Ok(true))){let _=forward(stream,acceptor,config).await;}else if matches!(route,Ok(Ok(false))){if let Ok(mut target)=TcpStream::connect(config.control).await{let _=tokio::io::copy_bidirectional(&mut stream,&mut target).await;}}
-        });}}
     }
-    stun_task.abort();
-    let _ = stun_task.await;
+    connections.shutdown().await;
     Ok(())
 }
-fn stun_response(bytes: &[u8], address: SocketAddr) -> Option<Vec<u8>> {
-    if bytes.len() != 20 || bytes[..2] != [0, 1] || bytes[4..8] != [0x21, 0x12, 0xa4, 0x42] {
-        return None;
+
+async fn serve_stun(stun: UdpSocket) -> Result<()> {
+    let mut bytes = [0; 256];
+    loop {
+        let (length, address) = stun.recv_from(&mut bytes).await?;
+        if let Some(reply) = netgo_network::stun_reply(&bytes[..length], address) {
+            let _ = stun.send_to(&reply, address).await;
+        }
     }
-    let IpAddr::V4(ip) = address.ip() else {
-        return None;
-    };
-    let mut output = vec![1, 1, 0, 12, 0x21, 0x12, 0xa4, 0x42];
-    output.extend_from_slice(&bytes[8..20]);
-    output.extend_from_slice(&[0, 0x20, 0, 8, 0, 1]);
-    output.extend_from_slice(&(address.port() ^ 0x2112).to_be_bytes());
-    for (a, b) in ip.octets().iter().zip([0x21, 0x12, 0xa4, 0x42]) {
-        output.push(a ^ b);
+}
+
+async fn route_connection(
+    mut stream: TcpStream,
+    acceptor: TlsAcceptor,
+    config: Arc<RelayConfig>,
+) -> Result<()> {
+    let relay = tokio::time::timeout(Duration::from_secs(5), classify(&stream))
+        .await
+        .map_err(|_| Error::Cancelled)??;
+    if relay {
+        return forward(stream, acceptor, config).await;
     }
-    Some(output)
+    let mut target = TcpStream::connect(config.control).await?;
+    tokio::io::copy_bidirectional(&mut stream, &mut target).await?;
+    Ok(())
+}
+
+// Peek only the first TLS record. Release its scratch space before forwarding.
+async fn classify(stream: &TcpStream) -> Result<bool> {
+    let mut bytes = vec![0; 4096];
+    loop {
+        let length = stream.peek(&mut bytes).await?;
+        if length == 0 {
+            return Err(Error::Cancelled);
+        }
+        if let Some(route) = is_relay(&bytes[..length]) {
+            return Ok(route);
+        }
+        if length >= 5 {
+            let required = 5 + usize::from(u16::from_be_bytes([bytes[3], bytes[4]]));
+            if required > bytes.len() {
+                bytes.resize(required, 0);
+                continue;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
