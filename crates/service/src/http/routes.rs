@@ -197,6 +197,11 @@ fn admin_request(
             host,
             query.get("user_id").map(String::as_str),
         ),
+        ("GET", ["admin", "remote", "sessions"]) => service.live_sessions(
+            principal,
+            after,
+            query.get("scope").map(String::as_str).unwrap_or("all"),
+        ),
         ("GET", ["admin", "remote", "history"]) => service.history(
             principal,
             query.get("before").map(String::as_str).unwrap_or(""),

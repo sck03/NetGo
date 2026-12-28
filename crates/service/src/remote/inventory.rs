@@ -118,12 +118,7 @@ impl Service {
                         && r.expires_at > at
                         && (admin || r.user_id == current.user.id)
                 })
-                .map(|mut r| LiveSession {
-                    grant_id: std::mem::take(&mut r.grant_id),
-                    policy_revision: r.policy_revision,
-                    state: r.state,
-                    access: r.into(),
-                })
+                .map(LiveSession::from)
                 .collect();
             let generation = unit
                 .generation(&current.device.id)?
@@ -182,6 +177,38 @@ impl Service {
             })?)
         })
     }
+    pub fn live_sessions(&self, principal: &Principal, after: &str, scope: &str) -> Result<Value> {
+        let activated = match scope {
+            "all" => None,
+            "active" => Some(true),
+            "pending" => Some(false),
+            _ => return Err(Error::Invalid("invalid_remote_scope")),
+        };
+        transaction(self.repository.as_ref(), false, |unit| {
+            Self::principal(unit, &principal.token_hash, true)?;
+            let mut rows: Vec<RemoteSession> = select(
+                unit,
+                Selection::LivePage {
+                    after,
+                    activated,
+                    now_ms: now().timestamp_millis(),
+                },
+            )?;
+            let next_after = if rows.len() > 50 {
+                rows.truncate(50);
+                rows[49].host_id.clone()
+            } else {
+                String::new()
+            };
+            Ok(serde_json::to_value(RemoteLivePage {
+                users: labels(unit, Kind::User, rows.iter().map(|r| r.user_id.as_str()))?,
+                hosts: labels(unit, Kind::Host, rows.iter().map(|r| r.host_id.as_str()))?,
+                sessions: rows.into_iter().map(LiveSession::from).collect(),
+                next_after,
+            })?)
+        })
+    }
+
     pub fn history(&self, principal: &Principal, before: &str) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;

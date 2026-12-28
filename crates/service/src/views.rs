@@ -44,6 +44,25 @@ pub struct LiveSession {
     pub state: RemotePhase,
 }
 
+impl From<RemoteSession> for LiveSession {
+    fn from(mut row: RemoteSession) -> Self {
+        Self {
+            grant_id: std::mem::take(&mut row.grant_id),
+            policy_revision: row.policy_revision,
+            state: row.state,
+            access: row.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct RemoteLivePage {
+    pub sessions: Vec<LiveSession>,
+    pub next_after: String,
+    pub users: BTreeMap<String, String>,
+    pub hosts: BTreeMap<String, String>,
+}
+
 #[derive(Serialize)]
 pub struct HistorySession {
     #[serde(flatten)]

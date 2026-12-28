@@ -101,6 +101,12 @@ export type LiveSession = SessionAccess & {
   policy_revision: number
   state: RemotePhase
 }
+export type RemoteLivePage = {
+  sessions: LiveSession[]
+  next_after: string
+  users: Record<string, string>
+  hosts: Record<string, string>
+}
 export type HistorySession = SessionAccess & {
   close_reason: string
   closed_at: string

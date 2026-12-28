@@ -96,6 +96,11 @@ pub enum Selection<'a> {
         owner: &'a str,
         now_ms: i64,
     },
+    LivePage {
+        after: &'a str,
+        activated: Option<bool>,
+        now_ms: i64,
+    },
     PageSessions {
         hosts: &'a [&'a str],
         now_ms: i64,
@@ -217,6 +222,13 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
             "SELECT data FROM remote_sessions WHERE state!='closed'",
             params![],
         ),
+        // remote_host_active is unique for unclosed rows. Use it as a stable
+        // cursor without scanning unrelated hosts or retained history.
+        Selection::LivePage { after, activated, now_ms } => rows(
+            "SELECT data FROM remote_sessions WHERE state!='closed' AND host>?1 AND expires_ms>?2
+             AND (?3 IS NULL OR (state='active')=?3) ORDER BY host LIMIT 51",
+            params![after, now_ms, activated],
+        ),
         Selection::PageSessions { hosts, now_ms } => rows(
             "SELECT data FROM remote_sessions WHERE state!='closed' AND host IN (SELECT value FROM json_each(?)) AND expires_ms>? ORDER BY id",
             params![serde_json::to_string(hosts)?, now_ms],
@@ -271,6 +283,13 @@ mod tests {
                     "expires_at":"2030-01-01T00:00:00Z","closed_at":"2025-02-02T00:00:00Z","created_at":"2025-02-01T00:00:00Z"}))?;
             }
             assert_eq!(unit.select(Selection::PageSessions{hosts:&["h00"],now_ms:1700000000000})?.len(),1);
+            let live = |after, activated, now_ms| unit.select(Selection::LivePage{after,activated,now_ms});
+            assert_eq!(live("", None, 1700000000000)?.len(), 2);
+            assert_eq!(live("", Some(true), 1700000000000)?[0]["id"], "a");
+            assert_eq!(live("", Some(false), 1700000000000)?[0]["host_id"], "h51");
+            assert_eq!(live("h00", None, 1700000000000)?.len(), 1);
+            assert!(live("h00", Some(true), 1700000000000)?.is_empty());
+            assert!(live("", None, 2000000000000)?.is_empty());
             assert_eq!(unit.generation("h00")?,9);
             let history=unit.select(Selection::History{before:"2025-02-01T00:00:00+00:00|d",since:"2025-01-01"})?;
             assert_eq!(history.len(),1);

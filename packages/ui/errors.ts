@@ -14,6 +14,7 @@ const messages: Record<string, string> = {
   login_expired: '管理登录已到期，请重新登录。',
   remote_unavailable: '远控服务暂时不可用，请检查服务状态。',
   invalid_remote_capabilities: '远控权限无效，请保留查看权限并核对所选操作。',
+  invalid_remote_scope: '会话状态筛选无效，请重新选择。',
   control_cancelled: '请求已取消，请刷新后核对结果。',
   remote_host_busy: '主机正在使用中，请稍后重试。',
   remote_host_unavailable: '主机暂时不可用，请检查共享状态。',

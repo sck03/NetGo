@@ -188,6 +188,59 @@ fn lease_renewals_coalesce_and_revocation_is_terminal() {
 }
 
 #[test]
+fn live_sessions_filter_before_paging_and_match_the_overview() {
+    let service = setup();
+    let auth = login(&service, &SigningKey::from_bytes(&[9; 32]));
+    let admin = principal(&service, &auth);
+    let at = now();
+    transaction(service.repository.as_ref(), true, |unit| {
+        for index in 0..53 {
+            let host = format!("host-{index:02}");
+            let id = format!("session-{index:02}");
+            let (state, activated_at) = match index {
+                0 => (RemotePhase::Issued, zero_time()),
+                1 => (RemotePhase::Confirming, zero_time()),
+                _ => (RemotePhase::Active, at),
+            };
+            unit.put(Kind::Device, &host, &json!({"user_id":admin.user.id}))?;
+            unit.put(Kind::Host, &host, &json!({"name":format!("PC {index}")}))?;
+            unit.put(Kind::Remote, &id, &json!({
+                "id":id, "host_id":host, "user_id":admin.user.id, "controller_id":admin.device.id,
+                "state":state, "generation":1, "policy_revision":1, "sequence":1,
+                "host_boot":"boot", "grant_id":"grant", "binding":"binding",
+                "requested_capabilities":3, "policy_capabilities":3, "capabilities":1,
+                "require_consent":true, "created_at":at, "activated_at":activated_at, "issued_at":at,
+                "expires_at":at + chrono::Duration::minutes(5), "closed_at":zero_time(),
+                "close_reason":"", "controller_lease":"c", "host_lease":"h"
+            }))?;
+        }
+        assert_eq!(unit.counts()?["remote_sessions"], 51);
+        Ok(())
+    })
+    .unwrap();
+
+    let first = service.live_sessions(&admin, "", "active").unwrap();
+    assert_eq!(first["sessions"].as_array().unwrap().len(), 50);
+    assert_eq!(first["next_after"], "host-51");
+    assert!(first["hosts"].get("host-52").is_none());
+    let last = service
+        .live_sessions(&admin, first["next_after"].as_str().unwrap(), "active")
+        .unwrap();
+    assert_eq!(last["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(last["sessions"][0]["id"], "session-52");
+    assert_eq!(last["sessions"][0]["capabilities"], CAP_VIEW);
+    assert_eq!(last["hosts"]["host-52"], "PC 52");
+    assert_eq!(last["users"][&admin.user.id], "admin");
+    assert_eq!(last["next_after"], "");
+
+    let pending = service.live_sessions(&admin, "", "pending").unwrap();
+    assert_eq!(pending["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(pending["sessions"][0]["capabilities"], 0);
+    assert!(pending["sessions"][1]["activated_at"].is_null());
+    assert!(service.live_sessions(&admin, "", "unknown").is_err());
+}
+
+#[test]
 fn browser_logins_do_not_count_as_devices_and_are_collected() {
     use netgo_store::Selection;
     let service = setup();

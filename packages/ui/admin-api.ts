@@ -1,7 +1,9 @@
 import type { AdminRequest } from './contracts.ts'
-import type { AdminPageState, AdminSessionPage, AdminSummary, AuditPage, GrantPage, InventoryPage, RemoteHistory, ResourceChoices, UserChoices } from './models.generated.ts'
+import type { AdminPageState, AdminSessionPage, AdminSummary, AuditPage, GrantPage, InventoryPage, RemoteHistory, RemoteLivePage, ResourceChoices, UserChoices } from './models.generated.ts'
 import type { NewUser, AdminCreated, AdminDevicePage, AdminUser, DeleteByToken, DeleteUserRequest, DeleteResult, GrantSummary, GrantInput, Resource } from './models.generated.ts'
 import { userUpdate } from './editor.ts'
+
+export type LiveScope = 'all' | 'active' | 'pending'
 
 // Keep endpoint paths, query encoding and generated response types together.
 export function adminAPI(request: AdminRequest) {
@@ -24,6 +26,7 @@ export function adminAPI(request: AdminRequest) {
     userChoices: (cursor: string, q: string, signal: AbortSignal) => get<UserChoices>('users/choices' + search(cursor, q), signal),
     resourceChoices: (cursor: string, q: string, signal: AbortSignal) => get<ResourceChoices>('resources/choices' + search(cursor, q), signal),
     inventory: (cursor: string, q: string, signal: AbortSignal) => get<InventoryPage>('remote/inventory' + search(cursor, q), signal),
+    liveSessions: (cursor: string, scope: LiveScope, signal: AbortSignal) => get<RemoteLivePage>('remote/sessions?' + after(cursor) + '&scope=' + scope, signal),
     history: (before: string, signal: AbortSignal) => get<RemoteHistory>('remote/history?before=' + encodeURIComponent(before), signal),
     grants: (host: string, filter: { user: string } | { cursor: string }, signal: AbortSignal) => get<GrantPage>('remote/grants?host_id=' + encodeURIComponent(host) + '&' + ('user' in filter ? 'user_id=' + encodeURIComponent(filter.user) : after(filter.cursor)), signal),
     saveUser: (user: AdminUser) => request<AdminUser>(item('users', user.id), 'PUT', userUpdate(user)),
