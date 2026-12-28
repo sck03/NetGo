@@ -169,7 +169,10 @@ jobs:
       - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target android --arch arm64
       - name: Verify Android inventory and status contracts
         working-directory: apps/android
-        run: ./gradlew --no-daemon --console=plain testFullReleaseUnitTest --tests org.netgo.client.RemoteHostPageTest
+        run: |
+          ./gradlew --no-daemon --console=plain :app:test
+          # Guard against a successful Gradle invocation with no full-flavor tests.
+          grep -Eq '<testsuite .*tests="[1-9]' app/build/test-results/*/TEST-org.netgo.client.RemoteHostPageTest.xml
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: android-client
