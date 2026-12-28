@@ -188,11 +188,16 @@ def build_ios(args):
         sysroot=subprocess.check_output(['xcrun','--sdk',kind,'--show-sdk-path'],text=True).strip()
         binary=cargo('netgo-sdk',target,{'SDKROOT':sysroot,'IPHONEOS_DEPLOYMENT_TARGET':'17.0'})
         build=CACHE/f'apple-bridge-{kind}-{args.arch}'
-        run(['cmake','-S',ROOT/'apps/apple/Bridge','-B',build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',f'-DCMAKE_OSX_SYSROOT={sysroot}','-DCMAKE_OSX_ARCHITECTURES='+('arm64' if target.startswith('aarch64') else 'x86_64'),'-DCMAKE_OSX_DEPLOYMENT_TARGET=17.0',f'-DNETGO_RUST_LIBRARY={binary/"libnetgo_sdk.a"}'])
+        arch = 'arm64' if target.startswith('aarch64') else 'x86_64'
+        run(['cmake', '-S', ROOT/'apps/apple/Bridge', '-B', build, '-G', 'Ninja',
+             '-DCMAKE_BUILD_TYPE=Release', f'-DCMAKE_OSX_SYSROOT={sysroot}',
+             f'-DCMAKE_OSX_ARCHITECTURES={arch}', '-DCMAKE_OSX_DEPLOYMENT_TARGET=17.0'])
         run(['cmake','--build',build,'--parallel','4'])
         project=create(CACHE/f'ios-project-{kind}',build/'libnetgo-apple.a',binary/'libnetgo_sdk.a',selected_version=args.version,build_number=args.build_number)
         derived=CACHE/f'ios-derived-{kind}'
-        run(['xcodebuild','-project',project,'-scheme','NetGo','-configuration','Release','-sdk',kind,'-derivedDataPath',derived,'CODE_SIGNING_ALLOWED=NO','ARCHS='+('arm64' if target.startswith('aarch64') else 'x86_64'),'ONLY_ACTIVE_ARCH=YES','build'])
+        run(['xcodebuild', '-project', project, '-scheme', 'NetGo', '-configuration', 'Release',
+             '-sdk', kind, '-derivedDataPath', derived, 'CODE_SIGNING_ALLOWED=NO',
+             f'ARCHS={arch}', 'ONLY_ACTIVE_ARCH=YES', 'build'])
         folder=ROOT/'dist/ios-client';folder.mkdir(parents=True,exist_ok=True)
         app=next((derived/'Build/Products').glob('Release-*/NetGo.app'))
         for executable in (app/'NetGo', app/'PlugIns/NetGoTunnel.appex/NetGoTunnel'):

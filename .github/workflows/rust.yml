@@ -195,7 +195,7 @@ jobs:
           mkdir -p .cache/tests/ios
           swiftc apps/apple/Shared/RemoteHostPage.swift apps/apple/tests/RemoteHostPageTests.swift -o .cache/tests/ios/inventory
           .cache/tests/ios/inventory tests/contracts/remote-inventory.json assets/i18n/remote-status.json
-      - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target ios --arch arm64
+      - run: python3 -B scripts/build-rust.py --target ios --arch arm64
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: ios-client
