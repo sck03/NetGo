@@ -29,4 +29,4 @@ python3 -B scripts/build-rust.py --target ios --arch arm64
 
 所有缓存、临时文件和工具下载放在 `.cache/toolchain`、`.cache/tests` 和 `.tools`。发布输出在 dist，含 BUILDINFO.json 和 SHA256SUMS。重构删除了旧构建入口；统一入口的 `--plan` 可只显示目标配置。
 
-GitHub Actions 的 Rust workflow 覆盖必要 Rust 检查和各平台构建。不同平台的构建结果必须单独确认；Windows 本机通过不能标记其他平台已通过。
+GitHub Actions 的 Rust workflow 覆盖必要 Rust 检查和各平台构建。macOS 使用 ARM runner 编译两种架构，限制 Cargo 并行度；手动构建可通过 macos_arch 单独选择 arm64 / x86_64。不同平台的构建结果必须单独确认；Windows 本机通过不能标记其他平台已通过。

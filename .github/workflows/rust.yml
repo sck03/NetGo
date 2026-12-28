@@ -9,6 +9,11 @@ on:
         type: choice
         default: all
         options: [all, windows, linux-client, linux-server, vps, macos, android, ios]
+      macos_arch:
+        description: macOS architecture
+        type: choice
+        default: all
+        options: [all, arm64, x86_64]
 permissions:
   contents: read
 env:
@@ -118,17 +123,13 @@ jobs:
           path: dist/*.zip
   macos:
     if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
+    env:
+      CARGO_BUILD_JOBS: '2'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-26
-            arch: arm64
-            rust_target: aarch64-apple-darwin
-          - runner: macos-26-intel
-            arch: x86_64
-            rust_target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ fromJSON(inputs.macos_arch == 'arm64' && '["arm64"]' || inputs.macos_arch == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7.0.1
       - run: |
@@ -138,7 +139,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
-          targets: ${{ matrix.rust_target }}
+          targets: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
       - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target macos --arch '${{ matrix.arch }}'
       - uses: actions/upload-artifact@v7.0.2
         with:
