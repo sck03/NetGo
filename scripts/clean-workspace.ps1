@@ -27,8 +27,11 @@ foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     $taskNormalized=$taskRelative.Replace('\','/').TrimEnd('/')
     if($taskNormalized -match '(^|/)([.]{1,2}|[^/]*[. ])(/|$)|:|//'){throw "Invalid cleanup path: $taskRelative"}
     $taskLegacyOutputs=@('dist/windows-client','dist/remote-windows-amd64','dist/windows-amd64','internal/webui/dist','cmd','internal','upstream')
-    $taskArchive=$taskNormalized -cmatch '^dist/NetGo(?:Remote)?-[0-9]+[.][0-9]+[.][0-9]+-windows-amd64[.]zip$'
-    if(-not $taskArchive -and $taskNormalized -notin $taskLegacyOutputs -and $taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
+    # Match the build entry point's output names, including extracted packages.
+    # Never accept an arbitrary directory supplied under dist.
+    $taskRelease=$taskNormalized -cmatch '^dist/NetGo(?:Remote)?-[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.-]+)?(?:[+][0-9A-Za-z.-]+)?-(?:windows|linux-client|linux-server|vps|macos)-(?:amd64|arm64|x86_64)(?:[.]zip)?$'
+    $taskMobileOutput=$taskNormalized -cin @('dist/android-client','dist/ios-client','dist/macos-client')
+    if(-not $taskRelease -and -not $taskMobileOutput -and $taskNormalized -notin $taskLegacyOutputs -and $taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
     $taskPath=[IO.Path]::GetFullPath((Join-Path $taskRoot $taskRelative))
     if(-not $taskPath.StartsWith($taskPrefix,[StringComparison]::OrdinalIgnoreCase)){throw "Outside checkout: $taskPath"}
     if(-not(Test-Path -LiteralPath $taskPath)){continue}
@@ -47,8 +50,15 @@ foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
 }
 $taskPlan=@($taskPlan|Where-Object {$taskCandidate=$_;-not @($taskPlan|Where-Object {$_.Path -ne $taskCandidate.Path -and $taskCandidate.Path.StartsWith($_.Path+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)}).Count})
 if($Apply){
-    $taskProcesses=@(Get-CimInstance Win32_Process|Where-Object {$_.ProcessId -ne $PID -and $_.Name -match '^(cargo|rustc|rustup|gcc|g[+][+]|clang.*|cmake|ninja|java|node|NetGo(?:Remote)?|netgo-.*|netbird|frp.*|caddy)[.]exe$'})
-    foreach($taskItem in $taskPlan){foreach($taskProcess in $taskProcesses){$taskCommand=($taskProcess.ExecutablePath+' '+$taskProcess.CommandLine).Replace('/','\');if($taskCommand.IndexOf($taskItem.Path.Replace('/','\'),[StringComparison]::OrdinalIgnoreCase) -ge 0){throw "In use: $($taskItem.Path), PID $($taskProcess.ProcessId)"}}}
+    # Include arbitrary test executable names, not just known applications.
+    $taskProcesses=@(Get-CimInstance Win32_Process|Where-Object {$_.ProcessId -ne $PID})
+    foreach($taskItem in $taskPlan){foreach($taskProcess in $taskProcesses){
+        $taskCommand=($taskProcess.ExecutablePath+' '+$taskProcess.CommandLine).Replace('/','\')
+        # Cargo's target/registry paths are inherited through the environment and
+        # may be absent from its command line. Conservatively wait for builders.
+        $taskCargoBusy=$taskItem.Relative -match '^\.cache/toolchain(?:/|$)' -and $taskProcess.Name -match '^(cargo|rustc|rustup)[.]exe$'
+        if($taskCargoBusy -or $taskCommand.IndexOf($taskItem.Path.Replace('/','\'),[StringComparison]::OrdinalIgnoreCase) -ge 0){throw "In use: $($taskItem.Path), PID $($taskProcess.ProcessId)"}
+    }}
     $taskPlan|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $taskAudit 'deletion-log.json') -Encoding utf8
     foreach($taskItem in $taskPlan){
         $taskResolved=[IO.Path]::GetFullPath($taskItem.Path)

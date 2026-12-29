@@ -18,6 +18,9 @@ pub(crate) fn host_commands(
         let action = request["action"].as_str().unwrap_or("");
         let required = request_capability(action);
         let execute = (|| -> Result<Value> {
+            let required = *required
+                .as_ref()
+                .map_err(|_| Error::Invalid("remote_invalid_command"))?;
             if !gate.allows(required) {
                 return Err(Error::Forbidden);
             }
@@ -69,7 +72,9 @@ pub(crate) fn host_commands(
         }
         let binary = action == "file.read" && execute.is_ok();
         let meta = match execute {
-            Ok(value) => json!({"id":request["id"],"result":value,"_required_cap":required}),
+            Ok(value) => {
+                json!({"id":request["id"],"result":value,"_required_cap":required.unwrap_or(CAP_VIEW)})
+            }
             Err(error) => {
                 json!({"id":request["id"],"error":error.to_string(),"_required_cap":CAP_VIEW})
             }

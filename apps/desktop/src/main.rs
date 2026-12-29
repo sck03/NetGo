@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 extern crate gpui_kit as gpui;
 mod runtime;
+mod tray;
 mod ui;
 use clap::Parser;
 use gpui_kit::assets::{Assets, icon_assets};
@@ -25,6 +26,12 @@ icon_assets!(
     ]
 );
 struct DesktopAssets;
+// Keep application/session state alive independently of window visibility.
+struct ApplicationOwner {
+    _workspace: Entity<ui::Workspace>,
+    window: AnyWindowHandle,
+}
+impl Global for ApplicationOwner {}
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         if path == "netgo.svg" {
@@ -59,6 +66,8 @@ struct Args {
     smoke: bool,
     #[arg(long)]
     resume_direct: bool,
+    #[arg(long)]
+    background: bool,
 }
 fn default_root(remote: bool) -> PathBuf {
     let name = if remote { "NetGoRemote" } else { "NetGo" };
@@ -96,63 +105,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .data_dir
         .unwrap_or_else(|| default_root(args.remote_only));
     let runtime = runtime::Runtime::new(root, args.smoke)?;
-    gpui_kit::application()
-        .with_assets(DesktopAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            ui::set_theme(ui::is_dark(cx.window_appearance()), None, cx);
-            cx.bind_keys([
-                KeyBinding::new("f11", ui::Fullscreen, None),
-                KeyBinding::new("ctrl-l", ui::SearchDevices, Some("Workspace")),
-                KeyBinding::new("cmd-l", ui::SearchDevices, Some("Workspace")),
-                KeyBinding::new("ctrl-shift-t", ui::ShowTransfers, None),
-                KeyBinding::new("ctrl-shift-escape", ui::ReleaseKeys, Some("Viewer")),
-                KeyBinding::new("cmd-w", ui::CloseViewer, Some("Viewer")),
-                KeyBinding::new("alt-f4", ui::CloseViewer, Some("Viewer")),
-                KeyBinding::new("ctrl-q", ui::Quit, None),
-                KeyBinding::new("cmd-q", ui::Quit, None),
-            ]);
-            let preferred = size(px(1080.), px(720.));
-            let initial = cx
-                .primary_display()
-                .map(|display| {
-                    let area = display.visible_bounds().size;
-                    size(
-                        preferred.width.min(area.width - px(48.)),
-                        preferred.height.min(area.height - px(64.)),
+    let application = gpui_kit::application().with_assets(DesktopAssets);
+    application.on_reopen(|cx| {
+        if let Some(owner) = cx.try_global::<ApplicationOwner>() {
+            let window = owner.window;
+            let _ = window.update(cx, |_, window, cx| {
+                tray::restore(window);
+                cx.activate(true);
+            });
+        }
+    });
+    application.run(move |cx| {
+        gpui_kit::init(cx);
+        ui::set_theme(ui::is_dark(cx.window_appearance()), None, cx);
+        cx.bind_keys([
+            KeyBinding::new("f11", ui::Fullscreen, None),
+            KeyBinding::new("ctrl-l", ui::SearchDevices, Some("Workspace")),
+            KeyBinding::new("cmd-l", ui::SearchDevices, Some("Workspace")),
+            KeyBinding::new("ctrl-shift-t", ui::ShowTransfers, None),
+            KeyBinding::new("ctrl-shift-escape", ui::ReleaseKeys, Some("Viewer")),
+            KeyBinding::new("cmd-w", ui::CloseViewer, Some("Viewer")),
+            KeyBinding::new("alt-f4", ui::CloseViewer, Some("Viewer")),
+            KeyBinding::new("ctrl-q", ui::Quit, None),
+            KeyBinding::new("cmd-q", ui::Quit, None),
+        ]);
+        let preferred = size(px(1080.), px(720.));
+        let initial = cx
+            .primary_display()
+            .map(|display| {
+                let area = display.visible_bounds().size;
+                size(
+                    preferred.width.min(area.width - px(48.)),
+                    preferred.height.min(area.height - px(64.)),
+                )
+            })
+            .unwrap_or(preferred);
+        let bounds = WindowBounds::centered(None, initial, cx);
+        let opened = gpui_kit::open_window(
+            WindowOptions {
+                app_id: Some(
+                    if args.remote_only {
+                        "org.netgo.remote"
+                    } else {
+                        "org.netgo.client"
+                    }
+                    .into(),
+                ),
+                window_bounds: Some(bounds),
+                window_min_size: Some(size(px(780.), px(520.))),
+                ..ui::window_options()
+            },
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    ui::Workspace::new(
+                        runtime,
+                        args.remote_only,
+                        args.resume_direct,
+                        args.background,
+                        window,
+                        cx,
                     )
                 })
-                .unwrap_or(preferred);
-            let bounds = WindowBounds::centered(None, initial, cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    app_id: Some(
-                        if args.remote_only {
-                            "org.netgo.remote"
-                        } else {
-                            "org.netgo.client"
-                        }
-                        .into(),
-                    ),
-                    window_bounds: Some(bounds),
-                    window_min_size: Some(size(px(780.), px(520.))),
-                    ..ui::window_options()
-                },
-                cx,
-                move |window, cx| {
-                    cx.new(|cx| {
-                        ui::Workspace::new(
-                            runtime,
-                            args.remote_only,
-                            args.resume_direct,
-                            window,
-                            cx,
-                        )
-                    })
-                },
-            )
-            .detach_and_log_err(cx);
-            cx.activate(true);
-        });
+            },
+        );
+        cx.spawn(async move |cx| {
+            let (window, workspace) = opened.await?;
+            cx.update(|cx| {
+                cx.set_global(ApplicationOwner {
+                    _workspace: workspace,
+                    window,
+                })
+            });
+            gpui::Result::<()>::Ok(())
+        })
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
     Ok(())
 }

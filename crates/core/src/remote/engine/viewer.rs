@@ -22,7 +22,7 @@ impl Viewer {
             return Err(Error::Invalid("remote_invalid_command"));
         }
         let action = value["action"].as_str().unwrap_or("");
-        let required = request_capability(action);
+        let required = request_capability(action)?;
         if !self.gate.allows(required) {
             return Err(Error::Forbidden);
         }

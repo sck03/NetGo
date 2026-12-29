@@ -15,12 +15,18 @@ gpui-kit = "1.2.0"
 tokio.workspace = true
 clap.workspace = true
 netgo-media.workspace = true
-image = { version = "0.25.10", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["ico"] }
 rfd = "0.18.0"
+tray-icon = { version = "0.29.0", default-features = false, features = ["ksni"] }
 libc.workspace = true
+raw-window-handle = "0.6.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSWindow", "NSResponder"] }
 
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = "0.6.2"
+windows-registry = "0.101.0"
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.build-dependencies]

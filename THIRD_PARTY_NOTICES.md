@@ -15,6 +15,7 @@ Exact Rust dependencies and checksums are recorded in Cargo.lock; npm dependenci
 | yuv / fast_image_resize | Color conversion and desktop scaling | BSD-3-Clause or Apache-2.0 / MIT or Apache-2.0 |
 | windows / objc2 / jni | OS API bindings and Android JNI | MIT or Apache-2.0 / MIT / MIT or Apache-2.0 |
 | arboard / ashpd / zbus / x11rb | Clipboard, portals and desktop integration | Individual MIT or dual MIT and Apache-2.0 licenses |
+| tray-icon / muda / ksni | Native tray, menu and Linux StatusNotifier integration | MIT or Apache-2.0; preserve individual crate notices |
 | Wintun 0.14.1 | Windows TUN driver | Official signed binary; distribute its LICENSE.txt and README. Prebuilt binary terms differ from source licensing |
 | Vue / Vite / TypeScript | Web management interface and build | MIT / MIT / Apache-2.0 and npm dependency notices |
 | GStreamer Rust bindings | Linux media pipelines | MIT or Apache-2.0 |

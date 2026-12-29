@@ -37,12 +37,14 @@ python3 -B scripts/build-rust.py --target ios --arch arm64
 
 | 平台 | 完整版和独立版 | 资源及注意事项 |
 | --- | --- | --- |
-| Windows | `NetGo.exe`、`NetGoRemote.exe` | 完整版包含 netgo-agent、Wintun 和安装脚本，两版均包含 libaom 许可与专利条款 |
+| Windows | `NetGo.exe`、`NetGoRemote.exe` | 完整版包含 netgo-agent 和 Wintun，两版均包含每用户安装/卸载脚本及 libaom 许可与专利条款 |
 | Linux | `netgo-desktop`、`netgo-remote` | 分发桌面启动文件和 SVG。安装菜单时把 `share` 内容放入对应 XDG 数据目录，确保入口命令在 PATH |
 | macOS | `NetGo.app`、`NetGoRemote.app` | ZIP 保留 .app 根目录，Info.plist 引用 Resources/NetGo.icns |
 | Android | full、remote 两种 Release APK | 使用自适应图标和单色图层。仓库构建未配置发行签名，安装前须使用自己的签名 |
 | iOS | iphoneos、iphonesimulator 各一个 NetGo.app | 单一应用内提供直连与站点，含 AppIcon 资源目录和 NetGoTunnel 扩展。真机安装需签名与授权 |
 | Web | `apps/ui/dist` | Vite 生产输出，站点导航与浏览器图标使用 NetGo 标识 |
+
+Windows 解压包可以直接运行，也可以在包目录执行 `./install-client.ps1`，安装到当前用户的 `%LOCALAPPDATA%/NetGo` 或 `NetGoRemote` 并创建开始菜单快捷方式。可用 `-Destination` 指定安装目录、`-NoShortcuts` 跳过快捷方式。更新前先从托盘退出程序并停止网络服务，再运行新包脚本。安装脚本不自动开启共享或登录启动；在客户端设置中按需启用。运行安装目录中的 `./uninstall-client.ps1` 只移除安装清单内的程序和对应入口，保留用户数据目录、配置、身份、可信设备和交换文件。
 
 ## 媒体依赖
 

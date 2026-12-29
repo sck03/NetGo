@@ -52,6 +52,22 @@ impl Workspace {
                         let changed = next.status != previous.status
                             || next.capabilities != previous.capabilities
                             || !events.is_empty();
+                        if !viewer
+                            && (next.status != previous.status
+                                || next.consent.as_ref().map(|v| v.0)
+                                    != previous.consent.as_ref().map(|v| v.0))
+                        {
+                            this.login_startup =
+                                this.runtime.login_startup_enabled().unwrap_or(false);
+                        }
+                        if !viewer
+                            && next.consent.as_ref().map(|v| v.0)
+                                != previous.consent.as_ref().map(|v| v.0)
+                            && next.consent.is_some()
+                        {
+                            this.page = Page::Sharing;
+                            this.show_main(cx);
+                        }
                         if viewer {
                             if next.capabilities & CAP_DOWNLOAD == 0 {
                                 this.files.clear();
@@ -72,6 +88,7 @@ impl Workspace {
                                 this.sharing_state = SessionState::default();
                                 this.unattended = false;
                             }
+                            this.sync_tray();
                             cx.notify();
                             return false;
                         }
@@ -81,6 +98,7 @@ impl Workspace {
                             this.sharing_state = next;
                         }
                         if !viewer || changed {
+                            this.sync_tray();
                             cx.notify();
                         }
                         true

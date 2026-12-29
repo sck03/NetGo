@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 mod authorization;
 mod host;
+mod host_input;
 mod jobs;
 mod lifecycle;
 mod monitor;
@@ -147,13 +148,14 @@ pub(super) fn video_dimensions(value: &Value) -> Result<(u32, u32, u32)> {
     Ok((width, height, fps))
 }
 
-fn request_capability(action: &str) -> u32 {
-    match action {
+fn request_capability(action: &str) -> Result<u32> {
+    Ok(match action {
         "upload" | "file.begin" | "file.write" | "file.commit" => CAP_UPLOAD,
         "download" | "file.list" | "file.open" | "file.read" => CAP_DOWNLOAD,
         "cancel" | "file.cancel" => CAP_VIEW,
-        _ => CAP_CLIPBOARD,
-    }
+        "clipboard.get" | "clipboard.set" => CAP_CLIPBOARD,
+        _ => return Err(Error::Invalid("remote_invalid_command")),
+    })
 }
 
 fn message_allowed(gate: &Gate, message: &Message) -> bool {
@@ -167,7 +169,10 @@ fn message_allowed(gate: &Gate, message: &Message) -> bool {
             let Ok(value) = message.value() else {
                 return false;
             };
-            request_capability(value["action"].as_str().unwrap_or(""))
+            let Ok(required) = request_capability(value["action"].as_str().unwrap_or("")) else {
+                return false;
+            };
+            required
         }
         wire::RESPONSE => message
             .value()
@@ -182,6 +187,15 @@ fn message_allowed(gate: &Gate, message: &Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_commands_never_inherit_clipboard_access() {
+        assert!(request_capability("clipboard.delete").is_err());
+        assert!(request_capability("").is_err());
+        assert_eq!(request_capability("clipboard.get").unwrap(), CAP_CLIPBOARD);
+        assert_eq!(request_capability("file.write").unwrap(), CAP_UPLOAD);
+        assert_eq!(request_capability("file.read").unwrap(), CAP_DOWNLOAD);
+    }
 
     #[test]
     fn lease_cannot_restore_a_declined_capability() {

@@ -98,10 +98,16 @@ Axum 监听器最多同时执行 64 次 TLS 握手，每次限时 5 秒。控制
 
 远控引擎将[传输任务](../crates/core/src/remote/engine/transfers.rs)与[续约监控](../crates/core/src/remote/engine/monitor.rs)从媒体循环拆出。续约结果通道容量为 1，无变化的成功心跳不入队。停止时唤醒并回收线程，原生回调上下文必须保留到 Rust shutdown 成功。视频有数据即提交解码，解码器繁忙时再按定时器重试。桌面只保留最新待显示帧，按传输 ID 合并进度，独立消费剪贴板和输入回执。
 
-桌面 `runtime` 隔离平台服务、媒体对象生命周期和回调。GPUI 的独立观看窗口管理输入焦点和渲染资源。移除会话句柄会取消任务、唤醒待确认请求并在后台回收线程。关闭观看窗口只停止对应的观看任务，关闭主窗口或退出程序会等待观看和共享任务回收，最多等待 3 秒。需要继续共享时请最小化主窗口。
+[被控端输入任务](../crates/core/src/remote/engine/host_input.rs)使用容量为 8 的独立有界队列，逐批执行输入与发送回执，原生输入繁忙时不阻塞媒体循环。释放输入会递增 generation，使正在重试和已排队的旧输入失效；停止会话时先撤销输入许可，再唤醒并回收任务。命令在入队前匹配明确的权限表，未知命令直接拒绝，不继承剪贴板权限。
+
+[可信设备存储](../crates/core/src/remote/device.rs)先在状态副本上变更，再应用启动项并持久化，成功后才替换内存状态。持久化失败会尝试恢复原启动项，避免界面已显示记住或撤销而实际文件未更新。
+
+桌面 `runtime` 隔离平台服务、媒体对象生命周期和回调。GPUI 的独立观看窗口管理输入焦点和渲染资源。移除会话句柄会取消任务、唤醒待确认请求并在后台回收线程。关闭观看窗口只停止对应的观看任务。关闭主窗口将收起到托盘并保留共享；Linux 或托盘不可用时最小化到任务栏，保留恢复入口。应用全局所有者持有工作区，不依赖窗口可见性。显式退出才停止观看和共享并等待回收，最多等待 3 秒。原生托盘通过容量为 32 的事件通道通知 UI，不轮询。
 
 服务端网络 helper 只暴露有限操作；Linux 使用 Unix peer UID 校验。HTTP 服务使用 netgo 普通用户，只有 helper 管理 TUN、nftables 与策略路由。远程文件访问限制在显式交换目录，禁止路径穿越和符号链接。
 
 新身份源可实现独立认证适配器，新仓储实现现有接口，新平台实现 TunFactory 和 media 的采集与播放模块。新编码格式需同时更新协商、关键帧恢复、移动播放、实际编码统计和回退测试。破坏性变更需同步版本、客户端、生成契约和发布说明。
+
+桌面登录启动由独立 `runtime/startup` 适配器管理，普通启动与恢复共享合并为一个当前用户 OS 项。Windows 使用注册表 API，macOS 使用 LaunchAgent，Linux 使用 XDG autostart。写入后读取核对，偏好保存在数据目录 `startup.json`；持久化失败时补偿恢复原 OS 项。关闭登录启动也关闭恢复共享，关闭恢复共享不影响单独开启的普通启动。安装器不启用启动项，卸载器仅移除属于当前安装路径的项。
 
 架构参考 [Zed](https://github.com/zed-industries/zed)、[GPUI Kit](https://github.com/longbridge/gpui-kit)、[RustDesk](https://github.com/rustdesk/rustdesk)、[BoringTun](https://github.com/cloudflare/boringtun)、[GStreamer](https://gstreamer.freedesktop.org/)。参考项目的授权条件独立适用。

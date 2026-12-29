@@ -108,7 +108,7 @@ fn gpui_loopback() {
                 cx,
                 move |window, cx| {
                     cx.new(|cx| {
-                        let mut owner = Workspace::new(runtime, true, false, window, cx);
+                        let mut owner = Workspace::new(runtime, true, false, false, window, cx);
                         owner.watch(viewer, true, cx);
                         owner.open_session(cx);
                         cx.spawn(async move |this, cx| {

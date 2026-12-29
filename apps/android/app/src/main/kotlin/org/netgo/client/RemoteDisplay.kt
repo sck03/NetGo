@@ -11,7 +11,8 @@ internal class RemoteDisplay(
     private val state: RemoteSessionState
 ) : TextureView(context), TextureView.SurfaceTextureListener {
     private val owner = Any()
-    private val input = RemoteInput(this) { state.remote }
+    private val viewport = RemoteViewport(this)
+    private val input = RemoteInput(this, viewport) { state.remote }
     init {
         surfaceTextureListener = this
         isFocusableInTouchMode = true
@@ -20,7 +21,10 @@ internal class RemoteDisplay(
         onFocusChangeListener = android.view.View.OnFocusChangeListener { _, focused -> if (!focused) input.release() }
     }
     fun setTrackpad(enabled: Boolean) = input.setTrackpad(enabled)
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean = input.key(event) || super.dispatchKeyEvent(event)
+    fun setInputEnabled(enabled: Boolean) {
+        if (isEnabled != enabled) { input.release(); isEnabled = enabled }
+    }
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = (isEnabled && input.key(event)) || super.dispatchKeyEvent(event)
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) { super.onWindowFocusChanged(hasWindowFocus); if (!hasWindowFocus) input.release() }
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
         val saved = state.attach(owner, texture)
@@ -33,7 +37,7 @@ internal class RemoteDisplay(
         // decoding have detached. TextureView must never release it itself.
         return false
     }
-    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {}
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) { viewport.refresh() }
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
     fun release() { input.release(); state.detach(owner) }
 }

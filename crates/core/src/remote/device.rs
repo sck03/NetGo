@@ -8,6 +8,8 @@ use std::{
     ffi::{CString, c_char, c_void},
     sync::{Arc, Mutex},
 };
+#[cfg(test)]
+mod tests;
 pub struct Identity {
     pub key: SigningKey,
     pub code: CString,
@@ -38,7 +40,7 @@ pub struct Grant {
     pub issued: i64,
     pub expires: i64,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
     version: u32,
@@ -127,15 +129,29 @@ impl Device {
     fn save(&self, state: &State) -> Result<()> {
         self.options.write("devices", &serde_json::to_vec(state)?)
     }
-    fn stop_resume(&self, state: &mut State) -> Result<()> {
-        if let Some(callback) = self.options.startup
-            && unsafe { callback(self.options.context, 0) } != 0
-        {
-            return Err(Error::Invalid("direct_startup_failed"));
+    fn startup(&self, enabled: bool) -> Result<()> {
+        match self.options.startup {
+            Some(callback)
+                if unsafe { callback(self.options.context, i32::from(enabled)) } != 0 =>
+            {
+                Err(Error::Invalid("direct_startup_failed"))
+            }
+            None if enabled => Err(Error::Invalid("direct_startup_unavailable")),
+            _ => Ok(()),
         }
+    }
+    fn commit(&self, state: &mut State, next: State) -> Result<()> {
+        self.startup(!next.resume.is_empty())?;
+        if let Err(error) = self.save(&next) {
+            self.startup(!state.resume.is_empty())?;
+            return Err(error);
+        }
+        *state = next;
+        Ok(())
+    }
+    fn stop_resume(state: &mut State) {
         state.resume.clear();
         state.mapping.clear();
-        Ok(())
     }
     pub fn snapshot(&self) -> Result<Value> {
         self.expire(now().timestamp())?;
@@ -173,9 +189,10 @@ impl Device {
         if !state.devices.contains_key(code) && state.devices.len() >= 12 {
             return Err(Error::Capacity("direct_device_limit"));
         }
-        self.stop_resume(&mut state)?;
+        let mut next = state.clone();
+        Self::stop_resume(&mut next);
         let issued = now().timestamp();
-        state.devices.insert(
+        next.devices.insert(
             code.into(),
             Grant {
                 caps,
@@ -183,29 +200,29 @@ impl Device {
                 expires: issued + days as i64 * 86400,
             },
         );
-        self.save(&state)
+        self.commit(&mut state, next)
     }
     pub fn revoke(&self, code: &str) -> Result<()> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| Error::Invalid("direct_storage_failed"))?;
-        state.devices.remove(code);
-        self.stop_resume(&mut state)?;
-        self.save(&state)
+        let mut next = state.clone();
+        next.devices.remove(code);
+        Self::stop_resume(&mut next);
+        self.commit(&mut state, next)
     }
     pub fn expire(&self, at: i64) -> Result<bool> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| Error::Invalid("direct_storage_failed"))?;
-        let before = state.devices.len();
-        state
-            .devices
+        let mut next = state.clone();
+        next.devices
             .retain(|_, grant| at >= grant.issued && at < grant.expires);
-        if before != state.devices.len() {
-            self.stop_resume(&mut state)?;
-            self.save(&state)?;
+        if state.devices.len() != next.devices.len() {
+            Self::stop_resume(&mut next);
+            self.commit(&mut state, next)?;
             return Ok(true);
         }
         Ok(false)
@@ -215,9 +232,10 @@ impl Device {
             .state
             .lock()
             .map_err(|_| Error::Invalid("direct_storage_failed"))?;
+        let mut next = state.clone();
         if address.is_empty() {
-            self.stop_resume(&mut state)?;
-            return self.save(&state);
+            Self::stop_resume(&mut next);
+            return self.commit(&mut state, next);
         }
         address
             .parse::<std::net::IpAddr>()
@@ -225,16 +243,10 @@ impl Device {
         if state.devices.is_empty() {
             return Err(Error::Forbidden);
         }
-        if let Some(callback) = self.options.startup {
-            if unsafe { callback(self.options.context, 1) } != 0 {
-                return Err(Error::Invalid("direct_startup_failed"));
-            }
-        } else {
-            return Err(Error::Invalid("direct_startup_unavailable"));
-        }
-        state.resume = address.into();
-        state.mapping = mapping.into();
-        self.save(&state)
+        invitation(&self.identity, address, 29991, mapping)?;
+        next.resume = address.into();
+        next.mapping = mapping.into();
+        self.commit(&mut state, next)
     }
 }
 pub fn invitation(identity: &Identity, address: &str, port: u16, mapping: &str) -> Result<String> {

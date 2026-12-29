@@ -162,7 +162,7 @@ impl Progress<'_> {
         if self.job.stop.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        if !rpc.gate.allows(request_capability(action)) {
+        if !rpc.gate.allows(request_capability(action)?) {
             return Err(Error::Forbidden);
         }
         if !matches!(action, "upload" | "download") {

@@ -100,6 +100,8 @@ jobs:
           & $taskPython -B scripts/prepare-rust.py --native
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           . ./scripts/project-environment.ps1
+          & $taskPython -B -m unittest discover -s tests/build -p test_windows_install.py
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           & $taskPython -B scripts/build-rust.py --target windows
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7.0.2

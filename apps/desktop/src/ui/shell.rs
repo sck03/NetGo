@@ -122,6 +122,15 @@ impl Workspace {
             })
             .child(nav(Page::Settings, Symbol::Settings, "偏好设置"))
             .child(
+                Button::new("background")
+                    .label(if cfg!(target_os = "linux") {
+                        "最小化到后台"
+                    } else {
+                        "收起到托盘"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.close_to_tray(window, cx))),
+            )
+            .child(
                 h_flex()
                     .id("quit")
                     .cursor_pointer()
@@ -140,6 +149,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_tray();
         if self.quitting {
             let (bg, _, _, fg, _) = self.colors();
             return h_flex()
@@ -172,7 +182,7 @@ impl Render for Workspace {
                 window,
                 caption::workspace_title(self.remote_only),
                 self.colors().1,
-                cx.listener(|this, _, _, cx| this.quit(cx)),
+                cx.listener(|this, _, window, cx| this.close_to_tray(window, cx)),
             ))
             .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))

@@ -242,6 +242,11 @@ impl Host {
         let worker = std::thread::spawn(move || {
             host_commands(options, worker_gate, directory, requests, high, bulk)
         });
+        let mut inputs = host_input::HostInput::start(
+            self.options.clone(),
+            gate.clone(),
+            channels.urgent.clone(),
+        );
         let mut monitor = None;
         if let Some(id) = auth.as_ref().map(|initial| initial.session.id.clone()) {
             let options = self.options.clone();
@@ -260,7 +265,6 @@ impl Host {
         let mut ticker = tokio::time::interval(Duration::from_millis(5));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut scratch = Vec::new();
-        let mut last_input = 0u64;
         let mut last_rx = crate::clock::millis();
         let mut needs_keyframe = true;
         let mut requested_at = None;
@@ -283,7 +287,7 @@ impl Host {
                             auth = Some(fresh);
                             if changed {
                                 if had_input && !gate.allows(CAP_INPUT) {
-                                    tokio::task::block_in_place(|| self.options.release());
+                                    inputs.release();
                                 }
                                 let caps = gate.caps.load(Ordering::Acquire);
                                 channels.send_control(Message { kind: wire::PERMISSIONS, body: caps.to_be_bytes().to_vec() }).await?;
@@ -302,10 +306,9 @@ impl Host {
                                 let _ = channels.urgent.try_send(Message {kind:wire::PING, body});
                             }
                             wire::INPUT => {
-                                let receipts = apply_input(self.options.as_ref(), &gate, message.value()?, &mut last_input).await?;
-                                channels.send_control(Message::json(wire::INPUT_RESULT, &receipts)?).await?;
+                                inputs.enqueue(message.value()?)?;
                             }
-                            wire::INPUT_RELEASE => tokio::task::block_in_place(|| self.options.release()),
+                            wire::INPUT_RELEASE => inputs.release(),
                             wire::KEYFRAME => self.keyframe(&gate),
                             wire::COMMAND | wire::FILE_WRITE => enqueue_command(&commands, &channels, message).await?,
                             wire::RENEW => check_renewal(auth.as_ref().ok_or(Error::Protocol)?, &message.value()?)?,
@@ -362,6 +365,7 @@ impl Host {
         gate.stop.cancel();
         drop(commands);
         channels.stop().await;
+        inputs.join().await;
         let _ = tokio::task::block_in_place(|| worker.join());
         drop(monitor);
         result
@@ -432,54 +436,4 @@ async fn reject(connection: &mut wire::Connection, error: &Error) {
     if let Ok(message) = Message::json(wire::CLOSE, &json!({"error":lifecycle::status(error)})) {
         let _ = wire::send(&mut connection.stream, &message).await;
     }
-}
-
-async fn apply_input(
-    options: &dyn Sharer,
-    gate: &Arc<Gate>,
-    value: Value,
-    last_input: &mut u64,
-) -> Result<Value> {
-    let sequence = value["sequence"].as_u64().unwrap_or(0);
-    let expires = value["deadline_ms"].as_u64().unwrap_or(0);
-    if sequence <= *last_input || !input::valid_batch(&value["events"]) {
-        return Err(Error::Invalid("remote_invalid_input"));
-    }
-    *last_input = sequence;
-    let events = value["events"].as_array().expect("validated");
-    // A batch already in flight may arrive after the host lost input access.
-    // Acknowledge the interruption without tearing down an authorized picture.
-    if !gate.allows(CAP_INPUT) {
-        return Ok(Value::Array(
-            events
-                .iter()
-                .map(|event| input::receipt(event, Some("remote_input_interrupted")))
-                .collect(),
-        ));
-    }
-    let mut receipts = Vec::with_capacity(events.len());
-    let gate = gate.clone();
-    let allowed: Allowed =
-        Arc::new(move || gate.allows(CAP_INPUT) && crate::clock::millis() < expires);
-    for event in events {
-        let error = loop {
-            if !allowed() {
-                break Some("remote_input_interrupted");
-            }
-            match tokio::task::block_in_place(|| options.apply(event, allowed.clone())) {
-                Ok(true) => break None,
-                Ok(false) => tokio::time::sleep(Duration::from_millis(2)).await,
-                Err(Error::Unavailable("remote_input_unsupported")) => {
-                    break Some("remote_input_unsupported");
-                }
-                Err(_) => break Some("remote_input_interrupted"),
-            }
-        };
-        if error.is_some() {
-            tokio::task::block_in_place(|| options.release());
-        }
-        receipts.push(input::receipt(event, error));
-    }
-
-    Ok(receipts.into())
 }

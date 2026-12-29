@@ -37,6 +37,8 @@ impl Job {
 
 impl Jobs {
     pub fn submit(&self, command: Value) -> Result<()> {
+        let action = command["action"].as_str().unwrap_or("");
+        let required = request_capability(action)?;
         let mut queue = self.0.lock().map_err(|_| Error::Cancelled)?;
         if command["action"] == "cancel" {
             if let Some(id) = command.get("transfer_id") {
@@ -59,11 +61,10 @@ impl Jobs {
         queue.sequence = queue.sequence.checked_add(1).ok_or(Error::Cancelled)?;
         let id = queue.sequence;
         let stop = CancellationToken::new();
-        let action = command["action"].as_str().unwrap_or("");
         queue.running.insert(
             id,
             Pending {
-                required: request_capability(action),
+                required,
                 transfer: matches!(action, "upload" | "download"),
                 stop: stop.clone(),
             },

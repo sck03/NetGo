@@ -20,9 +20,10 @@ import org.json.JSONObject
 @Composable internal fun RemoteScreen(state: RemoteSessionState, picker: DocumentPicker, onClose: () -> Unit) {
     val message by viewerMessage.collectAsState()
     var toolsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF111827)).safeDrawingPadding().imePadding()) {
+        if (!state.finished) RemoteStage(state, Modifier.fillMaxSize(), !toolsOpen)
+        Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("远程会话", style = MaterialTheme.typography.titleLarge)
                 val label = when (state.phase) {
@@ -37,42 +38,37 @@ import org.json.JSONObject
             if (state.finished) Button(onClick = onClose) { Text("返回") }
             else OutlinedButton(onClick = onClose, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("结束观看") }
         }
+        }
         if (state.finished) {
-            Text(state.endReason, style = MaterialTheme.typography.bodyMedium)
-            return@Column
+            Text(state.endReason, Modifier.align(Alignment.Center).padding(24.dp),
+                style = MaterialTheme.typography.bodyMedium, color = Color.White)
+        } else if (toolsOpen) {
+            val wide = maxWidth >= 700.dp || maxWidth > maxHeight * 1.6f
+            RemoteTools(state, picker, Modifier
+                .align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
+                .padding(top = 76.dp, bottom = 32.dp, start = 10.dp, end = 10.dp)
+                .width(if (wide) minOf(340.dp, maxWidth * 0.48f) else maxWidth)
+                .heightIn(max = (maxHeight - 108.dp).coerceAtLeast(80.dp))
+                .verticalScroll(rememberScrollState()))
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            if (maxWidth >= 700.dp || maxWidth > maxHeight * 1.6f) {
-                val toolWidth = minOf(320.dp, maxWidth * 0.48f)
-                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    RemoteStage(state, Modifier.weight(1f).fillMaxHeight())
-                    if (toolsOpen) RemoteTools(state, picker, Modifier.width(toolWidth)
-                        .fillMaxHeight().verticalScroll(rememberScrollState()))
-                }
-            } else {
-                val toolHeight = minOf(260.dp, maxHeight * 0.5f)
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    RemoteStage(state, Modifier.weight(1f).fillMaxWidth())
-                    if (toolsOpen) RemoteTools(state, picker, Modifier.fillMaxWidth().heightIn(max = toolHeight)
-                        .verticalScroll(rememberScrollState()))
-                }
-            }
+        if (message.isNotEmpty()) Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
+            Text(message, Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall, maxLines = 2)
         }
-        if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
     }
 }
 
-@Composable private fun RemoteStage(state: RemoteSessionState, modifier: Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFF111827))) {
+@Composable private fun RemoteStage(state: RemoteSessionState, modifier: Modifier, interactive: Boolean) {
+    Box(modifier) {
+        BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)).background(Color(0xFF111827))) {
             val width = minOf(maxWidth, maxHeight * state.videoRatio)
             AndroidView(modifier = Modifier.width(width).aspectRatio(state.videoRatio).align(Alignment.Center),
                 onRelease = { it.release() }, factory = { RemoteDisplay(it, state) },
-                update = { it.setTrackpad(state.trackpad) })
+                update = { it.setTrackpad(state.trackpad); it.setInputEnabled(interactive) })
         }
-        if (state.videoStats.isNotEmpty()) Text(state.videoStats, style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (state.videoStats.isNotEmpty()) Text(state.videoStats, Modifier.align(Alignment.BottomStart).padding(10.dp),
+            style = MaterialTheme.typography.labelSmall, color = Color.White)
     }
 }
 
@@ -98,7 +94,7 @@ import org.json.JSONObject
                 Text("触控板模式", Modifier.weight(1f))
                 Switch(checked = trackpad, onCheckedChange = { trackpad = it })
             }
-            Text(if (trackpad) "滑动移动指针，轻点单击，双指滚动" else "轻点定位，按住拖动，双指滚动",
+            Text(if (trackpad) "滑动移动指针，轻点单击，长按后拖动。双指滚动，捏合缩放，放大后双指平移。" else "轻点定位并单击，滑动或长按后拖动。双指滚动，捏合缩放，放大后双指平移。",
                 style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { NativeRemote.releaseCurrentInput() }) { Text("释放所有按键") }
         }

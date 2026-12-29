@@ -113,9 +113,10 @@ def build_windows(args):
     for binary, remote, name, output in desktop_packages(args):
         with package(args, ROOT / 'dist' / output) as folder:
             copy(binary / 'netgo-desktop.exe', folder / f'{name}.exe')
+            for script in ('install-client.ps1', 'uninstall-client.ps1'):
+                copy(ROOT / script, folder / script)
             if not remote:
                 copy(binary / 'netgo-agent.exe', folder / 'netgo-agent.exe')
-                copy(ROOT / 'install-client.ps1', folder / 'install-client.ps1')
                 wintun = ROOT / '.tools/wintun-package/wintun'
                 copy(wintun / 'bin/amd64/wintun.dll', folder / 'wintun.dll')
                 for filename in ('LICENSE.txt', 'README.md'):

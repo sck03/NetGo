@@ -15,6 +15,7 @@ mod sharing;
 mod shell;
 mod site;
 mod transfers;
+mod tray;
 mod viewer;
 
 use crate::runtime::{RemoteJob, Runtime, SessionState, ShareSettings};
@@ -103,6 +104,9 @@ pub struct Workspace {
     displays: Vec<crate::runtime::Display>,
     share_settings: ShareSettings,
     scanning: bool,
+    main_window: AnyWindowHandle,
+    tray: Option<crate::tray::Tray>,
+    login_startup: bool,
 }
 fn input_state(
     window: &mut Window,
@@ -121,6 +125,7 @@ impl Workspace {
         runtime: Arc<Runtime>,
         remote_only: bool,
         resume: bool,
+        background: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -183,6 +188,9 @@ impl Workspace {
             displays: Vec::new(),
             share_settings: ShareSettings::default(),
             scanning: false,
+            main_window: window.window_handle(),
+            tray: None,
+            login_startup: false,
         };
         this.restore_preferences(window, cx);
         if !remote_only {
@@ -198,8 +206,9 @@ impl Workspace {
         })
         .detach();
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |this, cx| this.quit(cx)).is_err()
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.close_to_tray(window, cx))
+                .is_err()
         });
         if let Ok(snapshot) = this.runtime.device.snapshot()
             && let Some(address) = snapshot["resume"].as_str().filter(|v| !v.is_empty())
@@ -211,7 +220,11 @@ impl Workspace {
                 this.start_sharing(cx);
             }
         }
+        this.initialize_tray(cx);
         window.focus(&this.focus, cx);
+        if background {
+            cx.defer_in(window, |this, window, cx| this.close_to_tray(window, cx));
+        }
         this
     }
     fn colors(&self) -> (u32, u32, u32, u32, u32) {

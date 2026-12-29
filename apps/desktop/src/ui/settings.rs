@@ -82,6 +82,15 @@ impl Workspace {
                 },
             ))
             .child(
+                Checkbox::new("login-startup")
+                    .label("登录系统时启动 NetGo")
+                    .checked(self.runtime.login_startup_enabled().unwrap_or(false))
+                    .on_click(cx.listener(|this, checked, _, cx| this.set_login_startup(*checked, cx))),
+            )
+            .child(div().text_sm().text_color(rgb(self.colors().4)).child(
+                "关闭主窗口后继续共享。可通过系统托盘打开主窗口、停止共享或退出程序。登录启动不会自动授权远程设备。",
+            ))
+            .child(
                 Checkbox::new("resume-sharing")
                     .label(if resume.is_empty() {
                         "登录系统后恢复直连共享（需先授权可信设备）".to_owned()
@@ -104,6 +113,8 @@ impl Workspace {
                             Ok(()) => String::new(),
                             Err(error) => error,
                         };
+                        this.login_startup = this.runtime.login_startup_enabled().unwrap_or(false);
+                        this.sync_tray();
                         cx.notify();
                     })),
             )
@@ -139,6 +150,8 @@ impl Workspace {
                                         }
                                         Err(err) => this.message = human(&err.to_string()),
                                     }
+                                    this.login_startup = this.runtime.login_startup_enabled().unwrap_or(false);
+                                    this.sync_tray();
                                     cx.notify();
                                 },
                             )))

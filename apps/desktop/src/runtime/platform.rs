@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct DeviceStore {
     pub vault: Arc<dyn Vault>,
-    pub(super) root: PathBuf,
+    pub(super) startup: super::startup::LoginStartup,
 }
 pub(super) unsafe extern "C" fn read_device(
     pointer: *mut c_void,
@@ -45,7 +45,7 @@ pub(super) unsafe extern "C" fn write_device(
 }
 pub(super) unsafe extern "C" fn startup(pointer: *mut c_void, enabled: i32) -> i32 {
     let store = unsafe { &*pointer.cast::<DeviceStore>() };
-    if login_startup(&store.root, enabled != 0).is_ok() {
+    if store.startup.set_resume(enabled != 0).is_ok() {
         0
     } else {
         -1
@@ -144,98 +144,6 @@ pub(super) fn hostname() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "NetGo desktop".into())
-}
-fn login_startup(root: &std::path::Path, enabled: bool) -> Result<()> {
-    let executable = std::env::current_exe()?;
-    let label = format!(
-        "NetGoDirect-{}",
-        &crypto::hash(root.to_string_lossy().as_bytes())[..16]
-    );
-    #[cfg(windows)]
-    {
-        let value = format!(
-            "\"{}\" --resume-direct --data-dir \"{}\"",
-            executable.display(),
-            root.display()
-        );
-        let arguments = if enabled {
-            vec![
-                "ADD".into(),
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run".into(),
-                "/v".into(),
-                label,
-                "/t".into(),
-                "REG_SZ".into(),
-                "/d".into(),
-                value,
-                "/f".into(),
-            ]
-        } else {
-            vec![
-                "DELETE".into(),
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run".into(),
-                "/v".into(),
-                label,
-                "/f".into(),
-            ]
-        };
-        use std::os::windows::process::CommandExt;
-        let output = std::process::Command::new("reg.exe")
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .args(arguments)
-            .output()?;
-        if enabled && !output.status.success() {
-            return Err(Error::Invalid("direct_startup_failed"));
-        }
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let home =
-            PathBuf::from(std::env::var_os("HOME").ok_or(Error::Invalid("home_unavailable"))?);
-        let file = home
-            .join("Library/LaunchAgents")
-            .join(format!("org.netgo.{label}.plist"));
-        let escape = |value: &str| {
-            value
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-        };
-        if enabled {
-            let xml = format!(
-                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>org.netgo.{label}</string><key>ProgramArguments</key><array><string>{}</string><string>--resume-direct</string><string>--data-dir</string><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>",
-                escape(&executable.to_string_lossy()),
-                escape(&root.to_string_lossy())
-            );
-            netgo_core::vault::atomic_write(&file, xml.as_bytes())?;
-        } else if file.exists() {
-            std::fs::remove_file(file)?;
-        }
-        Ok(())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let home = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                .join(".config")
-                .into_os_string()
-        }));
-        let file = home.join("autostart").join(format!("{label}.desktop"));
-        if enabled {
-            let quote = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
-            let text = format!(
-                "[Desktop Entry]\nType=Application\nName=NetGo Desktop Sharing\nExec=\"{}\" --resume-direct --data-dir \"{}\"\nTerminal=false\n",
-                quote(&executable.to_string_lossy()),
-                quote(&root.to_string_lossy())
-            );
-            netgo_core::vault::atomic_write(&file, text.as_bytes())?;
-        } else if file.exists() {
-            std::fs::remove_file(file)?;
-        }
-        Ok(())
-    }
 }
 #[derive(Default)]
 pub(super) struct MemoryVault(Mutex<std::collections::BTreeMap<String, Vec<u8>>>);

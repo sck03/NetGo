@@ -6,10 +6,12 @@ import android.view.MotionEvent
 import android.view.View
 import org.json.JSONObject
 import kotlin.math.roundToInt
+import kotlin.math.abs
+import kotlin.math.hypot
 
 // Platform events end here; wire batching and held-key cleanup belong to the
 // shared input queue. View focus keeps local text fields and navigation local.
-internal class RemoteInput(private val view: View, private val session: () -> NativeRemote?) {
+internal class RemoteInput(private val view: View, private val viewport: RemoteViewport, private val session: () -> NativeRemote?) {
     private var pad = false
     private var pointX = 0.5f
     private var pointY = 0.5f
@@ -17,53 +19,46 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
     private var lastY = 0f
     private var distance = 0f
     private var tracking = false
+    private var downX = 0f
+    private var downY = 0f
     private val touchSlop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop
     private var buttons = 0
     private var scrollX = 0f
     private var scrollY = 0f
     private var scrolling = false
+    private var span = 1f
+    private var initialSpan = 1f
+    private var initialX = 0f
+    private var initialY = 0f
+    private var gesture = Gesture.PENDING
+    private enum class Gesture { PENDING, SCROLL, VIEWPORT }
     private val buttonMap = listOf(MotionEvent.BUTTON_PRIMARY to 1, MotionEvent.BUTTON_SECONDARY to 2, MotionEvent.BUTTON_TERTIARY to 3)
-    private fun send(event: JSONObject) = session()?.send(event) == true
+    private fun canInput() = session()?.capabilities?.and(ClientContract.input) == ClientContract.input
+    private fun send(event: JSONObject) = canInput() && session()?.send(event) == true
+    private val hold = Runnable {
+        if (tracking && !scrolling && canInput()) {
+            if (!pad) position(viewport.x(downX), viewport.y(downY))
+            buttons(MotionEvent.BUTTON_PRIMARY)
+        }
+    }
     fun setTrackpad(enabled: Boolean) {
         if (pad == enabled) return
         release()
         pad = enabled
     }
     fun release() {
+        view.removeCallbacks(hold)
         tracking = false
         buttons = 0; scrolling = false
         session()?.send(JSONObject().put("type", "release"))
     }
     private fun move(event: MotionEvent) {
-        position(event.x / view.width.coerceAtLeast(1), event.y / view.height.coerceAtLeast(1))
+        position(viewport.x(event.x), viewport.y(event.y))
     }
     private fun position(x: Float, y: Float) {
         pointX = x.coerceIn(0f, 1f)
         pointY = y.coerceIn(0f, 1f)
         send(JSONObject().put("type", "move").put("x", (pointX * 65535).roundToInt()).put("y", (pointY * 65535).roundToInt()))
-    }
-    private fun trackpad(event: MotionEvent) {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            tracking = true
-            distance = 0f
-        } else if (tracking) {
-            val dx = event.x - lastX
-            val dy = event.y - lastY
-            distance += kotlin.math.hypot(dx, dy)
-            if (distance > touchSlop) {
-                position(pointX + dx / view.width.coerceAtLeast(1), pointY + dy / view.height.coerceAtLeast(1))
-            }
-            if (event.actionMasked == MotionEvent.ACTION_UP) {
-                tracking = false
-                if (distance <= touchSlop) {
-                    position(pointX, pointY)
-                    session()?.click(1)
-                    view.performClick()
-                }
-            }
-        }
-        lastX = event.x
-        lastY = event.y
     }
     private fun buttons(next: Int) {
         for ((mask, code) in buttonMap) {
@@ -79,10 +74,10 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
         if (amount != 0) session()?.wheel(amount, horizontal)
     }
     fun touch(event: MotionEvent): Boolean {
-        if (session()?.capabilities?.and(ClientContract.input) != ClientContract.input) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestFocus()
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) { release(); return true }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            if (!canInput()) return false
             move(event)
             buttons(if (event.actionMasked == MotionEvent.ACTION_UP) 0 else event.buttonState)
             return true
@@ -90,25 +85,64 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
         if (event.pointerCount > 1) {
             val x = (event.getX(0) + event.getX(1)) / 2
             val y = (event.getY(0) + event.getY(1)) / 2
-            if (!scrolling) { release(); scrolling = true }
-            else if (event.actionMasked == MotionEvent.ACTION_MOVE) {
-                val scale = 3f / view.resources.displayMetrics.density
-                wheel((y - scrollY) * scale)
-                wheel((x - scrollX) * scale, true)
+            val nextSpan = hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1)).coerceAtLeast(1f)
+            if (!scrolling) {
+                release()
+                scrolling = true
+                initialSpan = nextSpan; initialX = x; initialY = y
+                gesture = Gesture.PENDING
+            } else if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                if (abs(nextSpan / initialSpan - 1f) > 0.05f) gesture = Gesture.VIEWPORT
+                if (gesture == Gesture.PENDING && hypot(x - initialX, y - initialY) > touchSlop) {
+                    gesture = if (viewport.scale > 1.01f) Gesture.VIEWPORT else Gesture.SCROLL
+                }
+                when (gesture) {
+                    Gesture.VIEWPORT -> { viewport.zoom(nextSpan / span, x, y); viewport.pan(x - scrollX, y - scrollY) }
+                    Gesture.SCROLL -> if (canInput()) {
+                        val scale = 3f / view.resources.displayMetrics.density
+                        wheel((y - scrollY) * scale)
+                        wheel((x - scrollX) * scale, true)
+                    }
+                    Gesture.PENDING -> {}
+                }
             }
-            scrollX = x; scrollY = y
+            scrollX = x; scrollY = y; span = nextSpan
             return true
         }
         if (scrolling) {
             if (event.actionMasked == MotionEvent.ACTION_UP) release()
             return true
         }
-        if (pad) { trackpad(event); return true }
-        move(event)
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> buttons(MotionEvent.BUTTON_PRIMARY)
-            MotionEvent.ACTION_UP -> { buttons(0); view.performClick() }
+            MotionEvent.ACTION_DOWN -> {
+                tracking = true; distance = 0f
+                downX = event.x; downY = event.y
+                view.postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            MotionEvent.ACTION_MOVE -> if (tracking) {
+                val dx = event.x - lastX
+                val dy = event.y - lastY
+                distance += hypot(dx, dy)
+                if (distance > touchSlop) {
+                    view.removeCallbacks(hold)
+                    if (pad) position(pointX + dx / view.width.coerceAtLeast(1), pointY + dy / view.height.coerceAtLeast(1))
+                    else {
+                        if (buttons == 0) { position(viewport.x(downX), viewport.y(downY)); buttons(MotionEvent.BUTTON_PRIMARY) }
+                        move(event)
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                view.removeCallbacks(hold)
+                if (tracking && canInput()) {
+                    if (!pad) move(event)
+                    if (buttons != 0) buttons(0)
+                    else if (distance <= touchSlop) { if (pad) position(pointX, pointY); session()?.click(1); view.performClick() }
+                }
+                tracking = false
+            }
         }
+        lastX = event.x; lastY = event.y
         return true
     }
     fun motion(event: MotionEvent): Boolean {

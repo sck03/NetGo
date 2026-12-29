@@ -33,6 +33,7 @@ pub struct SessionState {
 }
 mod callbacks;
 mod platform;
+mod startup;
 
 use callbacks::Adapter;
 pub use netgo_media::Display;
@@ -60,7 +61,7 @@ impl Runtime {
         };
         let store = Arc::new(DeviceStore {
             vault,
-            root: root.clone(),
+            startup: startup::LoginStartup::new(&root, smoke)?,
         });
         let device = Arc::new(Device::new(DeviceOptions {
             struct_size: std::mem::size_of::<DeviceOptions>() as u32,
@@ -85,6 +86,19 @@ impl Runtime {
     }
     pub fn device_code(&self) -> String {
         self.device.identity.code.to_str().unwrap_or("").into()
+    }
+    pub fn login_startup_enabled(&self) -> Result<bool> {
+        self._store.startup.enabled()
+    }
+    pub fn set_login_startup(&self, enabled: bool) -> Result<()> {
+        let previous = self._store.startup.launch_requested()?;
+        self._store.startup.set_launch(enabled)?;
+        if !enabled && let Err(error) = self.device.resume("", "") {
+            // Restore the ordinary launch preference if persisting resume fails.
+            self._store.startup.set_launch(previous)?;
+            return Err(error);
+        }
+        Ok(())
     }
     pub fn context(self: &Arc<Self>, site: Option<String>) -> Arc<Context> {
         let (state, _) = watch::channel(SessionState::default());
