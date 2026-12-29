@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Geometry shared by CALayer layout, touch and indirect input. Keep the
 /// letterbox outside the hit area even when a zoomed image is panned.
