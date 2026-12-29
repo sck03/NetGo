@@ -1,6 +1,5 @@
 use clap::Parser;
-use netgo_service::{http, operations};
-use rustls::pki_types::pem::PemObject;
+use netgo_service::{certificates::TlsIdentity, http, operations};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
@@ -60,22 +59,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
     let args = Args::parse();
     let config = operations::load(&args.config)?;
+    let link = netgo_service::relay::SiteLink::load(&args.config, &config)?;
     let service = operations::service(config.clone())?;
-    let certificate = rustls::pki_types::CertificateDer::pem_file_iter(&config.tls_certificate)?
-        .collect::<Result<Vec<_>, _>>()?;
-    let key = rustls::pki_types::PrivateKeyDer::from_pem_file(&config.tls_key)?;
-    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(certificate, key)?;
+    let tls = TlsIdentity::load(&config.tls_certificate, &config.tls_key)?.server()?;
     let listener = TlsListener {
         listener: TcpListener::bind(config.listen).await?,
         acceptor: TlsAcceptor::from(Arc::new(tls)),
         handshakes: tokio::task::JoinSet::new(),
     };
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
+    let mut link_stop = stop.subscribe();
+    let uplink = tokio::spawn(async move {
+        if let Some(link) = link {
+            tokio::select! {_=link_stop.changed()=>{}, _=link.run()=>{}}
+        }
+    });
     let cleanup = service.clone();
     let task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
@@ -99,6 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, http::router(service.clone()))
         .with_graceful_shutdown(shutdown)
         .await?;
+    uplink.await?;
     task.await?;
     let _ = service.gate.fail_closed();
     Ok(())

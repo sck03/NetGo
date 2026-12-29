@@ -2,17 +2,14 @@
 use super::*;
 
 impl Viewer {
-    pub fn new(options: ClientOptions, mode: ViewerMode) -> Result<Arc<Self>> {
-        if !capabilities_valid(options.capabilities)
-            || options.format.is_none()
-            || options.video.is_none()
-        {
+    pub fn new(options: Arc<dyn Controller>, mode: ViewerMode) -> Result<Arc<Self>> {
+        if !capabilities_valid(options.capabilities()) {
             return Err(Error::Invalid("remote_invalid_options"));
         }
         let stop = CancellationToken::new();
         let gate = Gate::new(stop.clone());
         Ok(Arc::new(Self {
-            options: Arc::new(options),
+            options,
             mode,
             stop,
             running: AtomicBool::new(false),
@@ -49,8 +46,8 @@ impl Viewer {
     }
 
     async fn run_inner(self: &Arc<Self>) -> Result<()> {
-        let mut reservation = Reservation::viewer(&self.options);
-        let (connection, authorization, input_clock) = tokio::select! {
+        let mut reservation = Reservation::new(self.options.as_ref());
+        let (connection, authorization, input_clock, format) = tokio::select! {
             _ = self.stop.cancelled() => return Ok(()),
             ready = self.establish(&mut reservation) => ready?,
         };
@@ -71,39 +68,42 @@ impl Viewer {
         let mut monitor = None;
         if let Some(initial) = authorization {
             let options = self.options.clone();
-            let mut old = initial;
+            let mut old = initial.session;
             monitor = Some(Monitor::start(move || {
-                let fresh: Authorization = serde_json::from_value(control(
-                    options.control,
-                    options.context,
+                let requested_at = crate::clock::millis();
+                let fresh: Authorization = serde_json::from_value(options.control(
                     "POST",
-                    &format!("/netgo/v3/remote/sessions/{}/renew", old.session.id),
-                    Some(json!({"sequence":old.session.sequence})),
+                    &format!("/netgo/v4/remote/sessions/{}/renew", old.id),
+                    Some(json!({"sequence":old.sequence})),
                     "",
                 )?)?;
-                if fresh.session.id != old.session.id
-                    || fresh.session.capabilities & !old.session.capabilities != 0
+                if fresh.session.id != old.id
+                    || fresh.session.binding != old.binding
+                    || fresh.session.state != RemotePhase::Active
+                    || fresh.session.sequence <= old.sequence
+                    || fresh.session.capabilities & !old.capabilities != 0
                 {
                     return Err(Error::Forbidden);
                 }
-                old = fresh.clone();
-                Ok(Some(fresh))
+                let until = deadline(&fresh, requested_at)?;
+                old = fresh.session;
+                Ok(Some((old.capabilities, until, fresh.ticket, old.sequence)))
             }));
         }
         let mut ticker = tokio::time::interval(Duration::from_millis(20));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_rx = crate::clock::millis();
-        let mut playback = playback::Playback::new(last_rx);
+        let mut playback = playback::Playback::new(last_rx, format);
         let mut input = ControllerInput::new(input_clock, last_rx);
         let result = async {
             loop {
                 tokio::select! {
                     _ = self.stop.cancelled() => break Ok(()),
                     update = Monitor::next(&mut monitor) => match update.ok_or(Error::Cancelled)? {
-                        Ok(fresh) => {
-                            self.gate.renew(fresh.session.capabilities, deadline(&fresh)?)?;
+                        Ok((caps, until, ticket, sequence)) => {
+                            self.restrict(caps, until)?;
                             channels.send_control(Message::json(wire::RENEW, &json!({
-                                "ticket": fresh.ticket, "sequence": fresh.session.sequence
+                                "ticket": ticket, "sequence": sequence
                             }))?).await?;
                         }
                         Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => break Err(Error::Forbidden),
@@ -114,32 +114,35 @@ impl Viewer {
                         let message = incoming.ok_or(Error::Cancelled)??;
                         last_rx = crate::clock::millis();
                         match message.kind {
-                            wire::VIDEO | wire::FRAGMENT => playback.enqueue(message, &channels, last_rx)?,
-                            wire::AUDIO => self.audio(&message.body),
+                            wire::FRAGMENT => playback.enqueue(&message.body, &channels.urgent, last_rx)?,
+                            wire::AUDIO => self.audio(message.body),
                             wire::RESPONSE | wire::FILE_DATA => rpc.complete(TransferPacket::response(message)?)?,
                             wire::INPUT_RESULT => self.receipts(&message.value()?)?,
                             wire::PING => input.pong(&message.body, last_rx)?,
+                            wire::PERMISSIONS => {
+                                let caps = u32::from_be_bytes(message.body.try_into().map_err(|_|Error::Protocol)?);
+                                self.restrict(caps, self.gate.deadline.load(Ordering::Acquire))?;
+                            }
                             wire::ACCEPTED => {
-                                self.update_format(&message.value()?)?;
-                                playback.reset();
+                                playback.reconfigure(self.update_format(&message.value()?, format.codec)?);
                             }
                             wire::CLOSE => break Ok(()),
                             _ => break Err(Error::Invalid("remote_unexpected_message")),
                         }
                     },
-                    _ = std::future::ready(()), if playback.ready() => {
+                    _ = playback.ready() => {
                         if !self.gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
-                        playback.decode(&self.options, &channels)?;
+                        playback.decode(self.options.as_ref(), &channels)?;
                     },
                     _ = ticker.tick() => {
                         if !self.options.active() || !self.gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
                         let now = crate::clock::millis();
                         if now.saturating_sub(last_rx) > 15000 { break Err(Error::Unavailable("remote_heartbeat_timeout")); }
-                        if let Some(tick) = self.options.tick { unsafe { tick(self.options.context) }; }
+                        self.options.tick();
                         if self.gate.allows(CAP_INPUT) { input.send(self, &channels, now).await?; }
                         input.heartbeat(&channels, now);
-                        playback.tick(&self.options, now, input.rtt);
-                        self.jobs.dispatch(&commands_tx, &self.options)?;
+                        playback.tick(self.options.as_ref(), &channels, now, input.rtt)?;
+                        self.jobs.dispatch(&commands_tx, self.options.as_ref())?;
                     }
                 }
             }
@@ -163,32 +166,46 @@ impl Viewer {
         result
     }
 
-    fn audio(&self, bytes: &[u8]) {
+    fn audio(&self, bytes: Vec<u8>) {
         if self.gate.allows(CAP_AUDIO)
-            && bytes.len() <= 3840
+            && !bytes.is_empty()
+            && bytes.len() <= MAX_PCM
             && bytes.len().is_multiple_of(4)
-            && let Some(audio) = self.options.audio
         {
-            tokio::task::block_in_place(|| unsafe {
-                audio(self.options.context, bytes.as_ptr(), bytes.len())
-            });
+            tokio::task::block_in_place(|| self.options.audio(bytes));
         }
     }
 
-    fn update_format(&self, value: &Value) -> Result<()> {
-        let caps = capabilities(value)?;
-        if caps & !self.gate.caps.load(Ordering::Acquire) != 0 {
+    // A change to permissions can cross a queued format update. Intersect both
+    // with the live grant and keep the decoder and picture intact on permission loss.
+    fn restrict(&self, caps: u32, until: u64) -> Result<()> {
+        if !capabilities_valid(caps) {
             return Err(Error::Protocol);
         }
-        let (w, h, fps) = video_dimensions(value)?;
-        let status = tokio::task::block_in_place(|| unsafe {
-            self.options.format.expect("validated")(self.options.context, w, h, fps, caps)
-        });
-        if status != 0 {
-            return Err(Error::Unavailable("remote_decoder_unavailable"));
+        if self.gate.renew(caps, until)? {
+            let effective = self.gate.caps.load(Ordering::Acquire);
+            self.jobs.restrict(effective)?;
+            self.options
+                .event(&json!({"action":"session.permissions","capabilities":effective}));
         }
-        self.gate.caps.store(caps, Ordering::Release);
         Ok(())
+    }
+
+    fn update_format(&self, value: &Value, codec: Codec) -> Result<VideoFormat> {
+        let format = VideoFormat::from_message(value)?;
+        if format.codec != codec {
+            return Err(Error::Protocol);
+        }
+        self.restrict(
+            capabilities(value)?,
+            self.gate.deadline.load(Ordering::Acquire),
+        )?;
+        let caps = self.gate.caps.load(Ordering::Acquire);
+        tokio::task::block_in_place(|| {
+            self.options
+                .format(format.width, format.height, format.fps, caps, codec)
+        })?;
+        Ok(format)
     }
 
     fn receipts(&self, value: &Value) -> Result<()> {
@@ -259,27 +276,9 @@ impl ControllerInput {
     }
 
     async fn send(&mut self, viewer: &Viewer, channels: &Channels, now: u64) -> Result<()> {
-        let Some(input) = viewer.options.input else {
+        let Some(events) = viewer.options.input(&mut self.buffer)? else {
             return Ok(());
         };
-        self.buffer.resize(input::BATCH_LIMIT, 0);
-        let mut length = 0;
-        let result = unsafe {
-            input(
-                viewer.options.context,
-                self.buffer.as_mut_ptr().cast(),
-                self.buffer.len(),
-                &mut length,
-            )
-        };
-        if result != 0 || length > self.buffer.len() {
-            return Err(Error::Invalid("remote_invalid_input"));
-        }
-        if length == 0 {
-            return Ok(());
-        }
-        let events: Value = serde_json::from_slice(&self.buffer[..length])
-            .map_err(|_| Error::Invalid("remote_invalid_input"))?;
         if !input::valid_batch(&events) {
             return viewer.receipts(&events);
         }

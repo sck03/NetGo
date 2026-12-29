@@ -2,7 +2,6 @@ mod panel;
 
 use super::*;
 use netgo_core::{Status, client::MAX_PROFILE};
-use netgo_domain::RemoteHostPage;
 
 impl Workspace {
     fn site_running(&self) -> bool {
@@ -88,8 +87,7 @@ impl Workspace {
     }
     fn service_lost(&mut self) {
         self.service_down = true;
-        self.hosts.clear();
-        self.next_host.clear();
+        self.reset_hosts();
         self.site_status = Status::default();
         self.stop_site_sessions();
     }
@@ -115,6 +113,8 @@ impl Workspace {
         let changed = replaced
             || previous.state != current.state
             || previous.error != current.error
+            || previous.remote_active != current.remote_active
+            || previous.remote_ready != current.remote_ready
             || previous.path != current.path
             || previous.data.rx != current.data.rx
             || previous.data.tx != current.data.tx
@@ -124,10 +124,9 @@ impl Workspace {
             || previous.data.total_tx != current.data.total_tx;
         if replaced || (previous.remote_active && !current.remote_active) {
             self.stop_site_sessions();
-        }
-        if replaced || !self.site_connected() {
-            self.hosts.clear();
-            self.next_host.clear();
+            self.reset_hosts();
+        } else if !self.site_connected() {
+            self.inventory.cancel();
         }
         if self.site_connected() && (replaced || !connected) && !self.pending {
             self.load_hosts(false, cx);
@@ -260,39 +259,6 @@ impl Workspace {
             this.set_status(value, cx);
         });
     }
-    pub(super) fn load_hosts(&mut self, more: bool, cx: &mut Context<Self>) {
-        if !self.site_connected() || (more && self.next_host.is_empty()) {
-            return;
-        }
-        let after = if more {
-            self.next_host.clone()
-        } else {
-            String::new()
-        };
-        let path = if more {
-            format!("/netgo/v3/remote?after={after}")
-        } else {
-            "/netgo/v3/remote".into()
-        };
-        self.request(
-            json!({"operation":"remote_command","site":self.selected,"method":"GET","path":path}),
-            cx,
-            move |this, value, _| {
-                let page = serde_json::from_value::<RemoteHostPage>(value)
-                    .ok()
-                    .filter(|page| page.valid_after(&after));
-                let Some(page) = page else {
-                    this.site_error = human("remote_invalid_page");
-                    return;
-                };
-                if !more {
-                    this.hosts.clear();
-                }
-                this.next_host = page.merge_into(&mut this.hosts);
-            },
-        );
-    }
-
     fn start_service(&mut self, cx: &mut Context<Self>) {
         let service = self.runtime.clone();
         self.site_revision += 1;
@@ -343,11 +309,8 @@ impl Workspace {
             self.stop_site_sessions();
         }
         self.site_error.clear();
-        self.selected_host.clear();
-        self.group = devices::Group::All;
+        self.reset_hosts();
         self.selected = id;
-        self.hosts.clear();
-        self.next_host.clear();
         self.replace_session = false;
         self.internet = false;
         self.remember = false;

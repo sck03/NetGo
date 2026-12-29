@@ -1,3 +1,4 @@
+use super::inventory::{Group, available};
 use super::*;
 use gpui_kit::assets::IconName as Symbol;
 
@@ -17,42 +18,49 @@ const EXTRA: [(u32, &str); 5] = [
     (CAP_UPLOAD, "上传"),
     (CAP_DOWNLOAD, "下载"),
 ];
-#[derive(Copy, Clone, PartialEq)]
-pub(super) enum Group {
-    All,
-    Favorites,
-    Recent,
-}
-
-fn available(host: &HostSummary) -> bool {
-    host.status == HostStatus::Ready
-        && host.capabilities & CAP_VIEW != 0
-        && host.connect_error.as_deref().unwrap_or_default().is_empty()
-}
 
 impl Workspace {
-    fn permissions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_4()
-            .flex_wrap()
-            .children(EXTRA.into_iter().map(|(bit, label)| {
-                Checkbox::new(label)
+    fn permissions(&self, host: Option<u32>, cx: &mut Context<Self>) -> impl IntoElement {
+        let requested = if host.is_some() {
+            self.inventory.extras
+        } else {
+            self.requested
+        };
+        h_flex().gap_4().flex_wrap().children(
+            EXTRA
+                .into_iter()
+                .filter(move |(bit, _)| host.is_none_or(|caps| caps & bit != 0))
+                .map(|(bit, label)| {
+                    Checkbox::new(if host.is_some() {
+                        format!("site-{bit}")
+                    } else {
+                        format!("direct-{bit}")
+                    })
                     .label(label)
-                    .checked(self.requested & bit != 0)
+                    .checked(requested & bit != 0)
                     .on_click(cx.listener(move |this, checked, _, cx| {
-                        if *checked {
-                            this.requested |= bit;
+                        let target = if host.is_some() {
+                            &mut this.inventory.extras
                         } else {
-                            this.requested &= !bit;
+                            &mut this.requested
+                        };
+                        if *checked {
+                            *target |= bit;
+                        } else {
+                            *target &= !bit;
                         }
                         cx.notify();
                     }))
-            }))
+                }),
+        )
     }
     pub(super) fn devices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, _, _, _, muted) = self.colors();
         v_flex()
-            .gap_5()
+            .gap_4()
+            .when(self.site_connected() && !self.remote_only, |v| {
+                v.child(self.inventory(cx))
+            })
             .child(
                 self.panel()
                     .child(
@@ -63,7 +71,7 @@ impl Workspace {
                                 div()
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("快速连接"),
+                                    .child("使用邀请连接"),
                             ),
                     )
                     .child(
@@ -114,7 +122,7 @@ impl Workspace {
                                     })),
                             ),
                     )
-                    .when(self.expanded, |v| v.child(self.permissions(cx))),
+                    .when(self.expanded, |v| v.child(self.permissions(None, cx))),
             )
             .when(!self.recent.is_empty(), |v| {
                 v.child(
@@ -153,7 +161,29 @@ impl Workspace {
                         })),
                 )
             })
-            .when(!self.remote_only, |v| v.child(self.inventory(cx)))
+            .when(!self.remote_only && !self.site_connected(), |v| {
+                v.child(
+                    self.panel().child(
+                        h_flex()
+                            .gap_3()
+                            .child(Icon::new(Symbol::Network))
+                            .child(div().flex_1().text_color(rgb(muted)).child(
+                                if self.site_status.remote_active {
+                                    "站点网络恢复中，已有会话正在重连。"
+                                } else {
+                                    "连接站点后，可以查找已授权的电脑。"
+                                },
+                            ))
+                            .child(
+                                Button::new("go-site")
+                                    .label("前往站点")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.navigate(Page::Site, window, cx)
+                                    })),
+                            ),
+                    ),
+                )
+            })
             .child(
                 h_flex()
                     .gap_3()
@@ -165,219 +195,205 @@ impl Workspace {
                             .text_color(rgb(muted))
                             .child("要让对方连接这台电脑？"),
                     )
-                    .child(
-                        Button::new("go-share").label("共享本机").on_click(
-                            cx.listener(|this, _, _, cx| this.navigate(Page::Sharing, cx)),
-                        ),
-                    ),
+                    .child(Button::new("go-share").label("共享本机").on_click(
+                        cx.listener(|this, _, window, cx| this.navigate(Page::Sharing, window, cx)),
+                    )),
             )
     }
 
     fn inventory(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (bg, surface, border, _, muted) = self.colors();
-        let connected = self.site_connected();
-        let query = self.value(&self.host_filter, cx).trim().to_lowercase();
-        let account = self.bookmark_account();
-        let favorite = |host: &HostSummary| self.bookmarks.favorite(&account, &host.id);
-        let rank = |host: &HostSummary| self.bookmarks.rank(&account, &host.id);
-        let ready_count = self.hosts.iter().filter(|h| available(h)).count();
-        let mut filtered: Vec<_> = self
-            .hosts
-            .iter()
-            .filter(|h| {
-                (!self.ready_only || available(h))
-                    && match self.group {
-                        Group::All => true,
-                        Group::Favorites => favorite(h),
-                        Group::Recent => rank(h).is_some(),
-                    }
-                    && (query.is_empty()
-                        || [&h.name, &h.platform, &h.id]
-                            .iter()
-                            .any(|field| field.to_lowercase().contains(&query)))
-            })
-            .collect();
-        filtered.sort_by_cached_key(|h| (!available(h), rank(h).unwrap_or(usize::MAX)));
-        let chosen = filtered
-            .iter()
-            .copied()
-            .find(|h| h.id == self.selected_host)
-            .or_else(|| filtered.first().copied());
+        let (_, _, _, _, muted) = self.colors();
+        let list = &self.inventory;
+        let selected = list.selected_row();
+        let count = list.rows.len();
         v_flex()
             .gap_3()
             .child(
                 h_flex()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if connected {
-                        format!(
-                            "站点设备    {ready_count} 台可连接 / 已加载 {} 台",
-                            self.hosts.len()
-                        )
-                    } else {
-                        "站点设备".into()
-                    }))
-                    .when(connected, |v| {
-                        v.child(
-                            Button::new("refresh")
-                                .ghost()
-                                .icon(Symbol::RefreshCw)
-                                .label("刷新")
-                                .disabled(self.pending)
-                                .on_click(cx.listener(|this, _, _, cx| this.load_hosts(false, cx))),
-                        )
-                    }),
-            )
-            .when(!connected || self.hosts.is_empty(), |v| {
-                v.child(
-                    self.panel().child(
-                        h_flex()
-                            .gap_3()
-                            .child(Icon::new(Symbol::Network))
-                            .child(
-                                div().flex_1().text_color(rgb(muted)).child(
-                                    if !connected {
-                                        "连接站点后，可以选择已授权的电脑。"
-                                    } else if self.pending {
-                                        "正在加载设备…"
-                                    } else if !self.site_error.is_empty() {
-                                        &self.site_error
-                                    } else {
-                                        "暂无已授权设备，请联系站点管理员。"
-                                    }
-                                    .to_owned(),
-                                ),
-                            )
-                            .when(!connected, |row| {
-                                row.child(Button::new("go-site").label("前往站点").on_click(
-                                    cx.listener(|this, _, _, cx| this.navigate(Page::Site, cx)),
-                                ))
-                            }),
-                    ),
-                )
-            })
-            .when(!self.hosts.is_empty(), |v| {
-                v.child(
-                    h_flex()
-                        .gap_3()
-                        .child(Input::new(&self.host_filter).flex_1())
-                        .child(
-                            Checkbox::new("ready-only")
-                                .label("只看可连接")
-                                .checked(self.ready_only)
-                                .on_click(cx.listener(|this, value, _, cx| {
-                                    this.ready_only = *value;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .children(
-                            [
-                                (Group::All, "全部设备"),
-                                (Group::Favorites, "我的收藏"),
-                                (Group::Recent, "最近连接"),
-                            ]
-                            .map(|(group, label)| {
-                                Button::new(label)
-                                    .label(label)
-                                    .when(self.group == group, |b| b.primary())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.group = group;
-                                        cx.notify();
-                                    }))
-                            }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(muted))
-                                .child("仅筛选已加载设备"),
-                        ),
-                )
-                .when(filtered.is_empty(), |v| {
-                    v.child(
-                        div()
-                            .text_color(rgb(muted))
-                            .child("没有匹配项，请调整分组或筛选条件。"),
+                    .gap_3()
+                    .child(Input::new(&self.host_filter).cleanable(true).flex_1())
+                    .child(
+                        Checkbox::new("ready-only")
+                            .label("只看可连接")
+                            .checked(list.ready_only)
+                            .on_click(cx.listener(|this, value, _, cx| {
+                                this.inventory.ready_only = *value;
+                                this.update_rows();
+                                cx.notify();
+                            })),
                     )
-                })
-            })
-            .when_some(chosen, |v, selected| {
+                    .child(
+                        Button::new("refresh")
+                            .ghost()
+                            .icon(Symbol::RefreshCw)
+                            .label(if list.loading() {
+                                "查询中"
+                            } else {
+                                "刷新"
+                            })
+                            .disabled(list.loading())
+                            .on_click(cx.listener(|this, _, _, cx| this.load_hosts(false, cx))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .children(
+                        [
+                            (Group::All, "全部设备"),
+                            (Group::Favorites, "我的收藏"),
+                            (Group::Recent, "最近连接"),
+                        ]
+                        .map(|(group, label)| {
+                            Button::new(label)
+                                .label(label)
+                                .when(list.group == group, |b| b.primary())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.inventory.group = group;
+                                    this.update_rows();
+                                    cx.notify();
+                                }))
+                        }),
+                    )
+                    .child(div().text_sm().text_color(rgb(muted)).child(format!(
+                        "已加载 {} 台 · {} 台可连接",
+                        list.hosts.len(),
+                        list.ready_count
+                    ))),
+            )
+            .when(!list.error.is_empty(), |v| v.child(list.error.clone()))
+            .when(count == 0 && list.error.is_empty(), |v| {
                 v.child(
-                    h_flex()
-                        .items_start()
-                        .gap_3()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1()
-                                .max_h(px(368.))
-                                .id("hosts")
-                                .overflow_y_scroll()
-                                .children(filtered.into_iter().map(|host| {
-                                    let id = host.id.clone();
-                                    let active = selected.id == id;
-                                    let color = if available(host) {
-                                        self.accent()
-                                    } else {
-                                        muted
-                                    };
-                                    h_flex()
-                                        .id(id.clone())
-                                        .gap_3()
-                                        .p_3()
-                                        .rounded_lg()
-                                        .cursor_pointer()
-                                        .border_1()
-                                        .border_color(rgb(if active {
-                                            self.accent()
-                                        } else {
-                                            border
-                                        }))
-                                        .bg(rgb(if active { surface } else { bg }))
-                                        .hover(|s| s.bg(rgb(surface)))
-                                        .child(Icon::new(Symbol::Monitor).text_color(rgb(color)))
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap_1()
-                                                .child(div().truncate().child(host.name.clone()))
-                                                .child(
-                                                    div().text_sm().text_color(rgb(muted)).child(
-                                                        format!(
-                                                            "{} · {}{}",
-                                                            host.platform,
-                                                            host_state(host.status),
-                                                            if favorite(host) {
-                                                                " · 已收藏"
-                                                            } else {
-                                                                ""
-                                                            }
-                                                        ),
-                                                    ),
-                                                ),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.selected_host = id.clone();
-                                            cx.notify();
-                                        }))
-                                })),
-                        )
-                        .child(self.host_details(selected, favorite(selected), cx)),
+                    self.panel()
+                        .text_color(rgb(muted))
+                        .child(if list.loading() {
+                            "正在查询站点设备…"
+                        } else if !list.query.is_empty() {
+                            "没有匹配的设备，请调整搜索词或筛选条件。"
+                        } else if !list.hosts.is_empty() {
+                            "已加载设备中没有匹配项，请调整分组或筛选条件。"
+                        } else {
+                            "暂无已授权设备，请联系站点管理员。"
+                        }),
                 )
             })
-            .when(!self.next_host.is_empty(), |v| {
+            .when_some(selected, |v, host| {
+                let saved = self.bookmarks.favorite(&self.bookmark_account(), &host.id);
+                v.child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(self.host_list(count, cx))
+                        .child(self.host_details(host, saved, cx)),
+                )
+            })
+            .when(!list.after.is_empty(), |v| {
                 v.child(
                     Button::new("more-hosts")
-                        .label("加载更多")
-                        .disabled(self.pending)
+                        .label("加载更多设备")
+                        .disabled(list.loading())
                         .on_click(cx.listener(|this, _, _, cx| this.load_hosts(true, cx))),
                 )
             })
+    }
+
+    fn host_list(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let render = cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            let account = this.bookmark_account();
+            range
+                .filter_map(|row| {
+                    this.inventory
+                        .rows
+                        .get(row)
+                        .map(|&idx| this.host_row(row, &this.inventory.hosts[idx], &account, cx))
+                })
+                .collect::<Vec<_>>()
+        });
+        div()
+            .id("host-list")
+            .min_w_0()
+            .flex_1()
+            .track_focus(&self.list_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "up" | "down" => this.inventory.move_selection(event.keystroke.key == "down"),
+                    "enter" => {
+                        if let Some(host) = this.inventory.selected_row().filter(|h| available(h))
+                            && this.site_connected()
+                            && this.viewer.is_none()
+                        {
+                            let caps = (CAP_VIEW | this.inventory.extras) & host.capabilities;
+                            this.start_view(Some((host.id.clone(), caps)), cx);
+                        }
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(
+                uniform_list("hosts", count, render)
+                    .track_scroll(&self.inventory.scroll)
+                    .h(px(count.min(6) as f32 * 68.))
+                    .w_full(),
+            )
+    }
+
+    fn host_row(
+        &self,
+        row: usize,
+        host: &HostSummary,
+        account: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (bg, surface, border, _, muted) = self.colors();
+        let id = host.id.clone();
+        let active = id == self.inventory.selected;
+        let color = if available(host) {
+            self.accent()
+        } else {
+            muted
+        };
+        let saved = self.bookmarks.favorite(account, &id);
+        div()
+            .h(px(68.))
+            .pb_1()
+            .child(
+                h_flex()
+                    .id(id.clone())
+                    .gap_3()
+                    .px_3()
+                    .h_full()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(rgb(if active { self.accent() } else { border }))
+                    .bg(rgb(if active { surface } else { bg }))
+                    .hover(|s| s.bg(rgb(surface)))
+                    .child(Icon::new(Symbol::Monitor).text_color(rgb(color)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().truncate().child(host.name.clone()))
+                            .child(div().truncate().text_sm().text_color(rgb(muted)).child(
+                                format!(
+                                    "{} · {}{}",
+                                    host.platform,
+                                    host_state(host.status),
+                                    if saved { " · 已收藏" } else { "" }
+                                ),
+                            )),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.inventory.select(row);
+                        window.focus(&this.list_focus, cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
     }
     fn host_details(
         &self,
@@ -388,7 +404,15 @@ impl Workspace {
         let (_, _, _, _, muted) = self.colors();
         let id = host.id.clone();
         let bookmark = id.clone();
-        let caps = self.requested & host.capabilities;
+        let caps = (CAP_VIEW | self.inventory.extras) & host.capabilities;
+        let expiry = match host.expires_at {
+            Some(at) if netgo_domain::never(at) => "长期有效".to_owned(),
+            Some(at) => format!(
+                "{} 到期",
+                at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+            ),
+            None => "有效期未知".to_owned(),
+        };
         let reason = host
             .connect_error
             .as_deref()
@@ -409,16 +433,15 @@ impl Workspace {
                 host_state(host.status)
             )))
             .child(self.peer_label(&id))
-            .child(
-                div()
-                    .text_sm()
-                    .child(format!("可用权限    {}", access_label(host.capabilities))),
-            )
+            .child(div().text_sm().child(format!("桌面授权    {expiry}")))
             .child(
                 div()
                     .text_sm()
                     .child(format!("本次请求    {}", access_label(caps))),
             )
+            .when(host.capabilities & !CAP_VIEW != 0, |v| {
+                v.child(self.permissions(Some(host.capabilities), cx))
+            })
             .child(
                 div()
                     .text_sm()
@@ -437,7 +460,7 @@ impl Workspace {
                     .child(
                         Button::new("connect-host")
                             .primary()
-                            .label("连接设备")
+                            .label("连接远程桌面")
                             .disabled(
                                 !available(host) || !self.site_connected() || self.viewer.is_some(),
                             )

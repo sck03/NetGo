@@ -1,7 +1,14 @@
 //! Shared desktop presentation. Business operations are sent to the Rust runtime.
 mod bookmarks;
+mod caption;
+pub use caption::window_options;
 mod connection;
 mod devices;
+mod inventory;
+#[cfg(all(test, windows))]
+#[path = "../../../tests/desktop/gui_loopback.rs"]
+mod loopback;
+mod preferences;
 mod session;
 mod settings;
 mod sharing;
@@ -10,7 +17,7 @@ mod site;
 mod transfers;
 mod viewer;
 
-use crate::runtime::{RemoteJob, Runtime, SessionState};
+use crate::runtime::{RemoteJob, Runtime, SessionState, ShareSettings};
 use gpui_kit::{
     component::{
         button::*,
@@ -29,7 +36,14 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 actions!(
     netgo,
-    [Fullscreen, Quit, SearchDevices, ShowTransfers, ReleaseKeys]
+    [
+        Fullscreen,
+        Quit,
+        CloseViewer,
+        SearchDevices,
+        ShowTransfers,
+        ReleaseKeys
+    ]
 );
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -57,8 +71,9 @@ pub struct Workspace {
     expanded: bool,
     recent: Vec<String>,
     bookmarks: bookmarks::Bookmarks,
-    selected_host: String,
-    group: devices::Group,
+    inventory: inventory::DeviceList,
+    focus: FocusHandle,
+    list_focus: FocusHandle,
     viewer_window: Option<(AnyWindowHandle, WeakEntity<session::SessionWindow>)>,
     next_file: String,
     files_loaded: bool,
@@ -70,9 +85,7 @@ pub struct Workspace {
     selected: String,
     site_status: netgo_core::Status,
     host_filter: Entity<InputState>,
-    ready_only: bool,
-    hosts: Vec<HostSummary>,
-    next_host: String,
+    reset_filter: bool,
     invitation: Entity<InputState>,
     alias: Entity<InputState>,
     password: Entity<InputState>,
@@ -88,9 +101,8 @@ pub struct Workspace {
     viewer_state: SessionState,
     sharing_state: SessionState,
     displays: Vec<crate::runtime::Display>,
-    display: u64,
+    share_settings: ShareSettings,
     scanning: bool,
-    quality: u32,
 }
 fn input_state(
     window: &mut Window,
@@ -113,17 +125,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         set_theme(is_dark(window.appearance()), Some(window), cx);
-        window.set_window_title(if remote_only { "NetGo Remote" } else { "NetGo" });
-        let host_filter = input_state(window, cx, "搜索已加载的设备名称、系统或编号", false);
-        cx.observe(&host_filter, |_, _, cx| cx.notify()).detach();
+        window.set_window_title(caption::workspace_title(remote_only));
+        let host_filter = input_state(window, cx, "搜索站点内的设备名称、系统或编号", false);
+        cx.observe(&host_filter, |this, field, cx| {
+            this.search_hosts(field.read(cx).value().trim().to_owned(), cx);
+        })
+        .detach();
         let invitation = input_state(window, cx, "粘贴远程设备的邀请", false);
         cx.observe(&invitation, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             host_filter,
-            ready_only: false,
+            reset_filter: false,
             bookmarks: bookmarks::Bookmarks::load(&runtime.root),
-            selected_host: String::new(),
-            group: devices::Group::All,
+            inventory: inventory::DeviceList::default(),
+            focus: cx.focus_handle(),
+            list_focus: cx.focus_handle(),
             viewer_window: None,
             next_file: String::new(),
             files_loaded: false,
@@ -150,8 +166,6 @@ impl Workspace {
             profiles: vec![],
             selected: String::new(),
             site_status: netgo_core::Status::default(),
-            hosts: vec![],
-            next_host: String::new(),
             invitation,
             alias: input_state(window, cx, "账号", false),
             password: input_state(window, cx, "密码", true),
@@ -167,10 +181,10 @@ impl Workspace {
             viewer_state: SessionState::default(),
             sharing_state: SessionState::default(),
             displays: Vec::new(),
-            display: 0,
+            share_settings: ShareSettings::default(),
             scanning: false,
-            quality: 0,
         };
+        this.restore_preferences(window, cx);
         if !remote_only {
             this.load_profiles(cx);
             this.observe_site(cx);
@@ -197,6 +211,7 @@ impl Workspace {
                 this.start_sharing(cx);
             }
         }
+        window.focus(&this.focus, cx);
         this
     }
     fn colors(&self) -> (u32, u32, u32, u32, u32) {
@@ -217,19 +232,28 @@ impl Workspace {
             return;
         }
         self.quitting = true;
+        self.inventory.cancel();
         let sessions = [self.viewer.take(), self.sharing.take()];
+        if sessions.iter().all(Option::is_none) {
+            cx.quit();
+            return;
+        }
         for job in sessions.iter().flatten() {
             job.stop();
         }
-        cx.spawn(async move |this, cx| {
-            let _ = netgo_core::runtime()
-                .spawn_blocking(move || {
-                    for job in sessions.into_iter().flatten() {
-                        job.shutdown();
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |_, cx| cx.quit());
+        cx.notify();
+        // Never block the UI thread on capture, codec or network teardown.
+        let stopped = netgo_core::runtime().spawn(async move {
+            let cleanup = tokio::task::spawn_blocking(move || {
+                for job in sessions.into_iter().flatten() {
+                    job.shutdown();
+                }
+            });
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), cleanup).await;
+        });
+        cx.spawn(async move |_, cx| {
+            let _ = stopped.await;
+            cx.update(|cx| cx.quit());
         })
         .detach();
     }
@@ -319,44 +343,29 @@ fn host_state(state: HostStatus) -> &'static str {
 pub fn human(code: &str) -> String {
     static MESSAGES: std::sync::LazyLock<std::collections::HashMap<String, String>> =
         std::sync::LazyLock::new(|| {
-            serde_json::from_str(include_str!("../../../assets/i18n/remote-status.json"))
-                .expect("remote status messages")
+            [
+                include_str!("../../../assets/i18n/connection.json"),
+                include_str!("../../../assets/i18n/remote-status.json"),
+                include_str!("../../../assets/i18n/control-errors.json"),
+            ]
+            .into_iter()
+            .flat_map(|catalog| {
+                serde_json::from_str::<std::collections::HashMap<String, String>>(catalog)
+                    .expect("validated UI messages")
+            })
+            .collect()
         });
     if let Some(message) = MESSAGES.get(code) {
         return message.clone();
     }
     match code {
-        "connected" => "已连接",
-        "site_trust_changed" => "站点信任信息有变更，请核对后重新导入",
-        "disconnect_before_forget" => "请先断开当前站点，再清除登录信息",
-        "disconnect_before_import" => "请先断开当前站点，再导入配置",
-        "profile_revision_conflict" => "同一版本的配置内容不一致",
-        "profile_revision_rollback" => "配置版本过旧，请重新导出",
-        "unattended_trust_changed" => "站点信任信息已变化，请重新登录",
         "numeric_direct_address_required" => "请填写本机可用的 IP 地址",
-        "invalid_credentials" => "账号或密码错误",
-        "session_ended" => "会话已结束，请确认授权后重新连接",
-        "network_worker_stopped" => "网络接口已关闭，请重新连接",
-        "internet_not_granted" => "没有互联网出口权限，请取消出口选项或联系管理员",
-        "device_limit" => "已达到设备数上限，请联系管理员移除旧设备",
-        "profile_too_large" => "站点配置不能超过 1 MiB",
-        "session_conflict" => "已有在线会话，请确认是否替换",
-        "invalid_remembered_login" | "not_found" => "未找到有效记录，请重新登录",
-        "disconnecting" => "正在断开…",
-        "failed" => "连接失败",
-        "degraded" => "部分路径不可用",
-        "configuring" => "正在配置网络…",
-        "negotiating" => "正在建立网络路径…",
-        "disconnected" => "连接已结束",
-        "probing" | "authenticating" | "connecting" => "正在连接…",
-        "recovering" => "正在恢复连接…",
         "network_service_unavailable" => "网络服务未启动，请先启动客户端后台服务",
         "platform_media_incompatible" => "媒体组件版本不一致，请同步更新客户端和媒体库",
         "remote_invalid_display" => "无法获取显示器，请重新选择",
         "platform_media_unavailable" => "媒体组件不可用，请重新安装客户端",
         "invalid_direct_invitation" => "邀请无效，请重新复制对方的邀请",
         "cannot_connect_this_device" => "请选择另一台远程设备",
-        "unauthorized" => "登录已失效，请重新连接",
         _ => code,
     }
     .into()

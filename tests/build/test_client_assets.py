@@ -7,6 +7,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -48,8 +49,25 @@ class ClientAssets(unittest.TestCase):
             self.assertEqual((share / 'icons/hicolor/scalable/apps' / f'{app_id}.svg').read_bytes(),
                              (ROOT / 'assets/netgo.svg').read_bytes())
 
+    def test_package_rebuild_excludes_retired_files_and_keeps_last_good_zip(self):
+        args = SimpleNamespace(target='linux-client', arch='amd64', version='0.5.0')
+        output = self.output / 'client.zip'
+        with build['package'](args, output) as folder:
+            (folder / 'retired.so').write_bytes(b'old')
+        with build['package'](args, output) as folder:
+            (folder / 'netgo-desktop').write_bytes(b'new')
+        with zipfile.ZipFile(output) as archive:
+            self.assertEqual(set(archive.namelist()), {
+                'netgo-desktop', 'BUILDINFO.json', 'SHA256SUMS', 'THIRD_PARTY_NOTICES.md',
+            })
+            self.assertNotIn(b'retired', archive.read('SHA256SUMS'))
+        previous = output.read_bytes()
+        with self.assertRaises(FileNotFoundError), build['package'](args, output):
+            raise FileNotFoundError('incomplete build')
+        self.assertEqual(output.read_bytes(), previous)
+
     def test_apple_icons(self):
-        project = create(self.output, self.output/'bridge.a', self.output/'sdk.a')
+        project = create(self.output, self.output/'sdk.a')
         pbx = (project / 'project.pbxproj').read_text(encoding='utf-8')
         self.assertIn('folder.assetcatalog', pbx)
         self.assertIn('"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon"', pbx)
@@ -63,12 +81,12 @@ class ClientAssets(unittest.TestCase):
 
     def test_ios_sdk_is_linked_statically_in_both_targets(self):
         sdk = self.output / 'libnetgo_sdk.a'
-        project = create(self.output, self.output/'libnetgo-apple.a', sdk)
+        project = create(self.output, sdk)
         pbx = (project / 'project.pbxproj').read_text(encoding='utf-8')
         self.assertEqual(pbx.count(json.dumps(str(sdk.resolve()))), 4)  # app and tunnel, debug and release
         self.assertNotIn('LIBRARY_SEARCH_PATHS', pbx)
         with self.assertRaises(ValueError):
-            create(self.output, self.output/'libnetgo-apple.a', sdk.with_suffix('.dylib'))
+            create(self.output, sdk.with_suffix('.dylib'))
         system = 'NetGo:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n'
         check_ios_dependencies(system)
         for path in ('/Users/runner/build/libnetgo_sdk.dylib', '@rpath/libnetgo_sdk.dylib'):

@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct ViewerPermissions: View {
+struct ViewerPermissions: View {
     @Binding var mask: UInt32
     var available: UInt32 = ClientContract.all
     @ViewBuilder private func option(_ label: String, _ bit: UInt32) -> some View {
@@ -25,9 +25,6 @@ struct ClientDevices: View {
     let openNetwork: () -> Void
     @State private var invitation = ""
     @State private var destination: String?
-    @State private var search = ""
-    @State private var readyOnly = false
-    @State private var selectedHost: String?
 
     var body: some View {
         GeometryReader { size in
@@ -37,7 +34,15 @@ struct ClientDevices: View {
                     : AnyLayout(VStackLayout(spacing: 16))
                 layout {
                     directPanel
-                    siteRemotePanel
+                    if model.remoteReady {
+                        DeviceDirectory(directory: model.directory, peers: model.traffic?.peers ?? [], connect: model.view)
+                    } else {
+                        RemoteCard("站点设备") {
+                            Label(model.connected ? model.message : "连接站点网络后，可浏览已授权的设备。", systemImage: "network")
+                                .foregroundStyle(.secondary)
+                            Button(model.connected ? "查看网络状态" : "前往网络", action: openNetwork).buttonStyle(.bordered)
+                        }
+                    }
                 }
             }
             .contentMargins(.horizontal, 16)
@@ -45,7 +50,7 @@ struct ClientDevices: View {
             .background(RemotePalette.canvas)
         }
         .onChange(of: model.directDevice.code) { _, _ in validateInvitation() }
-        .onChange(of: model.selected) { _, _ in selectedHost = nil; search = "" }
+        .onDisappear { model.directRequest = ClientContract.view }
     }
 
     private func validateInvitation() {
@@ -78,60 +83,6 @@ struct ClientDevices: View {
             }
             .buttonStyle(.borderedProminent).controlSize(.large).disabled(destination == nil)
             if !model.viewerMessage.isEmpty { Text(model.viewerMessage).font(.footnote).textSelection(.enabled) }
-        }
-    }
-
-    private var siteRemotePanel: some View {
-        RemoteCard("站点设备") {
-            if model.remoteReady {
-                HStack {
-                    TextField("搜索已加载的设备", text: $search).textFieldStyle(.roundedBorder)
-                    Button { model.loadHosts() } label: { Label("刷新主机", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
-                        .disabled(model.hostsLoading)
-                }
-                let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-                let peers = model.traffic?.peers ?? []
-                let hosts = model.hosts.filter {
-                    (!readyOnly || $0.ready) && (query.isEmpty || $0.name.localizedStandardContains(query) || $0.id.localizedStandardContains(query))
-                }.sorted { $0.ready && !$1.ready }
-                Toggle("只看可连接 · 已加载 \(model.hosts.count) 台", isOn: $readyOnly)
-                if hosts.isEmpty && !model.hostsLoading {
-                    Text("当前没有匹配的设备").foregroundStyle(.secondary)
-                }
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(hosts) { host in
-                        Button {
-                            model.siteRequest = ClientContract.view
-                            selectedHost = selectedHost == host.id ? nil : host.id
-                        } label: {
-                            Label(host.label, systemImage: "desktopcomputer").font(.subheadline).multilineTextAlignment(.leading)
-                        }
-                        if host.id == selectedHost {
-                            Text(host.id).font(.caption.monospaced()).textSelection(.enabled)
-                            if let peer = peers.first(where: { $0.id == host.id }) {
-                                Text(peer.ip + " · " + peer.pathLabel).font(.footnote)
-                            }
-                        }
-                        if host.ready && host.id == selectedHost {
-                            ViewerPermissions(mask: $model.siteRequest, available: UInt32(host.capabilities))
-                                .onChange(of: host.capabilities) { _, _ in model.siteRequest = ClientContract.view }
-                            Button("连接此电脑") {
-                                model.view(host)
-                                selectedHost = nil
-                            }.buttonStyle(.borderedProminent)
-                        }
-                    }
-                }
-                .onDisappear { selectedHost = nil; model.siteRequest = ClientContract.view }
-                if model.hostsLoading { ProgressView("正在加载主机…") }
-                if model.hostsHaveMore {
-                    Button("加载更多主机") { model.loadHosts(more: true) }.disabled(model.hostsLoading)
-                }
-                Text(model.message).foregroundStyle(.secondary).font(.footnote)
-            } else {
-                Text("连接站点网络后，这里会显示已授权的设备。").foregroundStyle(.secondary)
-                Button("前往网络", action: openNetwork).buttonStyle(.bordered)
-            }
         }
     }
 

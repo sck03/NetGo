@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 #[serde(deny_unknown_fields)]
 pub struct RemoteRequest {
     pub host_id: String,
-    pub generation: u64,
     pub capabilities: u32,
 }
 #[derive(Serialize, Deserialize)]
@@ -169,7 +168,7 @@ impl Service {
         {
             return Err(Error::Invalid("invalid_remote_grant"));
         }
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.policy_change(|unit| {
             let current = Self::principal(unit, &principal.token_hash, true)?;
             let user: User = get(unit, Kind::User, &input.user_id)?;
             if !user.active(now()) {
@@ -221,7 +220,7 @@ impl Service {
         })
     }
     pub fn delete_grant(&self, principal: &Principal, id: &str, token: &str) -> Result<Value> {
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.policy_change(|unit| {
             let current = Self::principal(unit, &principal.token_hash, true)?;
             let grant: RemoteGrant = get(unit, Kind::Grant, id)?;
             if token.is_empty() || token != grant.edit_token {

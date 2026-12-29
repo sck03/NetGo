@@ -55,7 +55,6 @@ pub trait Repository: Send + Sync {
 }
 pub trait UnitOfWork {
     fn select(&self, query: Selection<'_>) -> Result<Vec<Value>>;
-    fn generation(&self, controller: &str) -> Result<u64>;
     fn remote_count(&self) -> Result<u64>;
     /// Run in commit order after releasing the writer. No hook runs on rollback.
     fn after_commit(&mut self, hook: Box<dyn FnOnce() -> Result<()> + Send>);
@@ -190,13 +189,13 @@ impl Sqlite {
                 connection.execute_batch(&format!("CREATE TABLE {table}(id TEXT PRIMARY KEY, owner TEXT NOT NULL, host TEXT NOT NULL, state TEXT NOT NULL, expires_ms INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)){relations});
                     CREATE INDEX {table}_owner ON {table}(owner,id); CREATE INDEX {table}_expiry ON {table}(expires_ms);")).map_err(sql_error)?;
             }
-            connection.execute_batch("CREATE UNIQUE INDEX user_alias ON users(lower(json_extract(data,'$.alias')));
+            connection.execute_batch(&format!("CREATE UNIQUE INDEX user_alias ON users(lower(json_extract(data,'$.alias')));
                 CREATE UNIQUE INDEX user_email ON users(lower(json_extract(data,'$.email')));
                 CREATE UNIQUE INDEX peer_wireguard_key ON peers(json_extract(data,'$.public_key'));
                 CREATE UNIQUE INDEX grant_binding ON remote_grants(owner,host);
                 CREATE UNIQUE INDEX remote_host_active ON remote_sessions(host) WHERE state!='closed';
                 CREATE INDEX remote_history ON remote_sessions(state,json_extract(data,'$.closed_at'),id);
-                PRAGMA application_id=1313296947; PRAGMA user_version=12; COMMIT;").map_err(sql_error)?;
+                PRAGMA application_id=1313296947; PRAGMA user_version={SCHEMA}; COMMIT;")).map_err(sql_error)?;
         }
         connection
             .execute_batch(query::INDEXES)
@@ -222,6 +221,34 @@ impl Sqlite {
             connection: Mutex::new(connection),
         })
     }
+    /// Inspect restored data without initializing or migrating an empty file.
+    pub fn validate_snapshot(path: &Path) -> Result<()> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(sql_error)?;
+        let version: u32 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(sql_error)?;
+        let app_id: u32 = db
+            .pragma_query_value(None, "application_id", |r| r.get(0))
+            .map_err(sql_error)?;
+        if version != SCHEMA || app_id != 0x4e475233 {
+            return Err(Error::Schema);
+        }
+        db.query_row(
+            "SELECT revision FROM metadata WHERE id=1 AND revision>=0",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(sql_error)?;
+        let check: String = db
+            .pragma_query_value(None, "quick_check", |r| r.get(0))
+            .map_err(sql_error)?;
+        if check != "ok" {
+            return Err(Error::Schema);
+        }
+        Ok(())
+    }
+
     pub fn snapshot(&self, output: &Path) -> Result<()> {
         if output.exists() {
             return Err(Error::Invalid("backup_target_exists"));
@@ -301,9 +328,6 @@ impl Repository for Sqlite {
 impl UnitOfWork for SqlUnit<'_> {
     fn select(&self, query: Selection<'_>) -> Result<Vec<Value>> {
         query::run(self.connection, query)
-    }
-    fn generation(&self, controller: &str) -> Result<u64> {
-        self.connection.query_row("SELECT coalesce(max(json_extract(data,'$.generation')),0) FROM remote_sessions WHERE json_extract(data,'$.controller_id')=?",[controller],|row|row.get::<_,i64>(0)).map_err(sql_error)?.try_into().map_err(|_| Error::Storage("negative counter".into()))
     }
     fn remote_count(&self) -> Result<u64> {
         self.connection

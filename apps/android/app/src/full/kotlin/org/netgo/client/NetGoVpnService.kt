@@ -26,6 +26,17 @@ class NetGoVpnService : VpnService() {
     private lateinit var platform: VpnPlatform
     private lateinit var manager: ConnectivityManager
     private val linkRevision = MutableStateFlow(0L)
+    private val tunnels = object : ConnectivityManager.NetworkCallback() {
+        private val active = mutableSetOf<Network>()
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            if (capabilities.ownerUid == applicationInfo.uid) active.add(network) else active.remove(network)
+            NetGoRuntime.vpnPresent.value = active.isNotEmpty()
+        }
+        override fun onLost(network: Network) {
+            active.remove(network)
+            NetGoRuntime.vpnPresent.value = active.isNotEmpty()
+        }
+    }
     private val changes = object : ConnectivityManager.NetworkCallback() {
         private val links = linkedMapOf<Network, LinkProperties>()
         private fun publish() {
@@ -62,6 +73,9 @@ class NetGoVpnService : VpnService() {
             }
         }
         manager.registerNetworkCallback(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), changes)
+        manager.registerNetworkCallback(NetworkRequest.Builder()
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .addTransportType(NetworkCapabilities.TRANSPORT_VPN).build(), tunnels)
         serviceScope.launch {
             try {
                 val value = Client.create(filesDir.absolutePath, platform)
@@ -89,6 +103,8 @@ class NetGoVpnService : VpnService() {
         synchronized(lifecycle) { destroyed=true; engine?.let { NetGoRuntime.detach(it) }; engine=null }
         serviceScope.cancel()
         manager.unregisterNetworkCallback(changes)
+        manager.unregisterNetworkCallback(tunnels)
+        NetGoRuntime.vpnPresent.value = false
         NetGoRuntime.online.value = null
         super.onDestroy()
     }

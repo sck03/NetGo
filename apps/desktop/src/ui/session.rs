@@ -13,11 +13,12 @@ pub(super) struct SessionWindow {
     pending_text: Option<input::PendingText>,
     focus: FocusHandle,
     modifiers: u32,
+    buttons: u8,
+    pointer: Option<(u32, u32)>,
     drawer: bool,
     toolbar: bool,
     activity: Instant,
     viewport: Arc<Mutex<Bounds<Pixels>>>,
-    sequence: u64,
     image: Option<Arc<RenderImage>>,
     frame_size: (u32, u32),
 }
@@ -48,7 +49,7 @@ impl Workspace {
             WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, initial, cx)),
                 window_min_size: Some(size(px(720.), px(460.))),
-                ..Default::default()
+                ..window_options()
             },
             cx,
             move |window, cx| cx.new(|cx| SessionWindow::new(owner, bound, window, cx)),
@@ -88,11 +89,22 @@ impl SessionWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        window.set_window_title("NetGo · 远程桌面");
+        window.set_window_title(caption::VIEWER_TITLE);
         let focus = cx.focus_handle();
         let text = cx.new(|cx| InputState::new(window, cx).placeholder("向远程电脑输入文字"));
         if let Some(workspace) = owner.upgrade() {
             cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+        }
+        if let Some(job) = session.upgrade() {
+            let mut frames = job.frames.subscribe();
+            cx.spawn(async move |this, cx| {
+                while frames.changed().await.is_ok() {
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
         cx.on_blur(&focus, window, |this, _, _| this.release())
             .detach();
@@ -138,10 +150,11 @@ impl SessionWindow {
             focus,
             modifiers: 0,
             drawer: false,
+            buttons: 0,
+            pointer: None,
             toolbar: true,
             activity: Instant::now(),
             viewport: Arc::new(Mutex::default()),
-            sequence: 0,
             image: None,
             frame_size: (0, 0),
         }
@@ -157,6 +170,10 @@ impl SessionWindow {
             }
         });
     }
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop(cx);
+        window.remove_window();
+    }
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.release();
         self.with_owner(cx, |owner, _| {
@@ -170,6 +187,20 @@ impl SessionWindow {
         self.drawer = !self.drawer;
         self.activity = Instant::now();
         self.toolbar = true;
+        cx.notify();
+    }
+    fn button_up(&mut self, code: u8) {
+        if self.buttons & (1 << code) != 0 {
+            self.buttons &= !(1 << code);
+            self.send_input(json!({"type":"button","button":code,"down":false}));
+        }
+    }
+    fn fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release();
+        self.toolbar = true;
+        self.activity = Instant::now();
+        window.focus(&self.focus, cx);
+        window.toggle_fullscreen();
         cx.notify();
     }
     fn screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -210,28 +241,31 @@ impl SessionWindow {
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         if let Some((x, y)) = this.coordinates(event.position) {
                             window.focus(&this.focus, cx);
-                            this.send_input(json!({"type":"move","x":x,"y":y}));
-                            this.send_input(json!({"type":"button","button":code,"down":true}));
+                            this.pointer = Some((x, y));
+                            this.buttons |= 1 << code;
+                            this.send_input(json!([{"type":"move","x":x,"y":y},
+                                {"type":"button","button":code,"down":true}]));
                             cx.stop_propagation();
                         }
                     }),
                 )
                 .on_mouse_up(
                     button,
-                    cx.listener(move |this, _, _, _| {
-                        this.send_input(json!({"type":"button","button":code,"down":false}))
-                    }),
+                    cx.listener(move |this, _, _, _| this.button_up(code)),
                 )
                 .on_mouse_up_out(
                     button,
-                    cx.listener(move |this, _, _, _| {
-                        this.send_input(json!({"type":"button","button":code,"down":false}))
-                    }),
+                    cx.listener(move |this, _, _, _| this.button_up(code)),
                 );
         }
         screen
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
-                if let Some((x, y)) = this.coordinates(event.position) {
+                let position = this.coordinates(event.position);
+                if position == this.pointer {
+                    return;
+                }
+                this.pointer = position;
+                if let Some((x, y)) = position {
                     this.send_input(json!({"type":"move","x":x,"y":y}));
                 }
             }))
@@ -271,6 +305,8 @@ impl SessionWindow {
 
 fn local_key(event: &Keystroke) -> bool {
     event.key == "f11"
+        || event.key == "f4" && event.modifiers.alt
+        || event.key == "w" && event.modifiers.platform
         || event.modifiers.control
             && event.modifiers.shift
             && matches!(event.key.as_str(), "escape" | "t")
@@ -288,14 +324,14 @@ impl Render for SessionWindow {
         };
         let owner = entity.read(cx);
         let state = &owner.viewer_state;
-        if let Some(frame) = &state.frame
-            && frame.sequence != self.sequence
-            && let Some(bytes) = frame.bytes.lock().ok().and_then(|mut b| b.take())
-            && let Some(image) = image::RgbaImage::from_raw(frame.width, frame.height, bytes)
+        if let Some(frame) = self.session.upgrade().and_then(|job| job.frames.take())
+            && let Some(image) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bytes)
         {
-            self.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])));
+            let next = Arc::new(RenderImage::new([image::Frame::new(image)]));
+            if let Some(old) = self.image.replace(next) {
+                let _ = window.drop_image(old);
+            }
             self.frame_size = (frame.width, frame.height);
-            self.sequence = frame.sequence;
         }
         let caps = state.capabilities;
         let (bg, surface, _, fg, muted) = owner.colors();
@@ -316,12 +352,97 @@ impl Render for SessionWindow {
         let drawer = self
             .drawer
             .then(|| entity.update(cx, |owner, cx| owner.transfers(cx).into_any_element()));
+        // Fullscreen controls are painted over the picture, never inserted
+        // into its layout. Revealing them must not rescale the live frame or
+        // move the remote pointer underneath a stationary local mouse.
+        let fullscreen = window.is_fullscreen();
+        let mut top = (visible || !message.is_empty()).then(|| {
+            v_flex()
+                .w_full()
+                .occlude()
+                .bg(rgb(surface))
+                .when(fullscreen, |bar| bar.absolute().top_0().left_0())
+                .when(visible, |v| {
+                    v.child(
+                        h_flex()
+                            .p_2()
+                            .gap_2()
+                            .bg(rgb(surface))
+                            .flex_wrap()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().child(status))
+                                    .child(div().text_xs().text_color(rgb(muted)).child(stats)),
+                            )
+                            .child(
+                                Button::new("drawer")
+                                    .label(if self.drawer {
+                                        "收起传输"
+                                    } else {
+                                        "文件传输"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
+                            )
+                            .child(
+                                Button::new("fullscreen")
+                                    .label(if window.is_fullscreen() {
+                                        "退出全屏"
+                                    } else {
+                                        "全屏 F11"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.fullscreen(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("release")
+                                    .label("释放按键")
+                                    .disabled(caps & CAP_INPUT == 0)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.release();
+                                        window.focus(&this.focus, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("end")
+                                    .danger()
+                                    .label("结束会话")
+                                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                            ),
+                    )
+                })
+                .when(!message.is_empty(), |v| {
+                    v.child(
+                        h_flex()
+                            .px_3()
+                            .child(div().flex_1().text_sm().child(message))
+                            .child(Button::new("hide-tip").ghost().label("关闭提示").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.with_owner(cx, |owner, cx| {
+                                        owner.message.clear();
+                                        cx.notify();
+                                    })
+                                }),
+                            )),
+                    )
+                })
+        });
         v_flex()
+            .relative()
             .size_full()
             .key_context("Viewer")
             .bg(rgb(bg))
             .text_color(rgb(fg))
-            .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
+            .children(caption::bar(
+                window,
+                caption::VIEWER_TITLE,
+                surface,
+                cx.listener(|this, _, window, cx| this.close(window, cx)),
+            ))
+            .on_action(cx.listener(|this, _: &Fullscreen, window, cx| this.fullscreen(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseViewer, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &ReleaseKeys, _, _| this.release()))
             .on_action(cx.listener(|this, _: &ShowTransfers, _, cx| this.toggle_drawer(cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -333,67 +454,7 @@ impl Render for SessionWindow {
                     }
                 }
             }))
-            .when(visible, |v| {
-                v.child(
-                    h_flex()
-                        .p_2()
-                        .gap_2()
-                        .bg(rgb(surface))
-                        .flex_wrap()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().truncate().child(status))
-                                .child(div().text_xs().text_color(rgb(muted)).child(stats)),
-                        )
-                        .child(
-                            Button::new("drawer")
-                                .label(if self.drawer {
-                                    "收起传输"
-                                } else {
-                                    "文件传输"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
-                        )
-                        .child(
-                            Button::new("fullscreen")
-                                .label(if window.is_fullscreen() {
-                                    "退出全屏"
-                                } else {
-                                    "全屏 F11"
-                                })
-                                .on_click(|_, window, _| window.toggle_fullscreen()),
-                        )
-                        .child(
-                            Button::new("release")
-                                .label("释放按键")
-                                .disabled(caps & CAP_INPUT == 0)
-                                .on_click(cx.listener(|this, _, _, _| this.release())),
-                        )
-                        .child(
-                            Button::new("end")
-                                .danger()
-                                .label("结束会话")
-                                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                        ),
-                )
-            })
-            .when(!message.is_empty(), |v| {
-                v.child(
-                    h_flex()
-                        .px_3()
-                        .child(div().flex_1().text_sm().child(message))
-                        .child(Button::new("hide-tip").ghost().label("关闭提示").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.with_owner(cx, |owner, cx| {
-                                    owner.message.clear();
-                                    cx.notify();
-                                })
-                            }),
-                        )),
-                )
-            })
+            .when(!fullscreen, |v| v.children(top.take()))
             .child(
                 h_flex()
                     .flex_1()
@@ -411,8 +472,16 @@ impl Render for SessionWindow {
                         )
                     }),
             )
+            .children(top)
             .when(visible && caps & (CAP_INPUT | CAP_CLIPBOARD) != 0, |v| {
-                v.child(self.tools(caps, cx))
+                v.child(
+                    div()
+                        .w_full()
+                        .bg(rgb(surface))
+                        .occlude()
+                        .when(fullscreen, |bar| bar.absolute().bottom_0().left_0())
+                        .child(self.tools(caps, cx)),
+                )
             })
             .into_any_element()
     }

@@ -69,19 +69,61 @@ for name, path in [('HostStatus', 'inventory'), ('RemotePhase', 'model')]:
                    for item in re.findall(r'(\w+),', block)]
 
 DOMAIN = read('crates/domain/src/lib.rs')
+MEDIA = read('crates/domain/src/media.rs')
+CODECS = {'codec' + name: int(value) for name, value in re.findall(r'^\s*(H264|Av1) = (\d+),', MEDIA, re.M)}
+if set(CODECS) != {'codecH264', 'codecAv1'}:
+    raise ValueError('Expected H264 and Av1 Rust codec identifiers')
 CAPS = {key: const(DOMAIN, 'CAP_' + key.upper())
         for key in ('view', 'input', 'audio', 'clipboard', 'upload', 'download', 'all')}
 LIMITS = {
     'protocolVersion': const(DOMAIN, 'PROTOCOL'),
+    'remoteWireVersion': const(DOMAIN, 'REMOTE_WIRE_VERSION'),
+    'maxHostSearchChars': const(read('crates/domain/src/inventory.rs'), 'MAX_HOST_SEARCH_CHARS'),
     'maxRequestBytes': const(DOMAIN, 'MAX_CONTROL_BODY_BYTES'),
     'maxProfileBytes': const(read('crates/core/src/client.rs'), 'MAX_PROFILE'),
     'maxFileBytes': const(read('crates/core/src/remote/files.rs'), 'MAX_FILE'),
+    'maxPictureBytes': const(MEDIA, 'MAX_PICTURE'),
+    'maxVideoSide': const(MEDIA, 'MAX_VIDEO_SIDE'),
+    'maxVideoPixels': const(MEDIA, 'MAX_VIDEO_PIXELS'),
+    'maxVideoFps': const(MEDIA, 'MAX_VIDEO_FPS'),
+    **CODECS,
 }
-MESSAGES = json.loads(read('assets/i18n/remote-status.json'))
-STATES = json.loads(read('tests/contracts/connection.json'))['states']
+CONTRACTS = read('crates/domain/src/contracts.rs')
+
+
+def entries(name, value):
+    body = re.search(rf'pub const {name}: [^=]+ = &\[(.*?)\];', CONTRACTS, re.S)[1]
+    for line in body.strip().splitlines():
+        item = re.fullmatch(rf'\("(\w+)", {value}\),', line.strip())
+        if not item:
+            raise ValueError(f'Invalid {name} entry: {line}')
+        yield item.groups()
+
+
+STATES = [{'state': state, 'active': access != 'Idle', 'ready': access == 'Ready'}
+          for state, access in entries('CONNECTION_STATES', r'RemoteAccess::(Ready|Existing|Idle)')]
+if STATES != json.loads(read('tests/contracts/connection.json'))['states']:
+    raise ValueError('Update the connection contract and review native client access')
+ERRORS = list(entries('CONTROL_ERRORS', r'(\d{3})'))
+if len(dict(ERRORS)) != len(ERRORS):
+    raise ValueError('Duplicate control error code')
+MESSAGES = {}
+for catalog in ('connection', 'remote-status', 'control-errors'):
+    messages = json.loads(read(f'assets/i18n/{catalog}.json'))
+    overlap = MESSAGES.keys() & messages.keys()
+    if overlap:
+        raise ValueError(f'Duplicate messages: {overlap}')
+    if catalog == 'control-errors' and messages.keys() - dict(ERRORS).keys():
+        raise ValueError('Unregistered control error in control-errors.json')
+    MESSAGES.update(messages)
+for code in [name for name, _ in ERRORS] + [item['state'] for item in STATES]:
+    if not MESSAGES.get(code):
+        raise ValueError(f'Missing message for {code}')
 
 
 def ts_type(rust):
+    if rust == 'serde_json::Value':
+        return 'unknown'
     if rust in MODELS or rust in ENUMS:
         return rust
     if rust in ('String', 'DateTime<Utc>', 'chrono::DateTime<chrono::Utc>'):
@@ -103,6 +145,10 @@ def typescript():
     lines = ["export type * from './admin-views.ts'"]
     lines.extend(f'export const {key} = {n}' for key, n in LIMITS.items())
     lines.append('export const RemoteCapability = { ' + ', '.join(f'{k}: {v}' for k, v in CAPS.items()) + ' } as const')
+    lines.append('export const controlErrors = {')
+    lines += [f'  {key}: {{ status: {status}, message: {quoted(MESSAGES[key])} }},'
+              for key, status in ERRORS]
+    lines.append('} as const')
     for name, cases in ENUMS.items():
         lines.append(f'export type {name} = ' + ' | '.join(map(repr, cases)))
     for name, model in MODELS.items():
@@ -135,10 +181,10 @@ def mobile(swift):
     lines += ['', 'enum ClientContract {' if swift else 'internal object ClientContract {']
     for key, value in {**LIMITS, **CAPS}.items():
         decl = 'static let' if swift else 'const val'
-        annotation = ': UInt32' if swift and key in CAPS else ''
+        annotation = ': UInt32' if swift and (key in CAPS or key in CODECS) else ''
         lines.append(f'    {decl} {key}{annotation} = {value}')
-    for flag in ('active', 'ready'):
-        values = ', '.join(quoted(item['state']) for item in STATES if item[flag])
+    for flag in ('known', 'active', 'ready'):
+        values = ', '.join(quoted(item['state']) for item in STATES if flag == 'known' or item[flag])
         lines.append(f'    static let {flag}States: Set<String> = [{values}]' if swift
                      else f'    val {flag}States = setOf({values})')
     lines += ['}', '']

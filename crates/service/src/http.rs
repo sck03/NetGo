@@ -19,9 +19,12 @@ use netgo_domain::*;
 use netgo_store::{Kind, Selection, transaction};
 use serde_json::{Value, json};
 
+static PROTOCOL_HEADER: std::sync::LazyLock<header::HeaderValue> =
+    std::sync::LazyLock::new(|| header::HeaderValue::from(PROTOCOL));
+
 pub fn router(service: Service) -> Router {
     Router::new()
-        .route("/netgo/v3/{*path}", any(api))
+        .route("/netgo/v4/{*path}", any(api))
         .fallback(web)
         .with_state(service)
 }
@@ -33,6 +36,7 @@ fn number(value: &Value, key: &str) -> u64 {
 }
 fn response(result: Result<Value>, success: u16) -> Response {
     let (status, value) = match result {
+        Ok(value) if value.get("pending_revision").is_some() => (202, value),
         Ok(value) => (success, value),
         Err(error) => {
             if matches!(
@@ -52,10 +56,9 @@ fn response(result: Result<Value>, success: u16) -> Response {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().expect("header"));
-    response.headers_mut().insert(
-        "X-NetGo-Protocol",
-        PROTOCOL.to_string().parse().expect("protocol"),
-    );
+    response
+        .headers_mut()
+        .insert("X-NetGo-Protocol", PROTOCOL_HEADER.clone());
     response
         .headers_mut()
         .insert("X-Content-Type-Options", "nosniff".parse().expect("header"));
@@ -79,7 +82,7 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
     let path = parts
         .uri
         .path()
-        .strip_prefix("/netgo/v3/")
+        .strip_prefix("/netgo/v4/")
         .unwrap_or("")
         .to_owned();
     if (path == "remote" || path.starts_with("remote/"))
@@ -95,10 +98,7 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
     let health = method == "GET" && path == "health";
     if !health
         && (headers.get_all("X-NetGo-Protocol").iter().count() != 1
-            || headers
-                .get("X-NetGo-Protocol")
-                .and_then(|v| v.to_str().ok())
-                != Some("3"))
+            || headers.get("X-NetGo-Protocol") != Some(&*PROTOCOL_HEADER))
     {
         return response(Err(Error::Protocol), 200);
     }
@@ -115,13 +115,7 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
     }
     let bytes = match to_bytes(body, MAX_CONTROL_BODY_BYTES).await {
         Ok(bytes) => bytes,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                axum::Json(json!({"error":"request_too_large"})),
-            )
-                .into_response();
-        }
+        Err(_) => return response(Err(Error::Invalid("request_too_large")), 200),
     };
     let success = if method == "POST"
         && (path == "sessions"

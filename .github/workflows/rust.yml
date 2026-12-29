@@ -99,6 +99,7 @@ jobs:
           $env:PATH='${{ steps.msys.outputs.msys2-location }}/ucrt64/bin;'+$env:PATH
           & $taskPython -B scripts/prepare-rust.py --native
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          . ./scripts/project-environment.ps1
           & $taskPython -B scripts/build-rust.py --target windows
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7.0.2
@@ -113,11 +114,15 @@ jobs:
       - run: |
           mkdir -p .cache/toolchain/tmp
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build libgtk-4-dev libavcodec-dev libavutil-dev libswscale-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxtst-dev libxrandr-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig1-dev
+          sudo apt-get install -y --no-install-recommends libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig1-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav xvfb xauth
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
-      - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target linux-client
+      - name: Test video and moving cursor on an isolated display
+        run: |
+          NETGO_TEST_XVFB=1 xvfb-run -a -s '-screen 0 1024x768x24' \
+            cargo test --locked -p netgo-media --lib -- --ignored synthetic_stream_and_refresh xvfb_moving_cursor --test-threads=1
+      - run: python3 -B scripts/build-rust.py --target linux-client
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: linux-client
@@ -138,12 +143,12 @@ jobs:
       - run: |
           mkdir -p .cache/toolchain/tmp
           command -v cmake >/dev/null || brew install cmake
-          command -v ninja >/dev/null || brew install ninja
+          command -v nasm >/dev/null || brew install nasm
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
           targets: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
-      - run: python3 -B scripts/prepare-rust.py --native && python3 -B scripts/build-rust.py --target macos --arch '${{ matrix.arch }}'
+      - run: python3 -B scripts/build-rust.py --target macos --arch '${{ matrix.arch }}'
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: macos-${{ matrix.arch }}
@@ -168,7 +173,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v4.0.4
-      - run: sdkmanager 'ndk;30.0.16248370' 'cmake;3.31.6' 'platforms;android-37.2' 'build-tools;37.0.0'
+      - run: sdkmanager 'ndk;30.0.16248370' 'platforms;android-37.2' 'build-tools;37.0.0'
       - run: python3 -B scripts/build-rust.py --target android --arch arm64
       - name: Verify Android inventory and status contracts
         working-directory: apps/android
@@ -185,10 +190,7 @@ jobs:
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7.0.1
-      - run: |
-          mkdir -p .cache/toolchain/tmp
-          command -v cmake >/dev/null || brew install cmake
-          command -v ninja >/dev/null || brew install ninja
+      - run: mkdir -p .cache/toolchain/tmp
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
@@ -198,8 +200,15 @@ jobs:
           mkdir -p .cache/tests/ios
           swiftc apps/apple/Shared/ClientContract.swift apps/apple/Shared/RemoteHostPage.swift apps/apple/tests/RemoteHostPageTests.swift -o .cache/tests/ios/inventory
           .cache/tests/ios/inventory tests/contracts/remote-inventory.json assets/i18n/remote-status.json
+          swiftc apps/apple/Shared/{ClientContract,ControlResponse,SiteSnapshot,RemoteHostPage,HostDirectory}.swift apps/apple/tests/ClientStateTests.swift -o .cache/tests/ios/state
+          .cache/tests/ios/state
           swiftc apps/apple/Shared/ClientContract.swift apps/apple/iOS/TunnelLifecycle.swift apps/apple/tests/TunnelLifecycleTests.swift -o .cache/tests/ios/lifecycle
           .cache/tests/ios/lifecycle tests/contracts/connection.json
+          for test in Shared/ControlResponse Shared/RemoteViewport iOS/TunnelPackets iOS/TunnelNetworkUpdates iOS/TunnelRequestQueue; do
+            name=${test##*/}
+            swiftc "apps/apple/$test.swift" "apps/apple/tests/${name}Tests.swift" -o ".cache/tests/ios/$name"
+            ".cache/tests/ios/$name"
+          done
           swiftc apps/apple/Shared/{ClientContract,SiteSnapshot,RemoteDownloads,RemoteTransferAccess,TransferQueue}.swift apps/apple/tests/RemoteDownloadsTests.swift -o .cache/tests/ios/downloads
           .cache/tests/ios/downloads .cache/tests/ios
       - run: python3 -B scripts/build-rust.py --target ios --arch arm64

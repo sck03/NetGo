@@ -25,6 +25,7 @@ internal class RemoteSessionState(
     val textInput = RemoteTextInput(scope)
     var remote by mutableStateOf<NativeRemote?>(null)
         private set
+    var trackpad by mutableStateOf(false)
     var videoRatio by mutableFloatStateOf(16f / 9f)
         private set
     var videoStats by mutableStateOf("")

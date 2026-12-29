@@ -60,11 +60,11 @@ import SwiftUI
         model.disconnectAction = { [weak self, weak model] in
             if let model { self?.disconnect(model) }
         }
-        model.request = { [control] method, path, body in
-            try control.send(method, path, body, active: { true }, timeout: 22)
+        model.request = { [control] operation, active in
+            try control.send(operation, active: active, timeout: 22)
         }
-        model.remoteRequest = { [control] method, path, body, active in
-            try control.send(method, path, body, active: active, timeout: 4)
+        model.remoteRequest = { [control] operation, active in
+            try control.send(operation, active: active, timeout: 4)
         }
         guard manager == nil, !loading, pending == nil else { model.refresh(); return }
         loading = true

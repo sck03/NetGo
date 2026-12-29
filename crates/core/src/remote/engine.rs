@@ -1,17 +1,20 @@
 //! Session owners coordinate authorization, media, input and an independent file worker.
 use super::{
-    callbacks::{ClientOptions, HostOptions, control, cstring},
     device::Identity,
     files::{self, Files},
     input,
+    ports::{Allowed, Controller, Endpoint, Sharer},
     wire::{self, Channels, Message},
 };
 use ed25519_dalek::VerifyingKey;
-use netgo_domain::{crypto, ticket, *};
+use netgo_domain::{
+    crypto,
+    media::{Capture, Codec, MAX_PCM},
+    ticket, *,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
-    ffi::c_void,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -34,7 +37,7 @@ use monitor::Monitor;
 use transfers::{Rpc, host_commands, viewer_files};
 
 use jobs::{Job, Jobs};
-use lifecycle::{ActiveContext, Gate, Reservation, active, deadline, release_input};
+use lifecycle::{Gate, Reservation, deadline};
 use packet::TransferPacket;
 
 #[derive(Clone)]
@@ -49,24 +52,20 @@ pub enum ViewerMode {
         host: String,
     },
 }
-pub type SelectAccess =
-    unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, u32, *mut i64) -> u32;
 #[derive(Clone)]
 pub enum HostMode {
     Direct {
         identity: Arc<Identity>,
         endpoint: std::net::SocketAddr,
-        select: Option<SelectAccess>,
     },
     Site {
         site: String,
         name: String,
         platform: String,
-        select: Option<SelectAccess>,
     },
 }
 pub struct Viewer {
-    pub options: Arc<ClientOptions>,
+    options: Arc<dyn Controller>,
     pub mode: ViewerMode,
     pub stop: CancellationToken,
     pub running: AtomicBool,
@@ -74,7 +73,7 @@ pub struct Viewer {
     gate: Arc<Gate>,
 }
 pub struct Host {
-    pub options: Arc<HostOptions>,
+    options: Arc<dyn Sharer>,
     pub mode: HostMode,
     pub stop: CancellationToken,
     pub running: AtomicBool,
@@ -90,14 +89,53 @@ fn capabilities(value: &Value) -> Result<u32> {
 }
 
 fn check_format(width: u32, height: u32, fps: u32) -> Result<()> {
-    if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) || !(1..=120).contains(&fps)
-    {
+    if !media::valid_format(width, height, fps) {
         return Err(Error::Invalid("remote_invalid_format"));
     }
     Ok(())
 }
 
-fn video_dimensions(value: &Value) -> Result<(u32, u32, u32)> {
+#[derive(Clone, Copy)]
+struct VideoFormat {
+    width: u32,
+    height: u32,
+    fps: u32,
+    codec: Codec,
+}
+
+impl VideoFormat {
+    fn new(width: u32, height: u32, fps: u32, codec: Codec) -> Result<Self> {
+        check_format(width, height, fps)?;
+        Ok(Self {
+            width,
+            height,
+            fps,
+            codec,
+        })
+    }
+
+    fn from_message(value: &Value) -> Result<Self> {
+        let (width, height, fps) = video_dimensions(value)?;
+        let codec = serde_json::from_value(value["codec"].clone()).map_err(|_| Error::Protocol)?;
+        Ok(Self {
+            width,
+            height,
+            fps,
+            codec,
+        })
+    }
+
+    fn accepts(self, bytes: &[u8], needs_keyframe: bool) -> Result<bool> {
+        match self.codec {
+            Codec::H264 => Ok(!needs_keyframe || media::random_access(bytes)),
+            Codec::Av1 => media::av1::inspect(bytes, self.width, self.height)
+                .map(|keyframe| !needs_keyframe || keyframe)
+                .ok_or(Error::Invalid("remote_invalid_format")),
+        }
+    }
+}
+
+pub(super) fn video_dimensions(value: &Value) -> Result<(u32, u32, u32)> {
     let number = |key: &str| {
         value[key]
             .as_u64()
@@ -155,5 +193,12 @@ mod tests {
         assert!(gate.renew(CAP_VIEW, u64::MAX).unwrap());
         assert!(!gate.renew(CAP_VIEW | CAP_AUDIO, u64::MAX).unwrap());
         assert!(gate.renew(0, u64::MAX).is_err());
+        gate.set(CAP_VIEW, 0);
+        assert!(gate.renew(CAP_VIEW, u64::MAX).is_err());
+        assert!(!gate.allows(CAP_VIEW));
+        gate.set(CAP_VIEW | CAP_AUDIO, u64::MAX);
+        assert!(gate.renew(CAP_VIEW, 0).is_err());
+        gate.stop.cancel();
+        assert!(gate.renew(CAP_VIEW, u64::MAX).is_err());
     }
 }

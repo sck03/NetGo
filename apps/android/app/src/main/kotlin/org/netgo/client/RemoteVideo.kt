@@ -1,6 +1,8 @@
 package org.netgo.client
 
 import android.media.MediaCodec
+import android.media.MediaCodecList
+import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.HandlerThread
@@ -12,9 +14,20 @@ import kotlin.concurrent.withLock
 // Codec callbacks drain decoded frames independently of incoming packets. A
 // static desktop's last frame is therefore presented without another packet.
 internal class RemoteVideo(
-    surface: Surface, width: Int, height: Int, fps: Int,
+    surface: Surface, width: Int, height: Int, fps: Int, codecId: Int,
     private val presenting: () -> Boolean, private val failed: () -> Unit
 ) : AutoCloseable {
+    companion object {
+        private val decoders by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS) }
+        val supportsAv1 by lazy {
+            runCatching {
+                decoders.codecInfos.any { info ->
+                    !info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AV1, ignoreCase = true) }
+                }
+            }.getOrDefault(false)
+        }
+    }
+
     private data class Packet(val bytes: ByteArray, val stamp: Long)
     private val lock = ReentrantLock()
     private val packets = ArrayDeque<Packet>()
@@ -30,7 +43,17 @@ internal class RemoteVideo(
 
     init {
         try {
-            val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val mime = when (codecId) {
+                ClientContract.codecH264 -> MediaFormat.MIMETYPE_VIDEO_AVC
+                ClientContract.codecAv1 -> MediaFormat.MIMETYPE_VIDEO_AV1
+                else -> error("remote_invalid_format")
+            }
+            val format = MediaFormat.createVideoFormat(mime, width, height).apply {
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, ClientContract.maxPictureBytes)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            }
+            val name = decoders.findDecoderForFormat(format) ?: error("remote_decoder_unavailable")
+            val decoder = MediaCodec.createByCodecName(name)
             codec = decoder
             decoder.setCallback(object : MediaCodec.Callback() {
                 override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
@@ -50,10 +73,9 @@ internal class RemoteVideo(
                 override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
                 override fun onError(codec: MediaCodec, error: MediaCodec.CodecException) { fail() }
             }, handler)
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 * 1024 * 1024)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                if (android.os.Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            val features = decoder.codecInfo.getCapabilitiesForType(mime)
+            if (features.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
             decoder.configure(format, surface, null, 0)
             decoder.start()
@@ -72,7 +94,7 @@ internal class RemoteVideo(
         }
     }
     fun write(bytes: ByteArray, stamp: Long): Int {
-        if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return -1
+        if (bytes.isEmpty() || bytes.size > ClientContract.maxPictureBytes) return -1
         lock.withLock {
             if (closed || broken) return -1
             if (packets.size >= 2) return 1

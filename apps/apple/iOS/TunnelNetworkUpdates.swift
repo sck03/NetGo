@@ -1,16 +1,15 @@
 import Foundation
 
-struct TunnelNetworkConfiguration: Equatable {
+struct TunnelNetworkConfiguration: Equatable, Decodable {
     let address: String
+    let prefix: Int
     let dns: [String]
     let routes: [String]
 
-    init(address: String, dns: String, routes: String) {
-        self.address = address
-        let data = dns.data(using: .utf8) ?? Data()
-        let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        self.dns = value?["Servers"] as? [String] ?? []
-        self.routes = Array(Set(routes.split(separator: ";").map(String.init))).sorted()
+    static func mask(_ prefix: Int) -> String? {
+        guard (0...32).contains(prefix) else { return nil }
+        let bits = prefix == 0 ? 0 : UInt32.max << (32 - prefix)
+        return [24, 16, 8, 0].map { String((bits >> $0) & 255) }.joined(separator: ".")
     }
 }
 
@@ -35,7 +34,10 @@ final class TunnelNetworkUpdates {
 
     func request(_ value: TunnelNetworkConfiguration, completion: ((Error?) -> Void)? = nil) {
         guard !closed else { completion?(NSError(domain: "NetGo", code: 1)); return }
-        if let completion { if value == applied && !applying { completion(nil); return }; receipts.append((value, completion)) }
+        if let completion {
+            if value == applied && !applying { completion(nil); return }
+            receipts.append((value, completion))
+        }
         desired = value
         drain()
     }
@@ -47,7 +49,20 @@ final class TunnelNetworkUpdates {
         drain()
     }
 
-    func close() { closed = true; desired = nil; applied = nil; let pending = receipts; receipts = []; for (_, completion) in pending { completion(NSError(domain: "NetGo", code: 1)) } }
+    func close() {
+        closed = true
+        desired = nil
+        applied = nil
+        completePending(error: NSError(domain: "NetGo", code: 1))
+    }
+
+    private func completePending(error: Error? = nil) {
+        let pending = receipts
+        receipts.removeAll()
+        for (requested, completion) in pending {
+            completion(error ?? (requested == applied ? nil : NSError(domain: "NetGo", code: 2)))
+        }
+    }
 
     private func drain() {
         guard !closed, !applying, let value = desired, value != applied else { return }
@@ -58,8 +73,12 @@ final class TunnelNetworkUpdates {
             self.applying = false
             if let error = error { self.close(); self.completed(error); return }
             if started == self.revision { self.applied = value }
-            if self.desired == self.applied { let pending = self.receipts; self.receipts = []; for (requested, completion) in pending { completion(requested == self.applied ? nil : NSError(domain: "NetGo", code: 2)) }; self.completed(nil) }
-            else { self.drain() }
+            if self.desired == self.applied {
+                self.completePending()
+                self.completed(nil)
+            } else {
+                self.drain()
+            }
         }
     }
 }

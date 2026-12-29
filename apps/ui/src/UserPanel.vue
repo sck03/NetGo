@@ -1,19 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { expiryInput, expiryPayload, idPattern, validID, submitDraft, userUpdateTooLarge } from '../../../packages/ui/editor'
+import { expiryInput, expiryPayload, idPattern, validID, submitDraft, userUpdateTooLarge, userAccessChanged } from '../../../packages/ui/editor'
 import type { User, AdminRequest } from '../../../packages/ui/contracts'
 import ResourcePicker from './ResourcePicker.vue'
+import ImpactPreview from './ImpactPreview.vue'
+import ConfirmRemoval from './ConfirmRemoval.vue'
 type Account = { Alias: string; Email: string; Name: string }
 const props = defineProps<{ users: User[]; resources: { id: string; name: string }[]; request: AdminRequest; busy: boolean; create: (account: Account) => Promise<boolean>; save: (user: User) => Promise<boolean>; remove: (user: User) => Promise<boolean> }>()
 const draft = ref<User | null>(null), creating = ref(false)
 const validationError = ref('')
 const statusLabels: Record<string, string> = { active: '正常', disabled: '已停用', expired: '已到期' }
-const search = ref(''), filter = ref(''), editor = ref<HTMLElement>()
-const visibleUsers = computed(() => {
-  const text = search.value.trim().toLocaleLowerCase()
-  return props.users.filter(u => (!filter.value || u.status === filter.value) &&
-    [u.alias, u.name, u.email].some(value => value?.toLocaleLowerCase().includes(text)))
-})
+const editor = ref<HTMLElement>()
 function validateName(name: string) {
   const bytes = new Blob([name.trim()]).size
   validationError.value = bytes > 256 ? '显示名称过长，请缩短后重试（最多 256 字节，约 85 个汉字）。' : ''
@@ -68,12 +65,7 @@ async function remove(user: User) { if (await props.remove(user) && draft.value?
       </fieldset>
       <small id="alias-rule" class="muted">{{ aliasHint }}</small>
     </form>
-    <div class="filter-bar">
-      <label class="search-field">查找本页账号<input v-model="search" type="search" placeholder="用户名、显示名称或邮箱"></label>
-      <label>账号状态<select v-model="filter"><option value="">全部</option><option v-for="(label, key) in statusLabels" :key="key" :value="key">{{ label }}</option></select></label>
-      <span class="muted">本页 {{ visibleUsers.length }} / {{ users.length }}</span>
-    </div>
-    <div v-for="user in visibleUsers" :key="user.id" class="access-row">
+    <div v-for="user in users" :key="user.id" class="access-row">
       <div><strong>{{ user.name || user.alias }}</strong><small>{{ user.alias }} · {{ user.email }}</small></div>
       <div>
         <span class="status-pill" :class="user.status === 'active' ? 'ready' : 'disabled'">{{ user.role === 'admin' ? '管理员' : '用户' }} · {{ statusLabels[user.status] || '状态未知' }}</span>
@@ -81,10 +73,11 @@ async function remove(user: User) { if (await props.remove(user) && draft.value?
       </div>
       <div class="actions">
         <button class="secondary" :disabled="busy" @click="edit(user)">修改权限</button>
-        <button class="secondary danger" :disabled="busy" @click="remove(user)">删除</button>
+        <ConfirmRemoval :key="user.edit_revision" kind="user" :name="user.alias" :target="user.id"
+          :request="request" :busy="busy" @confirm="remove(user)" />
       </div>
     </div>
-    <p v-if="!visibleUsers.length" class="empty">本页没有符合条件的账号。请调整筛选条件或翻页。</p>
+    <p v-if="!users.length" class="empty">本页没有账号。请调整筛选条件或创建账号。</p>
   </section>
   <section v-if="draft" class="card">
     <h3 ref="editor" tabindex="-1">{{ draft.alias }} 的访问权限</h3>
@@ -96,7 +89,9 @@ async function remove(user: User) { if (await props.remove(user) && draft.value?
       <ResourcePicker :key="draft.id" v-model="draft.resources" :resources="resources" :request="request" :disabled="busy || stale" />
       <details><summary>设备限额和到期时间</summary><div class="account-limits"><label>最多登记设备<input v-model.number="draft.max_devices" type="number" min="1" max="100" required></label><label>最多同时连接 VPN<input v-model.number="draft.max_sessions" type="number" min="1" max="100" required></label><label>最多同时发起远控<input v-model.number="draft.max_remote_sessions" type="number" min="0" max="100" required><small>0 表示禁止发起远控；同账号两台设备互控需要至少 2 个 VPN 连接。</small></label><label>到期时间（留空为不限）<input v-model="expiry" type="datetime-local"></label></div></details>
       <p v-if="prepared.error" role="alert" class="error">{{ prepared.error }}</p>
-      <p class="muted">修改权限会撤销此账号已有连接，重新连接后生效；仅修改显示名称不会断开连接。必须保留至少一个启用且不过期的管理员。</p>
+      <ImpactPreview v-if="latest && !stale && prepared.user && userAccessChanged(latest, prepared.user)"
+        kind="user" :target="draft.id" :request="request">此账号的登录将失效，相关设备需重新登录。正在进行的远控也会结束。</ImpactPreview>
+      <p v-else class="muted">仅修改显示名称不影响连接。站点至少需要一位启用且不过期的管理员。</p>
       <p v-if="missing" class="muted" role="status">账号不在本页，草稿已保留。请返回账号所在页核对后保存。</p>
       <p v-else-if="stale && latest" class="muted" role="status">账号已发生变化，请重新载入并核对最新权限。<button type="button" class="secondary" :disabled="busy" @click="edit(latest)">载入最新设置</button></p>
       <div class="actions"><button class="primary" :disabled="busy || missing || stale || !!prepared.error">保存权限</button><button type="button" class="secondary" :disabled="busy" @click="draft = null">取消</button></div>

@@ -5,11 +5,14 @@
 ```mermaid
 flowchart LR
   D[GPUI 桌面] --> C[core 共享客户端]
-  M[Kotlin / Swift 原生移动] --> S[sdk C ABI]
+  M[Kotlin / Swift 原生移动] --> S[sdk Rust JNI / C ABI]
   S --> C
   C --> N[network / platform]
   C --> R[Rust 远程会话引擎]
-  R --> A[原生媒体适配]
+  D --> A[media 桌面媒体与系统输入]
+  D --> R
+  S --> R
+  A --> P[系统媒体 API / GStreamer / libaom]
   C --> H[Axum HTTP]
   W[Vue 管理台] --> H
   H --> B[账号 / 租约 / 资源 / 远程授权]
@@ -19,6 +22,8 @@ flowchart LR
   G --> N
 ```
 
+当前站点 API、存储 schema、远控协议分别为 4、13、6。版本由 [domain](../crates/domain/src/lib.rs) 定义，构建清单和生成器直接读取。服务与客户端不保留旧协议分支。
+
 ## 存储与服务
 
 `domain` 定义业务模型，`store` 实现 Repository / UnitOfWork。SQLite 使用 WAL、一个串行写连接和两个轮询分配的读连接。只读事务不能注册提交后任务。业务记录用强类型序列化，SQL 元数据提供索引和外键。只接受当前 schema，旧库需保留在独立目录。
@@ -27,15 +32,23 @@ flowchart LR
 
 [查询模块](../crates/store/src/query.rs)集中维护主机、授权、当前会话、历史记录与过期对象的 SQL。每页展示 50 条的查询多取一条，用第 51 条判断是否还有下一页。历史按创建时间和 ID 排序，过期清理分批读取。主机指标采样与业务事务分开。
 
-主机清单只附带本页电脑上的会话。管理员通过 `GET /netgo/v3/admin/remote/sessions` 独立查询全站未关闭且未过期的会话。`scope` 可取 `all`（默认）、`active`（已激活）或 `pending`（等待接入或确认）。查询先按状态筛选，再利用每台主机最多一个未关闭会话的约束，以主机 ID 作为 `after` 游标。返回结果批量补全本页的主控账号和主机名称。概览按 `active` 统计，用户并发配额计算该用户在全站的全部活动会话。
+主机清单只附带本页电脑上的会话。管理员通过 `GET /netgo/v4/admin/remote/sessions` 独立查询全站未关闭且未过期的会话。`scope` 可取 `all`（默认）、`active`（已激活）或 `pending`（等待接入或确认）。查询先按状态筛选，再利用每台主机最多一个未关闭会话的约束，以主机 ID 作为 `after` 游标。返回结果批量补全本页的主控账号和主机名称。概览按 `active` 统计，用户并发配额计算该用户在全站的全部活动会话。
 
-站点共享通过 `PUT /netgo/v3/remote/host` 注册。心跳和停止使用注册时的设备 ID 和本次启动标识 `boot`。共享任务退出时先回收心跳线程与监听，再向同一路径发送带 `id` 和 `boot` 的 `DELETE`。服务端仅停用匹配的当前实例，保留主机和授权。重复停用不增加修订号，旧实例的心跳或停止请求不影响新的共享。注册和停用只查询本机的未关闭会话，存在预留时同步回收并在提交后更新网关策略。
+站点共享通过 `PUT /netgo/v4/remote/host` 注册。心跳和停止使用注册时的设备 ID 和本次启动标识 `boot`。共享任务退出时先回收心跳线程与监听，再向同一路径发送带 `id` 和 `boot` 的 `DELETE`。服务端仅停用匹配的当前实例，保留主机和授权。重复停用不增加修订号，旧实例的心跳或停止请求不影响新的共享。注册和停用只查询本机的未关闭会话，存在预留时同步回收并在提交后更新网关策略。
 
 设备、凭据和会话按账号或设备 ID 查询。网络对端通过有效租约关联，避免每次心跳加载整张设备表。过期清理会同时回收失效凭据及无凭据的管理台临时设备。管理台登录不占终端配额。
 
 只延长租期时，服务端与租约一起保存待同步标记，在每 5 秒运行的清理任务中合并下发。授权改变、有效期缩短和撤销同步处理。网关健康要求策略版本一致、策略已应用、网络任务运行中且未处于恢复状态。[Linux helper](../crates/service/src/bin/netgo-helper.rs)监督网络任务，异常后清理旧任务和规则，以 1 至 32 秒的退避间隔尝试恢复。恢复后由服务重新下发策略。专用 nftables 表在同一批指令内替换。
 
 Axum 监听器最多同时执行 64 次 TLS 握手，每次限时 5 秒。控制服务在 Unix 上响应 SIGTERM 和中断信号。HTTP 分发、视图构建、远控清单、授权和会话生命周期各自维护。网络层按职责拆分[对端索引](../crates/network/src/peers.rs)、[策略匹配](../crates/network/src/policy.rs)、[路由计算](../crates/network/src/routing.rs)、[任务管理](../crates/network/src/workers.rs)和[可达性](../crates/network/src/health.rs)。数据路径复用已解析的地址及访问规则。
+
+## 配对与中继
+
+站点和中继使用独立身份。[配对](../crates/service/src/deployment.rs)把站点证书写入中继配置，把中继证书写入站点候选配置。站点上行证书及私钥只留在站点侧。备份与恢复在[归档模块](../crates/service/src/deployment/archive.rs)中处理，校验档案条目、大小、TLS 身份和配置后发布。
+
+[站点](../crates/service/src/relay/site.rs)主动连接 VPS 的 TCP 27000，使用双向认证的 TLS 1.3 和 HTTP/2。中继在连接上发起 CONNECT，只能选择控制通道与 WireGuard 数据报通道。目标端点来自站点配置。新上行完成认证后才能接管，失联后按 1 至 30 秒退避重连。
+
+[中继入口](../crates/service/src/relay.rs)支持分离端口和共用 443。共用时由 rustls 解析可跨多条记录的 ClientHello，按完整 ALPN 标识分流。站点 HTTPS 通道先回放读取的前缀，再双向转发。128 KiB 只限定握手期间缓存的前缀。端口与操作步骤见[部署说明](OPERATIONS.zh-CN.md)。
 
 ## 跨端契约
 
@@ -59,6 +72,16 @@ Axum 监听器最多同时执行 64 次 TLS 握手，每次限时 5 秒。控制
 
 [中继读写模块](../crates/network/src/relay.rs)由客户端和服务端共用。解析器先检查长度，再复用负载缓冲区。等待网络事件时即使读取被打断，下一次也会从未读完的帧头或负载继续。变更时同时验证连续大帧、读取中断和超长帧拒绝。
 
+## 媒体协商与显示
+
+[远控引擎](../crates/core/src/remote/engine.rs)通过 [Controller 和 Sharer](../crates/core/src/remote/ports.rs) 调用媒体与授权接口。桌面在 Rust 中直接组合 `core` 和 [media](../crates/media/src/lib.rs)。Android SDK 以 Rust JNI 绑定 Kotlin，iOS 通过 C ABI 调用 Rust 静态库。系统选屏、权限提示和移动端硬件解码仍使用平台 API。
+
+观看端声明 AV1 解码能力，共享端同时检查编码偏好。默认 H.264，协商 AV1 时先初始化采集和播放，启动失败允许一次 H.264 回退。串流开始后不会静默改变编码。H.264 使用 Annex B，AV1 使用低开销 OBU 结构，限制为 Main、8 位、4:2:0。[序列头校验](../crates/domain/src/media/av1.rs)检查尺寸与已协商的格式。缺失参考帧时请求可独立解码的关键帧，尺寸变化时丢弃未装完的旧画面。
+
+桌面采集按比例缩放到偶数尺寸，不放大原屏。画质预设上限为 540p15、720p30、1080p30 或 720p60，竖屏按短边与长边换算。AV1 目标码率取同档 H.264 的 75%，实际带宽和延迟受画面内容、编码器与网络影响。Windows 和 macOS 使用 libaom 实时模式，最多 4 个工作线程。Linux 在 GStreamer 中按可用性尝试硬件和软件管线。
+
+解码有独立线程，队列满时归还原始压缩包给播放调度器重试。GPUI 只缓存一张待显示图像，下一帧未到时保留当前纹理。切换解码器同时废弃旧回调和旧待显示帧。全屏工具栏叠加在视频上，鼠标移入和移出不会改变画面布局。Windows 由系统捕获光标，X11 由采集源合成，避免在主控端重复绘制。
+
 ## 连接和资源生命周期
 
 客户端只有一个连接所有者，使用 generation、停止信号和任务回收控制重连。取消断开操作不会丢失尚未回收的任务。[连接建立](../crates/core/src/client/bootstrap.rs)在探测前订阅网络变化。所有候选拨号共享站点证书和 TLS 身份，候选地址只负责拨号。切网时使旧连接池和对端路径失效。桌面通过带凭证的 IPC 调用后台网络服务，GPUI 不以管理员身份运行。
@@ -75,10 +98,10 @@ Axum 监听器最多同时执行 64 次 TLS 握手，每次限时 5 秒。控制
 
 远控引擎将[传输任务](../crates/core/src/remote/engine/transfers.rs)与[续约监控](../crates/core/src/remote/engine/monitor.rs)从媒体循环拆出。续约结果通道容量为 1，无变化的成功心跳不入队。停止时唤醒并回收线程，原生回调上下文必须保留到 Rust shutdown 成功。视频有数据即提交解码，解码器繁忙时再按定时器重试。桌面只保留最新待显示帧，按传输 ID 合并进度，独立消费剪贴板和输入回执。
 
-桌面 `runtime` 隔离平台服务、媒体装载和回调。GPUI 的独立观看窗口管理输入焦点和渲染资源。关闭观看窗口只停止对应的观看任务，关闭主窗口或退出程序会等待观看和共享任务回收。需要继续共享时请最小化主窗口。
+桌面 `runtime` 隔离平台服务、媒体对象生命周期和回调。GPUI 的独立观看窗口管理输入焦点和渲染资源。移除会话句柄会取消任务、唤醒待确认请求并在后台回收线程。关闭观看窗口只停止对应的观看任务，关闭主窗口或退出程序会等待观看和共享任务回收，最多等待 3 秒。需要继续共享时请最小化主窗口。
 
 服务端网络 helper 只暴露有限操作；Linux 使用 Unix peer UID 校验。HTTP 服务使用 netgo 普通用户，只有 helper 管理 TUN、nftables 与策略路由。远程文件访问限制在显式交换目录，禁止路径穿越和符号链接。
 
-扩展建议：新增身份源实现独立认证适配器；新增仓储实现现有接口；新增平台实现 TunFactory 和媒体 C ABI；新增中继实现独立传输模块。保持 API、SDK ABI、媒体 ABI 分别版本化，新增破坏性协议必须同时更新原生客户端和契约。
+新身份源可实现独立认证适配器，新仓储实现现有接口，新平台实现 TunFactory 和 media 的采集与播放模块。新编码格式需同时更新协商、关键帧恢复、移动播放、实际编码统计和回退测试。破坏性变更需同步版本、客户端、生成契约和发布说明。
 
-参考：[Zed](https://github.com/zed-industries/zed)、[GPUI Component](https://github.com/longbridge/gpui-component)、[RustDesk](https://github.com/rustdesk/rustdesk)、[BoringTun](https://github.com/cloudflare/boringtun)、[rathole](https://github.com/rathole-org/rathole)。参考项目的授权条件独立适用。
+架构参考 [Zed](https://github.com/zed-industries/zed)、[GPUI Kit](https://github.com/longbridge/gpui-kit)、[RustDesk](https://github.com/rustdesk/rustdesk)、[BoringTun](https://github.com/cloudflare/boringtun)、[GStreamer](https://gstreamer.freedesktop.org/)。参考项目的授权条件独立适用。

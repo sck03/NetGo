@@ -231,11 +231,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output,
         } => {
             netgo_service::deployment::pair(&args.config, host, shared443, &output)?;
-            println!("VPS 配对包已生成：{}", output.display());
+            println!(
+                "已生成 VPS 配对包 {}。请重启站点服务，再重新导出客户端配置。",
+                output.display()
+            );
         }
         Command::ImportVps { input, root } => {
             netgo_service::deployment::import_vps(&input, &root)?;
-            println!("VPS 配置已导入");
+            println!("VPS 配置已导入，请重启中继服务。");
         }
         Command::Bypass {
             gateway,
@@ -296,15 +299,13 @@ fn line(label: &str) -> Result<String, Box<dyn std::error::Error>> {
     print!("{label}：");
     std::io::stdout().flush()?;
     let mut value = String::new();
-    std::io::stdin().read_line(&mut value)?;
+    if std::io::stdin().read_line(&mut value)? == 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
     Ok(value.trim().into())
 }
 fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    let vps = std::env::args().next().is_some_and(|name| {
-        std::path::Path::new(&name)
-            .file_name()
-            .is_some_and(|name| name == "ngv")
-    });
+    let vps = is_vps();
     loop {
         println!(
             "\nNetGo 管理\n1) 首次配置 / 启动服务\n2) 查看运行状态\n3) 配对 VPS / 导入节点配置\n4) 导出客户端站点\n5) 网络与证书设置\n6) 诊断\n7) 备份\n8) 重启服务\n9) 卸载（保留数据）\n10) 更新程序\n11) 从备份恢复到新目录\n0) 退出"
@@ -333,6 +334,7 @@ fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
                             &PathBuf::from(line("配对包路径")?),
                             &PathBuf::from("/etc/netgo-vps"),
                         )?;
+                        println!("请重启中继服务以应用新配置。");
                     } else {
                         netgo_service::deployment::pair(
                             config_path,
@@ -340,6 +342,7 @@ fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
                             false,
                             &PathBuf::from(line("输出配对包路径")?),
                         )?;
+                        println!("请重启站点服务，再重新导出客户端配置。");
                     }
                 }
                 "4" => {
@@ -409,5 +412,16 @@ fn vps_doctor(config: &std::path::Path) -> serde_json::Value {
     let root = config
         .parent()
         .unwrap_or(std::path::Path::new("/etc/netgo-vps"));
-    serde_json::json!({"version":netgo_domain::VERSION,"runtime":"rust-vps","checks":(["relay.json","tls.crt","tls.key","rathole.toml"].map(|name|serde_json::json!({"name":name,"status":if root.join(name).is_file(){"ok"}else{"missing"}})))})
+    let checks: Vec<_> = netgo_service::deployment::VPS
+        .iter()
+        .map(|name| {
+            let status = if root.join(name).is_file() {
+                "ok"
+            } else {
+                "missing"
+            };
+            serde_json::json!({"name":name,"status":status})
+        })
+        .collect();
+    serde_json::json!({"version":netgo_domain::VERSION,"runtime":"rust-vps","checks":checks})
 }

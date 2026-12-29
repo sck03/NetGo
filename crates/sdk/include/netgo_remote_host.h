@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_HOST_ABI 5u
+#define NG_REMOTE_HOST_ABI 7u
 enum { NG_REMOTE_INPUT_APPLIED = 0, NG_REMOTE_INPUT_UNSUPPORTED = 1,
        NG_REMOTE_INPUT_PENDING = 2, NG_REMOTE_INPUT_INTERRUPTED = 3 };
 typedef struct ng_remote_host ng_remote_host;
@@ -14,18 +14,22 @@ typedef struct ng_remote_host ng_remote_host;
 typedef struct ng_remote_host_options {
     uint32_t struct_size, abi_version;
     const char *site_id, *name, *platform, *exchange_directory;
-    uint32_t capabilities, unattended;
+    uint32_t capabilities, unattended, prefer_av1;
     void *context;
     /* Queried by the run, control and command threads; must be thread-safe. */
     int32_t (*active)(void *);
     int32_t (*control)(void *, const char *, const char *, const char *, const char *, char *, size_t,
                        size_t *);
-    /* Direct: write the trusted grant's Unix expiry, or leave zero for one
-     * interactive approval. Site: NULL (the signed lease governs expiry).
-     * The output pointer is valid only during this callback. */
-    int32_t (*consent)(void *, const char *, uint32_t, int64_t *expires_unix);
-    int32_t (*open)(void *, uint32_t, uint32_t *, uint32_t *, uint32_t *);
-    /* poll returns one H.264 Annex B or audio packet; zero bytes means no packet.
+    /* Return a VIEW-containing subset of offered, or zero to decline.
+     * Close the prompt within remaining_ms. Direct mode supplies a device code
+     * and accepts a saved grant's original Unix expiry (zero for one use).
+     * Site mode supplies the account label and NULL for expires_unix.
+     * Both pointers are borrowed only for the duration of this call. */
+    uint32_t (*consent)(void *, const char *peer, uint32_t offered,
+                        uint32_t remaining_ms, int64_t *expires_unix);
+    /* An AV1 startup failure may be followed by a fresh H.264 open. */
+    int32_t (*open)(void *, uint32_t capabilities, uint32_t codec, uint32_t *, uint32_t *, uint32_t *);
+    /* poll returns one negotiated picture or audio packet. Zero bytes means no packet.
      * It must return in <=100 ms. kind 5=video, 10=PCM audio. */
     int32_t (*poll)(void *, uint32_t *, uint8_t *, size_t, size_t *);
     /* Called on the media thread. Yield with PENDING after a short slice; the

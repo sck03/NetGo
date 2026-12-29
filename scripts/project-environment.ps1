@@ -33,5 +33,16 @@ function Set-NetGoProjectEnvironment {
     if((Test-Path -LiteralPath (Join-Path $taskNode 'node.exe')) -and $taskNode -notin ($env:PATH -split ';')){
         $env:PATH="$taskNode;$env:PATH"
     }
+    $taskNasm=Join-Path $taskTools 'nasm-3.02'
+    if((Test-Path -LiteralPath (Join-Path $taskNasm 'nasm.exe')) -and $taskNasm -notin ($env:PATH -split ';')){
+        $env:PATH="$taskNasm;$env:PATH"
+    }
+    if(-not (Get-Command perl -ErrorAction SilentlyContinue)){
+        $taskGit = Get-Command git -ErrorAction SilentlyContinue
+        if($taskGit){
+            $taskGitBin = Join-Path (Split-Path -Parent (Split-Path -Parent $taskGit.Source)) 'usr\bin'
+            if(Test-Path -LiteralPath (Join-Path $taskGitBin 'perl.exe')){$env:PATH="$env:PATH;$taskGitBin"}
+        }
+    }
 }
 if(-not $NoApply){Set-NetGoProjectEnvironment}

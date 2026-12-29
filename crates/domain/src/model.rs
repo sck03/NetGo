@@ -113,6 +113,8 @@ pub struct Device {
     pub client_type: String,
     pub peer_id: String,
     pub ip: String,
+    /// Issued by the site in the reservation transaction, independent of history retention.
+    pub remote_generation: u64,
     pub created_at: DateTime<Utc>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -244,6 +246,7 @@ impl RemoteSession {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Authorization {
     pub session: RemoteSession,
+    pub controller_label: String,
     pub ticket: String,
     pub site_key: String,
     pub host_key: String,
@@ -260,13 +263,6 @@ pub struct Peer {
     pub ip: String,
     pub endpoints: Vec<String>,
     pub last_seen: DateTime<Utc>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct NetworkPolicy {
-    pub revision: u64,
-    pub leases: Vec<Lease>,
-    pub remote_routes: Vec<RemoteRoute>,
-    pub peers: Vec<Peer>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteRoute {
@@ -300,7 +296,7 @@ pub struct LeaseRenewal {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NetworkTopology {
-    pub peers: Vec<Peer>,
+    pub peers: Vec<crate::TunnelPeer>,
     pub remote_routes: Vec<RemoteRoute>,
     pub overlay_cidr: ipnet::Ipv4Net,
     pub gateway: String,

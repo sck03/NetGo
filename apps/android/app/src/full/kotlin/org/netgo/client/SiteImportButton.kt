@@ -22,7 +22,7 @@ private fun preview(raw: String): Preview {
     val id = item.getString("ID")
     val origin = item.getString("Origin")
     val name = item.getString("Name")
-    require(item.getInt("Protocol") == 3 && origin.startsWith("https://") && id.isNotBlank() && name.isNotBlank())
+    require(item.getInt("Protocol") == ClientContract.protocolVersion && origin.startsWith("https://") && id.isNotBlank() && name.isNotBlank())
     val ca = item.getString("CA")
     val fingerprint = MessageDigest.getInstance("SHA-256").digest(ca.toByteArray())
         .joinToString("") { "%02x".format(it) }

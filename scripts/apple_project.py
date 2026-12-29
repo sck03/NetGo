@@ -22,12 +22,12 @@ def check_ios_dependencies(report):
         if not name.startswith(('/System/Library/', '/usr/lib/', '@rpath/libswift')):
             raise ValueError(f'Unexpected iOS runtime dependency: {name}')
 
-def create(output, native, rust_archive, selected_version=None, build_number='1'):
+def create(output, rust_archive, selected_version=None, build_number='1'):
     # Xcode may translate PBXFrameworksBuildPhase archives to -lfoo, which
-    # prefers Cargo's adjacent .dylib. Pass the exact static files to ld.
-    archives = [Path(native).resolve(), Path(rust_archive).resolve()]
-    if any(path.suffix != '.a' for path in archives):
-        raise ValueError('iOS requires static bridge and Rust SDK archives')
+    # prefers Cargo's adjacent .dylib. Pass the exact static file to ld.
+    archive = Path(rust_archive).resolve()
+    if archive.suffix != '.a':
+        raise ValueError('iOS requires a static Rust SDK archive')
     resources = [ROOT/'apps/apple/iOS/Assets.xcassets']
     app_version=version(selected_version);marketing=app_version.split('-',1)[0].split('+',1)[0]
     if not str(build_number).isdigit() or int(build_number)<1:raise ValueError('Apple build number must be positive')
@@ -39,18 +39,21 @@ def create(output, native, rust_archive, selected_version=None, build_number='1'
         configs=[]
         for kind in ('Debug','Release'):configs.append(add(name+kind,{'isa':'XCBuildConfiguration','name':kind,'buildSettings':settings}))
         return add(name+'config',{'isa':'XCConfigurationList','buildConfigurations':configs,'defaultConfigurationName':'Release','defaultConfigurationIsVisible':'0'})
-    project_cfg=configs('project',{'CLANG_ENABLE_OBJC_ARC':'YES','CLANG_ENABLE_MODULES':'YES','SWIFT_VERSION':'5.0','CLANG_CXX_LANGUAGE_STANDARD':'c++17'})
+    project_cfg=configs('project',{'CLANG_ENABLE_MODULES':'YES','SWIFT_VERSION':'5.0'})
     shared=sorted((ROOT/'apps/apple/Shared').glob('*.swift'))
-    tunnel_sources={'PacketTunnelProvider.swift','TunnelRequestQueue.swift','TunnelLifecycle.swift','TunnelNetworkUpdates.swift'}
+    tunnel_sources={'PacketTunnelProvider.swift','TunnelRequestQueue.swift','TunnelLifecycle.swift',
+                    'TunnelNetworkUpdates.swift','TunnelBridge.swift','TunnelPackets.swift'}
     app_sources=sorted(p for p in (ROOT/'apps/apple/iOS').glob('*.swift') if p.name not in tunnel_sources)
     specs=[('NetGo',shared+app_sources,'app')]
-    specs.append(('NetGoTunnel',[ROOT/'apps/apple/iOS'/name for name in sorted(tunnel_sources)]+[ROOT/'apps/apple/iOS/TunnelBridge.m', ROOT/'apps/apple/Shared/ClientContract.swift'],'appex'))
+    extension_sources = [ROOT/'apps/apple/iOS'/name for name in sorted(tunnel_sources)]
+    extension_sources += [ROOT/'apps/apple/Shared'/name for name in ('ClientContract.swift','SiteVault.swift','ControlResponse.swift')]
+    specs.append(('NetGoTunnel', extension_sources, 'appex'))
     target_map={name:ident('target'+name) for name,files,extension in specs}
     login_group='$(AppIdentifierPrefix)org.netgo.client.ios.login'
     for name,files,extension in specs:
         sources=[]
         for path in files:
-            ref=add(str(path),{'isa':'PBXFileReference','path':str(path),'sourceTree':'<absolute>','lastKnownFileType':'sourcecode.swift' if path.suffix=='.swift' else 'sourcecode.c.objc'})
+            ref=add(str(path),{'isa':'PBXFileReference','path':str(path),'sourceTree':'<absolute>','lastKnownFileType':'sourcecode.swift'})
             if ref not in refs: refs.append(ref)
             sources.append(add(name+str(path)+'build',{'isa':'PBXBuildFile','fileRef':ref}))
         source_phase=add(name+'sources',{'isa':'PBXSourcesBuildPhase','buildActionMask':'2147483647','files':sources,'runOnlyForDeploymentPostprocessing':'0'})
@@ -65,7 +68,7 @@ def create(output, native, rust_archive, selected_version=None, build_number='1'
         settings={'PRODUCT_NAME':name,'PRODUCT_BUNDLE_IDENTIFIER':('org.netgo.client.ios' if extension=='app' else 'org.netgo.client.ios.tunnel'),
                   'GENERATE_INFOPLIST_FILE':'YES','CODE_SIGN_STYLE':'Automatic','CODE_SIGNING_ALLOWED':'NO','SWIFT_VERSION':'5.0',
                   'SWIFT_INCLUDE_PATHS':str(ROOT/'apps/apple/Bridge'),'HEADER_SEARCH_PATHS':[str(ROOT/'apps/apple/Bridge'),str(ROOT/'crates/sdk/include')],
-                  'OTHER_LDFLAGS':[*map(str,archives),'-lc++','-lresolv','-liconv','-framework','Security','-framework','CoreFoundation','-framework','SystemConfiguration'], 'ENABLE_HARDENED_RUNTIME':'YES'}
+                  'OTHER_LDFLAGS':[str(archive),'-lresolv','-liconv','-framework','Security','-framework','CoreFoundation','-framework','SystemConfiguration'], 'ENABLE_HARDENED_RUNTIME':'YES'}
         settings.update(MARKETING_VERSION=marketing,CURRENT_PROJECT_VERSION=str(build_number),INFOPLIST_KEY_CFBundleShortVersionString=marketing,INFOPLIST_KEY_CFBundleVersion=str(build_number))
         if extension=='app':
             # Xcode's generated-plist settings only support selected keys;
@@ -78,7 +81,7 @@ def create(output, native, rust_archive, selected_version=None, build_number='1'
             tunnel_info=plistlib.loads((ROOT/'apps/apple/iOS/TunnelInfo.plist').read_bytes())
             tunnel_info.update(NetGoLoginGroup=login_group,CFBundleShortVersionString=marketing,CFBundleVersion=str(build_number),NetGoBuildVersion=app_version)
             tunnel_path=output/'TunnelInfo.plist';tunnel_path.write_bytes(plistlib.dumps(tunnel_info))
-            settings.update(INFOPLIST_FILE=str(tunnel_path),GENERATE_INFOPLIST_FILE='NO',SWIFT_OBJC_BRIDGING_HEADER=str(ROOT/'apps/apple/iOS/TunnelBridge.h'),APPLICATION_EXTENSION_API_ONLY='YES',SKIP_INSTALL='YES')
+            settings.update(INFOPLIST_FILE=str(tunnel_path),GENERATE_INFOPLIST_FILE='NO',APPLICATION_EXTENSION_API_ONLY='YES',SKIP_INSTALL='YES')
         else:
             settings.update(INFOPLIST_KEY_UILaunchScreen_Generation='YES',INFOPLIST_KEY_UIApplicationSceneManifest_Generation='YES')
             extension_product=ident('NetGoTunnelproduct')

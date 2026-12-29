@@ -8,6 +8,7 @@ struct HostRow {
     host: Host,
     owner: String,
     leased: u8,
+    busy: u8,
     grant: Option<RemoteGrant>,
 }
 
@@ -22,15 +23,6 @@ fn labels<'a>(
 }
 
 impl Service {
-    pub fn inventory(
-        &self,
-        principal: &Principal,
-        after: &str,
-        host_id: Option<&str>,
-        admin: bool,
-    ) -> Result<Value> {
-        self.inventory_search(principal, after, host_id, admin, "")
-    }
     pub fn inventory_search(
         &self,
         principal: &Principal,
@@ -42,7 +34,7 @@ impl Service {
         transaction(self.repository.as_ref(), false, |unit| {
             let current = Self::principal(unit, &principal.token_hash, admin)?;
             let at = now();
-            let rows: Vec<HostRow> = select(
+            let mut rows: Vec<HostRow> = select(
                 unit,
                 Selection::Hosts {
                     after,
@@ -52,15 +44,8 @@ impl Service {
                     now_ms: at.timestamp_millis(),
                 },
             )?;
-            let page: Vec<_> = rows.iter().take(50).map(|h| h.host.id.as_str()).collect();
-            let remote_rows: Vec<RemoteSession> = select(
-                unit,
-                Selection::PageSessions {
-                    hosts: &page,
-                    now_ms: at.timestamp_millis(),
-                },
-            )?;
-            let next = if rows.len() > 50 {
+            let next_after = if rows.len() > 50 {
+                rows.truncate(50);
                 rows[49].host.id.clone()
             } else {
                 String::new()
@@ -79,57 +64,47 @@ impl Service {
                 .next()
                 .ok_or(Error::Protocol)?
             };
-            let mut hosts = Vec::with_capacity(page.len());
-            let visible = |r: &&RemoteSession| admin || r.user_id == current.user.id;
+            let summaries = |rows: Vec<HostRow>| {
+                rows.into_iter()
+                    .map(|row| {
+                        let status = HostStatus::at(&row.host, at, row.leased != 0, row.busy != 0);
+                        HostSummary::new(
+                            row.host,
+                            status,
+                            row.grant,
+                            &current.device.id,
+                            current.user.max_remote_sessions,
+                            active,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            if !admin {
+                return Ok(serde_json::to_value(RemoteHostPage {
+                    hosts: summaries(rows),
+                    next_after,
+                })?);
+            }
+            let page: Vec<_> = rows.iter().map(|r| r.host.id.as_str()).collect();
+            let sessions: Vec<RemoteSession> = select(
+                unit,
+                Selection::PageSessions {
+                    hosts: &page,
+                    now_ms: at.timestamp_millis(),
+                },
+            )?;
             let users = labels(
                 unit,
                 Kind::User,
-                rows.iter().take(50).map(|r| r.owner.as_str()).chain(
-                    remote_rows
-                        .iter()
-                        .filter(visible)
-                        .map(|r| r.user_id.as_str()),
-                ),
+                rows.iter()
+                    .map(|r| r.owner.as_str())
+                    .chain(sessions.iter().map(|r| r.user_id.as_str())),
             )?;
-            let busy: std::collections::HashSet<_> =
-                remote_rows.iter().map(|r| r.host_id.as_str()).collect();
-            for HostRow {
-                host,
-                leased,
-                grant,
-                ..
-            } in rows.into_iter().take(50)
-            {
-                let status =
-                    HostStatus::at(&host, at, leased != 0, busy.contains(host.id.as_str()));
-                hosts.push(HostSummary::new(
-                    host,
-                    status,
-                    grant,
-                    &current.device.id,
-                    current.user.max_remote_sessions,
-                    active,
-                ));
-            }
-            let sessions = remote_rows
-                .into_iter()
-                .filter(|r| {
-                    r.state != RemotePhase::Closed
-                        && r.expires_at > at
-                        && (admin || r.user_id == current.user.id)
-                })
-                .map(LiveSession::from)
-                .collect();
-            let generation = unit
-                .generation(&current.device.id)?
-                .checked_add(1)
-                .ok_or(Error::Conflict)?;
             Ok(serde_json::to_value(InventoryPage {
-                hosts,
-                sessions,
-                next_after: next,
+                hosts: summaries(rows),
+                sessions: sessions.into_iter().map(LiveSession::from).collect(),
+                next_after,
                 users,
-                next_generation: generation,
                 server_unix_ms: now().timestamp_millis(),
             })?)
         })

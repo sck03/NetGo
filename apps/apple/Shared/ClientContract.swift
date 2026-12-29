@@ -2,10 +2,18 @@
 import Foundation
 
 enum ClientContract {
-    static let protocolVersion = 3
+    static let protocolVersion = 4
+    static let remoteWireVersion = 6
+    static let maxHostSearchChars = 64
     static let maxRequestBytes = 65536
     static let maxProfileBytes = 1048576
     static let maxFileBytes = 1073741824
+    static let maxPictureBytes = 4194304
+    static let maxVideoSide = 8192
+    static let maxVideoPixels = 8847360
+    static let maxVideoFps = 120
+    static let codecH264: UInt32 = 1
+    static let codecAv1: UInt32 = 2
     static let view: UInt32 = 1
     static let input: UInt32 = 2
     static let audio: UInt32 = 4
@@ -13,7 +21,8 @@ enum ClientContract {
     static let upload: UInt32 = 16
     static let download: UInt32 = 32
     static let all: UInt32 = 63
-    static let activeStates: Set<String> = ["connected", "negotiating", "degraded", "recovering"]
+    static let knownStates: Set<String> = ["connected", "negotiating", "degraded", "configuring", "probing", "recovering", "authenticating", "disconnecting", "disconnected", "failed"]
+    static let activeStates: Set<String> = ["connected", "negotiating", "degraded", "configuring", "recovering"]
     static let readyStates: Set<String> = ["connected", "degraded"]
 }
 
@@ -53,13 +62,39 @@ struct TransferProgress: Decodable, Equatable {
 
 func remoteAccessMessage(_ code: String) -> String {
     switch code {
+    case "connected": return "已连接"
+    case "negotiating": return "正在建立网络路径"
+    case "degraded": return "已连接 · 部分设备不可达"
+    case "configuring": return "正在配置网络"
+    case "probing": return "正在选择站点入口"
+    case "recovering": return "正在恢复连接"
+    case "authenticating": return "正在验证账号"
+    case "disconnecting": return "正在断开连接"
+    case "disconnected": return "未连接"
+    case "failed": return "连接失败"
+    case "site_trust_changed": return "站点信任信息有变更，请核对后重新导入"
+    case "disconnect_before_forget": return "请先断开当前站点，再清除登录信息"
+    case "disconnect_before_import": return "请先断开当前站点，再导入配置"
+    case "profile_revision_conflict": return "同一版本的配置内容不一致"
+    case "profile_revision_rollback": return "配置版本过旧，请重新导出"
+    case "unattended_trust_changed": return "站点身份已变化，请核对后重新登录"
+    case "session_ended": return "连接已撤销或替换，请重新登录"
+    case "network_worker_stopped": return "网络进程已停止，请重新连接"
+    case "network_unavailable": return "等待系统网络恢复"
+    case "network_path_unavailable": return "正在尝试恢复站点网关连接"
+    case "internet_not_granted": return "账号未获互联网出口权限，请关闭该选项"
+    case "profile_too_large": return "站点配置不能超过 1 MiB"
+    case "invalid_profile": return "配置无效，请重新导入"
+    case "control_timeout": return "站点响应超时，请检查网络和站点入口"
+    case "engine_cleanup_failed": return "网络接口未能正常关闭，请重启网络服务"
     case "remote_connected": return "远程桌面已连接"
     case "remote_waiting_consent": return "等待主机确认…"
     case "remote_invalid_invitation": return "邀请无效，请核对地址、端口和对方设备码"
     case "remote_host_identity_failed": return "对方设备身份不符，请重新核对邀请"
     case "remote_connect_failed": return "无法连接主机，请确认已开启共享且地址和端口可达"
     case "remote_bind_failed": return "无法开启共享，请确认本机地址可用且端口未被占用"
-    case "remote_consent_denied": return "对方拒绝了连接或未在规定时间内确认"
+    case "remote_consent_denied": return "对方拒绝了连接"
+    case "remote_consent_timeout": return "确认时间已过，请重新发起连接"
     case "remote_handshake_timeout": return "连接确认超时，请稍后重试"
     case "remote_client_failed": return "无法启动远程桌面，请检查连接设置"
     case "remote_host_failed": return "无法启动桌面共享，请检查本机地址与权限"
@@ -70,8 +105,8 @@ func remoteAccessMessage(_ code: String) -> String {
     case "remote_host_unavailable": return "对方暂不可连接，请检查 VPN 和桌面共享"
     case "remote_view_forbidden": return "当前账号没有观看权限"
     case "remote_invalid_page": return "主机列表响应无效，请刷新后重试"
+    case "remote_invalid_search": return "请缩短搜索词并移除无效字符"
     case "remote_clock_invalid": return "服务端远控信息不完整，请同步更新服务端与客户端"
-    case "remote_generation_invalid": return "服务端远控信息不完整，请同步更新服务端与客户端"
     case "remote_failed": return "远程桌面连接失败，请重试"
     case "remote_audio_unavailable": return "远程音频不可用"
     case "remote_decoder_stalled": return "画面处理持续繁忙，连接已结束，请重试"
@@ -125,9 +160,49 @@ func remoteAccessMessage(_ code: String) -> String {
     case "remote_invalid_video": return "无效的画面数据，请重连"
     case "remote_capabilities_unavailable": return "主机当前不支持所选权限，请刷新后重新选择"
     case "protocol_incompatible": return "协议版本不匹配，请同步升级服务端与客户端"
-    case "platform_failure": return "无法读写本机文件，请检查目录权限和可用空间"
-    case "forbidden": return "当前操作未获授权"
+    case "platform_failure": return "系统操作失败，请检查服务状态、权限和可用空间"
+    case "forbidden": return "没有执行此操作的权限，请核对账号授权。"
     case "control_cancelled": return "操作已取消"
+    case "database_schema_incompatible": return "数据库版本不匹配，请核对服务版本和数据目录。"
+    case "device_limit": return "设备数已达上限，请移除不再使用的设备。"
+    case "internet_resource_requires_bypass": return "启用互联网出口前，请配置旁路由，使用 0.0.0.0/0 且不指定端口。"
+    case "invalid_operation_key": return "操作标识无效，请重新载入后再试。"
+    case "invalid_password": return "密码格式无效，请重新输入。"
+    case "invalid_peer_endpoints": return "网络端点无效，请刷新网络设置。"
+    case "invalid_remote_grant": return "请保留观看权限，并将授权到期时间设在将来或留空。"
+    case "invalid_remote_host": return "共享设备信息无效，请重新开启共享。"
+    case "invalid_remote_request": return "远控请求无效，请核对目标设备和所选权限。"
+    case "invalid_remote_scope": return "会话状态筛选无效，请重新选择。"
+    case "invalid_request": return "请求内容无效，请检查输入。"
+    case "invalid_resource": return "请检查资源名称、地址段、协议和端口，地址段不能与虚拟网段重叠。"
+    case "invalid_resource_cidr": return "目标网段格式无效，请使用 IPv4 CIDR。"
+    case "invalid_resource_protocol": return "请核对协议和端口。TCP 和 UDP 需要 1 至 64 个有效端口。"
+    case "invalid_session_request": return "连接请求无效，请重新连接。"
+    case "invalid_user": return "请检查账号名称、角色、邮箱和设备、连接数限制。"
+    case "last_permanent_administrator": return "必须保留至少一个启用且不过期的管理员。请先设置另一位管理员，再修改此账号。"
+    case "password_length": return "密码长度需为 12 至 1024 个 UTF-8 字节。"
+    case "remote_invalid_operation": return "远控操作无效，请刷新设备列表。"
+    case "remote_user_inactive": return "此账号已停用、到期或正在删除，无法授予远程桌面权限。"
+    case "resource_outside_lan": return "请修改目标地址，或先在服务器配置中添加对应的局域网网段。"
+    case "unauthorized": return "身份验证失败，请核对账号和密码后重新登录。"
+    case "not_found": return "目标已不存在，请刷新列表。"
+    case "account_conflict": return "账号信息发生冲突。请检查用户名、邮箱是否已存在，或刷新账号状态后重试。"
+    case "edit_conflict": return "内容已被其他操作修改。请载入最新设置，核对后保存。"
+    case "session_conflict": return "连接状态发生冲突。请刷新连接列表，确认是否替换已有连接。"
+    case "request_too_large": return "请求内容过大，请减少选择的项目后重试。"
+    case "rate_limited": return "请求过于频繁，请稍后重试。"
+    case "storage_failure": return "无法读取或保存数据，请检查存储空间与服务日志。"
+    case "transport_failure": return "网络请求中断，请检查连接并刷新状态。"
+    case "authentication_capacity_exceeded": return "等待登录的请求较多，请稍后重试。"
+    case "control_capacity_exceeded": return "服务暂时繁忙，请稍后重试；当前登录仍然有效。"
+    case "control_unavailable": return "暂时无法连接身份或控制服务，请稍后重试。"
+    case "gateway_apply_failed": return "网关未能应用策略，请检查网关状态并重新同步。"
+    case "gateway_capacity_exceeded": return "网关策略已达容量上限，请减少连接或规则后重试。"
+    case "gateway_recovering": return "网关正在恢复，服务会自动重新应用访问策略。"
+    case "gateway_revision_pending": return "网关策略尚未同步，请检查网关并重新同步。"
+    case "gateway_status_unavailable": return "暂时无法读取网关状态，请检查网关服务。"
+    case "gateway_unavailable": return "网关暂时不可用，请检查网关服务。"
+    case "network_address_capacity": return "站点虚拟地址已用完，请联系管理员。"
     default: return code
     }
 }

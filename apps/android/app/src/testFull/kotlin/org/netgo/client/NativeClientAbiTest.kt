@@ -12,7 +12,7 @@ class NativeClientAbiTest {
     @Test fun clientResponsesAndTunnelSettingsUseUtf8Bytes() {
         // Class literals inspect signatures without loading the Android library on the JVM.
         val execute = Client::class.java.getDeclaredMethod(
-            "executeNative", java.lang.Long.TYPE, String::class.java, RemoteActivity::class.java
+            "executeNative", java.lang.Long.TYPE, ByteArray::class.java, RemoteActivity::class.java
         )
         assertTrue(Modifier.isNative(execute.modifiers))
         assertEquals(ByteArray::class.java, execute.returnType)

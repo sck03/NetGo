@@ -1,44 +1,26 @@
 //! The connection owns its reservation until every exit, including failed setup.
 use super::*;
 
-enum Owner<'a> {
-    Controller(&'a ClientOptions),
-    Host(&'a HostOptions),
-}
-
 pub(super) struct Reservation<'a> {
-    owner: Owner<'a>,
+    owner: &'a dyn Endpoint,
     pub(super) id: Option<String>,
     pub(super) reason: &'static str,
 }
 
 impl<'a> Reservation<'a> {
-    pub(super) fn viewer(options: &'a ClientOptions) -> Self {
+    pub(super) fn new(owner: &'a dyn Endpoint) -> Self {
         Self {
-            owner: Owner::Controller(options),
-            id: None,
-            reason: "setup_failed",
-        }
-    }
-    pub(super) fn host(options: &'a HostOptions) -> Self {
-        Self {
-            owner: Owner::Host(options),
+            owner,
             id: None,
             reason: "setup_failed",
         }
     }
     pub(super) fn close(&mut self) {
         let Some(id) = self.id.take() else { return };
-        let (callback, context) = match self.owner {
-            Owner::Controller(options) => (options.control, options.context),
-            Owner::Host(options) => (options.control, options.context),
-        };
-        // DELETE is idempotent. Native adapters also permit this bounded callback after stop.
-        let _ = control(
-            callback,
-            context,
+        // DELETE is idempotent and allowed during shutdown.
+        let _ = self.owner.control(
             "DELETE",
-            &format!("/netgo/v3/remote/sessions/{id}"),
+            &format!("/netgo/v4/remote/sessions/{id}"),
             Some(json!({"reason": self.reason})),
             "",
         );
@@ -88,51 +70,35 @@ impl Gate {
     pub(super) fn renew(&self, granted: u32, deadline: u64) -> Result<bool> {
         let previous = self.caps.load(Ordering::Acquire);
         let effective = previous & granted;
-        if !capabilities_valid(effective) {
+        if !capabilities_valid(effective)
+            || !self.allows(CAP_VIEW)
+            || deadline <= crate::clock::millis()
+        {
             return Err(Error::Forbidden);
         }
         self.set(effective, deadline);
         Ok(effective != previous)
     }
     pub(super) fn set(&self, caps: u32, deadline: u64) {
-        self.deadline.store(deadline, Ordering::Release);
+        // Publish a narrowed grant before making the new lifetime visible.
         self.caps.store(caps, Ordering::Release);
+        self.deadline.store(deadline, Ordering::Release);
+    }
+    pub(super) fn check(self: &Arc<Self>, cap: u32) -> Allowed {
+        let gate = self.clone();
+        Arc::new(move || gate.allows(cap))
     }
 }
-pub(super) struct ActiveContext {
-    pub(super) gate: Arc<Gate>,
-    pub(super) cap: u32,
-}
-pub(super) unsafe extern "C" fn active(context: *mut c_void) -> i32 {
-    if context.is_null() {
-        return 0;
-    }
-    let context = unsafe { &*(context as *const ActiveContext) };
-    i32::from(context.gate.allows(context.cap))
-}
-pub(super) fn deadline(auth: &Authorization) -> Result<u64> {
-    let remaining = auth.session.expires_at.timestamp_millis() - auth.server_unix_ms;
-    if remaining <= 0 || remaining > 30000 {
+/// Use the start of the request as a conservative monotonic anchor. A slow
+/// control call or an update sitting in a channel cannot lengthen a grant.
+pub(super) fn deadline(auth: &Authorization, requested_at: u64) -> Result<u64> {
+    let remaining = auth
+        .session
+        .expires_at
+        .timestamp_millis()
+        .saturating_sub(auth.server_unix_ms);
+    if !(1..=30_000).contains(&remaining) {
         return Err(Error::Forbidden);
     }
-    Ok(crate::clock::millis() + remaining as u64)
-}
-// This fixed local cleanup command must also work after the capability expires.
-unsafe extern "C" fn releasing(_: *mut c_void) -> i32 {
-    1
-}
-
-pub(super) fn release_input(options: &HostOptions) {
-    if let Some(callback) = options.input {
-        let text = cstring("{\"type\":\"release\"}");
-        tokio::task::block_in_place(|| unsafe {
-            callback(
-                options.context,
-                text.as_ptr(),
-                text.as_bytes().len(),
-                Some(releasing),
-                std::ptr::null_mut(),
-            )
-        });
-    }
+    Ok(requested_at.saturating_add(remaining as u64))
 }

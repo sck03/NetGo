@@ -1,19 +1,24 @@
 //! Product rules and wire contracts. No UI, database, network engine or OS imports.
 pub mod config;
+pub mod contracts;
 pub mod crypto;
 pub mod error;
 pub mod inventory;
+pub mod media;
 pub mod model;
+pub mod policy;
 pub mod ticket;
 
 pub use config::*;
+pub use contracts::*;
 pub use error::{Error, Result};
 pub use inventory::*;
 pub use model::*;
+pub use policy::*;
 
-pub const PROTOCOL: u32 = 3;
-pub const SCHEMA: u32 = 12;
-pub const REMOTE_WIRE_VERSION: u32 = 5;
+pub const PROTOCOL: u32 = 4;
+pub const SCHEMA: u32 = 13;
+pub const REMOTE_WIRE_VERSION: u32 = 6;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// One JSON control body, excluding the transport envelope.
 pub const MAX_CONTROL_BODY_BYTES: usize = 64 * 1024;

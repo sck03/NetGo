@@ -5,13 +5,15 @@ import json
 from pathlib import Path
 import re
 import subprocess
-ROOT=Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]
+SDK = ROOT / 'crates/sdk/include'
+HEADERS = sorted(SDK.glob('*.h')) + [ROOT / 'apps/apple/Bridge/NetGoApple.h']
 
 
 def check_sdk_exports(errors):
     """Keep native entry point declarations in sync with Rust's public C symbols."""
     declarations = set()
-    for header in (ROOT / 'crates/sdk/include').glob('*.h'):
+    for header in HEADERS:
         text = re.sub(r'/\*.*?\*/|//[^\n]*', '', header.read_text(encoding='utf-8'), flags=re.S)
         declarations.update(re.findall(r'\b(ng_\w+)\s*\(', text))
     exports = set()
@@ -28,21 +30,14 @@ def check_sdk_exports(errors):
 
 def check_native_headers():
     """Compile each public header alone so include order cannot hide a dependency."""
-    sdk = ROOT / 'crates/sdk/include'
-    headers = sorted(sdk.glob('*.h')) + [
-        ROOT / 'packages/platform-media/include/netgo_media.h',
-        ROOT / 'apps/apple/Bridge/NetGoApple.h',
-    ]
-    targets = [('gcc', 'c', 'c11', headers),
-               ('g++', 'c++', 'c++20', headers + sorted(sdk.glob('*.hpp')))]
-    for compiler, language, standard, paths in targets:
-        for path in paths:
+    for compiler, language, standard in [('gcc', 'c', 'c11'), ('g++', 'c++', 'c++20')]:
+        for path in HEADERS:
             subprocess.run(
-                [compiler, f'-std={standard}', '-pedantic-errors', '-I', str(sdk),
+                [compiler, f'-std={standard}', '-pedantic-errors', '-I', str(SDK),
                  '-fsyntax-only', '-x', language, '-'],
                 cwd=ROOT, text=True, input=f'#include "{path.relative_to(ROOT).as_posix()}"\n', check=True,
             )
-        print(f'{standard}: {len(paths)} standalone header checks passed')
+        print(f'{standard}: {len(HEADERS)} standalone header checks passed')
 
 
 def check_routes(errors):
@@ -50,13 +45,13 @@ def check_routes(errors):
     routes = set()
     for method, segments in re.findall(r'\("(GET|POST|PUT|DELETE)",\s*\[([^\]]+)\]\)', source):
         parts = [part.strip().strip('"') for part in segments.split(',')]
-        routes.add(method + ' /netgo/v3/' + '/'.join('{id}' if part == 'id' else part for part in parts))
+        routes.add(method + ' /netgo/v4/' + '/'.join('{id}' if part == 'id' else part for part in parts))
     contract = json.loads((ROOT / 'tests/contracts/admin-routes.json').read_text(encoding='utf-8'))
     expected = {entry['route'].split('?', 1)[0] for entry in contract.values()}
     for route in sorted(expected - routes):
         errors.append(f'Admin client route missing from Rust dispatcher: {route}')
     for route in sorted(routes - expected):
-        if '/netgo/v3/admin/' in route:
+        if '/netgo/v4/admin/' in route:
             errors.append(f'Rust admin route missing from UI contract: {route}')
 
 

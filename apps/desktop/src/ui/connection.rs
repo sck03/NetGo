@@ -6,6 +6,7 @@ pub(super) fn path_label(path: &str) -> &'static str {
     match path {
         "direct" => "直连",
         "relay" => "中继",
+        "gateway" => "经站点网关",
         "mixed" => "混合路径",
         _ => "路径待确认",
     }
@@ -34,6 +35,9 @@ impl Workspace {
     }
 
     fn peer_path(peer: &PeerHealth) -> String {
+        if peer.path == "gateway" {
+            return format!("{} · 经站点网关", peer.ip);
+        }
         if !peer.reachable {
             return format!("{} · 等待握手", peer.ip);
         }
@@ -48,6 +52,7 @@ impl Workspace {
         let (_, _, _, _, muted) = self.colors();
         let data = &self.site_status.data;
         let names: HashMap<_, _> = self
+            .inventory
             .hosts
             .iter()
             .map(|host| (host.id.as_str(), host.name.as_str()))
@@ -58,7 +63,7 @@ impl Workspace {
                 "采样已过期，等待网络恢复".into()
             } else {
                 format!(
-                    "↓ {}    ↑ {}    ·    {} / {} 条路径可用",
+                    "↓ {}    ↑ {}    ·    {} / {} 个对端已握手",
                     rate(data.rx),
                     rate(data.tx),
                     data.peers.iter().filter(|p| p.reachable).count(),

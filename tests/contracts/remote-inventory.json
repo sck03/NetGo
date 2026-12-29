@@ -1,6 +1,5 @@
 {
   "next_after": "f",
-  "next_generation": 7,
   "hosts": [
     {
       "id": "b",
@@ -28,7 +27,7 @@
       "revision": 1,
       "last_seen": "2027-01-15T08:00:00Z",
       "grant_revision": 1,
-      "expires_at": "0001-01-01T00:00:00Z"
+      "expires_at": "2027-02-10T09:00:00Z"
     },
     {
       "id": "d",

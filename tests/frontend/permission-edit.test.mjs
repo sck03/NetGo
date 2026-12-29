@@ -226,7 +226,7 @@ test('revocation clears selected grant without a successful refresh', async () =
   } }
   const p = panel('RemoteGrants', props, 'form, editGrant, refresh, change, selectedGrant, stale, page')
   p.editGrant(grant); await p.refresh()
-  assert.equal(await p.change(async () => { await props.request('/netgo/v3/admin/remote/grants/g', 'DELETE') }, grant), true)
+  assert.equal(await p.change(async () => { await props.request('/netgo/v4/admin/remote/grants/g', 'DELETE') }, grant), true)
   assert.equal(p.selectedGrant.value, undefined)
   assert.equal(p.page.value.grants.length, 0)
   assert.equal(p.form.value.edit_token, '')

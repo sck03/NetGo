@@ -1,7 +1,7 @@
 //! File I/O is serialized on each side. A window bounds both memory and outstanding work.
 use super::*;
 
-const WINDOW: usize = 4;
+pub(super) const WINDOW: usize = 8;
 type Replies = mpsc::Sender<TransferPacket>;
 
 pub(super) struct Rpc {
@@ -14,7 +14,7 @@ pub(super) struct Rpc {
 impl Rpc {
     pub(super) fn new(channels: &Channels, gate: Arc<Gate>) -> Arc<Self> {
         Arc::new(Self {
-            queue: channels.bulk.clone(),
+            queue: channels.files.clone(),
             pending: Mutex::default(),
             next: AtomicU64::new(1),
             gate,
@@ -32,65 +32,88 @@ impl Rpc {
         Ok(())
     }
 
-    // The sole file worker issues one window at a time. Cancellation travels through
-    // the same FIFO as opens/writes so it can never overtake its own reservation.
-    fn exchange(
-        &self,
-        requests: Vec<TransferPacket>,
-        stop: &CancellationToken,
-    ) -> Result<Vec<TransferPacket>> {
-        let count = requests.len();
-        let writing = requests[0].meta["action"] == "file.write";
+    // One serial worker owns the request FIFO. Late responses are ignored by id,
+    // and a cancel can never overtake the open or writes it belongs to.
+    fn exchange<'a>(&'a self, stop: &'a CancellationToken) -> Result<Exchange<'a>> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, mut rx) = mpsc::channel(WINDOW);
-        *self.pending.lock().map_err(|_| Error::Cancelled)? = Some((id, tx));
-        let exchange = async {
-            for (index, mut packet) in requests.into_iter().enumerate() {
-                packet.meta["id"] = id.into();
-                let kind = if writing {
-                    packet.meta["ack"] = Value::Bool(index + 1 == count);
-                    wire::FILE_WRITE
-                } else {
-                    wire::COMMAND
-                };
-                self.queue
-                    .send(packet.encode(kind)?)
-                    .await
-                    .map_err(|_| Error::Cancelled)?;
-            }
-            let mut result = Vec::with_capacity(count);
-            for _ in 0..if writing { 1 } else { count } {
-                let mut packet = rx.recv().await.ok_or(Error::Cancelled)?;
-                if let Some(code) = packet.meta["error"].as_str() {
-                    return Err(Error::remote(code));
-                }
-                packet.meta = packet.meta["result"].take();
-                if !packet.meta.is_object() {
-                    return Err(Error::Protocol);
-                }
-                result.push(packet);
-            }
-            Ok(result)
-        };
-        let result = crate::runtime().block_on(async {
-            tokio::select! {
-                biased;
-                _ = self.gate.stop.cancelled() => Err(Error::Cancelled),
-                _ = stop.cancelled() => Err(Error::Cancelled),
-                _ = tokio::time::sleep(Duration::from_secs(8)) => Err(Error::Unavailable("remote_command_timeout")),
-                result = exchange => result,
-            }
-        });
-        self.pending.lock().map_err(|_| Error::Cancelled)?.take();
-        result
+        let (tx, replies) = mpsc::channel(WINDOW);
+        let mut pending = self.pending.lock().map_err(|_| Error::Cancelled)?;
+        if pending.is_some() {
+            return Err(Error::Conflict);
+        }
+        *pending = Some((id, tx));
+        Ok(Exchange {
+            rpc: self,
+            stop,
+            id,
+            replies,
+        })
     }
 
     fn call(&self, meta: Value, stop: &CancellationToken) -> Result<Value> {
-        Ok(self
-            .exchange(vec![TransferPacket::json(meta)], stop)?
-            .remove(0)
-            .meta)
+        let mut exchange = self.exchange(stop)?;
+        exchange.send(TransferPacket::json(meta), wire::COMMAND)?;
+        Ok(exchange.receive()?.meta)
     }
+}
+
+struct Exchange<'a> {
+    rpc: &'a Rpc,
+    stop: &'a CancellationToken,
+    id: u64,
+    replies: mpsc::Receiver<TransferPacket>,
+}
+
+impl Drop for Exchange<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.rpc.pending.lock() {
+            pending.take();
+        }
+    }
+}
+
+impl Exchange<'_> {
+    fn send(&self, mut packet: TransferPacket, kind: u32) -> Result<()> {
+        packet.meta["id"] = self.id.into();
+        let message = packet.encode(kind)?;
+        let send = async {
+            self.rpc
+                .queue
+                .send(message)
+                .await
+                .map_err(|_| Error::Cancelled)
+        };
+        wait_for_io(&self.rpc.gate.stop, self.stop, send)
+    }
+
+    fn receive(&mut self) -> Result<TransferPacket> {
+        let receive = async { self.replies.recv().await.ok_or(Error::Cancelled) };
+        let mut packet = wait_for_io(&self.rpc.gate.stop, self.stop, receive)?;
+        if let Some(code) = packet.meta["error"].as_str() {
+            return Err(Error::remote(code));
+        }
+        packet.meta = packet.meta["result"].take();
+        if !packet.meta.is_object() {
+            return Err(Error::Protocol);
+        }
+        Ok(packet)
+    }
+}
+
+fn wait_for_io<T>(
+    session: &CancellationToken,
+    job: &CancellationToken,
+    io: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    crate::runtime().block_on(async {
+        tokio::select! {
+            biased;
+            _ = session.cancelled() => Err(Error::Cancelled),
+            _ = job.cancelled() => Err(Error::Cancelled),
+            _ = tokio::time::sleep(Duration::from_secs(8)) => Err(Error::Unavailable("remote_command_timeout")),
+            result = io => result,
+        }
+    })
 }
 
 /// Shared by all native clients, including queued and terminal snapshots.
@@ -202,64 +225,77 @@ impl Progress<'_> {
             local.execute(&begin, allowed)?;
         }
         let mut digest = None;
-        // A zero-length file still has a final block carrying its digest.
+        let mut exchange = rpc.exchange(&job.stop)?;
+        let mut sent = 0;
+        let mut window = 4;
+        let mut outstanding = 0;
+        // The sender reads ahead by at most WINDOW blocks. Every second write
+        // carries a cumulative ACK, so the next pair can start immediately.
         loop {
-            if !allowed() {
-                return Err(Error::Cancelled);
-            }
-            let mut requests = Vec::with_capacity(WINDOW);
-            let mut end = self.bytes;
-            for _ in 0..WINDOW {
-                if upload {
-                    let chunk = local.read(token, end)?;
-                    digest = chunk.digest;
-                    if !chunk.bytes.is_empty() {
-                        requests.push(TransferPacket {
-                            meta: json!({"action":"file.write","token":token,"offset":end}),
-                            data: chunk.bytes,
-                        });
-                    }
-                } else {
-                    requests.push(TransferPacket::json(
-                        json!({"action":"file.read","token":token,"offset":end}),
-                    ));
+            while outstanding < window && (sent < self.size || self.size == 0) {
+                if !allowed() {
+                    return Err(Error::Cancelled);
                 }
-                end = (end + files::CHUNK as u64).min(self.size);
-                if end == self.size {
+                let offset = sent;
+                sent = (sent + files::CHUNK as u64).min(self.size);
+                if upload {
+                    let chunk = local.read(token, offset)?;
+                    digest = chunk.digest;
+                    if chunk.bytes.is_empty() {
+                        break;
+                    }
+                    let ack = sent == self.size || (outstanding + 1) % 2 == 0;
+                    exchange.send(TransferPacket {
+                        meta: json!({"action":"file.write","token":token,"offset":offset,"ack":ack}),
+                        data: chunk.bytes,
+                    }, wire::FILE_WRITE)?;
+                } else {
+                    exchange.send(
+                        TransferPacket::json(
+                            json!({"action":"file.read","token":token,"offset":offset}),
+                        ),
+                        wire::COMMAND,
+                    )?;
+                }
+                outstanding += 1;
+                if sent == self.size {
                     break;
                 }
             }
+            if outstanding == 0 {
+                break;
+            } // empty upload
+            let wait = std::time::Instant::now();
+            let reply = exchange.receive()?;
+            if !allowed() {
+                return Err(Error::Cancelled);
+            }
+            if wait.elapsed() >= Duration::from_millis(5) {
+                window = WINDOW;
+            }
+            let offset = self.bytes;
+            let completed = if upload { outstanding.min(2) } else { 1 };
+            let end = (offset + (completed * files::CHUNK) as u64).min(self.size);
             if upload {
-                if !requests.is_empty()
-                    && rpc.exchange(requests, &job.stop)?[0].meta["offset"] != end
-                {
+                if reply.meta["offset"] != end {
                     return Err(Error::Invalid("remote_file_offset"));
                 }
             } else {
-                let mut offset = self.bytes;
-                for reply in rpc.exchange(requests, &job.stop)? {
-                    if !allowed() {
-                        return Err(Error::Cancelled);
-                    }
-                    if reply.meta["offset"] != offset
-                        || reply.data.len() as u64 != (self.size - offset).min(files::CHUNK as u64)
-                    {
-                        return Err(Error::Invalid("remote_file_offset"));
-                    }
-                    if !reply.data.is_empty() {
-                        offset = local.write(token, offset, &reply.data)?;
-                    }
-                    digest = reply.meta["sha256"].as_str().map(str::to_owned);
-                }
-                if offset != end {
+                if reply.meta["offset"] != offset || reply.data.len() as u64 != end - offset {
                     return Err(Error::Invalid("remote_file_offset"));
                 }
+                if !reply.data.is_empty() && local.write(token, offset, &reply.data)? != end {
+                    return Err(Error::Invalid("remote_file_offset"));
+                }
+                digest = reply.meta["sha256"].as_str().map(str::to_owned);
             }
+            outstanding -= completed;
             self.advance(end);
             if end == self.size {
                 break;
             }
         }
+        drop(exchange);
         let commit =
             json!({"action":"file.commit","token":token,"sha256":digest.ok_or(Error::Protocol)?});
         if upload {

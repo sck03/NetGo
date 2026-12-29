@@ -8,9 +8,20 @@ struct SiteNetwork: View {
 
     var body: some View {
         Form {
-            Section {
+            Section("连接状态") {
                 Label(model.message, systemImage: model.connected ? "network" : "network.slash")
-                if !model.controlEntrance.isEmpty { LabeledContent("入口", value: model.controlEntrance) }
+                LabeledContent("系统 VPN", value: model.phase.message)
+                if model.connected {
+                    if let snapshot = model.snapshot {
+                        if !snapshot.user_name.isEmpty { LabeledContent("当前账号", value: snapshot.user_name) }
+                        if !snapshot.control_candidate.isEmpty { LabeledContent("控制入口", value: snapshot.control_candidate) }
+                        if let expiry = snapshot.lease?.expires_at, let date = siteDate(expiry) {
+                            LabeledContent("租约到期", value: date.formatted(date: .abbreviated, time: .standard))
+                        }
+                        LabeledContent("互联网出口", value: snapshot.internet ? "已启用" : "未启用")
+                    }
+                    LabeledContent("站点远控", value: model.remoteReady ? "可浏览已授权设备" : "暂不可用")
+                }
             }
             if let data = model.traffic { TrafficSection(data: data) }
             Section("站点") {
@@ -56,8 +67,10 @@ struct SiteNetwork: View {
                         }
                 }
             }
-            if !model.resources.isEmpty {
-                Section("已授权资源 · \(model.resources.count)") { ForEach(model.resources.indices, id: \.self) { Text(model.resources[$0]) } }
+            if let resources = model.snapshot?.resources, !resources.isEmpty {
+                Section("已授权资源 · \(resources.count)") {
+                    ForEach(resources.indices, id: \.self) { Text(resources[$0]).textSelection(.enabled) }
+                }
             }
         }
         .disabled(model.forgetting)
@@ -70,12 +83,12 @@ private struct TrafficSection: View {
         Section(data.stats_stale ? "上次网络统计" : "网络状态") {
             LabeledContent("虚拟地址", value: data.ip)
             if let gateway = data.peers.first(where: { $0.gateway }) {
-                LabeledContent("网关", value: gateway.pathLabel)
-            }
+                LabeledContent("网关", value: gateway.ip + " · " + gateway.pathLabel)
+            } else { LabeledContent("网关", value: "等待网络状态") }
             LabeledContent("接收 / 发送", value: "\(dataSize(data.rx))/s · \(dataSize(data.tx))/s")
             LabeledContent("累计流量", value: "\(dataSize(data.total_rx)) · \(dataSize(data.total_tx))")
             if !data.peers.isEmpty {
-                DisclosureGroup("可达设备 \(data.peers.filter(\.reachable).count) / \(data.peers.count)") {
+                DisclosureGroup("对端路径 · 已握手 \(data.peers.filter(\.reachable).count) / \(data.peers.count)") {
                     ForEach(data.peers, id: \.id) { peer in
                         LabeledContent(peer.ip, value: peer.pathLabel)
                     }

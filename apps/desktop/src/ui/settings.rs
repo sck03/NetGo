@@ -24,12 +24,13 @@ impl Workspace {
                                 this.follow_system = mode.is_none();
                                 this.dark = mode.unwrap_or_else(|| is_dark(window.appearance()));
                                 set_theme(this.dark, Some(window), cx);
+                                this.save_preferences();
                                 cx.notify();
                             }))
                     }),
                 ),
             )
-            .child(div().child("共享画质（下次连接生效）"))
+            .child(div().child("共享画质（下次开启共享时生效）"))
             .child(
                 h_flex().gap_3().children(
                     [
@@ -43,14 +44,43 @@ impl Workspace {
                     .map(|(quality, label)| {
                         Button::new(label)
                             .label(label)
-                            .when(self.quality == quality, |button| button.primary())
+                            .when(self.share_settings.quality == quality, |button| {
+                                button.primary()
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.quality = quality;
+                                this.share_settings.quality = quality;
+                                this.save_preferences();
                                 cx.notify();
                             }))
                     }),
                 ),
             )
+            .child(div().child("视频编码"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .children([(false, "H.264"), (true, "优先 AV1")].into_iter().map(
+                        |(av1, label)| {
+                            Button::new(label)
+                                .label(label)
+                                .when(self.share_settings.prefer_av1 == av1, |button| {
+                                    button.primary()
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.share_settings.prefer_av1 = av1;
+                                    this.save_preferences();
+                                    cx.notify();
+                                }))
+                        },
+                    )),
+            )
+            .child(div().text_sm().text_color(rgb(self.colors().4)).child(
+                if self.share_settings.prefer_av1 {
+                    "AV1 可节省带宽，软件编码会增加 CPU 占用。任一端无法启动时自动回退至 H.264。"
+                } else {
+                    "优先使用硬件编码，适合低延迟操作。"
+                },
+            ))
             .child(
                 Checkbox::new("resume-sharing")
                     .label(if resume.is_empty() {

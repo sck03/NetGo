@@ -10,20 +10,60 @@ import kotlin.math.roundToInt
 // Platform events end here; wire batching and held-key cleanup belong to the
 // shared input queue. View focus keeps local text fields and navigation local.
 internal class RemoteInput(private val view: View, private val session: () -> NativeRemote?) {
+    private var pad = false
+    private var pointX = 0.5f
+    private var pointY = 0.5f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var distance = 0f
+    private var tracking = false
+    private val touchSlop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop
     private var buttons = 0
     private var scrollX = 0f
     private var scrollY = 0f
     private var scrolling = false
     private val buttonMap = listOf(MotionEvent.BUTTON_PRIMARY to 1, MotionEvent.BUTTON_SECONDARY to 2, MotionEvent.BUTTON_TERTIARY to 3)
     private fun send(event: JSONObject) = session()?.send(event) == true
+    fun setTrackpad(enabled: Boolean) {
+        if (pad == enabled) return
+        release()
+        pad = enabled
+    }
     fun release() {
+        tracking = false
         buttons = 0; scrolling = false
         session()?.send(JSONObject().put("type", "release"))
     }
     private fun move(event: MotionEvent) {
-        val x = (event.x / view.width.coerceAtLeast(1) * 65535).roundToInt().coerceIn(0, 65535)
-        val y = (event.y / view.height.coerceAtLeast(1) * 65535).roundToInt().coerceIn(0, 65535)
-        send(JSONObject().put("type", "move").put("x", x).put("y", y))
+        position(event.x / view.width.coerceAtLeast(1), event.y / view.height.coerceAtLeast(1))
+    }
+    private fun position(x: Float, y: Float) {
+        pointX = x.coerceIn(0f, 1f)
+        pointY = y.coerceIn(0f, 1f)
+        send(JSONObject().put("type", "move").put("x", (pointX * 65535).roundToInt()).put("y", (pointY * 65535).roundToInt()))
+    }
+    private fun trackpad(event: MotionEvent) {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            tracking = true
+            distance = 0f
+        } else if (tracking) {
+            val dx = event.x - lastX
+            val dy = event.y - lastY
+            distance += kotlin.math.hypot(dx, dy)
+            if (distance > touchSlop) {
+                position(pointX + dx / view.width.coerceAtLeast(1), pointY + dy / view.height.coerceAtLeast(1))
+            }
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                tracking = false
+                if (distance <= touchSlop) {
+                    position(pointX, pointY)
+                    session()?.click(1)
+                    view.performClick()
+                }
+            }
+        }
+        lastX = event.x
+        lastY = event.y
     }
     private fun buttons(next: Int) {
         for ((mask, code) in buttonMap) {
@@ -63,6 +103,7 @@ internal class RemoteInput(private val view: View, private val session: () -> Na
             if (event.actionMasked == MotionEvent.ACTION_UP) release()
             return true
         }
+        if (pad) { trackpad(event); return true }
         move(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> buttons(MotionEvent.BUTTON_PRIMARY)

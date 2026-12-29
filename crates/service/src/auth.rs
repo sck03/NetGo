@@ -262,6 +262,7 @@ impl Service {
                         client_type: auth.begin.client_type,
                         peer_id: String::new(),
                         ip: String::new(),
+                        remote_generation: 0,
                         created_at: now(),
                     }
                 }
@@ -312,7 +313,7 @@ impl Service {
             let hash = crypto::hash(token);
             let principal = match Self::principal(unit, &hash, admin) {
                 Ok(principal) => principal,
-                Err(error) if method == "POST" && uri == "/netgo/v3/auth/refresh" => {
+                Err(error) if method == "POST" && uri == "/netgo/v4/auth/refresh" => {
                     let recovery = unit
                         .get(Kind::Operation, &format!("refresh:{hash}"))?
                         .ok_or(error)?;

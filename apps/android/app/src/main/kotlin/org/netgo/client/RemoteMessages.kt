@@ -4,10 +4,18 @@ package org.netgo.client
 import org.json.JSONObject
 
 internal object ClientContract {
-    const val protocolVersion = 3
+    const val protocolVersion = 4
+    const val remoteWireVersion = 6
+    const val maxHostSearchChars = 64
     const val maxRequestBytes = 65536
     const val maxProfileBytes = 1048576
     const val maxFileBytes = 1073741824
+    const val maxPictureBytes = 4194304
+    const val maxVideoSide = 8192
+    const val maxVideoPixels = 8847360
+    const val maxVideoFps = 120
+    const val codecH264 = 1
+    const val codecAv1 = 2
     const val view = 1
     const val input = 2
     const val audio = 4
@@ -15,7 +23,8 @@ internal object ClientContract {
     const val upload = 16
     const val download = 32
     const val all = 63
-    val activeStates = setOf("connected", "negotiating", "degraded", "recovering")
+    val knownStates = setOf("connected", "negotiating", "degraded", "configuring", "probing", "recovering", "authenticating", "disconnecting", "disconnected", "failed")
+    val activeStates = setOf("connected", "negotiating", "degraded", "configuring", "recovering")
     val readyStates = setOf("connected", "degraded")
 }
 
@@ -60,13 +69,39 @@ internal data class TransferProgress(
 }
 
 fun remoteAccessMessage(code: String): String = when (code) {
+    "connected" -> "已连接"
+    "negotiating" -> "正在建立网络路径"
+    "degraded" -> "已连接 · 部分设备不可达"
+    "configuring" -> "正在配置网络"
+    "probing" -> "正在选择站点入口"
+    "recovering" -> "正在恢复连接"
+    "authenticating" -> "正在验证账号"
+    "disconnecting" -> "正在断开连接"
+    "disconnected" -> "未连接"
+    "failed" -> "连接失败"
+    "site_trust_changed" -> "站点信任信息有变更，请核对后重新导入"
+    "disconnect_before_forget" -> "请先断开当前站点，再清除登录信息"
+    "disconnect_before_import" -> "请先断开当前站点，再导入配置"
+    "profile_revision_conflict" -> "同一版本的配置内容不一致"
+    "profile_revision_rollback" -> "配置版本过旧，请重新导出"
+    "unattended_trust_changed" -> "站点身份已变化，请核对后重新登录"
+    "session_ended" -> "连接已撤销或替换，请重新登录"
+    "network_worker_stopped" -> "网络进程已停止，请重新连接"
+    "network_unavailable" -> "等待系统网络恢复"
+    "network_path_unavailable" -> "正在尝试恢复站点网关连接"
+    "internet_not_granted" -> "账号未获互联网出口权限，请关闭该选项"
+    "profile_too_large" -> "站点配置不能超过 1 MiB"
+    "invalid_profile" -> "配置无效，请重新导入"
+    "control_timeout" -> "站点响应超时，请检查网络和站点入口"
+    "engine_cleanup_failed" -> "网络接口未能正常关闭，请重启网络服务"
     "remote_connected" -> "远程桌面已连接"
     "remote_waiting_consent" -> "等待主机确认…"
     "remote_invalid_invitation" -> "邀请无效，请核对地址、端口和对方设备码"
     "remote_host_identity_failed" -> "对方设备身份不符，请重新核对邀请"
     "remote_connect_failed" -> "无法连接主机，请确认已开启共享且地址和端口可达"
     "remote_bind_failed" -> "无法开启共享，请确认本机地址可用且端口未被占用"
-    "remote_consent_denied" -> "对方拒绝了连接或未在规定时间内确认"
+    "remote_consent_denied" -> "对方拒绝了连接"
+    "remote_consent_timeout" -> "确认时间已过，请重新发起连接"
     "remote_handshake_timeout" -> "连接确认超时，请稍后重试"
     "remote_client_failed" -> "无法启动远程桌面，请检查连接设置"
     "remote_host_failed" -> "无法启动桌面共享，请检查本机地址与权限"
@@ -77,8 +112,8 @@ fun remoteAccessMessage(code: String): String = when (code) {
     "remote_host_unavailable" -> "对方暂不可连接，请检查 VPN 和桌面共享"
     "remote_view_forbidden" -> "当前账号没有观看权限"
     "remote_invalid_page" -> "主机列表响应无效，请刷新后重试"
+    "remote_invalid_search" -> "请缩短搜索词并移除无效字符"
     "remote_clock_invalid" -> "服务端远控信息不完整，请同步更新服务端与客户端"
-    "remote_generation_invalid" -> "服务端远控信息不完整，请同步更新服务端与客户端"
     "remote_failed" -> "远程桌面连接失败，请重试"
     "remote_audio_unavailable" -> "远程音频不可用"
     "remote_decoder_stalled" -> "画面处理持续繁忙，连接已结束，请重试"
@@ -132,8 +167,48 @@ fun remoteAccessMessage(code: String): String = when (code) {
     "remote_invalid_video" -> "无效的画面数据，请重连"
     "remote_capabilities_unavailable" -> "主机当前不支持所选权限，请刷新后重新选择"
     "protocol_incompatible" -> "协议版本不匹配，请同步升级服务端与客户端"
-    "platform_failure" -> "无法读写本机文件，请检查目录权限和可用空间"
-    "forbidden" -> "当前操作未获授权"
+    "platform_failure" -> "系统操作失败，请检查服务状态、权限和可用空间"
+    "forbidden" -> "没有执行此操作的权限，请核对账号授权。"
     "control_cancelled" -> "操作已取消"
+    "database_schema_incompatible" -> "数据库版本不匹配，请核对服务版本和数据目录。"
+    "device_limit" -> "设备数已达上限，请移除不再使用的设备。"
+    "internet_resource_requires_bypass" -> "启用互联网出口前，请配置旁路由，使用 0.0.0.0/0 且不指定端口。"
+    "invalid_operation_key" -> "操作标识无效，请重新载入后再试。"
+    "invalid_password" -> "密码格式无效，请重新输入。"
+    "invalid_peer_endpoints" -> "网络端点无效，请刷新网络设置。"
+    "invalid_remote_grant" -> "请保留观看权限，并将授权到期时间设在将来或留空。"
+    "invalid_remote_host" -> "共享设备信息无效，请重新开启共享。"
+    "invalid_remote_request" -> "远控请求无效，请核对目标设备和所选权限。"
+    "invalid_remote_scope" -> "会话状态筛选无效，请重新选择。"
+    "invalid_request" -> "请求内容无效，请检查输入。"
+    "invalid_resource" -> "请检查资源名称、地址段、协议和端口，地址段不能与虚拟网段重叠。"
+    "invalid_resource_cidr" -> "目标网段格式无效，请使用 IPv4 CIDR。"
+    "invalid_resource_protocol" -> "请核对协议和端口。TCP 和 UDP 需要 1 至 64 个有效端口。"
+    "invalid_session_request" -> "连接请求无效，请重新连接。"
+    "invalid_user" -> "请检查账号名称、角色、邮箱和设备、连接数限制。"
+    "last_permanent_administrator" -> "必须保留至少一个启用且不过期的管理员。请先设置另一位管理员，再修改此账号。"
+    "password_length" -> "密码长度需为 12 至 1024 个 UTF-8 字节。"
+    "remote_invalid_operation" -> "远控操作无效，请刷新设备列表。"
+    "remote_user_inactive" -> "此账号已停用、到期或正在删除，无法授予远程桌面权限。"
+    "resource_outside_lan" -> "请修改目标地址，或先在服务器配置中添加对应的局域网网段。"
+    "unauthorized" -> "身份验证失败，请核对账号和密码后重新登录。"
+    "not_found" -> "目标已不存在，请刷新列表。"
+    "account_conflict" -> "账号信息发生冲突。请检查用户名、邮箱是否已存在，或刷新账号状态后重试。"
+    "edit_conflict" -> "内容已被其他操作修改。请载入最新设置，核对后保存。"
+    "session_conflict" -> "连接状态发生冲突。请刷新连接列表，确认是否替换已有连接。"
+    "request_too_large" -> "请求内容过大，请减少选择的项目后重试。"
+    "rate_limited" -> "请求过于频繁，请稍后重试。"
+    "storage_failure" -> "无法读取或保存数据，请检查存储空间与服务日志。"
+    "transport_failure" -> "网络请求中断，请检查连接并刷新状态。"
+    "authentication_capacity_exceeded" -> "等待登录的请求较多，请稍后重试。"
+    "control_capacity_exceeded" -> "服务暂时繁忙，请稍后重试；当前登录仍然有效。"
+    "control_unavailable" -> "暂时无法连接身份或控制服务，请稍后重试。"
+    "gateway_apply_failed" -> "网关未能应用策略，请检查网关状态并重新同步。"
+    "gateway_capacity_exceeded" -> "网关策略已达容量上限，请减少连接或规则后重试。"
+    "gateway_recovering" -> "网关正在恢复，服务会自动重新应用访问策略。"
+    "gateway_revision_pending" -> "网关策略尚未同步，请检查网关并重新同步。"
+    "gateway_status_unavailable" -> "暂时无法读取网关状态，请检查网关服务。"
+    "gateway_unavailable" -> "网关暂时不可用，请检查网关服务。"
+    "network_address_capacity" -> "站点虚拟地址已用完，请联系管理员。"
     else -> code
 }

@@ -39,19 +39,13 @@ impl Workspace {
                 }
             }
         };
-        let caps = CAP_VIEW
-            | CAP_INPUT
-            | CAP_UPLOAD
-            | CAP_DOWNLOAD
-            | CAP_CLIPBOARD
-            | if cfg!(windows) { CAP_AUDIO } else { 0 };
+        let caps = CAP_VIEW | CAP_INPUT | CAP_UPLOAD | CAP_DOWNLOAD | CAP_CLIPBOARD | CAP_AUDIO;
         match self.runtime.share(
             &address,
             site,
             caps,
             self.site_share && self.unattended,
-            self.quality,
-            self.display,
+            self.share_settings,
         ) {
             Ok(job) => {
                 self.shared_address = address;
@@ -68,6 +62,7 @@ impl Workspace {
         id: u64,
         peer: String,
         caps: u32,
+        seconds: u64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let direct = self
@@ -92,6 +87,11 @@ impl Workspace {
                 peer
             )))
             .child(format!("请求权限  {}", devices::access_label(caps)))
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("剩余 {seconds} 秒 · 超时将自动取消")),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -137,13 +137,16 @@ impl Workspace {
         cx.notify();
     }
     fn display_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.displays.iter().find(|d| d.id == self.display);
+        let selected = self
+            .displays
+            .iter()
+            .find(|d| d.id == self.share_settings.display);
         v_flex()
             .gap_2()
             .child(
                 h_flex()
                     .justify_between()
-                    .child(if self.display == 0 {
+                    .child(if self.share_settings.display == 0 {
                         "共享范围 · 系统默认屏幕或系统选屏器"
                     } else if selected.is_some() {
                         "共享范围 · 仅所选屏幕"
@@ -161,39 +164,42 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.load_displays(cx))),
                     ),
             )
-            .when(!self.displays.is_empty() || self.display != 0, |v| {
-                v.child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            Button::new("default-display")
-                                .label("系统默认")
-                                .when(self.display == 0, |b| b.primary())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.display = 0;
-                                    cx.notify();
-                                })),
-                        )
-                        .children(self.displays.iter().enumerate().map(|(i, d)| {
-                            let id = d.id;
-                            Button::new(("display", i))
-                                .label(format!(
-                                    "屏幕 {} · {}×{} ({}, {})",
-                                    i + 1,
-                                    d.width,
-                                    d.height,
-                                    d.left,
-                                    d.top
-                                ))
-                                .when(id == self.display, |b| b.primary())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.display = id;
-                                    cx.notify();
-                                }))
-                        })),
-                )
-            })
+            .when(
+                !self.displays.is_empty() || self.share_settings.display != 0,
+                |v| {
+                    v.child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                Button::new("default-display")
+                                    .label("系统默认")
+                                    .when(self.share_settings.display == 0, |b| b.primary())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.share_settings.display = 0;
+                                        cx.notify();
+                                    })),
+                            )
+                            .children(self.displays.iter().enumerate().map(|(i, d)| {
+                                let id = d.id;
+                                Button::new(("display", i))
+                                    .label(format!(
+                                        "屏幕 {} · {}×{} ({}, {})",
+                                        i + 1,
+                                        d.width,
+                                        d.height,
+                                        d.left,
+                                        d.top
+                                    ))
+                                    .when(id == self.share_settings.display, |b| b.primary())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.share_settings.display = id;
+                                        cx.notify();
+                                    }))
+                            })),
+                    )
+                },
+            )
     }
 
     pub(super) fn sharing_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -274,11 +280,10 @@ impl Workspace {
                                         .disabled(
                                             self.scanning
                                                 || (self.site_share && !self.site_connected())
-                                                || (self.display != 0
-                                                    && !self
-                                                        .displays
-                                                        .iter()
-                                                        .any(|d| d.id == self.display)),
+                                                || (self.share_settings.display != 0
+                                                    && !self.displays.iter().any(|d| {
+                                                        d.id == self.share_settings.display
+                                                    })),
                                         )
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.start_sharing(cx)),

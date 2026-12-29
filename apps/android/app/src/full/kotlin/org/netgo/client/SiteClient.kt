@@ -24,19 +24,40 @@ private class SiteClient(private val site: String, private val client: Client) :
 
 internal class SiteViewModel : ClientViewModel() {
     var pending by mutableStateOf<ConnectionRequest?>(null)
+    private var access: DirectoryAccess? = null
+    private val recent = mutableStateMapOf<String, List<String>>()
+    fun history(account: String) = recent[account].orEmpty()
 
-    fun connectHost(context: Context, site: String, host: RemoteHost, permissions: Int) {
+    fun observe(session: RemoteSessionState?, current: DirectoryAccess?, active: Boolean) {
+        if (session == null || session.direct || session !== remote) return
+        if (!active || current == null || current != access) {
+            closeRemote()
+        } else if (session.phase == RemotePhase.CONNECTED) {
+            val ids = history(current.account)
+            if (ids.firstOrNull() != session.host) {
+                recent[current.account] = listOf(session.host) + ids.filterNot { it == session.host }.take(11)
+            }
+        }
+    }
+
+    fun connectHost(context: Context, target: DirectoryAccess, host: RemoteHost, permissions: Int) {
         val client = NetGoRuntime.client ?: return
-        if (site != NetGoRuntime.selectedSite || !NetGoRuntime.status.value.remoteReadyFor(site)) return
-        val current = NetGoRuntime.inventory.value.hosts.find { it.id == host.id } ?: return
-        if (!current.ready || permissions and current.capabilities != permissions) {
+        val status = NetGoRuntime.status.value
+        val site = target.site
+        if (remote != null || target != status.directoryAccess() ||
+            site != NetGoRuntime.selectedSite || !status.remoteReadyFor(site)) return
+        val inventory = NetGoRuntime.directory.inventory.value
+        if (inventory.loading || inventory.error.isNotEmpty() || host !in inventory.hosts ||
+            !host.ready || permissions and host.capabilities != permissions) {
             viewerMessage.value = "主机权限已变化，请重新选择。"
             return
         }
+        access = target
         openRemote(context, site, host.id, permissions, SiteClient(site, client))
     }
 
     fun closeSiteRemote() { if (remote?.direct == false) closeRemote() }
+
     override fun onCleared() {
         pending = null
         super.onCleared()

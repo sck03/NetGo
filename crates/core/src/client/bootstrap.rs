@@ -62,17 +62,17 @@ impl Login {
         key: &SigningKey,
     ) -> Result<LoginResponse> {
         let verifier = crypto::id();
-        let transaction = transport.call("POST", "/netgo/v3/auth/transactions", Some(json!({
+        let transaction = transport.call("POST", "/netgo/v4/auth/transactions", Some(json!({
             "site_id":profile.id, "public_key":crypto::encode(key.verifying_key().as_bytes()),
             "wireguard_key":network.public_key(), "challenge":crypto::challenge(&verifier)
         })), "").await?;
         let id = transaction["id"].as_str().ok_or(Error::Protocol)?;
         let nonce = transaction["nonce"].as_str().ok_or(Error::Protocol)?;
         let proof = format!("netgo-native-v1\n{}\n{id}\n{nonce}", profile.id);
-        transport.call("POST", &format!("/netgo/v3/auth/transactions/{id}/complete"), Some(json!({
+        transport.call("POST", &format!("/netgo/v4/auth/transactions/{id}/complete"), Some(json!({
             "Alias":self.alias, "Password":self.password, "Signature":crypto::sign(key,proof.as_bytes())
         })), "").await?;
-        let auth = transport.call("POST", &format!("/netgo/v3/auth/transactions/{id}/exchange"), Some(json!({
+        let auth = transport.call("POST", &format!("/netgo/v4/auth/transactions/{id}/exchange"), Some(json!({
             "Verifier":verifier, "Signature":crypto::sign(key, format!("{proof}\nexchange\n{verifier}").as_bytes())
         })), "").await?;
         Ok(serde_json::from_value(auth)?)
@@ -119,7 +119,7 @@ impl Login {
             let peer = transport
                 .call(
                     "PUT",
-                    "/netgo/v3/peer",
+                    "/netgo/v4/peer",
                     Some(json!({"endpoints":endpoints})),
                     "",
                 )
@@ -142,7 +142,7 @@ impl Login {
             transport
                 .call(
                     "POST",
-                    "/netgo/v3/sessions",
+                    "/netgo/v4/sessions",
                     Some(json!({"peer_id":peer_id,"generation":generation,"replace":self.replace})),
                     &crypto::id(),
                 )
@@ -196,7 +196,7 @@ impl Login {
         }
         .await;
         client.connection.lock().await.take();
-        let revoke = format!("/netgo/v3/sessions/{}", session.lease.id);
+        let revoke = format!("/netgo/v4/sessions/{}", session.lease.id);
         let (cleanup, _) =
             tokio::join!(network.stop(), transport.call("DELETE", &revoke, None, ""));
         transport.close().await;
@@ -211,47 +211,11 @@ impl Client {
         factory: Arc<dyn TunFactory>,
     ) -> Result<Arc<Transport>> {
         let dialer = crate::http::Dialer::new(profile, factory)?;
-        let mut jobs = tokio::task::JoinSet::new();
-        for candidate in &profile.candidates {
-            let candidate = candidate.clone();
-            let site = profile.id.clone();
-            let dialer = dialer.clone();
-            jobs.spawn(async move {
-                if candidate.kind == "auxiliary" {
-                    tokio::time::sleep(Duration::from_millis(800)).await;
-                }
-                let addresses = tokio::net::lookup_host(&candidate.address)
-                    .await
-                    .map_err(|e| Error::Transport(e.to_string()))?;
-                for address in addresses {
-                    let transport = dialer.at(address);
-                    if let Ok(Ok(health)) = tokio::time::timeout(
-                        Duration::from_secs(3),
-                        transport.call("GET", "/netgo/v3/health", None, ""),
-                    )
-                    .await
-                    {
-                        if health["protocol"] != PROTOCOL || health["site_id"] != site {
-                            return Err(Error::Protocol);
-                        }
-                        let seconds = health["server_unix"].as_i64().ok_or(Error::Protocol)?;
-                        transport.anchor(seconds);
-                        return Ok(transport);
-                    }
-                }
-                Err(Error::Unavailable("control_unavailable"))
-            });
-        }
-        loop {
-            tokio::select! {
-                biased;
-                _ = stop.changed() => return Err(Error::Cancelled),
-                result = jobs.join_next() => match result {
-                    Some(Ok(Ok(transport))) => return Ok(transport),
-                    Some(_) => continue,
-                    None => return Err(Error::Unavailable("control_unavailable")),
-                }
-            }
+        tokio::select! {
+            biased;
+            _ = stop.changed() => Err(Error::Cancelled),
+            result = tokio::time::timeout(Duration::from_secs(12), dialer.probe()) =>
+                result.map_err(|_| Error::Unavailable("control_timeout"))?,
         }
     }
 

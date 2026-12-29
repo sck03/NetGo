@@ -1,4 +1,5 @@
 /* Shared access-management layouts; no platform or network behavior here. */
+.route-details .network-summary { margin-top: 16px; }
 .network-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: var(--gap); margin-bottom: var(--gap); }
 .network-summary .card { min-width: 0; margin: 0; }
 .network-summary .capability-tags { margin-bottom: 14px; }
@@ -9,6 +10,10 @@
 .filter-bar .search-field { flex: 1; }
 .filter-bar input, .filter-bar select { width: 100%; }
 .filter-bar > span { align-self: center; }
+.catalog-filter { margin: 0 0 var(--gap); padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.catalog-filter .actions { gap: 8px; }
+.catalog-filter small { align-self: center; }
+.catalog-filter :is(button,select) { min-height: 44px; }
 .host-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 16px; }
 .host-card { border: 1px solid var(--line); border-radius: 12px; padding: 20px; background: var(--bg); }
 .host-card .capability-tags { margin-top: 8px; }
@@ -42,7 +47,7 @@ h4 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .access-row .actions { gap: 8px; }
 .danger-text { color: var(--error); }
 .resource-group { margin-top: 26px; }
-.group-heading { display: flex; align-items: center; gap: 12px; }
+.group-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .resource-group > p { margin: 8px 0 14px; }
 #remote-grant { scroll-margin-top: 24px; }
 @media(max-width: 980px) { .access-row { grid-template-columns: 1fr 1fr; } .access-row > :last-child { grid-column: 1 / -1; justify-self: start; } }
@@ -52,5 +57,8 @@ h4 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
   .remote-stats .card { display: grid; align-content: space-between; padding: 10px; font-size: 13px; }
   .remote-stats .card strong { font-size: 26px; }
   .filter-bar label { min-width: 100%; }
+  .catalog-filter { gap: 12px; }
+  .catalog-filter label:not(.search-field) { min-width: min(100%, 112px); }
+  .catalog-filter small { width: 100%; }
   .access-row { gap: 12px; }
 }

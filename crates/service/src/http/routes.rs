@@ -114,12 +114,22 @@ fn admin_request(
 ) -> Result<Value> {
     let after = query.get("after").map(String::as_str).unwrap_or("");
     let host = query.get("host_id").map(String::as_str);
-
+    let search = query.get("q").map_or("", String::as_str).trim();
+    if search.chars().count() > 256 || search.chars().any(char::is_control) {
+        return Err(Error::Invalid("invalid_request"));
+    }
     match route {
         ("GET", ["admin", "state"]) => service.admin_state(
             principal,
             after,
             query.get("section").map(String::as_str).unwrap_or("users"),
+            search,
+            query.get("status").map_or("", String::as_str),
+        ),
+        ("GET", ["admin", "impact"]) => service.impact(
+            principal,
+            query.get("kind").map_or("", String::as_str),
+            query.get("id").map_or("", String::as_str),
         ),
         ("POST", ["admin", "users"]) => {
             service.create_user(principal, serde_json::from_value::<NewUser>(value)?)
@@ -172,25 +182,15 @@ fn admin_request(
             };
             Ok(json!({"events":rows.into_iter().take(50).collect::<Vec<_>>(),"next_before":next}))
         }),
-        ("GET", ["admin", "users", "choices"]) => service.choices(
-            principal,
-            Kind::User,
-            after,
-            query.get("q").map(String::as_str).unwrap_or(""),
-        ),
-        ("GET", ["admin", "resources", "choices"]) => service.choices(
-            principal,
-            Kind::Resource,
-            after,
-            query.get("q").map(String::as_str).unwrap_or(""),
-        ),
-        ("GET", ["admin", "remote", "inventory"]) => service.inventory_search(
-            principal,
-            after,
-            host,
-            true,
-            query.get("q").map(String::as_str).unwrap_or(""),
-        ),
+        ("GET", ["admin", "users", "choices"]) => {
+            service.choices(principal, Kind::User, after, search)
+        }
+        ("GET", ["admin", "resources", "choices"]) => {
+            service.choices(principal, Kind::Resource, after, search)
+        }
+        ("GET", ["admin", "remote", "inventory"]) => {
+            service.inventory_search(principal, after, host, true, search)
+        }
         ("GET", ["admin", "remote", "grants"]) => service.grant_page_filter(
             principal,
             after,
@@ -224,10 +224,10 @@ fn remote_request(
     idempotency: &str,
 ) -> Result<Value> {
     let after = query.get("after").map(String::as_str).unwrap_or("");
-    let host = query.get("host_id").map(String::as_str);
+    let query_text = query.get("q").map(String::as_str).unwrap_or("");
 
     match route {
-        ("GET", ["remote"]) => service.inventory(principal, after, host, false),
+        ("GET", ["remote"]) => service.inventory_search(principal, after, None, false, query_text),
         ("PUT", ["remote", "host"]) => {
             service.register_host(principal, serde_json::from_value::<Host>(value)?)
         }
@@ -237,32 +237,38 @@ fn remote_request(
         ("POST", ["remote", "host", "heartbeat"]) => {
             service.heartbeat_host(principal, text(&value, "id"), text(&value, "boot"))
         }
-        ("POST", ["remote", "sessions"]) => Ok(serde_json::to_value(service.acquire_remote(
+        ("POST", ["remote", "sessions"]) => authorization_response(service.acquire_remote(
             principal,
             serde_json::from_value::<RemoteRequest>(value)?,
             idempotency,
-        )?)?),
-        ("GET", ["remote", "sessions", id]) => Ok(serde_json::to_value(
-            service.inspect_remote(principal, id)?,
         )?),
-        ("POST", ["remote", "sessions", id, "renew"]) => Ok(serde_json::to_value(
+        ("GET", ["remote", "sessions", id]) => {
+            authorization_response(service.inspect_remote(principal, id)?)
+        }
+        ("POST", ["remote", "sessions", id, "renew"]) => authorization_response(
             service.renew_remote(principal, id, number(&value, "sequence"))?,
-        )?),
+        ),
         ("POST", ["remote", "sessions", id, "consume"]) => {
-            Ok(serde_json::to_value(service.consume_remote(
+            authorization_response(service.consume_remote(
                 principal,
                 id,
                 number(&value, "sequence"),
                 text(&value, "boot"),
                 serde_json::from_value::<Possession>(value["proof"].clone())?,
-            )?)?)
+            )?)
         }
-        ("POST", ["remote", "sessions", id, "activate"]) => Ok(serde_json::to_value(
+        ("POST", ["remote", "sessions", id, "activate"]) => authorization_response(
             service.activate_remote(principal, id, serde_json::from_value(value)?)?,
-        )?),
+        ),
         ("DELETE", ["remote", "sessions", id]) => {
             service.close_remote(principal, id, text(&value, "reason"))
         }
         _ => Err(Error::NotFound),
     }
+}
+
+// Commit hooks (including gateway delivery) can consume part of a short lease.
+fn authorization_response(mut auth: Authorization) -> Result<Value> {
+    auth.server_unix_ms = now().timestamp_millis();
+    Ok(serde_json::to_value(auth)?)
 }

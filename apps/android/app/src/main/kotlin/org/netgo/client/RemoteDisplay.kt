@@ -19,6 +19,7 @@ internal class RemoteDisplay(
         setOnGenericMotionListener { _, event -> input.motion(event) }
         onFocusChangeListener = android.view.View.OnFocusChangeListener { _, focused -> if (!focused) input.release() }
     }
+    fun setTrackpad(enabled: Boolean) = input.setTrackpad(enabled)
     override fun dispatchKeyEvent(event: KeyEvent): Boolean = input.key(event) || super.dispatchKeyEvent(event)
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) { super.onWindowFocusChanged(hasWindowFocus); if (!hasWindowFocus) input.release() }
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {

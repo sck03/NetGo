@@ -31,12 +31,6 @@ services:
       - /etc/netgo:/etc/netgo:ro
       - /var/lib/netgo:/var/lib/netgo
       - /run/netgo:/run/netgo:ro
-  netgo-rathole:
-    <<: *runtime
-    user: "991:991"
-    command: [rathole]
-    profiles: [vps]
-    volumes: [/etc/netgo:/etc/netgo:ro]
   netgo-ddns:
     <<: *runtime
     user: "991:991"

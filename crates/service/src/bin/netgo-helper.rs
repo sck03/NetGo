@@ -2,8 +2,11 @@
 #[cfg(target_os = "linux")]
 mod linux {
     use clap::Parser;
-    use netgo_domain::{Error, NetworkPolicy, Result, ServerConfig, now};
-    use netgo_service::operations;
+    use netgo_domain::{Error, NetworkPolicy, Result, ServerConfig};
+    use netgo_service::{
+        gateway::{HelperRequest, MAX_POLICY_BYTES, nft},
+        operations,
+    };
     use std::{
         io::{BufRead, BufReader, Read, Write},
         os::unix::{
@@ -40,109 +43,6 @@ mod linux {
             ));
         }
         Ok(())
-    }
-    fn render(config: &ServerConfig, policy: &NetworkPolicy) -> Result<String> {
-        if policy.leases.len() > 4096 || policy.remote_routes.len() > 4096 {
-            return Err(Error::Capacity("gateway_capacity_exceeded"));
-        }
-        let mut members = Vec::new();
-        let mut rules = Vec::new();
-        let mut internet = Vec::new();
-        for lease in &policy.leases {
-            let ip: std::net::Ipv4Addr = lease
-                .ip
-                .parse()
-                .map_err(|_| Error::Invalid("invalid_lease_ip"))?;
-            if !config.overlay_cidr.contains(&ip) {
-                return Err(Error::Invalid("lease_outside_overlay"));
-            }
-            let seconds = (lease.expires_at - now()).num_seconds();
-            if seconds <= 0 {
-                continue;
-            }
-            members.push(format!("{ip} timeout {}s", seconds.min(120)));
-            for resource in &lease.resources {
-                config.validate_resource(resource)?;
-                if !resource.enabled {
-                    continue;
-                }
-                if resource.protocol == "internet" {
-                    internet.push(ip);
-                    rules.push(format!(
-                        "iifname \"{}\" ip saddr {ip} accept",
-                        config.interface
-                    ));
-                    continue;
-                }
-                let protocol = match resource.protocol.as_str() {
-                    "tcp" | "udp" => format!(
-                        "{} dport {{ {} }}",
-                        resource.protocol,
-                        resource
-                            .ports
-                            .iter()
-                            .map(u16::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                    "icmp" => "ip protocol icmp".into(),
-                    _ => return Err(Error::Invalid("invalid_resource_protocol")),
-                };
-                rules.push(format!(
-                    "iifname \"{}\" ip saddr {ip} ip daddr {} {protocol} accept",
-                    config.interface, resource.cidr
-                ));
-            }
-        }
-        for remote in &policy.remote_routes {
-            let controller: std::net::Ipv4Addr = remote
-                .controller_ip
-                .parse()
-                .map_err(|_| Error::Invalid("invalid_remote_route"))?;
-            let host: std::net::Ipv4Addr = remote
-                .host_ip
-                .parse()
-                .map_err(|_| Error::Invalid("invalid_remote_route"))?;
-            if !config.overlay_cidr.contains(&controller)
-                || !config.overlay_cidr.contains(&host)
-                || remote.port < 1024
-            {
-                return Err(Error::Invalid("invalid_remote_route"));
-            }
-            rules.push(format!(
-                "iifname \"{}\" ip saddr {controller} ip daddr {host} tcp dport {} accept",
-                config.interface, remote.port
-            ));
-        }
-        let bypass = if config.bypass.enabled && !internet.is_empty() {
-            format!(
-                "chain mark {{ type filter hook prerouting priority mangle; policy accept; iifname \"{}\" ip saddr {{ {} }} meta mark set 51820; }}",
-                config.interface,
-                internet
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        } else {
-            String::new()
-        };
-        // Replace the owned table atomically, including named sets. A table
-        // flush alone can leave old timeout elements in the leased set.
-        let elements = if members.is_empty() {
-            String::new()
-        } else {
-            format!("elements = {{ {} }};", members.join(", "))
-        };
-        Ok(format!(
-            "add table inet netgo\ndelete table inet netgo\ntable inet netgo {{\nset leased4 {{ type ipv4_addr; flags timeout; {elements} }}\nchain forward {{ type filter hook forward priority -10; policy accept;\niifname \"{}\" ip saddr != @leased4 drop\niifname \"{}\" ct state established,related accept\n{}\niifname \"{}\" drop\n}}\nchain nat {{ type nat hook postrouting priority srcnat; policy accept; ip saddr {} oifname \"{}\" masquerade; }}\n{bypass}\n}}\n",
-            config.interface,
-            config.interface,
-            rules.join("\n"),
-            config.interface,
-            config.overlay_cidr,
-            config.lan_interface
-        ))
     }
     fn credential(stream: &UnixStream) -> Result<u32> {
         use std::os::fd::AsRawFd;
@@ -272,6 +172,7 @@ mod linux {
         network: Option<Network>,
         revision: u64,
         applied: bool,
+        installed: Option<NetworkPolicy>,
         attempts: u32,
         retry_at: Instant,
     }
@@ -282,6 +183,7 @@ mod linux {
                 network: None,
                 revision: 0,
                 applied: false,
+                installed: None,
                 attempts: 0,
                 retry_at: Instant::now(),
             }
@@ -291,18 +193,19 @@ mod linux {
         }
         fn clear(&mut self) -> Result<()> {
             self.applied = false;
+            self.installed = None;
             let empty = NetworkPolicy {
                 revision: self.revision,
-                leases: vec![],
-                remote_routes: vec![],
-                peers: vec![],
+                ..NetworkPolicy::default()
             };
             let reset = self
                 .network
                 .as_mut()
                 .map(|n| n.gateway_policy(&empty, &self.config.site.gateway_ip))
                 .transpose();
-            run_nft(&render(self.config, &empty)?)?;
+            if let Some(batch) = nft::update(self.config, &empty, None)? {
+                run_nft(&batch)?;
+            }
             reset.map(|_| ())
         }
         fn stop(&mut self) {
@@ -340,7 +243,7 @@ mod linux {
             self.retry_at = Instant::now() + Duration::from_secs(1 << self.attempts.min(5));
             self.attempts = self.attempts.saturating_add(1);
         }
-        fn apply(&mut self, policy: NetworkPolicy) -> Result<()> {
+        fn apply(&mut self, mut policy: NetworkPolicy) -> Result<()> {
             if policy.revision < self.revision {
                 return Err(Error::Conflict);
             }
@@ -348,17 +251,21 @@ mod linux {
                 return Err(Error::Unavailable("gateway_recovering"));
             }
             self.applied = false;
-            let script = render(self.config, &policy)?;
+            let batch = nft::update(self.config, &policy, self.installed.as_ref())?;
             let network = self
                 .network
                 .as_mut()
                 .ok_or(Error::Unavailable("gateway_recovering"))?;
-            run_nft(&script)?;
+            if let Some(script) = batch {
+                run_nft(&script)?;
+            }
             network.gateway_policy(&policy, &self.config.site.gateway_ip)?;
             if !network.running() {
                 return Err(Error::Unavailable("gateway_recovering"));
             }
             self.revision = policy.revision;
+            policy.peers = Vec::new();
+            self.installed = Some(policy);
             self.applied = true;
             self.attempts = 0;
             Ok(())
@@ -366,24 +273,19 @@ mod linux {
         fn request(&mut self, stream: &UnixStream) -> Result<()> {
             let mut line = String::new();
             BufReader::new(stream)
-                .take(1_048_577)
+                .take(MAX_POLICY_BYTES as u64 + 1)
                 .read_line(&mut line)?;
-            if line.len() > 1_048_576 || !line.ends_with('\n') {
+            if line.len() > MAX_POLICY_BYTES || !line.ends_with('\n') {
                 return Err(Error::Invalid("invalid_helper_message"));
             }
-            let mut request: serde_json::Value = serde_json::from_str(&line)?;
-            match request["operation"].as_str() {
-                Some("apply") => {
-                    let policy = serde_json::from_value(request["policy"].take())?;
-                    self.apply(policy).inspect_err(|_| {
-                        if !self.applied && self.clear().is_err() {
-                            self.stop();
-                        }
-                    })
-                }
-                Some("clear") => self.clear().inspect_err(|_| self.stop()),
-                Some("status") => Ok(()),
-                _ => Err(Error::Invalid("invalid_helper_operation")),
+            match serde_json::from_str::<HelperRequest>(&line)? {
+                HelperRequest::Apply { policy } => self.apply(*policy).inspect_err(|_| {
+                    if !self.applied && self.clear().is_err() {
+                        self.stop();
+                    }
+                }),
+                HelperRequest::Clear => self.clear().inspect_err(|_| self.stop()),
+                HelperRequest::Status => Ok(()),
             }
         }
         fn serve(&mut self, listener: UnixListener, uid: u32, seed: [u8; 32]) -> Result<()> {

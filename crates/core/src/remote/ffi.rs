@@ -1,15 +1,12 @@
 //! Opaque native ABI. Callers cancel and join run before destroying callback contexts.
 use super::{
-    callbacks::{ClientOptions, HostOptions, string},
+    callbacks::{ClientOptions, HostOptions, copy_options, string},
     device::{Device, DeviceOptions, Identity},
     engine::{Host, HostMode, Viewer, ViewerMode},
     input::InputQueue,
 };
 use netgo_domain::{CAP_VIEW, Error, Result, capabilities_valid, crypto};
-use std::{
-    ffi::{c_char, c_void},
-    sync::Arc,
-};
+use std::{ffi::c_char, sync::Arc};
 mod direct;
 mod inputs;
 pub use direct::*;
@@ -94,19 +91,14 @@ pub unsafe extern "C" fn ng_remote_file_name_valid(name: *const c_char, length: 
     )
 }
 unsafe fn client_options(pointer: *const ClientOptions) -> Result<ClientOptions> {
-    let options = unsafe { pointer.as_ref() }.ok_or(Error::Invalid("invalid_options"))?;
-    if options.struct_size < std::mem::size_of::<ClientOptions>() as u32 || options.abi_version != 4
-    {
-        return Err(Error::Invalid("invalid_options"));
-    }
-    Ok(*options)
+    unsafe { copy_options(pointer, 5) }
+        .filter(|v| v.supports_av1 <= 1)
+        .ok_or(Error::Invalid("invalid_options"))
 }
 unsafe fn host_options(pointer: *const HostOptions) -> Result<HostOptions> {
-    let options = unsafe { pointer.as_ref() }.ok_or(Error::Invalid("invalid_options"))?;
-    if options.struct_size < std::mem::size_of::<HostOptions>() as u32 || options.abi_version != 5 {
-        return Err(Error::Invalid("invalid_options"));
-    }
-    Ok(*options)
+    unsafe { copy_options(pointer, 7) }
+        .filter(|v| v.prefer_av1 <= 1)
+        .ok_or(Error::Invalid("invalid_options"))
 }
 /// # Safety
 /// Pass a valid client options record with NUL-terminated strings and writable `out`.
@@ -119,7 +111,7 @@ pub unsafe extern "C" fn ng_remote_client_create(
     let create = || -> Result<Arc<Viewer>> {
         let options = unsafe { client_options(options) }?;
         Viewer::new(
-            options,
+            unsafe { options.adapter() }?,
             ViewerMode::Site {
                 site: unsafe { string(options.site_id) }?,
                 host: unsafe { string(options.host_id) }?,
@@ -143,7 +135,7 @@ pub unsafe extern "C" fn ng_direct_client_create(
         let identity = unsafe { identity.as_ref() }.ok_or(Error::Invalid("invalid_identity"))?;
         let (endpoint, key) = super::device::parse_invitation(&unsafe { string(invitation) }?)?;
         Viewer::new(
-            options,
+            unsafe { options.adapter() }?,
             ViewerMode::Direct {
                 identity: identity.0.clone(),
                 endpoint,
@@ -207,9 +199,8 @@ pub unsafe extern "C" fn ng_remote_host_create(
     let create = || -> Result<Arc<Host>> {
         let options = unsafe { host_options(options) }?;
         Host::new(
-            options,
+            unsafe { options.adapter() }?,
             HostMode::Site {
-                select: None,
                 site: unsafe { string(options.site_id) }?,
                 name: unsafe { string(options.name) }?,
                 platform: unsafe { string(options.platform) }?,
@@ -221,14 +212,13 @@ pub unsafe extern "C" fn ng_remote_host_create(
 }
 /// # Safety
 /// As for [`ng_remote_host_create`]. Borrow a live identity and NUL-terminated
-/// address during creation. The selection callback must outlive the host run.
+/// address during creation.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_host_create_selective(
+pub unsafe extern "C" fn ng_direct_host_create(
     options: *const HostOptions,
     identity: *const IdentityHandle,
     address: *const c_char,
     port: u16,
-    select: Option<unsafe extern "C" fn(*mut c_void, *const c_char, u32, *mut i64) -> u32>,
     out: *mut *mut HostHandle,
 ) -> i32 {
     let create = || -> Result<Arc<Host>> {
@@ -244,29 +234,15 @@ pub unsafe extern "C" fn ng_direct_host_create_selective(
             return Err(Error::Invalid("invalid_direct_port"));
         }
         Host::new(
-            options,
+            unsafe { options.adapter() }?,
             HostMode::Direct {
                 identity: identity.0.clone(),
                 endpoint: std::net::SocketAddr::new(ip, port),
-                select,
             },
             unsafe { string(options.exchange_directory) }?,
         )
     };
     unsafe { create_handle(out, || create().map(HostHandle)) }
-}
-/// # Safety
-/// As for [`ng_remote_host_create`]. Keep `identity` live and `address`
-/// NUL-terminated during creation.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_direct_host_create(
-    options: *const HostOptions,
-    identity: *const IdentityHandle,
-    address: *const c_char,
-    port: u16,
-    out: *mut *mut HostHandle,
-) -> i32 {
-    unsafe { ng_direct_host_create_selective(options, identity, address, port, None, out) }
 }
 /// # Safety
 /// Run once per live host. Keep its handle and callback context live until return.
@@ -305,9 +281,5 @@ pub unsafe extern "C" fn ng_remote_control_cleanup_timeout(
 ) -> i32 {
     let method = unsafe { string(method) }.unwrap_or_default();
     let path = unsafe { string(path) }.unwrap_or_default();
-    if method == "DELETE" && path.starts_with("/netgo/v3/remote/sessions/") {
-        3000
-    } else {
-        0
-    }
+    super::ports::cleanup_timeout_ms(&method, &path)
 }

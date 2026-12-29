@@ -127,19 +127,21 @@ impl Status {
         self.remote_active = false;
         self.remote_ready = false;
     }
-    fn remote_session_active(&self) -> bool {
-        self.lease
+    fn remote_access(&self) -> RemoteAccess {
+        if self
+            .lease
             .as_ref()
             .is_some_and(|lease| !lease.id.is_empty())
-            && matches!(
-                self.state.as_str(),
-                "connected" | "degraded" | "recovering" | "negotiating"
-            )
+        {
+            connection_access(&self.state)
+        } else {
+            RemoteAccess::Idle
+        }
     }
     fn remote_flags(&mut self) {
-        self.remote_active = self.remote_session_active();
-        self.remote_ready =
-            self.remote_active && matches!(self.state.as_str(), "connected" | "degraded");
+        let access = self.remote_access();
+        self.remote_active = access != RemoteAccess::Idle;
+        self.remote_ready = access == RemoteAccess::Ready;
     }
 }
 struct Connection {
@@ -383,6 +385,7 @@ impl Client {
     async fn remote_snapshot<T>(
         &self,
         site: &str,
+        starting: bool,
         snapshot: impl FnOnce(&Lease) -> T,
     ) -> Result<(Arc<Connection>, T)> {
         let connection = self
@@ -392,11 +395,13 @@ impl Client {
             .clone()
             .ok_or(Error::Unavailable("remote_site_disconnected"))?;
         let status = self.status.borrow();
+        let access = status.remote_access();
         if connection.site != site
             || status.site_id != site
             || status.generation != connection.generation
             || *connection.stop.borrow()
-            || !status.remote_session_active()
+            || access == RemoteAccess::Idle
+            || (starting && access != RemoteAccess::Ready)
         {
             return Err(Error::Unavailable("remote_site_disconnected"));
         }
@@ -411,7 +416,7 @@ impl Client {
         Ok((connection, snapshot(lease)))
     }
     pub async fn remote_context(&self, site: &str) -> Result<Value> {
-        let (connection, lease) = self.remote_snapshot(site, Lease::clone).await?;
+        let (connection, lease) = self.remote_snapshot(site, false, Lease::clone).await?;
         Ok(json!({
             "site_id":site,"user_id":connection.user,"device_id":connection.device,
             "public_key":crypto::encode(connection.key.verifying_key().as_bytes()),
@@ -429,7 +434,11 @@ impl Client {
         if !remote_allowed(method, path) {
             return Err(Error::Invalid("remote_invalid_operation"));
         }
-        let (connection, _) = self.remote_snapshot(site, |_| ()).await?;
+        let starting = matches!(
+            (method, path),
+            ("POST", "/netgo/v4/remote/sessions") | ("PUT", "/netgo/v4/remote/host")
+        );
+        let (connection, _) = self.remote_snapshot(site, starting, |_| ()).await?;
         let mut stop = connection.stop.clone();
         tokio::select! {_=stop.changed()=>Err(Error::Cancelled),result=connection.transport.call(method,path,body,idempotency)=>result}
     }
@@ -437,7 +446,7 @@ impl Client {
         if message.len() != 123 || !message.starts_with(b"NetGo remote possession v1\0") {
             return Err(Error::Invalid("remote_invalid_proof"));
         }
-        let (connection, _) = self.remote_snapshot(site, |_| ()).await?;
+        let (connection, _) = self.remote_snapshot(site, false, |_| ()).await?;
         crypto::decode(&crypto::sign(&connection.key, message))
     }
     pub fn cancel(&self) {

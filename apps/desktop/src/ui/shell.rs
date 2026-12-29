@@ -12,7 +12,8 @@ impl Workspace {
             .border_color(rgb(border))
             .bg(rgb(surface))
     }
-    pub(super) fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+    pub(super) fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
         if self.page != page {
             self.page = page;
             self.message.clear();
@@ -42,7 +43,7 @@ impl Workspace {
                 .when(page == Page::Sharing && self.sharing.is_some(), |v| {
                     v.child(div().size_2().rounded_full().bg(rgb(self.accent())))
                 })
-                .on_click(cx.listener(move |this, _, _, cx| this.navigate(page, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)))
         };
         v_flex()
             .w(px(186.))
@@ -138,7 +139,21 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.quitting {
+            let (bg, _, _, fg, _) = self.colors();
+            return h_flex()
+                .size_full()
+                .bg(rgb(bg))
+                .text_color(rgb(fg))
+                .justify_center()
+                .child("正在结束会话并退出…")
+                .into_any_element();
+        }
+        if std::mem::take(&mut self.reset_filter) {
+            self.host_filter
+                .update(cx, |field, cx| field.set_value("", window, cx));
+        }
         let (bg, _, border, fg, muted) = self.colors();
         let (title, body) = match self.page {
             Page::Devices => ("设备与连接", self.devices(cx).into_any_element()),
@@ -148,92 +163,134 @@ impl Render for Workspace {
             Page::Settings => ("偏好设置", self.settings(cx).into_any_element()),
         };
         let ready = self.sharing_state.status == "remote_host_ready" && self.sharing.is_some();
-        h_flex()
+        v_flex()
             .size_full()
             .bg(rgb(bg))
             .text_color(rgb(fg))
             .text_base()
+            .children(caption::bar(
+                window,
+                caption::workspace_title(self.remote_only),
+                self.colors().1,
+                cx.listener(|this, _, _, cx| this.quit(cx)),
+            ))
             .on_action(|_: &Fullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
             .key_context("Workspace")
-            .on_action(
-                cx.listener(|this, _: &ShowTransfers, _, cx| this.navigate(Page::Transfers, cx)),
-            )
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &ShowTransfers, window, cx| {
+                this.navigate(Page::Transfers, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &SearchDevices, window, cx| {
-                this.navigate(Page::Devices, cx);
-                let field = if this.site_connected() && !this.hosts.is_empty() {
+                this.navigate(Page::Devices, window, cx);
+                let field = if this.site_connected() {
                     &this.host_filter
                 } else {
                     &this.invitation
                 };
                 field.update(cx, |state, cx| state.focus(window, cx));
             }))
-            .child(self.sidebar(cx))
             .child(
-                v_flex()
+                h_flex()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .gap_4()
-                    .p_6()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.sidebar(cx))
                     .child(
-                        h_flex()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .gap_4()
+                            .p_6()
                             .child(
                                 h_flex()
-                                    .gap_2()
-                                    .text_sm()
-                                    .text_color(rgb(muted))
-                                    .child(div().size_2().rounded_full().bg(rgb(if ready {
-                                        self.accent()
-                                    } else {
-                                        muted
-                                    })))
-                                    .child(if ready {
-                                        "本机正在共享"
-                                    } else if self.sharing.is_some() {
-                                        "正在准备共享"
-                                    } else {
-                                        "本机未共享"
-                                    }),
-                            ),
-                    )
-                    .when(!self.message.is_empty(), |v| {
-                        v.child(
-                            h_flex()
-                                .px_3()
-                                .py_2()
-                                .gap_2()
-                                .rounded_lg()
-                                .bg(rgb(if self.dark { 0x333735 } else { 0xfef6e4 }))
-                                .border_1()
-                                .border_color(rgb(border))
-                                .child(div().flex_1().child(self.message.clone()))
-                                .child(Button::new("close-tip").ghost().icon(Symbol::X).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.message.clear();
-                                        cx.notify();
-                                    }),
-                                )),
-                        )
-                    })
-                    .when_some(self.sharing_state.consent.clone(), |v, (id, peer, caps)| {
-                        v.child(self.consent(id, peer, caps, cx))
-                    })
-                    .child(
-                        div()
-                            .id(title)
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(body),
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_2xl()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .text_sm()
+                                            .text_color(rgb(muted))
+                                            .child(
+                                                div().size_2().rounded_full().bg(rgb(if ready {
+                                                    self.accent()
+                                                } else {
+                                                    muted
+                                                })),
+                                            )
+                                            .child(if ready {
+                                                "本机正在共享"
+                                            } else if self.sharing.is_some() {
+                                                "正在准备共享"
+                                            } else {
+                                                "本机未共享"
+                                            }),
+                                    ),
+                            )
+                            .when(!self.message.is_empty(), |v| {
+                                v.child(
+                                    h_flex()
+                                        .px_3()
+                                        .py_2()
+                                        .gap_2()
+                                        .rounded_lg()
+                                        .bg(rgb(if self.dark { 0x333735 } else { 0xfef6e4 }))
+                                        .border_1()
+                                        .border_color(rgb(border))
+                                        .child(div().flex_1().child(self.message.clone()))
+                                        .child(
+                                            Button::new("close-tip")
+                                                .ghost()
+                                                .icon(Symbol::X)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.message.clear();
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                            })
+                            .when_some(
+                                self.sharing_state.consent.clone(),
+                                |v, (id, peer, caps, seconds)| {
+                                    v.child(self.consent(id, peer, caps, seconds, cx))
+                                },
+                            )
+                            .child(
+                                div()
+                                    .id(title)
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .child(body),
+                            )
+                            .when(self.site_connected(), |v| {
+                                let data = &self.site_status.data;
+                                v.child(
+                                    h_flex()
+                                        .gap_3()
+                                        .flex_wrap()
+                                        .text_sm()
+                                        .text_color(rgb(muted))
+                                        .child(div().text_color(rgb(self.accent())).child("已连接"))
+                                        .child(data.ip.clone())
+                                        .child(connection::path_label(&self.site_status.path))
+                                        .when(!data.stats_stale, |bar| {
+                                            bar.child(format!(
+                                                "↓ {}    ↑ {}",
+                                                connection::rate(data.rx),
+                                                connection::rate(data.tx)
+                                            ))
+                                        }),
+                                )
+                            }),
                     ),
             )
+            .into_any_element()
     }
 }

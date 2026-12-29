@@ -11,13 +11,13 @@ struct Rule {
 #[derive(Default)]
 struct Access {
     internet: bool,
-    rules: Vec<Rule>,
+    rules: Vec<Arc<Rule>>,
 }
 impl Access {
-    fn compile(resources: &[Resource]) -> Result<Self> {
+    fn compile<'a>(resources: impl Iterator<Item = (&'a str, &'a str, &'a [u16])>) -> Result<Self> {
         let mut access = Self::default();
-        for resource in resources.iter().filter(|r| r.enabled) {
-            let protocol = match resource.protocol.as_str() {
+        for (protocol, cidr, ports) in resources {
+            let protocol = match protocol {
                 "internet" => {
                     access.internet = true;
                     continue;
@@ -27,17 +27,26 @@ impl Access {
                 "udp" => 17,
                 _ => return Err(Error::Invalid("invalid_resource_protocol")),
             };
-            let net = resource
-                .cidr
+            let net = cidr
                 .parse()
                 .map_err(|_| Error::Invalid("invalid_resource_cidr"))?;
-            let mut ports = resource.ports.clone();
+            let mut ports = ports.to_vec();
             ports.sort_unstable();
-            access.rules.push(Rule {
+            access.rules.push(Arc::new(Rule {
                 net,
                 protocol,
                 ports,
-            });
+            }));
+        }
+        Ok(access)
+    }
+
+    fn from_indices(indices: &[usize], rules: &[Self]) -> Result<Self> {
+        let mut access = Self::default();
+        for &index in indices {
+            let rule = rules.get(index).ok_or(Error::Invalid("invalid_resource"))?;
+            access.internet |= rule.internet;
+            access.rules.extend(rule.rules.iter().cloned());
         }
         Ok(access)
     }
@@ -88,7 +97,12 @@ impl Filter {
             deadline,
             scope: Scope::Client {
                 local,
-                access: Access::compile(resources)?,
+                access: Access::compile(
+                    resources
+                        .iter()
+                        .filter(|r| r.enabled)
+                        .map(|r| (r.protocol.as_str(), r.cidr.as_str(), r.ports.as_slice())),
+                )?,
             },
             routes: routes(remote)?,
         })
@@ -98,6 +112,17 @@ impl Filter {
         let mut leases = HashMap::with_capacity(policy.leases.len());
         let wall = now().timestamp_millis();
         let tick = clock::millis();
+        let compiled: Vec<_> = policy
+            .rules
+            .iter()
+            .map(|r| {
+                Access::compile(std::iter::once((
+                    r.protocol.as_str(),
+                    r.cidr.as_str(),
+                    r.ports.as_slice(),
+                )))
+            })
+            .collect::<Result<_>>()?;
         for lease in &policy.leases {
             let ttl = lease
                 .expires_at
@@ -107,7 +132,10 @@ impl Filter {
             if leases
                 .insert(
                     ip(&lease.ip)?,
-                    (tick.saturating_add(ttl), Access::compile(&lease.resources)?),
+                    (
+                        tick.saturating_add(ttl),
+                        Access::from_indices(&lease.rules, &compiled)?,
+                    ),
                 )
                 .is_some()
             {

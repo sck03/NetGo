@@ -1,11 +1,10 @@
-//! UI-independent session ownership. Native callbacks publish state through a watch channel.
-use libloading::Library;
+//! UI-independent session ownership. Sessions publish state through a watch channel.
 use netgo_core::{
     remote::{
-        callbacks::{ClientOptions, HostOptions},
         device::{Device, DeviceOptions},
         engine::{Host, HostMode, Viewer, ViewerMode},
         input::InputQueue,
+        ports::{Allowed, Controller, Endpoint, Sharer},
     },
     rpc::AgentClient,
     vault::{NativeVault, Vault},
@@ -23,27 +22,27 @@ use std::{
 };
 use tokio::sync::watch;
 
-pub struct Frame {
-    pub width: u32,
-    pub height: u32,
-    pub sequence: u64,
-    pub bytes: Mutex<Option<Vec<u8>>>,
-}
+mod frames;
+use frames::Frames;
 #[derive(Clone, Default)]
 pub struct SessionState {
     pub status: String,
     pub capabilities: u32,
-    pub frame: Option<Arc<Frame>>,
     pub finished: bool,
-    pub consent: Option<(u64, String, u32)>,
+    pub consent: Option<(u64, String, u32, u64)>,
 }
 mod callbacks;
-mod media;
 mod platform;
 
-use callbacks::{active, client_options, host_options, select_access};
-pub use media::Display;
-use media::Media;
+use callbacks::Adapter;
+pub use netgo_media::Display;
+
+#[derive(Clone, Copy, Default)]
+pub struct ShareSettings {
+    pub quality: u32,
+    pub display: u64,
+    pub prefer_av1: bool,
+}
 use platform::{DeviceStore, MemoryVault, hostname, read_device, startup, write_device};
 pub struct Runtime {
     pub root: PathBuf,
@@ -94,10 +93,11 @@ impl Runtime {
             site,
             stop: AtomicBool::new(false),
             state,
+            frames: Arc::new(Frames::default()),
             input: InputQueue::default(),
-            media: Mutex::new(None),
             events: Mutex::default(),
             access: Mutex::default(),
+            decision: std::sync::Condvar::new(),
         })
     }
     pub fn view(
@@ -107,7 +107,7 @@ impl Runtime {
         caps: u32,
     ) -> Result<RemoteJob> {
         let context = self.context(site.as_ref().map(|v| v.0.clone()));
-        let options = client_options(&context, caps);
+        let options = Arc::new(Adapter::viewer(context.clone(), caps));
         let mode = if let Some((site, host)) = site {
             ViewerMode::Site { site, host }
         } else {
@@ -135,7 +135,7 @@ impl Runtime {
         })
     }
     pub fn displays() -> Result<Vec<Display>> {
-        Media::displays()
+        netgo_media::displays()
     }
 
     pub fn share(
@@ -144,14 +144,11 @@ impl Runtime {
         site: Option<String>,
         caps: u32,
         unattended: bool,
-        quality: u32,
-        display: u64,
+        settings: ShareSettings,
     ) -> Result<RemoteJob> {
         let context = self.context(site.clone());
-        let options = host_options(&context, caps, unattended);
         let mode = if let Some(site) = site {
             HostMode::Site {
-                select: Some(select_access),
                 site,
                 name: hostname(),
                 platform: if cfg!(windows) {
@@ -172,7 +169,6 @@ impl Runtime {
                         .map_err(|_| Error::Invalid("numeric_direct_address_required"))?,
                     29991,
                 ),
-                select: Some(select_access),
             }
         };
         let directory = self.root.join("exchange");
@@ -182,29 +178,22 @@ impl Runtime {
         let owned = context.clone();
         let thread = std::thread::spawn(move || {
             let result = (|| -> Result<()> {
-                let mut actual = caps;
-                let pointer = Arc::as_ptr(&owned).cast_mut().cast();
-                let prepared = owned.with_media(|media| unsafe {
-                    if (media.configure)(media.handle, quality, display) != 0 {
-                        return -1;
-                    }
-                    (media.prepare)(media.handle, caps, Some(active), pointer, &mut actual)
-                })?;
-                if prepared != 0 || !netgo_domain::capabilities_valid(actual) || actual & !caps != 0
-                {
-                    return Err(Error::Unavailable("remote_capture_unavailable"));
-                }
-                let mut options = options;
-                options.capabilities = actual;
+                let options = Arc::new(Adapter::host(owned.clone(), caps, unattended, settings)?);
                 let host = Host::new(options, mode, directory.to_string_lossy().into_owned())?;
-                if owned.stop.load(Ordering::Acquire) {
-                    host.stop.cancel();
-                    return Ok(());
+                {
+                    let mut slot = worker
+                        .lock()
+                        .map_err(|_| Error::Invalid("sharing_failed"))?;
+                    if owned.stop.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    *slot = Some(host.clone());
                 }
-                *worker
-                    .lock()
-                    .map_err(|_| Error::Invalid("sharing_failed"))? = Some(host.clone());
-                netgo_core::runtime().block_on(host.run())
+                let result = netgo_core::runtime().block_on(host.run());
+                if let Ok(mut slot) = worker.lock() {
+                    *slot = None;
+                }
+                result
             })();
             owned.finish(result);
         });
@@ -225,28 +214,20 @@ pub struct Context {
     pub site: Option<String>,
     pub stop: AtomicBool,
     pub state: watch::Sender<SessionState>,
+    pub frames: Arc<Frames>,
     pub input: InputQueue,
-    media: Mutex<Option<Media>>,
     events: Mutex<VecDeque<Value>>,
     access: Mutex<AccessRequest>,
+    decision: std::sync::Condvar,
 }
 impl Context {
-    fn with_media<T>(&self, operation: impl FnOnce(&mut Media) -> T) -> Result<T> {
-        let mut media = self
-            .media
-            .lock()
-            .map_err(|_| Error::Unavailable("platform_media_unavailable"))?;
-        if media.is_none() {
-            *media = Some(Media::new()?);
-        }
-        Ok(operation(media.as_mut().expect("created")))
-    }
     pub fn decide(&self, id: u64, caps: u32, days: u32) {
         if let Ok(mut access) = self.access.lock()
             && access.id == id
             && access.choice.is_none()
         {
             access.choice = Some((caps, days));
+            self.decision.notify_one();
         }
     }
     pub fn take_events(&self) -> VecDeque<Value> {
@@ -264,11 +245,10 @@ impl Context {
         self.state.send_modify(|_| {});
     }
     fn finish(&self, result: Result<()>) {
-        self.media.lock().ok().and_then(|mut media| media.take());
+        self.stop.store(true, Ordering::Release);
         self.state.send_modify(|state| {
             state.finished = true;
             state.consent = None;
-            state.frame = None;
             state.capabilities = 0;
             state.status = match result {
                 Ok(()) | Err(Error::Cancelled) => "remote_disconnected".into(),
@@ -301,7 +281,15 @@ impl RemoteJob {
         }
     }
     pub fn stop(&self) {
-        self.context.stop.store(true, Ordering::Release);
+        {
+            let _access = self
+                .context
+                .access
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.context.stop.store(true, Ordering::Release);
+            self.context.decision.notify_all();
+        }
         match &self.owner {
             Owner::Viewer(viewer) => viewer.stop.cancel(),
             Owner::Host(host) => {
@@ -318,9 +306,47 @@ impl Drop for RemoteJob {
     fn drop(&mut self) {
         self.stop();
         if let Some(thread) = self.thread.take() {
-            std::thread::spawn(move || {
+            // Every UI removal must cancel its session without waiting for
+            // capture, codec or network teardown on the event thread.
+            netgo_core::runtime().spawn_blocking(move || {
                 let _ = thread.join();
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn dropping_a_job_cancels_and_wakes_a_pending_consent_request() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.cache/tests/desktop-lifecycle")
+            .join(std::process::id().to_string());
+        let runtime = Runtime::new(root.clone(), true).unwrap();
+        let context = runtime.context(None);
+        let worker = context.clone();
+        let (completed, received) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let access = worker.access.lock().unwrap();
+            let _access = worker
+                .decision
+                .wait_while(access, |_| !worker.stop.load(Ordering::Acquire))
+                .unwrap();
+            completed.send(()).unwrap();
+        });
+        drop(RemoteJob {
+            context: context.clone(),
+            owner: Owner::Host(Arc::default()),
+            thread: Some(thread),
+        });
+        received
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("dropping a session must wake pending consent and stop its worker");
+        assert!(context.stop.load(Ordering::Acquire));
+        drop(context);
+        drop(runtime);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

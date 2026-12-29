@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 struct Gate;
 impl crate::gateway::Gateway for Gate {
-    fn apply(&self, _: &NetworkPolicy) -> Result<()> {
+    fn apply(&self, _: &crate::gateway::Delivery) -> Result<()> {
         Ok(())
     }
     fn fail_closed(&self) -> Result<()> {
@@ -113,10 +113,52 @@ fn principal(service: &Service, auth: &Value) -> Principal {
     .unwrap()
 }
 #[test]
+fn gateway_groups_rules_and_renews_only_the_timeout_set() {
+    let service = setup();
+    let make = |ip: &str| Lease {
+        id: ip.to_owned(),
+        user_id: "owner".into(),
+        device_id: ip.to_owned(),
+        peer_id: ip.to_owned(),
+        ip: ip.into(),
+        generation: 1,
+        expires_at: now() + chrono::Duration::seconds(30),
+        resources: vec![Resource {
+            id: "intranet".into(),
+            name: "LAN".into(),
+            enabled: true,
+            cidr: "192.168.1.0/24".into(),
+            protocol: "tcp".into(),
+            ports: vec![443],
+            ..Default::default()
+        }],
+    };
+    let leases = || vec![make("100.96.0.2"), make("100.96.0.3")];
+    let installed = NetworkPolicy::build(1, leases(), vec![], vec![]);
+    assert_eq!(installed.rules.len(), 1);
+    let update =
+        |p: &NetworkPolicy| crate::gateway::nft::update(&service.config, p, Some(&installed));
+    let full = crate::gateway::nft::update(&service.config, &installed, None)
+        .unwrap()
+        .unwrap();
+    assert!(full.contains("ip saddr { 100.96.0.2, 100.96.0.3 } ip daddr 192.168.1.0/24"));
+    assert!(update(&installed).unwrap().is_none());
+    let mut next = NetworkPolicy::build(2, leases(), vec![], vec![]);
+    next.leases[0].expires_at += chrono::Duration::seconds(5);
+    let delta = update(&next).unwrap().unwrap();
+    assert!(delta.starts_with("flush set inet netgo leased4\nadd element"));
+    assert!(!delta.contains("delete table"));
+    next.leases[0].rules.clear();
+    assert!(update(&next).unwrap().unwrap().contains("delete table"));
+    next.leases[0].rules.push(999);
+    assert!(update(&next).is_err());
+}
+
+#[test]
 fn delivery_failure_releases_only_the_new_lease() {
     struct Offline;
     impl crate::gateway::Gateway for Offline {
-        fn apply(&self, _: &NetworkPolicy) -> Result<()> {
+        fn apply(&self, _: &crate::gateway::Delivery) -> Result<()> {
             Err(Error::Unavailable("test_offline"))
         }
         fn fail_closed(&self) -> Result<()> {
@@ -137,9 +179,25 @@ fn delivery_failure_releases_only_the_new_lease() {
         Err(Error::Forbidden)
     ));
     service.gate = Arc::new(Gate);
-    service
+    let lease = service
         .acquire_lease(&client, &peer.id, 2, false, &crypto::id())
         .unwrap();
+    service.gate = Arc::new(Offline);
+    let receipt = service.revoke_lease(&client, &lease.id, true).unwrap();
+    assert_eq!(receipt["result"]["revoked"], true);
+    let committed = transaction(service.repository.as_ref(), false, |unit| {
+        unit.revision(false)
+    })
+    .unwrap();
+    assert_eq!(receipt["pending_revision"], committed);
+    assert!(matches!(
+        service.network_peers(&client),
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        service.policy_change(|_| Err(Error::EditConflict)),
+        Err(Error::EditConflict)
+    ));
 }
 #[test]
 fn lease_renewals_coalesce_and_revocation_is_terminal() {
@@ -238,19 +296,35 @@ fn stop_sharing_releases_reservations_and_preserves_the_next_boot() {
             },
         )
         .unwrap();
-    let inventory = || service.inventory(&viewer, "", Some(id), false).unwrap();
-    let reserve = |generation| {
+    let inventory = || {
+        service
+            .inventory_search(&viewer, "", None, false, "STUDIO")
+            .unwrap()
+    };
+    assert_eq!(
+        service
+            .inventory_search(&viewer, "", None, false, "other")
+            .unwrap()["hosts"],
+        json!([])
+    );
+    let reserve = |key: &str| {
         service.acquire_remote(
             &viewer,
             RemoteRequest {
                 host_id: id.clone(),
-                generation,
                 capabilities: CAP_VIEW,
             },
-            &crypto::id(),
+            key,
         )
     };
-    let pending = reserve(1).unwrap();
+    let key = crypto::id();
+    let pending = reserve(&key).unwrap();
+    assert_eq!(pending.session.generation, 1);
+    assert_eq!(reserve(&key).unwrap().session.id, pending.session.id);
+    assert!(matches!(
+        reserve(&crypto::id()),
+        Err(Error::Unavailable("remote_host_busy"))
+    ));
     assert_eq!(inventory()["hosts"][0]["status"], "busy");
     assert!(service.disable_host(&viewer, id, &old).is_err());
     for _ in 0..2 {
@@ -258,10 +332,10 @@ fn stop_sharing_releases_reservations_and_preserves_the_next_boot() {
         let page = inventory();
         assert_eq!(page["hosts"][0]["status"], "disabled");
         assert_eq!(page["hosts"][0]["revision"], 2);
-        assert_eq!(page["sessions"], json!([]));
+        assert_eq!(page.as_object().unwrap().len(), 2);
     }
     assert!(service.heartbeat_host(&host, id, &old).is_err());
-    assert!(matches!(reserve(2), Err(Error::Forbidden)));
+    assert!(matches!(reserve(&crypto::id()), Err(Error::Forbidden)));
     let closed: RemoteSession = transaction(service.repository.as_ref(), false, |unit| {
         netgo_store::get(unit, Kind::Remote, &pending.session.id)
     })
@@ -273,7 +347,9 @@ fn stop_sharing_releases_reservations_and_preserves_the_next_boot() {
     assert!(service.heartbeat_host(&host, id, &old).is_err());
     service.heartbeat_host(&host, id, &new).unwrap();
     assert_eq!(inventory()["hosts"][0]["status"], "ready");
-    assert_eq!(reserve(2).unwrap().session.host_boot, new);
+    let next = reserve(&crypto::id()).unwrap().session;
+    assert_eq!(next.generation, 2);
+    assert_eq!(next.host_boot, new);
 }
 
 #[test]
@@ -373,11 +449,11 @@ fn signed_authentication_replay_and_refresh_response_recovery() {
     let stamp = now().timestamp().to_string();
     let nonce = crypto::id();
     let message =
-        crypto::request_message("GET", "/netgo/v3/admin/summary", &stamp, &nonce, &[], token);
+        crypto::request_message("GET", "/netgo/v4/admin/summary", &stamp, &nonce, &[], token);
     let signature = crypto::sign(&key, message.as_bytes());
     let request = crate::auth::SignedRequest {
         method: "GET",
-        uri: "/netgo/v3/admin/summary",
+        uri: "/netgo/v4/admin/summary",
         token,
         stamp: &stamp,
         nonce: &nonce,
@@ -392,7 +468,7 @@ fn signed_authentication_replay_and_refresh_response_recovery() {
     let body = serde_json::to_vec(&json!({"refresh_token":refresh})).unwrap();
     let message = crypto::request_message(
         "POST",
-        "/netgo/v3/auth/refresh",
+        "/netgo/v4/auth/refresh",
         &stamp,
         &nonce,
         &body,
@@ -400,7 +476,7 @@ fn signed_authentication_replay_and_refresh_response_recovery() {
     );
     let request = crate::auth::SignedRequest {
         method: "POST",
-        uri: "/netgo/v3/auth/refresh",
+        uri: "/netgo/v4/auth/refresh",
         token,
         stamp: &stamp,
         nonce: &nonce,

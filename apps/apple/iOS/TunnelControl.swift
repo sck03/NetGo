@@ -17,15 +17,19 @@ final class TunnelControl {
     private static func controlError(_ code: String) -> NSError {
         NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: code])
     }
-    func send(_ method: String, _ path: String, _ body: String,
-                      active: RemoteActivity, timeout: TimeInterval) throws -> String {
+    func send(_ operation: [String: Any], active: RemoteActivity, timeout: TimeInterval) throws -> Data {
         guard active() else { throw Self.controlError("control_cancelled") }
         guard let session = snapshot(),
               session.status == .connected || session.status == .reasserting else {
             throw Self.controlError("remote_site_disconnected")
         }
         let id = UUID().uuidString
-        let request = try JSONSerialization.data(withJSONObject: ["id": id, "method": method, "path": path, "body": body])
+        var envelope = operation
+        envelope["id"] = id
+        let request = try JSONSerialization.data(withJSONObject: envelope, options: .withoutEscapingSlashes)
+        guard request.count <= 2 * ClientContract.maxRequestBytes + 4096 else {
+            throw Self.controlError("request_too_large")
+        }
         let signal = DispatchSemaphore(value: 0), response = TunnelResponse()
         try session.sendProviderMessage(request) { data in response.store(data); signal.signal() }
         var completed = false
@@ -46,7 +50,7 @@ final class TunnelControl {
         if let error = try ControlResponse.operationError(data) {
             throw Self.controlError(error)
         }
-        return String(decoding: data, as: UTF8.self)
+        return data
     }
 }
 

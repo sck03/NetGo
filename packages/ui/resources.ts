@@ -63,5 +63,14 @@ export function resourcePayload(form: ResourceForm): Resource {
     return port
   }))]
   if (ports.length > 64) throw Error('单个资源最多配置 64 个端口')
+  ports.sort((a, b) => a - b)
   return { id: form.id, name, cidr, protocol: form.protocol, ports, enabled: form.enabled, edit_token: form.edit_token }
+}
+
+export function resourceAccessChanged(previous: Resource, form: ResourceForm): boolean {
+  try {
+    const next = resourcePayload(form)
+    return next.enabled !== previous.enabled || next.protocol !== previous.protocol ||
+      next.cidr !== previous.cidr || next.ports.join() !== previous.ports.join()
+  } catch { return false }
 }

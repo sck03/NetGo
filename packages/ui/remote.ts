@@ -18,7 +18,8 @@ export function sessionPermissions(access: LiveSession | HistorySession) {
   // is never evidence that the requested permissions were granted.
   const confirmation = access.activated_at
     ? new Date(access.activated_at).toLocaleString()
-    : !history ? '尚未确认' : access.close_reason === 'declined' ? '已拒绝' : '无确认记录'
+    : !history ? '尚未确认' : access.close_reason === 'declined' ? '已拒绝'
+      : access.close_reason === 'consent_timeout' ? '确认超时' : '无确认记录'
   return [
     ['申请', permissionLabel(access.requested_capabilities)],
     ['策略上限', permissionLabel(access.policy_capabilities)],
@@ -31,6 +32,8 @@ export function hostStatusLabel(status: string): string {
   return ({ ready: '主机就绪', busy: '正在使用', offline: '主机失联', disabled: '共享已关闭', vpn_disconnected: 'VPN 未连接' } as Record<string, string>)[status] ?? '状态未知'
 }
 const closeReasons = new Map([
+  ['consent_timeout', '等待主机确认超时'],
+  ['gateway_apply_failed', '网关策略下发失败'],
   ['declined', '被控端拒绝连接'], ['setup_failed', '会话初始化失败'],
   ['capture_failed', '被控端画面采集失败'], ['decoder_failed', '主控端画面解码失败'],
   ['controller_closed', '主控端结束'], ['host_closed', '被控端结束'], ['admin_stopped', '管理员停止'],

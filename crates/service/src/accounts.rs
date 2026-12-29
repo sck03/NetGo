@@ -148,7 +148,7 @@ impl Service {
         })
     }
     pub fn update_user(&self, principal: &Principal, id: &str, input: UpdateUser) -> Result<Value> {
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.policy_change(|unit| {
             let actor = Self::principal(unit, &principal.token_hash, true)?;
             let mut user: User = get(unit, Kind::User, id)?;
             if user.edit_revision != input.edit_revision {
@@ -204,7 +204,7 @@ impl Service {
         })
     }
     pub fn delete_user(&self, principal: &Principal, id: &str, revision: u64) -> Result<Value> {
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.policy_change(|unit| {
             let actor = Self::principal(unit, &principal.token_hash, true)?;
             let user: User = get(unit, Kind::User, id)?;
             if revision != user.edit_revision {
@@ -248,7 +248,7 @@ impl Service {
         })
     }
     pub fn delete_device(&self, principal: &Principal, id: &str) -> Result<Value> {
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.policy_change(|unit| {
             let actor = Self::principal(unit, &principal.token_hash, true)?;
             self.delete_device_in(unit, id)?;
             Self::audit(unit, &actor.user.id, "device.delete", id)?;
@@ -300,7 +300,7 @@ impl Service {
         resource.id = id.into();
         resource.normalize();
         self.config.validate_resource(&resource)?;
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.policy_change(|unit| {
             let actor = Self::principal(unit, &principal.token_hash, true)?;
             let mut access_changed = false;
             if let Some(old) = unit.get(Kind::Resource, id)? {
@@ -328,7 +328,7 @@ impl Service {
         })
     }
     pub fn delete_resource(&self, principal: &Principal, id: &str, token: &str) -> Result<Value> {
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.policy_change(|unit| {
             let actor = Self::principal(unit, &principal.token_hash, true)?;
             let resource: Resource = get(unit, Kind::Resource, id)?;
             if token.is_empty() || token != resource.edit_token {
@@ -351,12 +351,30 @@ impl Service {
             Ok(json!({"deleted":true}))
         })
     }
-    pub fn admin_state(&self, principal: &Principal, after: &str, kind: &str) -> Result<Value> {
+    pub fn admin_state(
+        &self,
+        principal: &Principal,
+        after: &str,
+        section: &str,
+        search: &str,
+        status: &str,
+    ) -> Result<Value> {
+        let kind = match (section, status) {
+            ("users", "" | "active" | "disabled" | "expired") => Kind::User,
+            ("resources", "" | "enabled" | "disabled") => Kind::Resource,
+            _ => return Err(Error::Invalid("invalid_request")),
+        };
         transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;
             let mut page = AdminPageState::default();
-            if kind != "resources" {
-                let rows: Vec<User> = list(unit, Kind::User, None, after, 51)?;
+            let query = Selection::Catalog {
+                kind,
+                after,
+                search,
+                status,
+            };
+            if matches!(kind, Kind::User) {
+                let rows: Vec<User> = select(unit, query)?;
                 if rows.len() > 50 {
                     page.next_after = rows[49].id.clone();
                 }
@@ -377,7 +395,7 @@ impl Service {
                     page.users.insert(user.id.clone(), user.into());
                 }
             } else {
-                let rows: Vec<Resource> = list(unit, Kind::Resource, None, after, 51)?;
+                let rows: Vec<Resource> = select(unit, query)?;
                 if rows.len() > 50 {
                     page.next_after = rows[49].id.clone();
                 }

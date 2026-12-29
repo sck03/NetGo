@@ -65,6 +65,8 @@ impl Workspace {
             .is_err()
         {
             self.message = "无法保存收藏，请检查数据目录".into();
+        } else {
+            self.update_rows();
         }
         cx.notify();
     }

@@ -1,4 +1,4 @@
-//! Pinned TLS 1.3 and bounded NGR5 framing. Only complete pictures reach a decoder.
+//! Pinned TLS 1.3 and bounded NGR6 framing. Only complete pictures reach a decoder.
 use ed25519_dalek::{SigningKey, pkcs8::EncodePrivateKey};
 use netgo_domain::{Error, Result};
 use rustls::{
@@ -19,7 +19,9 @@ pub const HELLO: u32 = 1;
 pub const CHALLENGE: u32 = 2;
 pub const PROOF: u32 = 3;
 pub const ACCEPTED: u32 = 4;
-pub const VIDEO: u32 = 5;
+/// Local capture callback tag. Never valid as an on-wire message.
+pub const CAPTURE_VIDEO: u32 = 5;
+const MAGIC: &[u8; 4] = b"NGR6";
 pub const INPUT: u32 = 6;
 pub const RENEW: u32 = 7;
 pub const CLOSE: u32 = 8;
@@ -34,7 +36,9 @@ pub const FRAGMENT: u32 = 16;
 pub const FILE_WRITE: u32 = 17;
 pub const FILE_DATA: u32 = 18;
 pub const FILE_METADATA: usize = 1024;
-pub const MAX_PICTURE: usize = 4 * 1024 * 1024;
+pub const DECODER_READY: u32 = 19;
+pub const PERMISSIONS: u32 = 20;
+pub use netgo_domain::media::MAX_PICTURE;
 pub const FRAGMENT_BYTES: usize = 32768;
 #[derive(Clone, Debug)]
 pub struct Message {
@@ -213,7 +217,7 @@ impl Connection {
                 expected: host,
                 provider,
             }));
-        let tls = if let Some(identity) = identity {
+        let mut tls = if let Some(identity) = identity {
             let (certificate, key) = certificate(identity)?;
             builder
                 .with_client_auth_cert(certificate, key)
@@ -221,6 +225,7 @@ impl Connection {
         } else {
             builder.with_no_client_auth()
         };
+        tls.alpn_protocols.push(MAGIC.to_vec());
         let stream = TcpStream::connect(address)
             .await
             .map_err(|e| Error::Transport(e.to_string()))?;
@@ -229,6 +234,9 @@ impl Connection {
             .connect(ServerName::IpAddress(address.ip().into()), stream)
             .await
             .map_err(|e| Error::Transport(e.to_string()))?;
+        if stream.get_ref().1.alpn_protocol() != Some(MAGIC) {
+            return Err(Error::Protocol);
+        }
         let mut channel = [0; 32];
         stream
             .get_ref()
@@ -258,9 +266,10 @@ impl Listener {
             builder.with_no_client_auth()
         };
         let (certificate, key) = certificate(identity)?;
-        let tls = builder
+        let mut tls = builder
             .with_single_cert(certificate, key)
             .map_err(|e| Error::Transport(e.to_string()))?;
+        tls.alpn_protocols.push(MAGIC.to_vec());
         Ok(Self {
             listener: TcpListener::bind(address).await?,
             acceptor: TlsAcceptor::from(Arc::new(tls)),
@@ -276,6 +285,9 @@ impl Listener {
             .await
             .map_err(|_| Error::Unavailable("remote_handshake_timeout"))?
             .map_err(|e| Error::Transport(e.to_string()))?;
+        if stream.get_ref().1.alpn_protocol() != Some(MAGIC) {
+            return Err(Error::Protocol);
+        }
         let peer = stream
             .get_ref()
             .1
@@ -308,12 +320,20 @@ async fn send_authorized<W: AsyncWrite + Unpin>(
 ) -> Result<()> {
     validate(message.kind, message.body.len())?;
     let mut header = [0; 12];
-    header[..4].copy_from_slice(b"NGR5");
+    header[..4].copy_from_slice(MAGIC);
     header[4..8].copy_from_slice(&message.kind.to_be_bytes());
     header[8..12].copy_from_slice(&(message.body.len() as u32).to_be_bytes());
     let started = crate::clock::millis();
-    for chunk in std::iter::once(header.as_slice()).chain(message.body.chunks(16384)) {
-        if !allowed(message) {
+    // Discard revoked queued work before writing its header. Once any part of
+    // the frame is on the wire, interruption requires resetting the stream.
+    if !allowed(message) {
+        return Ok(());
+    }
+    for (index, chunk) in std::iter::once(header.as_slice())
+        .chain(message.body.chunks(16384))
+        .enumerate()
+    {
+        if index > 0 && !allowed(message) {
             return Err(Error::Forbidden);
         }
         let write = writer.write_all(chunk);
@@ -337,7 +357,7 @@ pub async fn receive<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message> {
     reader.read_exact(&mut header[..1]).await?;
     tokio::time::timeout(Duration::from_secs(3), async {
         reader.read_exact(&mut header[1..]).await?;
-        if &header[..4] != b"NGR5" {
+        if &header[..4] != MAGIC {
             return Err(Error::Protocol);
         }
         let kind = u32::from_be_bytes(header[4..8].try_into().expect("header"));
@@ -351,11 +371,14 @@ pub async fn receive<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message> {
     .map_err(|_| Error::Unavailable("remote_transport_timeout"))?
 }
 fn validate(kind: u32, length: usize) -> Result<()> {
-    if !(HELLO..=FILE_DATA).contains(&kind)
+    if !(HELLO..=PERMISSIONS).contains(&kind)
+        || (kind == PERMISSIONS && length != 4)
+        || (kind == DECODER_READY && length != 1)
         || (matches!(kind, FILE_WRITE | FILE_DATA)
             && !(3..=2 + FILE_METADATA + super::files::CHUNK).contains(&length))
-        || length > MAX_PICTURE
-        || (kind != VIDEO && length > 65536)
+        || kind == CAPTURE_VIDEO
+        || length > 65536
+        || (kind == AUDIO && (!(4..=3840).contains(&length) || !length.is_multiple_of(4)))
         || (kind == KEYFRAME && length != 0)
         || (kind == FRAGMENT && !(9..=FRAGMENT_BYTES + 8).contains(&length))
     {
@@ -365,7 +388,9 @@ fn validate(kind: u32, length: usize) -> Result<()> {
 }
 pub struct Channels {
     pub urgent: mpsc::Sender<Message>,
-    pub bulk: mpsc::Sender<Message>,
+    pub files: mpsc::Sender<Message>,
+    pub audio: mpsc::Sender<Message>,
+    pub video: mpsc::Sender<Message>,
     pub incoming: mpsc::Receiver<Result<Message>>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -376,7 +401,13 @@ impl Channels {
     ) -> Self {
         let (mut reader, mut writer) = tokio::io::split(stream);
         let (urgent, mut high) = mpsc::channel::<Message>(64);
-        let (bulk, mut low) = mpsc::channel::<Message>(32);
+        let (files, mut file_rx) = mpsc::channel::<Message>(8);
+        let (audio, mut audio_rx) = mpsc::channel::<Message>(3);
+        let (video, video_rx) = mpsc::channel::<Message>(1);
+        let mut pictures = Pictures {
+            queue: video_rx,
+            pending: None,
+        };
         let (sender, incoming) = mpsc::channel(32);
         let errors = sender.clone();
         let read = crate::runtime().spawn(async move {
@@ -389,11 +420,26 @@ impl Channels {
             }
         });
         let write = crate::runtime().spawn(async move {
+            let mut priority_burst = 0u8;
             loop {
-                let message = tokio::select! {
+                // Reserve service for bulk traffic even during continuous input.
+                // Select independently between file blocks and picture fragments.
+                let priority = priority_burst < 8 || (file_rx.is_empty() && pictures.is_empty());
+                let (message, high_priority) = tokio::select! {
                     biased;
-                    message = high.recv() => message,
-                    message = low.recv() => message,
+                    message = high.recv(), if priority => (message, true),
+                    message = audio_rx.recv(), if priority => (message, true),
+                    message = async {
+                        tokio::select! {
+                            message = file_rx.recv() => message,
+                            message = pictures.next() => message,
+                        }
+                    } => (message, false),
+                };
+                priority_burst = if high_priority {
+                    priority_burst.saturating_add(1)
+                } else {
+                    0
                 };
                 let Some(message) = message else { break };
                 if let Err(error) = send_authorized(&mut writer, &message, allowed.as_ref()).await {
@@ -407,7 +453,9 @@ impl Channels {
         });
         Self {
             urgent,
-            bulk,
+            files,
+            audio,
+            video,
             incoming,
             tasks: vec![read, write],
         }
@@ -452,25 +500,42 @@ impl Drop for Channels {
         }
     }
 }
-pub async fn send_picture(queue: &mpsc::Sender<Message>, bytes: &[u8]) -> Result<()> {
-    if bytes.is_empty() || bytes.len() > MAX_PICTURE {
-        return Err(Error::Invalid("remote_invalid_video"));
-    }
-    for (index, fragment) in bytes.chunks(FRAGMENT_BYTES).enumerate() {
-        let mut body = Vec::with_capacity(fragment.len() + 8);
-        body.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-        body.extend_from_slice(&((index * FRAGMENT_BYTES) as u32).to_be_bytes());
-        body.extend_from_slice(fragment);
-        queue
-            .send(Message {
-                kind: FRAGMENT,
-                body,
-            })
-            .await
-            .map_err(|_| Error::Cancelled)?;
-    }
-    Ok(())
+/// Format changes share this FIFO with pictures and cannot overtake a partial frame.
+struct Pictures {
+    queue: mpsc::Receiver<Message>,
+    pending: Option<(Vec<u8>, usize)>,
 }
+
+impl Pictures {
+    fn is_empty(&self) -> bool {
+        self.pending.is_none() && self.queue.is_empty()
+    }
+
+    async fn next(&mut self) -> Option<Message> {
+        if self.pending.is_none() {
+            let message = self.queue.recv().await?;
+            if message.kind != CAPTURE_VIDEO {
+                return Some(message);
+            }
+            self.pending = Some((message.body, 0));
+        }
+        let (bytes, offset) = self.pending.as_mut()?;
+        let end = (*offset + FRAGMENT_BYTES).min(bytes.len());
+        let mut body = Vec::with_capacity(end - *offset + 8);
+        body.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        body.extend_from_slice(&(*offset as u32).to_be_bytes());
+        body.extend_from_slice(&bytes[*offset..end]);
+        *offset = end;
+        if end == bytes.len() {
+            self.pending = None;
+        }
+        Some(Message {
+            kind: FRAGMENT,
+            body,
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Picture {
     bytes: Vec<u8>,

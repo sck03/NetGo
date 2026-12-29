@@ -36,6 +36,16 @@ class NativeRemote internal constructor(private val site: String, private val ho
     @Keep fun onEvent(bytes: ByteArray) {
         try {
             val value = JSONObject(bytes.toString(Charsets.UTF_8))
+            if (value.optString("action") == "session.permissions") {
+                val narrowed = capabilities and value.getInt("capabilities")
+                capabilities = narrowed
+                if (narrowed and ClientContract.audio == 0) {
+                    sound?.close()
+                    sound = null
+                }
+                main.post { if (active) capabilitiesChanged?.invoke(narrowed) }
+                return
+            }
             val completion = value.optBoolean("done") && value.optString("action") in listOf("upload", "download")
             main.post { if (active || completion) event?.invoke(value) }
         } catch (_: org.json.JSONException) { onStatus("remote_invalid_message") }
@@ -74,11 +84,13 @@ class NativeRemote internal constructor(private val site: String, private val ho
         JSONObject().put("error", error.message ?: "remote_invalid_control_response").toString().toByteArray(Charsets.UTF_8)
     }
     @Keep fun sign(message: ByteArray): ByteArray = checkNotNull(controlClient).sign(message)
-    @Keep fun onFormat(width: Int, height: Int, fps: Int, caps: Int): Boolean = try {
-        if (!active || width !in 2..4096 || height !in 2..2160) false else {
+    @Keep fun supportsAv1(): Boolean = RemoteVideo.supportsAv1
+    @Keep fun onFormat(width: Int, height: Int, fps: Int, caps: Int, codec: Int): Boolean = try {
+        if (!active || width !in 2..ClientContract.maxVideoSide || height !in 2..ClientContract.maxVideoSide ||
+            width * height > ClientContract.maxVideoPixels || fps !in 1..ClientContract.maxVideoFps) false else {
             releaseMedia()
             audioUnavailable = false
-            decoder = RemoteVideo(surface, width, height, fps, { active && presenting }, { onStatus("remote_decoder_failed"); stop() })
+            decoder = RemoteVideo(surface, width, height, fps, codec, { active && presenting }, { onStatus("remote_decoder_failed"); stop() })
             if (caps and ClientContract.audio != 0) sound = RemoteAudio { audioUnavailable = true; if (active) viewerMessage.value = "音频设备不可用，继续显示画面" }
             videoAspectRatio = width.toFloat() / height
             capabilities = caps
@@ -117,8 +129,8 @@ class NativeRemote internal constructor(private val site: String, private val ho
         }
         current.compareAndSet(this, null)
     }
-    companion object {
-        init { System.loadLibrary("netgo-remote-jni") }
+    @Keep companion object {
+        init { System.loadLibrary("netgo_sdk") }
         external fun initializeIdentityNative(seed: ByteArray): Boolean
         external fun deviceCodeNative(): String
         external fun invitationAddressNative(invitation: String): String?

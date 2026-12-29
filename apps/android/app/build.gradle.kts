@@ -5,8 +5,9 @@ plugins {
 
 android {
   namespace = "org.netgo.client"
+  sourceSets.getByName("main").jniLibs.directories += rootProject.file("../../.cache/toolchain/android-jni").path
   sourceSets.getByName("test").resources.directories += rootProject.file("../../tests/contracts").path
-  sourceSets.getByName("test").resources.directories += rootProject.file("../../assets/i18n").path
+  sourceSets.getByName("test").resources.directories += rootProject.file("../../assets").path
   compileSdk { version = release(37) { minorApiLevel = 2 } }
   buildToolsVersion = "37.0.0"
   ndkVersion = "30.0.16248370"
@@ -17,22 +18,22 @@ android {
     versionCode = providers.gradleProperty("netgoVersionCode").orElse("1").get().toInt()
     versionName = providers.gradleProperty("netgoVersion").orElse(rootProject.file("../../VERSION").readText().trim()).get()
     ndk { abiFilters += "arm64-v8a" }
-    externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
   }
 
   flavorDimensions += "edition"
   productFlavors {
-    create("full") { dimension = "edition"; externalNativeBuild { cmake { arguments += "-DNETGO_FULL=ON" } } }
+    create("full") { dimension = "edition" }
     create("remote") {
       dimension = "edition"
       applicationId = "org.netgo.remote"
-      externalNativeBuild { cmake { arguments += "-DNETGO_FULL=OFF" } }
     }
   }
 
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
     }
   }
   compileOptions {
@@ -45,7 +46,6 @@ android {
     buildConfig = false
     shaders = false
   }
-  externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.31.6" } }
 
   packaging {
     resources {

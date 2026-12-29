@@ -107,6 +107,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 KeyBinding::new("cmd-l", ui::SearchDevices, Some("Workspace")),
                 KeyBinding::new("ctrl-shift-t", ui::ShowTransfers, None),
                 KeyBinding::new("ctrl-shift-escape", ui::ReleaseKeys, Some("Viewer")),
+                KeyBinding::new("cmd-w", ui::CloseViewer, Some("Viewer")),
+                KeyBinding::new("alt-f4", ui::CloseViewer, Some("Viewer")),
                 KeyBinding::new("ctrl-q", ui::Quit, None),
                 KeyBinding::new("cmd-q", ui::Quit, None),
             ]);
@@ -134,7 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ),
                     window_bounds: Some(bounds),
                     window_min_size: Some(size(px(780.), px(520.))),
-                    ..Default::default()
+                    ..ui::window_options()
                 },
                 cx,
                 move |window, cx| {

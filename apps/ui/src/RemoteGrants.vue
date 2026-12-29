@@ -10,6 +10,8 @@ import type { AdminRequest, RemoteHost as Host, RemoteGrant as Grant } from '../
 import type { GrantPage } from '../../../packages/ui/models.generated'
 import ListPager from './ListPager.vue'
 import UserPicker from './UserPicker.vue'
+import ImpactPreview from './ImpactPreview.vue'
+import ConfirmRemoval from './ConfirmRemoval.vue'
 const props = defineProps<{ request: AdminRequest; hosts: Host[]; hostId: string; active: boolean }>()
 const api = adminAPI((...args) => props.request(...args))
 const emit = defineEmits<{ 'update:hostId': [value: string]; changed: [grantID: string, revision?: number] }>()
@@ -95,7 +97,7 @@ async function change(write: () => Promise<Grant | undefined>, removed?: Grant) 
           selectedGrant.value = undefined; reloadGrant()
         }
       }
-      notice.value = '桌面权限已更新，相关会话会按新权限处理。'
+      notice.value = saved ? '桌面授权已保存。' : '桌面授权已撤销，相关远控会话已结束。'
     }
     if (alive) emit('changed', saved?.id ?? removedID ?? '', saved?.revision)
   }
@@ -118,8 +120,7 @@ async function save() {
   } catch (e) { actionError.value = e instanceof Error ? e.message : String(e) }
 }
 async function revoke(grant: Grant) {
-  if (window.confirm('撤销“' + (page.value.users[grant.user_id] || grant.user_id) + '”对此电脑的桌面权限？正在进行的远控也会结束。'))
-    await change(async () => { await api.deleteGrant(grant) }, grant)
+  await change(async () => { await api.deleteGrant(grant) }, grant)
 }
 watch(() => [props.hostId, form.value.user_id], ([host], [oldHost, oldUser]) => {
   if (selectionReady.value) drafts.leave(oldHost, oldUser, form.value)
@@ -153,9 +154,28 @@ onUnmounted(() => { alive = false; query.invalidate(); selection.invalidate() })
         </fieldset>
         <small v-if="configured & ~supported" class="muted">主机恢复支持后，保留的权限会重新生效。取消勾选并保存会移除该权限。</small>
       </template>
+      <ImpactPreview v-if="active && selectedGrant && !stale && selectionReady &&
+        (form.capabilities !== selectedGrant.capabilities || form.expiry !== expiryInput(selectedGrant.expires_at))"
+        kind="grant" :target="selectedGrant.id" :request="request">
+        更改操作权限或到期时间都会结束此账号在这台电脑上的远控会话。重新连接后使用新授权。
+      </ImpactPreview>
       <div class="form-columns"><label>到期时间（可留空）<input v-model="form.expiry" type="datetime-local" :disabled="busy || !selectionReady"><small class="muted">按当前浏览器时区填写，留空表示不设到期时间。</small></label><div class="actions"><button class="primary" :disabled="busy || loading || !selectionReady || stale || !form.user_id || !selectedHost || !(selectedHost.capabilities & cap.view)">{{ busy ? '处理中…' : '保存桌面授权' }}</button></div></div>
     </form>
-    <div class="access-list"><div v-for="grant in page.grants" :key="grant.id" class="access-row"><div><strong>{{ page.users[grant.user_id] || grant.user_id }}</strong><small>访问 {{ selectedHost?.name || grant.host_id }}</small></div><div><span>{{ permissionLabel(grant.capabilities) }}</span><small>{{ grant.active ? (expiryInput(grant.expires_at) ? '到期：' + expiryInput(grant.expires_at).replace('T', ' ') : '不设到期时间') : '授权已到期' }}</small></div><div class="actions"><button class="secondary" :disabled="busy" @click="editGrant(grant)">修改</button><button class="secondary danger-text" :disabled="busy" @click="revoke(grant)">撤销</button></div></div><p v-if="hostId && !loading && !page.grants.length" class="empty">尚未授予桌面访问权限。</p></div>
+    <div class="access-list">
+      <div v-for="grant in page.grants" :key="grant.id" class="access-row">
+        <div><strong>{{ page.users[grant.user_id] || grant.user_id }}</strong><small>访问 {{ selectedHost?.name || grant.host_id }}</small></div>
+        <div>
+          <span>{{ permissionLabel(grant.capabilities) }}</span>
+          <small>{{ grant.active ? (expiryInput(grant.expires_at) ? '到期 ' + expiryInput(grant.expires_at).replace('T', ' ') : '不设到期时间') : '授权已到期' }}</small>
+        </div>
+        <div class="actions">
+          <button class="secondary" :disabled="busy" @click="editGrant(grant)">修改</button>
+          <ConfirmRemoval :key="grant.edit_token" kind="grant" :name="page.users[grant.user_id] || grant.user_id"
+            :target="grant.id" :request="request" :busy="busy" @confirm="revoke(grant)" />
+        </div>
+      </div>
+      <p v-if="hostId && !loading && !page.grants.length" class="empty">尚未授予桌面访问权限。</p>
+    </div>
     <ListPager :after="after" :next="page.next_after" :busy="busy || loading" @navigate="refresh" />
   </section>
 </template>

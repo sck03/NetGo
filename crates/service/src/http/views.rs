@@ -90,6 +90,40 @@ impl Service {
             Ok(json!({(key):rows, "next_after":next}))
         })
     }
+    pub(super) fn impact(
+        &self,
+        principal: &crate::Principal,
+        kind: &str,
+        id: &str,
+    ) -> Result<Value> {
+        let kind = match kind {
+            "user" => Kind::User,
+            "resource" => Kind::Resource,
+            "grant" => Kind::Grant,
+            _ => return Err(Error::Invalid("invalid_request")),
+        };
+        transaction(self.repository.as_ref(), false, |unit| {
+            Self::principal(unit, &principal.token_hash, true)?;
+            let at = now();
+            let [accounts, leases, sessions] = netgo_store::select::<[u64; 3]>(
+                unit,
+                Selection::Impact {
+                    kind,
+                    id,
+                    now_ms: at.timestamp_millis(),
+                },
+            )?
+            .pop()
+            .ok_or(Error::NotFound)?;
+            Ok(serde_json::to_value(PolicyImpact {
+                accounts,
+                leases,
+                sessions,
+                at,
+            })?)
+        })
+    }
+
     pub(super) fn choices(
         &self,
         principal: &crate::Principal,
@@ -99,10 +133,11 @@ impl Service {
     ) -> Result<Value> {
         transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;
-            let rows = unit.select(Selection::Choices {
+            let rows = unit.select(Selection::Catalog {
                 kind,
                 after,
-                search: q,
+                search: q.trim(),
+                status: "",
             })?;
             let next = if rows.len() > 50 {
                 text(&rows[49], "id").to_owned()

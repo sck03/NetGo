@@ -2,11 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { requestError, RequestError } from '../../packages/ui/errors.ts'
+import { controlErrors } from '../../packages/ui/models.generated.ts'
 
 test('domain conflicts follow the same server/UI contract', () => {
   const contracts = JSON.parse(readFileSync(new URL('../contracts/errors.json', import.meta.url), 'utf8'))
   for (const { code, status } of contracts) {
     const error = new RequestError(code, status)
+    assert.equal(controlErrors[code].status, status)
     assert.equal(error.code, code)
     assert.equal(error.status, status)
     assert.notEqual(error.message, requestError("unknown_server_code"), `missing user-facing adaptation for ${code}`)
@@ -27,7 +29,9 @@ test('administrative invariants and gateway status have actionable messages', ()
   assert.equal(conflict.message, requestError('edit_conflict'))
   assert.equal(requestError(undefined), '请求失败')
   assert.match(requestError('new_server_error'), /操作失败/)
-  assert.match(requestError('unknown_resource'), /重新选择/)
+  assert.match(requestError('invalid_remote_grant'), /观看权限/)
+  assert.match(requestError('internet_resource_requires_bypass'), /旁路由/)
+  assert.match(requestError('gateway_apply_failed'), /重新同步/)
   assert.match(requestError('forbidden'), /权限/)
   assert.match(requestError('not_found'), /不存在/)
 })

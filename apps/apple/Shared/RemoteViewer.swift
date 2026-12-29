@@ -6,41 +6,78 @@ final class RemoteViewer {
     var ended: (@MainActor () -> Void)?
     static let textLimit = Int(ng_remote_input_text_limit())
     let media = MediaPlayer()
-    init() { media.audioUnavailable = { [weak self] in DispatchQueue.main.async { self?.changed?("音频设备不可用，继续显示画面") } } }
     private let lock = NSLock()
     private var running = false
     private var generation: UInt64 = 0
     private var sessionGeneration: UInt64 = 0
-    private func current(_ epoch:UInt64)->Bool {lock.lock();defer {lock.unlock()};return generation==epoch}
-    private var width: UInt32 = 640, height: UInt32 = 360
+    private func current(_ epoch: UInt64) -> Bool { lock.withLock { generation == epoch } }
+    private var picture = CGSize.zero
+    var pictureSize: CGSize { lock.withLock { picture } }
     private let inputs = ng_remote_input_create()
     deinit { ng_remote_input_destroy(inputs) }
     private var client: OpaquePointer?
-    private var sitePointer: UnsafeMutablePointer<CChar>?
-    private var hostPointer: UnsafeMutablePointer<CChar>?
     private let queue = DispatchQueue(label: "org.netgo.viewer")
-    var control: RemoteControl?
-    private var sessionControl: RemoteControl?
+    var control: RemoteRequest?
+    private var sessionControl: RemoteRequest?
     private var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return running }
     var changed: (@MainActor (String) -> Void)?
     // Retired transfers still release their resources, but cannot update UI.
     var event: (@MainActor ([String:Any], UInt64, Bool) -> Void)?
     var permissionsChanged: (@MainActor (UInt32) -> Void)?
-    private(set) var site = ""
-    private(set) var capabilities: UInt32 = 0
+    private var site = ""
+    private var capabilities: UInt32 = 0
+
+    // These callbacks arrive serially from run(). Change permissions in place
+    // so an audio/input revocation never discards the current picture.
+    private func apply(_ bits: UInt32, size: CGSize? = nil) {
+        lock.lock()
+        guard running else { lock.unlock(); return }
+        if let size { picture = size }
+        let previous = capabilities
+        capabilities = size == nil ? previous & bits : bits
+        let effective = capabilities
+        let epoch = sessionGeneration
+        let removed = previous & ~effective
+        if removed & ClientContract.input != 0 { ng_remote_input_clear(inputs) }
+        lock.unlock()
+        if removed & ClientContract.audio != 0 { media.mute() }
+        if previous != effective {
+            DispatchQueue.main.async {
+                if self.current(epoch) { self.permissionsChanged?(effective) }
+            }
+        }
+    }
+
+    private func report(_ message: String) {
+        let epoch = sessionGeneration
+        DispatchQueue.main.async { if self.current(epoch) { self.changed?(message) } }
+    }
 
     func start(site: String, host: String, requestedCapabilities: UInt32, direct: DirectDevice? = nil) -> UInt64 {
-        stop(); let selectedControl = control
-        lock.lock(); let requested = generation; lock.unlock()
+        stop()
+        let selectedControl = control
+        let requested = lock.withLock { generation }
         queue.async { [self] in
-            lock.lock(); guard generation == requested else { lock.unlock(); return }; running = true; media.start(); ng_remote_input_clear(inputs); lock.unlock()
-            self.site = site; sessionGeneration=requested;sessionControl = selectedControl
-            sitePointer = strdup(site); hostPointer = strdup(host)
+            lock.lock()
+            guard generation == requested else { lock.unlock(); return }
+            running = true
+            sessionGeneration = requested
+            media.start()
+            ng_remote_input_clear(inputs)
+            lock.unlock()
+            self.site = site
+            sessionControl = selectedControl
+            let sitePointer = strdup(site), hostPointer = strdup(host)
+            defer { free(sitePointer); free(hostPointer) }
             var options = ng_remote_client_options()
             options.struct_size = UInt32(MemoryLayout<ng_remote_client_options>.size); options.abi_version = UInt32(NG_REMOTE_CLIENT_ABI)
             options.site_id = UnsafePointer(sitePointer); options.host_id = UnsafePointer(hostPointer)
-            options.capabilities = requestedCapabilities; options.context = Unmanaged.passUnretained(self).toOpaque()
-            options.active = { ctx in let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue(); v.lock.lock(); defer { v.lock.unlock() }; return v.running ? 1 : 0 }
+            options.capabilities = requestedCapabilities
+            options.supports_av1 = MediaPlayer.supportsAV1 ? 1 : 0
+            options.context = Unmanaged.passUnretained(self).toOpaque()
+            options.active = { ctx in
+                Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue().isRunning ? 1 : 0
+            }
             options.control = { ctx, method, path, body, key, out, capacity, length in
                 let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
                 return remoteControlReply(output: out, capacity: capacity, length: length) {
@@ -50,33 +87,58 @@ final class RemoteViewer {
             options.sign = { ctx, message, size, signature in
                 let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
                 do {
-                    let body = try v.json(["Site":v.site,"Message":Data(bytes:message!,count:size).base64url])
-                    let result = try v.sessionControl?("LOCAL_SIGN","",body,"",{ v.isRunning }) ?? ""
-                    guard let object = try JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String:Any], let text = object["signature"] as? String, let data = Data(base64url:text), data.count == 64 else { return -1 }
-                    data.withUnsafeBytes { memcpy(signature!,$0.baseAddress!,64) }; return 0
+                    let command = ["operation": "sign_possession", "site": v.site,
+                                   "message": Data(bytes: message!, count: size).base64url]
+                    guard let result = try v.sessionControl?(command, { v.isRunning }),
+                          let object = try JSONSerialization.jsonObject(with: result) as? [String: Any],
+                          let text = object["signature"] as? String, let data = Data(base64url: text),
+                          data.count == 64 else { return -1 }
+                    data.copyBytes(to: signature!, count: 64)
+                    return 0
                 } catch { return -1 }
             }
             options.input = { ctx, output, capacity, length in
                 let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
                 return ng_remote_input_read(v.inputs, output, capacity, length)
             }
-            options.format = { ctx, width, height, _, caps in let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue(); v.lock.lock(); v.width = width; v.height = height; v.capabilities = caps; let epoch=v.sessionGeneration; v.lock.unlock(); DispatchQueue.main.async { if v.current(epoch) { v.permissionsChanged?(caps) } }; return 0 }
-            options.video = { ctx, bytes, size, time in Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue().media.video(UnsafeRawBufferPointer(start:bytes,count:size),time:time) }
-            options.audio = { ctx, bytes, size in Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue().media.audio(Data(bytes:bytes!,count:size)) ? 0 : -1 }
-            options.event = { ctx,json in
-                let v=Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
-                if let data=String(cString:json!).data(using:.utf8),let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] {
-                    let epoch=v.sessionGeneration
-                    DispatchQueue.main.async {
-                        let current = v.current(epoch)
-                        if current || (["upload","download"].contains(object["action"] as? String ?? "") && object["done"] as? Bool==true) { v.event?(object, epoch, current) }
-                    }
+            options.format = { ctx, width, height, _, caps, codec in
+                let viewer = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
+                guard viewer.media.configure(width: width, height: height, codec: codec) else { return -1 }
+                viewer.apply(caps, size: CGSize(width: CGFloat(width), height: CGFloat(height)))
+                return 0
+            }
+            options.video = { ctx, bytes, size, time in
+                let viewer = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
+                return viewer.media.video(bytes, count: size, time: time)
+            }
+            options.audio = { ctx, bytes, size in
+                let viewer = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
+                switch viewer.media.audio(bytes, count: size) {
+                case .accepted: return 0
+                case .disabled: viewer.report("音频设备不可用，继续显示画面"); return 0
+                case .failed: return -1
+                }
+            }
+            options.event = { ctx, json in
+                let viewer = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
+                guard let json,
+                      let object = try? JSONSerialization.jsonObject(with: Data(bytes: json, count: strlen(json)))
+                        as? [String: Any] else { return }
+                let action = object["action"] as? String
+                if action == "session.permissions" {
+                    viewer.apply(object["capabilities"] as? UInt32 ?? ClientContract.view)
+                    return
+                }
+                let epoch = viewer.sessionGeneration
+                let finished = (action == "upload" || action == "download") && object["done"] as? Bool == true
+                DispatchQueue.main.async {
+                    let current = viewer.current(epoch)
+                    if current || finished { viewer.event?(object, epoch, current) }
                 }
             }
             options.status = { ctx, code in
-                let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
-                let code = String(cString:code!), epoch = v.sessionGeneration
-                DispatchQueue.main.async { if v.current(epoch){v.changed?(remoteAccessMessage(code))} }
+                let viewer = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
+                viewer.report(remoteAccessMessage(String(cString: code!)))
             }
             var created: OpaquePointer?
             let result: Int32
@@ -90,8 +152,12 @@ final class RemoteViewer {
             } else {
                 DispatchQueue.main.async { if self.current(requested) { self.changed?("无法连接，请检查邀请或主机信息") } }
             }
-            lock.lock(); client = nil; running = false; capabilities = 0; lock.unlock()
-            free(sitePointer); free(hostPointer); sitePointer = nil; hostPointer = nil; media.stop()
+            lock.withLock {
+                running = false
+                capabilities = 0
+                picture = .zero
+            }
+            media.stop()
             sessionControl = nil
             DispatchQueue.main.async {
                 self.drained?(requested)
@@ -100,13 +166,13 @@ final class RemoteViewer {
         }
         return requested
     }
-    private func call(_ method: String,_ path: String,_ body: String,_ key: String) throws -> String {
-        guard let control = sessionControl else { throw NSError(domain:"NetGo",code:1) }
+    private func call(_ method: String, _ path: String, _ body: String, _ key: String) throws -> Data {
+        guard let control = sessionControl else { throw NSError(domain: "NetGo", code: 1) }
         let active = remoteControlActivity(method, path, body) { [self] in isRunning }
-        if method == "CONTEXT" { return try control("LOCAL_CONTEXT","",try json(["Site":site]),"",active) }
-        return try control("LOCAL_CALL","",try json(["Site":site,"Method":method,"Path":path,"Body":(try? JSONSerialization.jsonObject(with:Data(body.utf8))) ?? NSNull(),"Idempotency":key]),"",active)
+        if method == "CONTEXT" { return try control(["operation": "remote_context", "site": site], active) }
+        return try control(["operation": "remote_command", "site": site, "method": method, "path": path,
+                            "body": body, "idempotency": key], active)
     }
-    private func json(_ value: Any) throws -> String { String(decoding:try JSONSerialization.data(withJSONObject:value),as:UTF8.self) }
     @discardableResult func input(_ event: Any) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard running, capabilities & ClientContract.input != 0, let data = try? JSONSerialization.data(withJSONObject:event) else { return false }
@@ -117,14 +183,6 @@ final class RemoteViewer {
     func key(_ code: Int) -> Bool {
         let events: [[String:Any]] = [["type":"key","code":code,"down":true],["type":"key","code":code,"down":false]]
         return input(events)
-    }
-    func pointer(x: CGFloat,y: CGFloat,viewWidth: CGFloat,viewHeight: CGFloat,down: Bool?,button: Int = 1) {
-        lock.lock(); let w = CGFloat(width), h = CGFloat(height); lock.unlock()
-        let scale = min(viewWidth/max(w,1),viewHeight/max(h,1)), left = (viewWidth-w*scale)/2, top = (viewHeight-h*scale)/2
-        guard scale > 0 else { return }
-        if down == true && (x < left || x >= left+w*scale || y < top || y >= top+h*scale) { return }
-        input(["type":"move","x":UInt32(max(0,min(1,(x-left)/(w*scale)))*65535),"y":UInt32(max(0,min(1,(y-top)/(h*scale)))*65535)])
-        if let down = down { input(["type":"button","button":button,"down":down]) }
     }
     @discardableResult func command(_ value:[String:Any]) -> Bool {
         let accepted: Bool = {
@@ -140,6 +198,7 @@ final class RemoteViewer {
         generation &+= 1
         running = false
         capabilities = 0
+        picture = .zero
         if let client { ng_remote_client_cancel(client) }
         lock.unlock()
         media.stop()

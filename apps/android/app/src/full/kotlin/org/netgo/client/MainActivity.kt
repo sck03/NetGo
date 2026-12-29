@@ -30,8 +30,10 @@ class MainActivity : ViewerActivity() {
     @Composable internal override fun ObserveSite() {
         val status by NetGoRuntime.status.collectAsState()
         val session = model.remote
-        LaunchedEffect(session, status) {
-            if (session != null && !session.direct && !status.remoteActiveFor(session.site)) model.closeSiteRemote()
+        val access = status.directoryAccess()
+        val active = session != null && status.remoteActiveFor(session.site)
+        LaunchedEffect(session, session?.phase, access, active) {
+            model.observe(session, access, active)
         }
     }
 

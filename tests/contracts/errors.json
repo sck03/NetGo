@@ -4,5 +4,10 @@
   {"code":"edit_conflict","status":409},
   {"code":"remote_access_disabled","status":403},
   {"code":"remote_session_limit","status":409},
-  {"code":"remote_capacity_exceeded","status":503}
+  {"code":"remote_capacity_exceeded","status":503},
+  {"code":"invalid_remote_grant","status":400},
+  {"code":"internet_resource_requires_bypass","status":400},
+  {"code":"gateway_apply_failed","status":503},
+  {"code":"gateway_capacity_exceeded","status":503},
+  {"code":"request_too_large","status":413}
 ]

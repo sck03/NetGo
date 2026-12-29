@@ -1,25 +1,33 @@
 package org.netgo.runtime
 
 import android.util.Base64
+import androidx.annotation.Keep
 import org.json.JSONObject
 
-interface RemoteActivity { fun controlActive(): Boolean }
-interface Platform {
+// The Rust SDK calls these methods by name through JNI.
+@Keep interface RemoteActivity { fun controlActive(): Boolean }
+@Keep interface Platform {
     fun readKey(scope: String): ByteArray
     fun writeKey(scope: String, bytes: ByteArray)
     fun configureNative(settings: ByteArray): Long
     fun protectSocket(fd: Int): Boolean
 }
 
+@Keep
 class Client private constructor(@Volatile private var handle: Long) {
-    private external fun executeNative(handle: Long, request: String, active: RemoteActivity?): ByteArray
+    private external fun executeNative(handle: Long, request: ByteArray, active: RemoteActivity?): ByteArray
     private external fun cancelNative(handle: Long)
     private external fun closeNative(handle: Long): String
 
     private fun execute(request: JSONObject, active: RemoteActivity? = null): String {
         val current = handle
         check(current != 0L) { "client_closed" }
-        val result = executeNative(current, request.toString(), active).decodeToString()
+        val json = request.toString().encodeToByteArray()
+        val result = try {
+            executeNative(current, json, active).decodeToString()
+        } finally {
+            json.fill(0)
+        }
         val value = runCatching { JSONObject(result) }.getOrNull()
         if (value != null && !value.has("state") && value.optString("error").isNotEmpty()) error(value.getString("error"))
         return result
@@ -46,8 +54,8 @@ class Client private constructor(@Volatile private var handle: Long) {
     fun networkChanged(available: Boolean) { execute(JSONObject().put("operation", "network_changed").put("available", available)) }
     fun cancel() { val current = handle; if (current != 0L) cancelNative(current) }
     @Synchronized fun close() { val current = handle; if (current != 0L) { val failure = closeNative(current); if (failure.isNotEmpty()) error(failure); handle = 0 } }
-    companion object {
-        init { System.loadLibrary("netgo-remote-jni") }
+    @Keep companion object {
+        init { System.loadLibrary("netgo_sdk") }
         private external fun createNative(root: String, platform: Platform): Long
         fun create(root: String, platform: Platform): Client = Client(createNative(root, platform).also { check(it != 0L) { "client_initialization_failed" } })
     }

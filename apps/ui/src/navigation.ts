@@ -33,7 +33,7 @@ export function useNavigation() {
 
 export const groups: { title: string; pages: Page[] }[] = [
   { title: '', pages: ['overview'] },
-  { title: '用户与设备', pages: ['users', 'sessions'] },
-  { title: '连接与访问', pages: ['resources', 'remote'] },
-  { title: '系统管理', pages: ['diagnostics'] },
+  { title: '访问管理', pages: ['users', 'sessions', 'resources'] },
+  { title: '远程协作', pages: ['remote'] },
+  { title: '系统运维', pages: ['diagnostics'] },
 ]

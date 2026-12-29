@@ -2,7 +2,7 @@
 use super::*;
 
 pub(crate) fn host_commands(
-    options: Arc<HostOptions>,
+    options: Arc<dyn Sharer>,
     gate: Arc<Gate>,
     directory: String,
     requests: std::sync::mpsc::Receiver<TransferPacket>,
@@ -22,40 +22,22 @@ pub(crate) fn host_commands(
                 return Err(Error::Forbidden);
             }
             if matches!(action, "clipboard.get" | "clipboard.set") {
-                let callback = options
-                    .clipboard
-                    .ok_or(Error::Unavailable("remote_clipboard_unavailable"))?;
-                let context = ActiveContext {
-                    gate: gate.clone(),
-                    cap: CAP_CLIPBOARD,
-                };
+                let get = action == "clipboard.get";
                 let text = request["text"].as_str().unwrap_or("");
-                if text.len() > 8192 || text.contains('\0') {
+                if text.len() > input::TEXT_LIMIT || text.contains('\0') {
                     return Err(Error::Invalid("remote_clipboard_too_large"));
                 }
-                let mut output = vec![0; 8192];
-                let mut length = 0;
-                if unsafe {
-                    callback(
-                        options.context,
-                        i32::from(action == "clipboard.get"),
-                        text.as_ptr().cast(),
-                        text.len(),
-                        output.as_mut_ptr().cast(),
-                        output.len(),
-                        &mut length,
-                        Some(active),
-                        (&context as *const ActiveContext).cast_mut().cast(),
-                    )
-                } != 0
-                    || length > output.len()
-                {
-                    return Err(Error::Unavailable("remote_clipboard_failed"));
+                let value = options.clipboard((!get).then_some(text), gate.check(CAP_CLIPBOARD))?;
+                if !gate.allows(CAP_CLIPBOARD) {
+                    return Err(Error::Forbidden);
                 }
-                return Ok(if action == "clipboard.get" {
-                    json!({"text":std::str::from_utf8(&output[..length]).map_err(|_|Error::Invalid("invalid_utf8"))?})
+                if value.len() > input::TEXT_LIMIT || value.contains('\0') {
+                    return Err(Error::Invalid("remote_clipboard_too_large"));
+                }
+                return Ok(if get {
+                    json!({"text":value})
                 } else {
-                    json!({"done":true})
+                    json!({"done": true})
                 });
             }
             if directory.is_empty() {

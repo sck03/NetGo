@@ -18,6 +18,31 @@ fn validate_endpoints(endpoints: &[String]) -> Result<()> {
 }
 
 impl Service {
+    /// Preserve the committed edit token even when the subsequent gateway
+    /// handoff fails. Admission and renewals must never use this path.
+    pub(crate) fn policy_change(
+        &self,
+        action: impl FnOnce(&mut dyn UnitOfWork) -> Result<Value>,
+    ) -> Result<Value> {
+        let mut receipt = None;
+        let outcome = transaction(self.repository.as_ref(), true, |unit| {
+            let result = action(unit)?;
+            receipt = Some(crate::views::PendingChange {
+                pending_revision: unit.revision(false)?,
+                result,
+            });
+            Ok(())
+        });
+        match (outcome, receipt) {
+            (Ok(()), Some(saved)) => Ok(saved.result),
+            (Err(Error::Unavailable("gateway_apply_failed")), Some(saved)) => {
+                Ok(serde_json::to_value(saved)?)
+            }
+            (Err(error), _) => Err(error),
+            (Ok(()), None) => Err(Error::Storage("missing change receipt".into())),
+        }
+    }
+
     // A failed delivery happens after commit. Undo only the newly allocated
     // slot, never restore a revoked lease or overwrite a later reservation.
     pub(crate) fn reserve<T>(
@@ -158,16 +183,10 @@ impl Service {
             if others >= current.user.max_sessions as usize && !replace {
                 return Err(Error::Conflict);
             }
-            for old in leases {
-                if old.device_id == current.device.id || replace || old.expires_at <= now() {
-                    unit.delete(Kind::Lease, &old.id)?;
-                    self.close_remote_matching(
-                        unit,
-                        |remote| remote.controller_lease == old.id || remote.host_lease == old.id,
-                        "lease_replaced",
-                    )?;
-                }
-            }
+            let at = now();
+            self.revoke_leases(unit, leases.into_iter().filter(|old|
+                old.device_id == current.device.id || replace || old.expires_at <= at
+            ), "lease_replaced")?;
             let lease = Lease {
                 id: crypto::id(),
                 user_id: current.user.id.clone(),
@@ -183,7 +202,7 @@ impl Service {
             unit.put(Kind::Operation, &op_key, &json!({"fingerprint":fingerprint,"lease_id":lease.id,"user_id":current.user.id,"expires_at":now()+Duration::minutes(10)}))?;
             Self::audit(unit, &current.user.id, "session.acquire", &lease.id)?;
             *created = Some(lease.id.clone());
-            self.apply_policy(unit)?;
+            self.admit_policy(unit)?;
             Ok(lease)
         })
     }
@@ -228,6 +247,10 @@ impl Service {
                 return Err(Error::Forbidden);
             }
             peer.last_seen = now();
+            let endpoints_changed = request
+                .endpoints
+                .as_ref()
+                .is_some_and(|v| v != &peer.endpoints);
             if let Some(endpoints) = request.endpoints {
                 peer.endpoints = endpoints;
             }
@@ -240,6 +263,8 @@ impl Service {
             put(unit, Kind::Lease, id, &lease)?;
             if immediate {
                 self.apply_policy(unit)?;
+            } else if endpoints_changed {
+                self.admit_policy(unit)?;
             } else {
                 // Persist the dirty bit with the lease. The next sweep coalesces
                 // deadline extensions. Access changes and revocations are synchronous.
@@ -254,7 +279,7 @@ impl Service {
         Ok(plan)
     }
     pub fn revoke_lease(&self, principal: &Principal, id: &str, admin: bool) -> Result<Value> {
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.policy_change(|unit| {
             let current = Self::principal(unit, &principal.token_hash, admin)?;
             if let Some(value) = unit.get(Kind::Lease, id)? {
                 let lease: Lease = serde_json::from_value(value)?;
@@ -301,48 +326,92 @@ impl Service {
         )?;
         Ok(())
     }
+    fn revoke_leases(
+        &self,
+        unit: &mut dyn UnitOfWork,
+        leases: impl Iterator<Item = Lease>,
+        reason: &str,
+    ) -> Result<()> {
+        let mut removed = std::collections::HashSet::new();
+        for lease in leases {
+            unit.delete(Kind::Lease, &lease.id)?;
+            removed.insert(lease.id);
+        }
+        if !removed.is_empty() {
+            self.close_remote_matching(
+                unit,
+                |r| removed.contains(&r.controller_lease) || removed.contains(&r.host_lease),
+                reason,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn revoke_resource(&self, unit: &mut dyn UnitOfWork, resource: &str) -> Result<()> {
-        for lease in select::<Lease>(
+        let leases = select::<Lease>(
             unit,
             Selection::ActiveLeases {
                 now_ms: now().timestamp_millis(),
             },
-        )? {
-            if lease.resources.iter().any(|r| r.id == resource) {
-                unit.delete(Kind::Lease, &lease.id)?;
-                self.close_remote_matching(
-                    unit,
-                    |r| r.controller_lease == lease.id || r.host_lease == lease.id,
-                    "resource_changed",
-                )?;
-            }
-        }
-        Ok(())
+        )?;
+        self.revoke_leases(
+            unit,
+            leases
+                .into_iter()
+                .filter(|l| l.resources.iter().any(|r| r.id == resource)),
+            "resource_changed",
+        )
     }
+
+    pub(crate) fn admit_policy(&self, unit: &mut dyn UnitOfWork) -> Result<()> {
+        let delivery = Self::prepare_policy(unit)?;
+        self.deliver_policy(unit, Ok(delivery))
+    }
+
     pub(crate) fn apply_policy(&self, unit: &mut dyn UnitOfWork) -> Result<()> {
-        let gate = self.gate.clone();
+        // A smaller policy must not roll back a revocation even if an
+        // already oversized site cannot fit in the helper envelope.
+        let delivery = match Self::prepare_policy(unit) {
+            Err(error) if !matches!(error, Error::Capacity(_)) => return Err(error),
+            delivery => delivery,
+        };
+        self.deliver_policy(unit, delivery)
+    }
+
+    fn prepare_policy(unit: &mut dyn UnitOfWork) -> Result<crate::gateway::Delivery> {
         let now_ms = now().timestamp_millis();
-        let policy = NetworkPolicy {
-            revision: unit.revision(true)?,
-            leases: select(unit, Selection::ActiveLeases { now_ms })?,
-            remote_routes: select(
+        crate::gateway::Delivery::prepare(NetworkPolicy::build(
+            unit.revision(true)?,
+            select(unit, Selection::ActiveLeases { now_ms })?,
+            select(
                 unit,
                 Selection::RemoteRoutes {
                     now_ms,
                     device: None,
                 },
             )?,
-            peers: select(unit, Selection::LeasedPeers { now_ms })?,
-        };
+            select(unit, Selection::LeasedPeers { now_ms })?,
+        ))
+    }
+
+    fn deliver_policy(
+        &self,
+        unit: &mut dyn UnitOfWork,
+        delivery: Result<crate::gateway::Delivery>,
+    ) -> Result<()> {
+        let gate = self.gate.clone();
+        let revision = unit.revision(false)?;
         unit.remove_secret(PENDING_POLICY)?;
         unit.after_commit(Box::new(move || {
-            gate.apply(&policy).map_err(|error| {
-                tracing::error!(%error, revision = policy.revision, "gateway policy delivery failed");
-                if let Err(clear) = gate.fail_closed() {
-                    tracing::error!(%clear, "gateway clear failed");
-                }
-                Error::Unavailable("gateway_apply_failed")
-            })
+            delivery
+                .and_then(|policy| gate.apply(&policy))
+                .map_err(|error| {
+                    tracing::error!(%error, revision, "gateway policy delivery failed");
+                    if let Err(clear) = gate.fail_closed() {
+                        tracing::error!(%clear, "gateway clear failed");
+                    }
+                    Error::Unavailable("gateway_apply_failed")
+                })
         }));
         Ok(())
     }

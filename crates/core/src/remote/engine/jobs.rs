@@ -5,7 +5,13 @@ use super::*;
 struct Queue {
     sequence: u64,
     pending: VecDeque<Job>,
-    running: BTreeMap<u64, CancellationToken>,
+    running: BTreeMap<u64, Pending>,
+}
+
+struct Pending {
+    required: u32,
+    transfer: bool,
+    stop: CancellationToken,
 }
 
 #[derive(Default)]
@@ -37,12 +43,12 @@ impl Jobs {
                 let id = id
                     .as_u64()
                     .ok_or(Error::Invalid("remote_invalid_command"))?;
-                if let Some(stop) = queue.running.get(&id) {
-                    stop.cancel();
+                if let Some(job) = queue.running.get(&id).filter(|job| job.transfer) {
+                    job.stop.cancel();
                 }
             } else {
-                for stop in queue.running.values() {
-                    stop.cancel();
+                for job in queue.running.values().filter(|job| job.transfer) {
+                    job.stop.cancel();
                 }
             }
             return Ok(());
@@ -53,17 +59,34 @@ impl Jobs {
         queue.sequence = queue.sequence.checked_add(1).ok_or(Error::Cancelled)?;
         let id = queue.sequence;
         let stop = CancellationToken::new();
-        if matches!(command["action"].as_str(), Some("upload" | "download")) {
-            queue.running.insert(id, stop.clone());
-        }
+        let action = command["action"].as_str().unwrap_or("");
+        queue.running.insert(
+            id,
+            Pending {
+                required: request_capability(action),
+                transfer: matches!(action, "upload" | "download"),
+                stop: stop.clone(),
+            },
+        );
         queue.pending.push_back(Job { id, command, stop });
+        Ok(())
+    }
+
+    // Also wake the worker if a reply it is waiting for can no longer be sent.
+    pub fn restrict(&self, caps: u32) -> Result<()> {
+        let queue = self.0.lock().map_err(|_| Error::Cancelled)?;
+        for job in queue.running.values() {
+            if job.required & caps != job.required {
+                job.stop.cancel();
+            }
+        }
         Ok(())
     }
 
     pub fn dispatch(
         &self,
         tx: &std::sync::mpsc::SyncSender<Job>,
-        options: &ClientOptions,
+        options: &dyn Controller,
     ) -> Result<()> {
         loop {
             let Some(job) = self
@@ -120,6 +143,22 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revocation_only_interrupts_affected_commands() {
+        let jobs = Jobs::default();
+        for action in ["upload", "download", "file.list", "clipboard.get"] {
+            jobs.submit(json!({"action":action})).unwrap();
+        }
+        jobs.restrict(CAP_VIEW | CAP_DOWNLOAD).unwrap();
+        let queue = jobs.0.lock().unwrap();
+        let stopped: Vec<_> = queue
+            .pending
+            .iter()
+            .map(|j| j.stop.is_cancelled())
+            .collect();
+        assert_eq!(stopped, [true, false, false, true]);
+    }
 
     #[test]
     fn cancellation_includes_queued_transfers_without_poisoning_the_next() {

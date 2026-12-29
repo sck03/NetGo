@@ -76,12 +76,7 @@ impl Workspace {
                             return false;
                         }
                         if viewer {
-                            let frame_changed = next.frame.as_ref().map(|f| f.sequence)
-                                != this.viewer_state.frame.as_ref().map(|f| f.sequence);
                             this.viewer_state = next;
-                            if frame_changed && let Some((_, view)) = &this.viewer_window {
-                                let _ = view.update(cx, |_, cx| cx.notify());
-                            }
                         } else {
                             this.sharing_state = next;
                         }
@@ -155,6 +150,7 @@ impl Workspace {
             Ok(job) => {
                 if let Some(id) = host_id {
                     self.bookmarks.visited(self.bookmark_account(), id);
+                    self.update_rows();
                 } else {
                     self.recent.retain(|v| v != &invitation);
                     self.recent.insert(0, invitation);

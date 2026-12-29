@@ -12,6 +12,12 @@ export function userUpdate(user: AdminUser): UpdateUserRequest {
 export function userUpdateTooLarge(user: AdminUser) {
   return new Blob([JSON.stringify(userUpdate(user))]).size > maxRequestBytes
 }
+export function userAccessChanged(previous: AdminUser, next: AdminUser): boolean {
+  const fields = ['role', 'disabled', 'expires_at', 'max_devices', 'max_sessions', 'max_remote_sessions'] as const
+  if (fields.some(field => previous[field] !== next[field])) return true
+  const resources = new Set(next.resources)
+  return previous.resources.length !== resources.size || previous.resources.some(id => !resources.has(id))
+}
 
 // Admin drafts are JSON DTOs. Keep the submitted request independent of Vue
 // proxies and close only if the same, unchanged editor is still open.

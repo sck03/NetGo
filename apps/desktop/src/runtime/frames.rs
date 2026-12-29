@@ -1,0 +1,111 @@
+//! Single-consumer handoff from the native decoder to its GPUI window.
+//! A slow or hidden window keeps at most one pending frame.
+use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
+
+use netgo_media::Frame;
+
+#[derive(Default)]
+struct Pending {
+    generation: u64,
+    frame: Option<Frame>,
+}
+
+pub struct Frames {
+    pending: Mutex<Pending>,
+    changed: watch::Sender<()>,
+}
+
+impl Default for Frames {
+    fn default() -> Self {
+        Self {
+            pending: Mutex::default(),
+            changed: watch::channel(()).0,
+        }
+    }
+}
+
+impl Frames {
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
+    pub fn take(&self) -> Option<Frame> {
+        self.pending.lock().ok()?.frame.take()
+    }
+
+    /// Retire old callbacks and unpainted pixels together. The window retains
+    /// its last rendered image until the new decoder supplies a replacement.
+    pub(super) fn decoder(self: Arc<Self>) -> impl Fn(Frame) {
+        let generation = {
+            let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            slot.frame = None;
+            slot.generation = slot.generation.wrapping_add(1);
+            slot.generation
+        };
+        move |frame| {
+            let wake = {
+                let Ok(mut slot) = self.pending.lock() else {
+                    return;
+                };
+                if slot.generation != generation {
+                    return;
+                }
+                slot.frame.replace(frame).is_none()
+            };
+            if wake {
+                self.changed.send_replace(());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_frame_replaces_pending_pixels() {
+        let frames = Arc::new(Frames::default());
+        let mut changed = frames.subscribe();
+        let publish = frames.clone().decoder();
+        publish(Frame {
+            width: 2,
+            height: 1,
+            bytes: vec![0; 8],
+        });
+        assert!(changed.has_changed().unwrap());
+        changed.borrow_and_update();
+        publish(Frame {
+            width: 1,
+            height: 2,
+            bytes: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        });
+        let latest = frames.take().unwrap();
+        assert_eq!((latest.width, latest.height), (1, 2));
+        assert_eq!(latest.bytes, [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(frames.take().is_none());
+        assert!(!changed.has_changed().unwrap());
+    }
+
+    #[test]
+    fn retired_decoder_cannot_overwrite_new_video() {
+        let frames = Arc::new(Frames::default());
+        let frame = |v| Frame {
+            width: 1,
+            height: 1,
+            bytes: vec![v; 4],
+        };
+        let old = frames.clone().decoder();
+        old(frame(1));
+        let new = frames.clone().decoder();
+        assert!(frames.take().is_none());
+        let changed = frames.subscribe();
+        old(frame(2));
+        assert!(!changed.has_changed().unwrap());
+        new(frame(3));
+        old(frame(4));
+        assert!(changed.has_changed().unwrap());
+        assert_eq!(frames.take().unwrap().bytes, [3; 4]);
+    }
+}

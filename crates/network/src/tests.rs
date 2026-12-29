@@ -42,3 +42,28 @@ fn rejects_noncanonical_and_low_order_wireguard_keys() {
     assert!(wireguard_key(&valid).is_ok());
     assert!(wireguard_key(valid.trim_end_matches('=')).is_err());
 }
+
+#[tokio::test]
+async fn shortcut_requires_recent_authenticated_traffic_and_falls_back() {
+    let network = Network::prepare([1; 32]).await.unwrap();
+    let devices = [2u8, 3].map(|id| TunnelPeer {
+        id: id.to_string(),
+        public_key: public_key([id; 32]),
+        ip: format!("100.96.0.{id}"),
+        endpoints: vec!["192.0.2.1:1111".into(), "192.0.2.2:2222".into()],
+    });
+    network.sync_peers(&devices, "100.96.0.1").unwrap();
+    let table = network.peers.read().unwrap();
+    let gw = devices[0].ip.parse().unwrap();
+    let dst = devices[1].ip.parse().unwrap();
+    let selected = |time| table.route(dst, gw, time).unwrap().ip;
+    assert_eq!(selected(100), gw);
+    let direct = table.by_ip.get(&dst).unwrap();
+    assert_eq!(direct.candidates.len(), 2);
+    direct
+        .last_rx
+        .store(101, std::sync::atomic::Ordering::Release);
+    assert_eq!(selected(102), dst);
+    assert_eq!(selected(7000), gw);
+    assert_eq!(table.route(dst, Ipv4Addr::LOCALHOST, 7000).unwrap().ip, dst);
+}

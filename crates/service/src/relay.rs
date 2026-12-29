@@ -1,29 +1,46 @@
 //! TLS WireGuard forwarding and shared-443 routing. Inner packets remain WireGuard encrypted.
+use crate::certificates::TlsIdentity;
 use netgo_domain::{Error, RelayToken, Result, crypto, now};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{LazyConfigAcceptor, StartHandshake, TlsAcceptor, server::TlsStream};
+use tokio_util::io::InspectReader;
+mod site;
+mod uplink;
+use netgo_network::relay::{ALPN, Reader, write};
+pub use site::SiteLink;
+pub(crate) use site::{IDENTITY, SiteIdentity};
+use uplink::{CONTROL, Link, WIREGUARD};
+
+fn transport(error: impl std::fmt::Display) -> Error {
+    Error::Transport(error.to_string())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelayConfig {
     pub listen: SocketAddr,
     pub stun: SocketAddr,
-    pub control: SocketAddr,
-    pub wireguard: SocketAddr,
+    pub client_certificate: String,
     pub certificate: PathBuf,
     pub key: PathBuf,
     pub site_id: String,
     pub site_key: String,
 }
-use netgo_network::relay::{Reader, write};
-fn authenticate(config: &RelayConfig, bytes: &[u8]) -> Result<i64> {
+fn authenticate(config: &RelayConfig, bytes: &[u8]) -> Result<netgo_domain::RelayClaims> {
     let token: RelayToken = serde_json::from_slice(bytes)?;
+    let now = now().timestamp_millis();
     if token.claims.site_id != config.site_id
-        || token.claims.expires_ms <= now().timestamp_millis()
-        || token.claims.expires_ms - token.claims.issued_ms > 30000
-        || token.claims.issued_ms > now().timestamp_millis() + 30000
+        || token.claims.expires_ms <= now
+        || !(1..=30_000).contains(
+            &token
+                .claims
+                .expires_ms
+                .saturating_sub(token.claims.issued_ms),
+        )
+        || token.claims.issued_ms > now + 30000
     {
         return Err(Error::Unauthorized);
     }
@@ -32,13 +49,12 @@ fn authenticate(config: &RelayConfig, bytes: &[u8]) -> Result<i64> {
         &serde_json::to_vec(&token.claims)?,
         &token.signature,
     )?;
-    Ok(token.claims.expires_ms)
+    Ok(token.claims)
 }
-async fn forward(stream: TcpStream, acceptor: TlsAcceptor, config: Arc<RelayConfig>) -> Result<()> {
-    let stream = tokio::time::timeout(Duration::from_secs(5), acceptor.accept(stream))
-        .await
-        .map_err(|_| Error::Cancelled)?
-        .map_err(|e| Error::Transport(e.to_string()))?;
+async fn forward(stream: TlsStream<TcpStream>, config: Arc<RelayConfig>, link: Link) -> Result<()> {
+    if stream.get_ref().1.alpn_protocol() != Some(ALPN) {
+        return Err(Error::Protocol);
+    }
     let (mut reader, mut writer) = tokio::io::split(stream);
     let mut frames = Reader::default();
     let (kind, bytes) = tokio::time::timeout(Duration::from_secs(5), frames.read(&mut reader))
@@ -47,125 +63,88 @@ async fn forward(stream: TcpStream, acceptor: TlsAcceptor, config: Arc<RelayConf
     if kind != 0 {
         return Err(Error::Unauthorized);
     }
-    let mut expires = authenticate(&config, bytes)?;
+    let mut grant = authenticate(&config, bytes)?;
+    let (mut site_read, mut site_write) = tokio::io::split(link.open(WIREGUARD).await?);
+    let mut replies = Reader::default();
     write(&mut writer, 2, b"ok").await?;
-    let socket = UdpSocket::bind(if config.wireguard.is_ipv4() {
-        "127.0.0.1:0"
-    } else {
-        "[::1]:0"
-    })
-    .await?;
-    socket.connect(config.wireguard).await?;
-    let mut packet = vec![0; netgo_network::MAX_DATAGRAM_BYTES];
     loop {
-        let remaining = expires.saturating_sub(now().timestamp_millis());
+        let remaining = grant.expires_ms.saturating_sub(now().timestamp_millis());
         if remaining <= 0 {
             return Err(Error::Unauthorized);
         }
-        tokio::select! {
-            frame = frames.read(&mut reader) => {
-                let (kind, bytes) = frame?;
-                match kind {
-                    0 => {
-                        expires = authenticate(&config, bytes)?;
-                        write(&mut writer, 2, b"ok").await?;
+        tokio::time::timeout(Duration::from_millis(remaining as u64), async {
+            tokio::select! {
+                frame = frames.read(&mut reader) => {
+                    let (kind, bytes) = frame?;
+                    match kind {
+                        0 => {
+                            let next=authenticate(&config, bytes)?;
+                            if next.device_id!=grant.device_id{return Err(Error::Unauthorized);}
+                            grant=next;
+                            write(&mut writer, 2, b"ok").await?;
+                        }
+                        1 if bytes.len() >= 4 => write(&mut site_write,1,bytes).await?,
+                        2 => write(&mut writer, 2, b"pong").await?,
+                        _ => return Err(Error::Invalid("invalid_relay_frame")),
                     }
-                    1 if bytes.len() >= 4 => { socket.send(bytes).await?; }
-                    2 => write(&mut writer, 2, b"pong").await?,
-                    _ => return Err(Error::Invalid("invalid_relay_frame")),
-                }
-            },
-            received = socket.recv(&mut packet) => {
-                write(&mut writer, 1, &packet[..received?]).await?;
-            },
-            _ = tokio::time::sleep(Duration::from_millis(remaining as u64)) => return Err(Error::Unauthorized),
-        }
+                },
+                packet = replies.read(&mut site_read) => {
+                    let (kind,bytes)=packet?;
+                    if kind!=1 {return Err(Error::Protocol);}
+                    write(&mut writer, 1, bytes).await?;
+                },
+            }
+            Ok::<_, Error>(())
+        })
+        .await
+        .map_err(|_| Error::Unauthorized)??;
     }
 }
-fn is_relay(hello: &[u8]) -> Option<bool> {
-    if hello.len() < 5 {
-        return None;
+impl RelayConfig {
+    pub(crate) fn acceptors(&self) -> Result<(TlsAcceptor, TlsAcceptor)> {
+        crypto::fixed::<32>(&self.site_key)?;
+        let identity = TlsIdentity::load(&self.certificate, &self.key)?;
+        let private = uplink::acceptor(self, identity.chain.clone(), identity.key.clone_key())?;
+        let mut public = identity.server()?;
+        public.alpn_protocols = vec![ALPN.to_vec()];
+        Ok((TlsAcceptor::from(Arc::new(public)), private))
     }
-    if hello[0] != 22 {
-        return Some(false);
-    }
-    let size = u16::from_be_bytes([hello[3], hello[4]]) as usize;
-    if size > 65530 {
-        return Some(false);
-    }
-    if hello.len() < size + 5 {
-        return None;
-    }
-    let data = &hello[5..size + 5];
-    if data.len() < 39 || data[0] != 1 {
-        return Some(false);
-    }
-    let mut index = 38;
-    let session = *data.get(index)? as usize;
-    index += 1 + session;
-    let cipher = u16::from_be_bytes([*data.get(index)?, *data.get(index + 1)?]) as usize;
-    index += 2 + cipher;
-    let compression = *data.get(index)? as usize;
-    index += 1 + compression;
-    let extensions = u16::from_be_bytes([*data.get(index)?, *data.get(index + 1)?]) as usize;
-    index += 2;
-    let end = (index + extensions).min(data.len());
-    while index + 4 <= end {
-        let kind = u16::from_be_bytes([data[index], data[index + 1]]);
-        let length = u16::from_be_bytes([data[index + 2], data[index + 3]]) as usize;
-        index += 4;
-        if index + length > end {
-            return Some(false);
-        }
-        if kind == 16 {
-            let value = &data[index..index + length];
-            return Some(
-                value
-                    .windows(b"ng-wg-relay-v1".len())
-                    .any(|value| value == b"ng-wg-relay-v1"),
-            );
-        }
-        index += length;
-    }
-    Some(false)
 }
+
 pub async fn run(config: RelayConfig) -> Result<()> {
-    crypto::fixed::<32>(&config.site_key)?;
-    if !config.control.ip().is_loopback() || !config.wireguard.ip().is_loopback() {
-        return Err(Error::Invalid("local_forwarding_required"));
-    }
-    let certificate = CertificateDer::pem_file_iter(&config.certificate)
-        .map_err(|e| Error::Platform(e.to_string()))?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|e| Error::Platform(e.to_string()))?;
-    let key =
-        PrivateKeyDer::from_pem_file(&config.key).map_err(|e| Error::Platform(e.to_string()))?;
-    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| Error::Transport(e.to_string()))?
-    .with_no_client_auth()
-    .with_single_cert(certificate, key)
-    .map_err(|e| Error::Transport(e.to_string()))?;
-    tls.alpn_protocols = vec![b"ng-wg-relay-v1".to_vec()];
-    let acceptor = TlsAcceptor::from(Arc::new(tls));
+    let (acceptor, private) = config.acceptors()?;
     let config = Arc::new(config);
     let listener = TcpListener::bind(config.listen).await?;
+    let private_listener =
+        TcpListener::bind(SocketAddr::new(config.listen.ip(), uplink::PORT)).await?;
+    let separate = if config.listen.port() == 443 {
+        None
+    } else {
+        Some(TcpListener::bind(SocketAddr::new(config.listen.ip(), 24443)).await?)
+    };
     let stun = UdpSocket::bind(config.stun).await?;
     let mut connections = tokio::task::JoinSet::new();
     let shutdown = tokio::signal::ctrl_c();
     let binding = serve_stun(stun);
-    tokio::pin!(shutdown, binding);
+    let link = Link::default();
+    let site = link.serve(private_listener, private);
+    tokio::pin!(shutdown, binding, site);
     loop {
         tokio::select! {
             result = &mut shutdown => break result?,
             result = &mut binding => return result,
+            result = &mut site => return result,
             _ = connections.join_next(), if !connections.is_empty() => {}
+            incoming = accept_control(&separate) => {
+                let (stream,_)=incoming?;
+                if connections.len()<uplink::STREAMS as usize {
+                    connections.spawn(control(stream,link.clone(), Vec::new()));
+                }
+            }
             incoming = listener.accept() => {
                 let (stream, _) = incoming?;
-                if connections.len() < 256 {
-                    connections.spawn(route_connection(stream, acceptor.clone(), config.clone()));
+                if connections.len() < uplink::STREAMS as usize {
+                    connections.spawn(route_connection(stream, acceptor.clone(), config.clone(),link.clone()));
                 }
             }
         }
@@ -184,40 +163,71 @@ async fn serve_stun(stun: UdpSocket) -> Result<()> {
     }
 }
 
+async fn accept_control(
+    listener: &Option<TcpListener>,
+) -> std::io::Result<(TcpStream, SocketAddr)> {
+    match listener {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn route_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     acceptor: TlsAcceptor,
     config: Arc<RelayConfig>,
+    link: Link,
 ) -> Result<()> {
-    let relay = tokio::time::timeout(Duration::from_secs(5), classify(&stream))
+    stream.set_nodelay(true)?;
+    let pending = if config.listen.port() == 443 {
+        let (start, prefix) = tokio::time::timeout(uplink::HANDSHAKE, classify(stream))
+            .await
+            .map_err(|_| Error::Cancelled)??;
+        if !start
+            .client_hello()
+            .alpn()
+            .is_some_and(|mut values| values.any(|p| p == ALPN))
+        {
+            let StartHandshake { io, .. } = start;
+            return control(io, link, prefix).await;
+        }
+        start.into_stream(acceptor.config().clone())
+    } else {
+        acceptor.accept(stream)
+    };
+    let stream = tokio::time::timeout(uplink::HANDSHAKE, pending)
         .await
         .map_err(|_| Error::Cancelled)??;
-    if relay {
-        return forward(stream, acceptor, config).await;
-    }
-    let mut target = TcpStream::connect(config.control).await?;
+    forward(stream, config, link).await
+}
+
+async fn control(mut stream: TcpStream, link: Link, prefix: Vec<u8>) -> Result<()> {
+    stream.set_nodelay(true)?;
+    let mut target = link.open(CONTROL).await?;
+    target.write_all(&prefix).await?;
+    drop(prefix);
     tokio::io::copy_bidirectional(&mut stream, &mut target).await?;
     Ok(())
 }
 
-// Peek only the first TLS record. Release its scratch space before forwarding.
-async fn classify(stream: &TcpStream) -> Result<bool> {
-    let mut bytes = vec![0; 4096];
-    loop {
-        let length = stream.peek(&mut bytes).await?;
-        if length == 0 {
-            return Err(Error::Cancelled);
+// rustls handles fragmented ClientHellos. For control connections replay all
+// consumed bytes to the site, including any data read past the ClientHello.
+async fn classify(stream: TcpStream) -> Result<(StartHandshake<TcpStream>, Vec<u8>)> {
+    const MAX_HELLO_PREFIX: usize = 128 * 1024;
+    let mut prefix = Vec::with_capacity(2048);
+    let mut overflow = false;
+    let reader = InspectReader::new(stream, |chunk: &[u8]| {
+        if chunk.len() <= MAX_HELLO_PREFIX - prefix.len() {
+            prefix.extend_from_slice(chunk);
+        } else {
+            overflow = true;
         }
-        if let Some(route) = is_relay(&bytes[..length]) {
-            return Ok(route);
-        }
-        if length >= 5 {
-            let required = 5 + usize::from(u16::from_be_bytes([bytes[3], bytes[4]]));
-            if required > bytes.len() {
-                bytes.resize(required, 0);
-                continue;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    });
+    let StartHandshake { accepted, io, .. } =
+        LazyConfigAcceptor::new(Default::default(), reader).await?;
+    let stream = io.into_inner();
+    if overflow {
+        return Err(Error::Protocol);
     }
+    Ok((StartHandshake::from_parts(accepted, stream), prefix))
 }

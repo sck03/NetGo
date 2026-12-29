@@ -21,4 +21,11 @@ class NativeIdentityAbiTest {
             ByteArray::class.java, String::class.java, Integer.TYPE)
         assertEquals(ByteArray::class.java, method.returnType)
     }
+
+    @Test fun formatIncludesNegotiatedCodec() {
+        val viewer = Class.forName("org.netgo.client.NativeRemote", false, javaClass.classLoader)
+        val format = viewer.getDeclaredMethod("onFormat", *Array(5) { Integer.TYPE })
+        assertEquals(java.lang.Boolean.TYPE, format.returnType)
+        assertEquals(java.lang.Boolean.TYPE, viewer.getDeclaredMethod("supportsAv1").returnType)
+    }
 }

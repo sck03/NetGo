@@ -1,12 +1,12 @@
 use super::*;
 impl Network {
-    pub(super) fn sync_peers(&self, peers: &[Peer], local: &str) -> Result<()> {
+    pub(super) fn sync_peers(&self, peers: &[TunnelPeer], local: &str) -> Result<()> {
         let previous = self
             .peers
             .read()
             .map_err(|_| Error::Platform("peer state poisoned".into()))?
             .clone();
-        let unchanged = |peer: &Peer| {
+        let unchanged = |peer: &TunnelPeer| {
             previous.by_id.get(&peer.id).filter(|old| {
                 old.peer.ip == peer.ip
                     && old.peer.public_key == peer.public_key
@@ -24,11 +24,12 @@ impl Network {
             if peer.ip == local {
                 continue;
             }
-            let Some(endpoint) = peer
+            let candidates: Vec<SocketAddr> = peer
                 .endpoints
                 .iter()
-                .find_map(|v| v.parse::<SocketAddr>().ok())
-            else {
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            let Some(&endpoint) = candidates.first() else {
                 continue;
             };
             let ip = peer
@@ -66,6 +67,8 @@ impl Network {
                 endpoint: Mutex::new(Endpoint::direct(endpoint)),
                 started: std::sync::atomic::AtomicBool::new(false),
                 last_rx: std::sync::atomic::AtomicU64::new(0),
+                candidates,
+                last_probe: std::sync::atomic::AtomicU64::new(0),
             });
             next.by_index.insert(index, tunnel.clone());
             next.by_id.insert(tunnel.peer.id.clone(), tunnel.clone());

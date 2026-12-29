@@ -94,14 +94,10 @@ pub unsafe extern "C" fn ng_direct_device_create(
         return -1;
     }
     unsafe { *out = std::ptr::null_mut() };
-    let Some(options) = (unsafe { options.as_ref() }) else {
+    let Some(options) = (unsafe { crate::remote::callbacks::copy_options(options, 1) }) else {
         return -1;
     };
-    if options.struct_size < std::mem::size_of::<DeviceOptions>() as u32 || options.abi_version != 1
-    {
-        return -1;
-    }
-    match Device::new(*options) {
+    match Device::new(options) {
         Ok(device) => {
             let identity = IdentityHandle(device.identity.clone());
             unsafe { *out = Box::into_raw(Box::new(DeviceHandle { device, identity })) };

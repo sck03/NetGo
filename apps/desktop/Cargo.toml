@@ -8,16 +8,19 @@ publish.workspace = true
 [dependencies]
 netgo-domain.workspace = true
 netgo-core.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-gpui-kit = "1.1.0"
+chrono.workspace = true
+gpui-kit = "1.2.0"
 tokio.workspace = true
 clap.workspace = true
-libloading = "0.9.1"
+netgo-media.workspace = true
 image = { version = "0.25.10", default-features = false }
 rfd = "0.18.0"
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.build-dependencies]

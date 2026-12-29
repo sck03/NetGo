@@ -14,8 +14,7 @@ RUN mkdir -p .cache/tmp && apt-get update && apt-get install -y --no-install-rec
 COPY . .
 COPY --from=web /src/apps/ui/dist apps/ui/dist
 RUN cargo build --locked --release -p netgo-service
-RUN python3 -B -c 'import runpy,platform; m=runpy.run_path("scripts/build-rust.py"); m["rathole"]("arm64" if platform.machine()=="aarch64" else "amd64")'
-RUN mkdir /out && cp .cache/target/release/netgo-server .cache/target/release/netgo-helper .cache/target/release/netgoctl .cache/target/release/netgo-ddns .cache/target/release/netgo-dns-hook .cache/target/release/netgo-relay /out/ && cp .tools/rathole/*/rathole /out/ && cp THIRD_PARTY_NOTICES.md /out/
+RUN mkdir /out && cp .cache/target/release/netgo-server .cache/target/release/netgo-helper .cache/target/release/netgoctl .cache/target/release/netgo-ddns .cache/target/release/netgo-dns-hook .cache/target/release/netgo-relay THIRD_PARTY_NOTICES.md /out/
 
 FROM debian:13-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates nftables iproute2 util-linux && groupadd --system --gid 991 netgo && useradd --system --uid 991 --gid 991 --home-dir /var/lib/netgo --shell /usr/sbin/nologin netgo && rm -rf /var/lib/apt/lists/*

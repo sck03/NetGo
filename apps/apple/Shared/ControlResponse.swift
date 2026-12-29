@@ -1,5 +1,8 @@
 import Foundation
 
+typealias RemoteActivity = () -> Bool
+typealias RemoteRequest = ([String: Any], @escaping RemoteActivity) throws -> Data
+
 enum ControlResponse {
     // A successful state response may carry a nonempty diagnostic error.
     // Operation failures are the standalone {"error": "code"} envelope.

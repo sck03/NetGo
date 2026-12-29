@@ -212,13 +212,11 @@ impl Plane {
             }) else {
                 continue;
             };
-            let peer = self.peers.read().ok().and_then(|table| {
-                table
-                    .by_ip
-                    .get(&dst)
-                    .or_else(|| table.by_ip.get(&gateway))
-                    .cloned()
-            });
+            let peer = self
+                .peers
+                .read()
+                .ok()
+                .and_then(|table| table.route(dst, gateway, clock::millis()).cloned());
             let Some(peer) = peer else { continue };
             let bytes = {
                 let Ok(mut tunnel) = peer.tunnel.lock() else {
@@ -251,7 +249,12 @@ impl Plane {
                     let Ok(mut tunnel) = peer.tunnel.lock() else {
                         return;
                     };
-                    let result = if !peer.started.swap(true, Ordering::Relaxed) {
+                    let now = clock::millis();
+                    let first = !peer.started.swap(true, Ordering::Relaxed);
+                    let due = now.saturating_sub(peer.last_probe.load(Ordering::Relaxed))
+                        >= health::PROBE_MS;
+                    let result = if first || (due && tunnel.time_since_last_handshake().is_some()) {
+                        peer.last_probe.store(now, Ordering::Relaxed);
                         tunnel.encapsulate(&[], &mut output)
                     } else {
                         tunnel.update_timers(&mut output)
@@ -261,7 +264,23 @@ impl Plane {
                     };
                     bytes
                 };
-                peer.transmit(&self.socket, bytes).await;
+                // Only timer-generated handshakes and keepalives can fan out.
+                // A normal TUN packet always uses exactly one selected path.
+                let destination = peer
+                    .endpoint
+                    .lock()
+                    .ok()
+                    .map(|e| (e.target, e.bridge == Some(e.target)));
+                if let Some((target, bridged)) = destination {
+                    let _ = send(&self.socket, bytes, target).await;
+                    if bridged || !peer.recent() {
+                        for &candidate in &peer.candidates {
+                            if candidate != target {
+                                let _ = send(&self.socket, bytes, candidate).await;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

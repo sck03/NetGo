@@ -158,6 +158,15 @@ pub struct ServerConfig {
     pub bypass: Bypass,
 }
 impl ServerConfig {
+    /// Both the gateway and the site's local relay endpoint use this UDP port.
+    pub fn gateway_port(&self) -> u16 {
+        self.site
+            .gateway_candidates
+            .first()
+            .and_then(|value| value.parse::<SocketAddr>().ok())
+            .map_or(18500, |address| address.port())
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.site.validate()?;
         if self.listen.port() == 0
@@ -200,21 +209,31 @@ impl ServerConfig {
         if !valid_id(&resource.id) || resource.name.is_empty() || resource.name.len() > 256 {
             return Err(Error::Invalid("invalid_resource"));
         }
-        if resource.protocol == "internet" {
-            if resource.cidr != "0.0.0.0/0"
-                || !resource.ports.is_empty()
-                || (resource.enabled && !self.bypass.enabled)
-            {
+        self.validate_access(
+            &resource.cidr,
+            &resource.protocol,
+            &resource.ports,
+            resource.enabled,
+        )
+    }
+    pub fn validate_access(
+        &self,
+        network: &str,
+        protocol: &str,
+        ports: &[u16],
+        enabled: bool,
+    ) -> Result<()> {
+        if protocol == "internet" {
+            if network != "0.0.0.0/0" || !ports.is_empty() || (enabled && !self.bypass.enabled) {
                 return Err(Error::Invalid("internet_resource_requires_bypass"));
             }
             return Ok(());
         }
-        let cidr: Ipv4Net = resource
-            .cidr
+        let cidr: Ipv4Net = network
             .parse()
             .map_err(|_| Error::Invalid("invalid_resource_cidr"))?;
         if cidr.prefix_len() == 0
-            || cidr.to_string() != resource.cidr
+            || cidr.to_string() != network
             || !self
                 .local_cidrs
                 .iter()
@@ -222,13 +241,9 @@ impl ServerConfig {
         {
             return Err(Error::Invalid("resource_outside_lan"));
         }
-        match resource.protocol.as_str() {
-            "icmp" if resource.ports.is_empty() => Ok(()),
-            "tcp" | "udp"
-                if !resource.ports.is_empty()
-                    && resource.ports.len() <= 64
-                    && !resource.ports.contains(&0) =>
-            {
+        match protocol {
+            "icmp" if ports.is_empty() => Ok(()),
+            "tcp" | "udp" if !ports.is_empty() && ports.len() <= 64 && !ports.contains(&0) => {
                 Ok(())
             }
             _ => Err(Error::Invalid("invalid_resource_protocol")),

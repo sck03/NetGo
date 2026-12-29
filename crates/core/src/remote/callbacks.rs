@@ -1,4 +1,5 @@
-//! C ABI records used by native mobile/media adapters. All callback buffers are borrowed.
+//! Native SDK records. Rust frontends use the safe traits in `ports` directly.
+mod adapter;
 use netgo_domain::{Error, Result};
 use serde_json::Value;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -13,6 +14,26 @@ pub type Control = unsafe extern "C" fn(
     usize,
     *mut usize,
 ) -> i32;
+/// Check the common C prefix before accessing any trailing callback fields.
+///
+/// # Safety
+/// Pass null or a C options record starting with a truthful u32 byte size
+/// and ABI version. A matching record must be valid and aligned for T.
+pub unsafe fn copy_options<T: Copy>(record: *const T, abi: u32) -> Option<T> {
+    if record.is_null() {
+        return None;
+    }
+    let header = record.cast::<u32>();
+    // SAFETY: the size precedes the version, even on short records.
+    unsafe {
+        if (header.read() as usize) < std::mem::size_of::<T>().max(8) || header.add(1).read() != abi
+        {
+            return None;
+        }
+        Some(record.read())
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ClientOptions {
@@ -21,12 +42,13 @@ pub struct ClientOptions {
     pub site_id: *const c_char,
     pub host_id: *const c_char,
     pub capabilities: u32,
+    pub supports_av1: u32,
     pub context: *mut c_void,
     pub active: Option<Active>,
     pub control: Option<Control>,
     pub sign: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut u8) -> i32>,
     pub input: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, usize, *mut usize) -> i32>,
-    pub format: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32) -> i32>,
+    pub format: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32) -> i32>,
     pub video: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, i64) -> i32>,
     pub audio: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32>,
     pub status: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
@@ -44,11 +66,14 @@ pub struct HostOptions {
     pub exchange_directory: *const c_char,
     pub capabilities: u32,
     pub unattended: u32,
+    pub prefer_av1: u32,
     pub context: *mut c_void,
     pub active: Option<Active>,
     pub control: Option<Control>,
-    pub consent: Option<unsafe extern "C" fn(*mut c_void, *const c_char, u32, *mut i64) -> i32>,
-    pub open: Option<unsafe extern "C" fn(*mut c_void, u32, *mut u32, *mut u32, *mut u32) -> i32>,
+    pub consent:
+        Option<unsafe extern "C" fn(*mut c_void, *const c_char, u32, u32, *mut i64) -> u32>,
+    pub open:
+        Option<unsafe extern "C" fn(*mut c_void, u32, u32, *mut u32, *mut u32, *mut u32) -> i32>,
     pub poll:
         Option<unsafe extern "C" fn(*mut c_void, *mut u32, *mut u8, usize, *mut usize) -> i32>,
     pub input: Option<
@@ -93,8 +118,7 @@ pub unsafe fn string(pointer: *const c_char) -> Result<String> {
 pub fn cstring(value: &str) -> CString {
     CString::new(value).unwrap_or_else(|_| CString::new("invalid_text").expect("literal"))
 }
-// Only the session engine pairs a callback with its borrowed, live context.
-pub(super) fn control(
+fn control(
     callback: Option<Control>,
     context: *mut c_void,
     method: &str,
@@ -132,33 +156,4 @@ pub(super) fn control(
         ));
     }
     Ok(value)
-}
-impl ClientOptions {
-    pub fn active(&self) -> bool {
-        self.active
-            .map(|callback| unsafe { callback(self.context) } != 0)
-            .unwrap_or(true)
-    }
-    pub fn status(&self, code: &str) {
-        if let Some(callback) = self.status {
-            unsafe { callback(self.context, cstring(code).as_ptr()) };
-        }
-    }
-    pub fn event(&self, event: &Value) {
-        if let Some(callback) = self.event {
-            unsafe { callback(self.context, cstring(&event.to_string()).as_ptr()) };
-        }
-    }
-}
-impl HostOptions {
-    pub fn active(&self) -> bool {
-        self.active
-            .map(|callback| unsafe { callback(self.context) } != 0)
-            .unwrap_or(true)
-    }
-    pub fn status(&self, code: &str) {
-        if let Some(callback) = self.status {
-            unsafe { callback(self.context, cstring(code).as_ptr()) };
-        }
-    }
 }

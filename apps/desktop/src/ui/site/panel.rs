@@ -257,7 +257,9 @@ impl Workspace {
                     Button::new("site-devices")
                         .primary()
                         .label("查看站点设备")
-                        .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Devices, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.navigate(Page::Devices, window, cx)
+                        })),
                 )
             })
     }

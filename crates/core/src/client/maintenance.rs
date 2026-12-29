@@ -47,7 +47,7 @@ impl Session {
     pub async fn plan(&self, transport: &Transport) -> Result<NetworkPlan> {
         self.decode(
             transport
-                .call("GET", "/netgo/v3/network/peers", None, "")
+                .call("GET", "/netgo/v4/network/peers", None, "")
                 .await?,
         )
     }
@@ -65,7 +65,7 @@ impl Session {
             let fresh = transport
                 .call(
                     "POST",
-                    "/netgo/v3/auth/refresh",
+                    "/netgo/v4/auth/refresh",
                     Some(json!({"refresh_token":self.refresh})),
                     "",
                 )
@@ -108,7 +108,7 @@ impl Session {
         let response = transport
             .call(
                 "POST",
-                &format!("/netgo/v3/sessions/{}/renew", self.lease.id),
+                &format!("/netgo/v4/sessions/{}/renew", self.lease.id),
                 Some(serde_json::to_value(request)?),
                 "",
             )
@@ -163,6 +163,18 @@ impl Session {
             if !online {
                 continue;
             }
+            if self.lease.expires_at <= connection.transport.server_now() {
+                return Err(Error::Unavailable("session_ended"));
+            }
+            if invalidate {
+                // Preserve the lease. A temporary DNS outage can still leave
+                // the last known address usable, so try renewal either way.
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => return Ok(()),
+                    _ = connection.transport.reselect() => {}
+                }
+            }
             let probe = invalidate
                 || !network.running()
                 || crate::network::clock::millis().saturating_sub(last_probe) >= 60_000;
@@ -182,6 +194,12 @@ impl Session {
                     {
                         return Err(error);
                     }
+                    invalidate |= matches!(
+                        error,
+                        Error::Transport(_)
+                            | Error::Unavailable("control_timeout")
+                            | Error::Platform(_)
+                    );
                     recovering = true;
                     client.update(self.lease.generation, "recovering", &error.to_string());
                     continue;
@@ -239,6 +257,7 @@ impl Session {
             client.status.send_modify(|status| {
                 if status.generation == self.lease.generation && status.state != "disconnecting" {
                     status.lease = Some(self.lease.clone());
+                    status.control_candidate = connection.transport.address().to_string();
                 }
             });
             invalidate = false;
@@ -276,7 +295,10 @@ impl Health {
     fn state(&mut self, peers: &[crate::network::PeerHealth], tick: u64) -> &'static str {
         if peers.iter().any(|p| p.gateway && p.reachable) {
             self.connected = true;
-            if peers.iter().any(|p| !p.gateway && !p.reachable) {
+            if peers
+                .iter()
+                .any(|p| !p.gateway && !p.reachable && p.path != "gateway")
+            {
                 "degraded"
             } else {
                 "connected"

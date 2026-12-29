@@ -7,6 +7,21 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 #[derive(Serialize)]
+pub struct PolicyImpact {
+    pub accounts: u64,
+    pub leases: u64,
+    pub sessions: u64,
+    pub at: DateTime<Utc>,
+}
+
+/// Returned with HTTP 202 only when a committed edit still needs delivery.
+#[derive(Serialize)]
+pub struct PendingChange {
+    pub pending_revision: u64,
+    pub result: serde_json::Value,
+}
+
+#[derive(Serialize)]
 pub struct SessionAccess {
     pub id: String,
     pub user_id: String,
@@ -77,7 +92,6 @@ pub struct InventoryPage {
     pub sessions: Vec<LiveSession>,
     pub users: BTreeMap<String, String>,
     pub next_after: String,
-    pub next_generation: u64,
     pub server_unix_ms: i64,
 }
 

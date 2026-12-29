@@ -98,7 +98,14 @@ impl Service {
             },
         )?;
         remote.controller_auth.clear();
+        let user: User = get(unit, Kind::User, &remote.user_id)?;
+        let controller_label = if user.name.trim().is_empty() || user.name == user.alias {
+            user.alias
+        } else {
+            format!("{} (@{})", user.name, user.alias)
+        };
         Ok(Authorization {
+            controller_label,
             session: remote,
             ticket: crypto::encode(&wire),
             site_key: crypto::encode(self.signing_key.verifying_key().as_bytes()),
@@ -114,16 +121,14 @@ impl Service {
         request: RemoteRequest,
         key: &str,
     ) -> Result<Authorization> {
-        if request.generation == 0
-            || request.generation > i64::MAX as u64
-            || !capabilities_valid(request.capabilities)
+        if !capabilities_valid(request.capabilities)
             || !(16..=128).contains(&key.len())
             || request.host_id == principal.device.id
         {
             return Err(Error::Invalid("invalid_remote_request"));
         }
         self.reserve(Kind::Remote, |unit, created| {
-            let current = Self::principal(unit, &principal.token_hash, false)?;
+            let mut current = Self::principal(unit, &principal.token_hash, false)?;
             Self::peer_current(unit, &current.device)?;
             let host: Host = get(unit, Kind::Host, &request.host_id)?;
             let host_device: Device = get(unit, Kind::Device, &host.id)?;
@@ -146,11 +151,10 @@ impl Service {
                 return Err(Error::Forbidden);
             }
             let fingerprint = crypto::hash(format!(
-                "{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}",
                 current.user.id,
                 current.device.id,
                 host.id,
-                request.generation,
                 request.capabilities
             ));
             let op_key = format!(
@@ -173,10 +177,6 @@ impl Service {
             }
             if unit.remote_count()? >= 65_536 {
                 return Err(Error::Capacity("remote_capacity_exceeded"));
-            }
-            let latest = unit.generation(&current.device.id)?;
-            if request.generation <= latest {
-                return Err(Error::Conflict);
             }
             let mut active = 0;
             for mut remote in select::<RemoteSession>(
@@ -204,6 +204,9 @@ impl Service {
             if active >= current.user.max_remote_sessions {
                 return Err(Error::Capacity("remote_session_limit"));
             }
+            let generation = current.device.remote_generation.checked_add(1).ok_or(Error::Conflict)?;
+            current.device.remote_generation = generation;
+            put(unit, Kind::Device, &current.device.id, &current.device)?;
             let site_key = self.signing_key.verifying_key().to_bytes();
             let controller_key = crypto::fixed::<32>(&current.device.public_key)?;
             let host_key = crypto::fixed::<32>(&host.transport_key)?;
@@ -226,7 +229,7 @@ impl Service {
                 host_boot: host.boot,
                 grant_id: grant.id.clone(),
                 binding: crypto::encode(&binding),
-                generation: request.generation,
+                generation,
                 policy_revision: grant.revision,
                 sequence: 1,
                 requested_capabilities: request.capabilities,
@@ -254,7 +257,7 @@ impl Service {
             unit.put(Kind::Operation, &op_key, &json!({"fingerprint":fingerprint,"session_id":remote.id,"user_id":current.user.id,"expires_at":now()+Duration::minutes(10)}))?;
             Self::audit(unit, &current.user.id, "remote.session.issue", &remote.id)?;
             *created = Some(remote.id.clone());
-            self.apply_policy(unit)?;
+            self.admit_policy(unit)?;
             self.authorization(unit, remote)
         })
     }
@@ -362,7 +365,7 @@ impl Service {
         })
     }
     pub fn close_remote(&self, principal: &Principal, id: &str, detail: &str) -> Result<Value> {
-        transaction(self.repository.as_ref(), true, |unit| {
+        self.policy_change(|unit| {
             let current = Self::principal(unit, &principal.token_hash, false)?;
             let mut remote: RemoteSession = get(unit, Kind::Remote, id)?;
             let reason = if current.device.id == remote.controller_id {
@@ -372,7 +375,7 @@ impl Service {
                 }
             } else if current.device.id == remote.host_id {
                 match detail {
-                    "declined" | "capture_failed" | "setup_failed" => detail,
+                    "declined" | "consent_timeout" | "capture_failed" | "setup_failed" => detail,
                     _ => "host_closed",
                 }
             } else if current.user.role == "admin" {

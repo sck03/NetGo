@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 struct SiteItem: Identifiable, Equatable {
     let id: String
@@ -33,15 +32,6 @@ struct SiteLogin {
     }
 
     static func forget(_ id: String) -> Bool {
-        guard !id.isEmpty, let group = Bundle.main.object(forInfoDictionaryKey: "NetGoLoginGroup") as? String,
-              !group.isEmpty else { return false }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccessGroup as String: group,
-            kSecAttrService as String: "org.netgo.ios.rust",
-            kSecAttrAccount as String: "login_" + id
-        ]
-        let result = SecItemDelete(query as CFDictionary)
-        return result == errSecSuccess || result == errSecItemNotFound
+        !id.isEmpty && SiteVault.removeLogin(id)
     }
 }

@@ -12,8 +12,8 @@ import { ref, computed, watch, nextTick } from 'vue'
 
 function app() {
   const source = fs.readFileSync(new URL('../../apps/ui/src/App.vue', import.meta.url), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,showPassword,createdAlias,revealed,dismissPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion,startPolling,listPage,listAfter,auditPage,auditBefore};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const context = { exports: {}, console, Error, setTimeout, window: {confirm:()=>true}, require(name) {
+  const code = ts.transpileModule(source + '\nexports.test = {admin,logged,notice,initialPassword,showPassword,createdAlias,revealed,dismissPassword,state,createUser,saveUser,saveResource,deleteUser,deleteResource,logout,action,page,busy,refresh,error,readError,independentPage,serverVersion,startPolling,listPage,listAfter,auditPage,auditBefore,pendingRevision,restoredRevision,trackPolicy,filter};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const context = { exports: {}, console, Error, setTimeout, clearTimeout, window: {confirm:()=>true}, require(name) {
     if (name==='vue') return {ref,computed,watch,onMounted:()=>{},onUnmounted:()=>{}}
     if(name.endsWith('/auth'))return {AdminSession}
     if(name.endsWith('/useAdminPage'))return {useAdminPage}
@@ -25,6 +25,26 @@ function app() {
   vm.runInNewContext(code,context)
   return context.exports.test
 }
+
+test('pending delivery clears only after observing a matching, healthy, current gateway', async () => {
+  const ui = app()
+  ui.admin.onActiveChange(true)
+  let current = { runtime: { checks: [{name:'gateway', status:'ok'}] }, revision:6, observed_revision:6, gateway_recovering:false, last_error:'' }
+  ui.admin.request = async () => current
+  ui.trackPolicy(8)
+  ui.trackPolicy(7)
+  for (const [revision,observed_revision,gateway_recovering] of [[6,6,false],[8,7,false],[8,8,true]]) {
+    current = {...current,revision,observed_revision,gateway_recovering}
+    await ui.refresh()
+    assert.equal(ui.pendingRevision.value,8)
+  }
+  current = {...current,revision:9,observed_revision:9,gateway_recovering:false}
+  await ui.refresh()
+  assert.equal(ui.pendingRevision.value,0)
+  assert.equal(ui.restoredRevision.value,9)
+  ui.logout()
+  assert.equal(ui.restoredRevision.value,0)
+})
 
 test('overview shortcuts select the right page and reset on ordinary navigation', async () => {
   const { page, destination } = useNavigation()
@@ -53,10 +73,10 @@ test('failed navigation keeps committed rows and refresh cursor, diagnostics reo
   assert.equal(ui.auditBefore.value,42)
   calls.length = 0
   await ui.refresh()
-  assert.deepEqual(calls, ['/netgo/v3/admin/summary'])
+  assert.deepEqual(calls, ['/netgo/v4/admin/summary'])
   assert.equal(ui.auditBefore.value, 42)
   ui.page.value = 'overview'; await nextTick(); ui.page.value = 'diagnostics'; await nextTick(); await ui.refresh()
-  assert.equal(ui.auditBefore.value,0); assert.equal(calls.at(-1),'/netgo/v3/admin/audit')
+  assert.equal(ui.auditBefore.value,0); assert.equal(calls.at(-1),'/netgo/v4/admin/audit')
 })
 
 test('account polling pauses when hidden, resumes on focus and waits for completed reads', async t => {
@@ -101,6 +121,28 @@ test('account polling pauses when hidden, resumes on focus and waits for complet
   ui.logout()
 })
 
+test('catalog filters supersede old cursors, persist per page and are cleared at logout', async () => {
+  const ui = app(), calls = []
+  ui.admin.onActiveChange(true)
+  ui.admin.request = async path => { calls.push(path); return {users:{}} }
+  ui.page.value = 'users'
+  await ui.refresh()
+  await ui.listPage('later')
+  ui.filter.value.q = 'Team + 北京'
+  ui.filter.value.status = 'active'
+  await ui.refresh()
+  const query = new URL(calls.at(-1), 'https://localhost').searchParams
+  assert.equal(query.get('q'), 'Team + 北京')
+  assert.equal(query.get('after'), '')
+  assert.equal(query.get('status'), 'active')
+  ui.page.value = 'resources'
+  assert.equal(ui.filter.value.q,'')
+  ui.page.value = 'users'
+  assert.equal(ui.filter.value.status, 'active')
+  ui.logout()
+  assert.equal(ui.filter.value.q, '')
+})
+
 test('expiry clears the session while retaining the login prompt', async () => {
   const ui = app()
   ui.admin.onActiveChange(true)
@@ -115,7 +157,7 @@ test('expiry clears the session while retaining the login prompt', async () => {
 test('logout clears the one-time password and every page observes session invalidation', async () => {
   const ui=app()
   ui.admin.onActiveChange(true)
-  ui.admin.request=async path=>path==='/netgo/v3/admin/users'?{initial_password:'temporary-test-password'}:{}
+  ui.admin.request=async path=>path==='/netgo/v4/admin/users'?{initial_password:'temporary-test-password'}:{}
   assert(await ui.createUser({Alias:'alice',Email:'alice@example.test',Name:'Alice'}))
   assert.equal(ui.initialPassword.value,'temporary-test-password')
   assert(!ui.notice.value.includes('temporary-test-password'))
@@ -197,7 +239,7 @@ test('a completed mutation supersedes a page query started while saving', async 
   ui.admin.onActiveChange(true)
   let finishCreate, finishOldRead, reads=0
   ui.admin.request=path=>{
-    if(path==='/netgo/v3/admin/users') return new Promise(resolve=>{finishCreate=resolve})
+    if(path==='/netgo/v4/admin/users') return new Promise(resolve=>{finishCreate=resolve})
     if(++reads===1) return new Promise(resolve=>{finishOldRead=resolve})
     return Promise.resolve({users:{new:{id:'new'}}})
   }
@@ -220,7 +262,7 @@ test('overview polling recovers without erasing action failures or repeating suc
   Object.defineProperty(ui.admin, 'active', {get: () => true})
   let offline = true, writes = 0
   ui.admin.request = async path => {
-    if (path === '/netgo/v3/admin/users') { writes++; return {initial_password:'one-time'} }
+    if (path === '/netgo/v4/admin/users') { writes++; return {initial_password:'one-time'} }
     if (offline) throw 'offline'
     return {}
   }

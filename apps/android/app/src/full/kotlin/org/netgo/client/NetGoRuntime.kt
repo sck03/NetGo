@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import org.netgo.runtime.Client
+import org.netgo.runtime.RemoteActivity
 import java.util.concurrent.atomic.AtomicLong
 
 object NetGoRuntime {
@@ -17,8 +18,17 @@ object NetGoRuntime {
         private set
     val message = viewerMessage
     val profiles = MutableStateFlow<List<Pair<String, String>>>(emptyList())
-    val inventory = MutableStateFlow(RemoteHostInventory())
-    @Synchronized private fun clearHosts() { inventory.value = RemoteHostInventory() }
+    internal val directory = HostDirectory(scope) { path, active ->
+        val site = selectedSite
+        val version = epoch.get()
+        val engine = client ?: error("network_service_unavailable")
+        check(active() && status.value.remoteReadyFor(site)) { "network_path_unavailable" }
+        engine.remoteCall(site, "GET", path, "", "", object : RemoteActivity {
+            override fun controlActive() = active() && version == epoch.get() && client === engine &&
+                selectedSite == site && status.value.remoteReadyFor(site)
+        })
+    }
+    private fun clearHosts() = directory.clear()
     val status = MutableStateFlow(JSONObject().put("state", "disconnected"))
     private val connections = Mutex()
     private val epoch = AtomicLong()
@@ -26,6 +36,7 @@ object NetGoRuntime {
         set(value) { if (field != value) { field=value; disconnect() } }
     private var polling: Job? = null
     val online = MutableStateFlow<Boolean?>(null)
+    val vpnPresent = MutableStateFlow(false)
     private var pending: ConnectionRequest? = null
     private var requestId = 0L
 
@@ -40,7 +51,7 @@ object NetGoRuntime {
     }
 
     val running = MutableStateFlow(false)
-    private val visible = MutableStateFlow(false)
+    internal val visible = MutableStateFlow(false)
     private val starting = AtomicLong()
     fun setVisible(value: Boolean) { visible.value = value }
     suspend fun ready(): Client = withTimeoutOrNull(15000) {
@@ -70,14 +81,18 @@ object NetGoRuntime {
                     val wire = value.status()
                     val next = if (wire == lastWire && lastSnapshot != null) lastSnapshot else JSONObject(wire)
                     if (client === value && version == epoch.get()) {
-                        val wasActive = status.value.remoteActiveFor(selectedSite)
+                        val previous = status.value
+                        val changed = previous.directoryAccess() != next.directoryAccess()
+                        if (changed || previous.remoteReadyFor(selectedSite) && !next.remoteReadyFor(selectedSite)) clearHosts()
                         lastWire = wire
                         lastSnapshot = next
                         val state = next.optString("state")
                         if ((starting.get() == 0L || state !in listOf("failed", "disconnected")) &&
                             !(state == "disconnected" && status.value.optString("state") == "failed")) status.value = next
                         if (starting.get() == 0L && (state == "disconnected" || state == "failed")) running.value = false
-                        if (wasActive && !next.remoteActiveFor(selectedSite)) { clearHosts(); NativeRemote.stopSiteSession() }
+                        if (previous.remoteActiveFor(selectedSite) && (changed || !next.remoteActiveFor(selectedSite))) {
+                            NativeRemote.stopSiteSession()
+                        }
                         val revision = next.optLong("profiles_revision")
                         if (profilesRevision != revision) {
                             refreshProfiles(value)
@@ -87,6 +102,7 @@ object NetGoRuntime {
                 } catch (error: CancellationException) { throw error }
                 catch (error: Exception) {
                     if (client === value && version == epoch.get()) {
+                        clearHosts()
                         status.value = JSONObject(status.value.toString()).put("remote_ready", false)
                         message.value = "暂时无法读取连接状态"
                     }
@@ -161,40 +177,6 @@ object NetGoRuntime {
         val value = client ?: return
         value.cancel()
         scope.launch { connections.withLock { if (version == epoch.get() && client === value) try { value.disconnect() } catch (_: Exception) { message.value = "断开网络失败，请检查系统 VPN 状态" } } }
-    }
-    fun refreshHosts() = loadHosts(false)
-    fun loadMoreHosts() = loadHosts(true)
-    @Synchronized private fun loadHosts(more: Boolean) {
-        if (!status.value.remoteReadyFor(selectedSite)) return
-        val client = this.client ?: return
-        val loading = inventory.value.begin(more) ?: return
-        val query = checkNotNull(loading.pending)
-        val site = selectedSite
-        val version = epoch.get()
-        inventory.value = loading
-        scope.launch {
-            try {
-                if (version != epoch.get() || inventory.value.pending !== query) return@launch
-                val path = "/netgo/v3/remote" + if (query.after.isEmpty()) "" else "?after=${query.after}"
-                val page = RemoteHostPage.parse(client.remoteCall(site, "GET", path, "", "", null), query.after)
-                synchronized(NetGoRuntime) {
-                    if (version != epoch.get() || NetGoRuntime.client !== client || inventory.value.pending !== query ||
-                        site != selectedSite || !status.value.remoteActiveFor(site)) return@synchronized
-                    val updated = inventory.value.finish(query, page)
-                    inventory.value = updated
-                    if (updated.hosts.isEmpty()) message.value = if (updated.hasMore) "本页暂无可观看主机，可继续加载" else "暂无已授权主机"
-                }
-            } catch (error: CancellationException) { throw error }
-            catch (error: Exception) {
-                synchronized(NetGoRuntime) {
-                    if (version == epoch.get() && inventory.value.pending === query) {
-                        message.value = error.message?.let(::remoteAccessMessage) ?: "读取主机列表失败"
-                    }
-                }
-            }
-        }.invokeOnCompletion {
-            synchronized(NetGoRuntime) { inventory.value = inventory.value.finish(query) }
-        }
     }
     @Synchronized fun detach(value: Client) {
         value.cancel()

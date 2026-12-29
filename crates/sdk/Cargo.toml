@@ -14,4 +14,7 @@ netgo-domain.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
-tun-rs.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.5"

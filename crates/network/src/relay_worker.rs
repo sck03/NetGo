@@ -28,7 +28,7 @@ async fn relay_connection(
     .map_err(|e| Error::Transport(e.to_string()))?
     .with_root_certificates(roots)
     .with_no_client_auth();
-    config.alpn_protocols = vec![b"ng-wg-relay-v1".to_vec()];
+    config.alpn_protocols = vec![relay::ALPN.to_vec()];
     let socket = if endpoint.address.is_ipv4() {
         tokio::net::TcpSocket::new_v4()?
     } else {
@@ -41,10 +41,14 @@ async fn relay_connection(
     }
     let stream = socket.connect(endpoint.address).await?;
     stream.set_nodelay(true)?;
-    tokio_rustls::TlsConnector::from(Arc::new(config))
+    let stream = tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(ServerName::IpAddress(endpoint.address.ip().into()), stream)
         .await
-        .map_err(|e| Error::Transport(e.to_string()))
+        .map_err(|e| Error::Transport(e.to_string()))?;
+    if stream.get_ref().1.alpn_protocol() != Some(relay::ALPN) {
+        return Err(Error::Protocol);
+    }
+    Ok(stream)
 }
 
 async fn forward(

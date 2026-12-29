@@ -68,7 +68,8 @@ import org.json.JSONObject
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFF111827))) {
             val width = minOf(maxWidth, maxHeight * state.videoRatio)
             AndroidView(modifier = Modifier.width(width).aspectRatio(state.videoRatio).align(Alignment.Center),
-                onRelease = { it.release() }, factory = { RemoteDisplay(it, state) })
+                onRelease = { it.release() }, factory = { RemoteDisplay(it, state) },
+                update = { it.setTrackpad(state.trackpad) })
         }
         if (state.videoStats.isNotEmpty()) Text(state.videoStats, style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -93,6 +94,12 @@ import org.json.JSONObject
     }
     RemoteCard("会话工具", summary, modifier) {
         if (capabilities and ClientContract.input != 0) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("触控板模式", Modifier.weight(1f))
+                Switch(checked = trackpad, onCheckedChange = { trackpad = it })
+            }
+            Text(if (trackpad) "滑动移动指针，轻点单击，双指滚动" else "轻点定位，按住拖动，双指滚动",
+                style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { NativeRemote.releaseCurrentInput() }) { Text("释放所有按键") }
         }
         PrimaryTabRow(selectedTabIndex = tab) {

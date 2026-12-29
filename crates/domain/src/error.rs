@@ -41,26 +41,20 @@ pub enum Error {
 impl Error {
     pub fn status(&self) -> u16 {
         match self {
-            Self::Unavailable("remote_host_busy" | "remote_host_unavailable")
-            | Self::Capacity("remote_session_limit") => 409,
-            Self::Invalid("remote_access_disabled") => 403,
-            Self::Invalid("rate_limited") => 429,
+            Self::Invalid(code) => crate::control_status(code).unwrap_or(400),
+            Self::Remote(code) => crate::control_status(code).unwrap_or(400),
+            Self::Capacity(code) | Self::Unavailable(code) => {
+                crate::control_status(code).unwrap_or(503)
+            }
             Self::Unauthorized => 401,
             Self::Forbidden => 403,
             Self::NotFound => 404,
             Self::EditConflict | Self::Conflict | Self::AccountConflict => 409,
             Self::Protocol => 426,
-            Self::Capacity(_) | Self::Unavailable(_) => 503,
             Self::Cancelled => 408,
             Self::Storage(_) | Self::Platform(_) => 500,
             Self::Transport(_) => 502,
-            Self::Remote(code) => match code.as_str() {
-                "remote_host_busy" | "remote_host_unavailable" | "remote_session_limit" => 409,
-                "remote_access_disabled" => 403,
-                "remote_capacity_exceeded" | "control_capacity_exceeded" => 503,
-                _ => 400,
-            },
-            Self::Invalid(_) | Self::Schema => 400,
+            Self::Schema => 400,
         }
     }
     pub fn remote(code: &str) -> Self {

@@ -2,7 +2,36 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
-const RECENT_MS: u64 = 90_000;
+// Two missed probes retire a previously working shortcut before a remote
+// heartbeat times out. Only an authenticated receive refreshes this clock.
+pub(super) const PROBE_MS: u64 = 2_500;
+const RECENT_MS: u64 = 6_000;
+
+fn fresh(last: u64, now: u64) -> bool {
+    last != 0 && now.saturating_sub(last) <= RECENT_MS
+}
+
+impl PeerTable {
+    pub(super) fn route(
+        &self,
+        dst: Ipv4Addr,
+        gateway: Ipv4Addr,
+        now: u64,
+    ) -> Option<&Arc<PeerTunnel>> {
+        // The gateway itself has no upstream. It must always send to the lease
+        // owner, even before the first handshake. Clients can use a shortcut
+        // only while there is traffic from the authenticated peer.
+        let target = self.by_ip.get(&dst);
+        let Some(upstream) = self.by_ip.get(&gateway) else {
+            return target;
+        };
+        Some(
+            target
+                .filter(|peer| fresh(peer.last_rx.load(Ordering::Acquire), now))
+                .unwrap_or(upstream),
+        )
+    }
+}
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct PeerHealth {
     pub id: String,
@@ -48,8 +77,7 @@ impl Endpoint {
 impl PeerTunnel {
     pub(super) fn recent(&self) -> bool {
         let last = self.last_rx.load(Ordering::Acquire);
-        last != 0
-            && clock::millis().saturating_sub(last) <= RECENT_MS
+        fresh(last, clock::millis())
             && self
                 .tunnel
                 .lock()
@@ -113,7 +141,20 @@ impl Network {
             peers: table
                 .by_ip
                 .iter()
-                .map(|(ip, peer)| peer.health(Some(*ip) == gateway))
+                .map(|(ip, peer)| {
+                    let mut health = peer.health(Some(*ip) == gateway);
+                    if !health.gateway
+                        && !health.reachable
+                        && gateway
+                            .and_then(|ip| table.by_ip.get(&ip))
+                            .is_some_and(|gw| gw.recent())
+                    {
+                        // Identifies the selected next hop, not an end-to-end RTT.
+                        health.path = "gateway".into();
+                        health.latency_ms = None;
+                    }
+                    health
+                })
                 .collect(),
         }
     }

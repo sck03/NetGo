@@ -10,7 +10,7 @@ import ListPager from './ListPager.vue'
 import RemoteGrants from './RemoteGrants.vue'
 import type { RemoteHost as Host, RemoteInventory, AdminRequest } from '../../../packages/ui/contracts'
 const props = defineProps<{ request: AdminRequest; openLive?: boolean }>()
-const inventory = ref<RemoteInventory>({ hosts: [], sessions: [], users: {}, next_after: '', next_generation: 0, server_unix_ms: 0 })
+const inventory = ref<RemoteInventory>({ hosts: [], sessions: [], users: {}, next_after: '', server_unix_ms: 0 })
 const panes = { hosts: '远程主机', grants: '访问授权', live: '活动会话', history: '历史记录' } as const
 const pane = ref<keyof typeof panes>(props.openLive ? 'live' : 'hosts')
 const openedGrants = ref(false)

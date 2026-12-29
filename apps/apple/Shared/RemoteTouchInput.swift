@@ -1,102 +1,194 @@
-#if os(iOS)
 import UIKit
 
-// Touch/keyboard state belongs to the input adapter, independently of rendering.
+/// Finger taps are committed on lift or drag so a second finger can begin
+/// scrolling without a spurious click. Physical mouse buttons stay immediate.
 class RemoteTouchInput: UIView {
     weak var viewer: RemoteViewer?
     private var primary: UITouch?
+    private var start = CGPoint.zero
+    private var last = CGPoint.zero
     private var button = 1
+    private var pressed = false
+    private var moved = false
     private var scrolling = false
     private var scrollRemainder = CGPoint.zero
+    private var cursor = RemotePointer()
+    private var trackpad = false
+    private var inputEnabled = false
+    private var zoom: CGFloat = 1
+    private var offset = CGPoint.zero
+    var viewport: RemoteViewport {
+        RemoteViewport(viewport: bounds.size, picture: viewer?.pictureSize ?? .zero, zoom: zoom, offset: offset)
+    }
+
+    func configure(trackpad: Bool, zoom: CGFloat, input: Bool) {
+        guard self.trackpad != trackpad || self.zoom != zoom || inputEnabled != input else { return }
+        releaseInput()
+        if !input { resignFirstResponder() }
+        self.trackpad = trackpad
+        inputEnabled = input
+        if self.zoom != zoom {
+            self.zoom = zoom
+            offset = .zero
+            setNeedsLayout()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        clipsToBounds = true
         isMultipleTouchEnabled = true
-        addGestureRecognizer(UIHoverGestureRecognizer(target:self, action:#selector(hover(_:))))
-        let wheel = UIPanGestureRecognizer(target:self,action:#selector(scroll(_:)))
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
+        let wheel = UIPanGestureRecognizer(target: self, action: #selector(scroll(_:)))
         wheel.allowedScrollTypesMask = .all
         wheel.allowedTouchTypes = []
         wheel.cancelsTouchesInView = false
         addGestureRecognizer(wheel)
+        NotificationCenter.default.addObserver(self, selector: #selector(releaseInput),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
     }
-    required init?(coder: NSCoder) { super.init(coder:coder); isMultipleTouchEnabled = true }
-    override var canBecomeFirstResponder: Bool { true }
+    required init?(coder: NSCoder) { return nil }
+    override var canBecomeFirstResponder: Bool { inputEnabled }
+
     private func liveTouches(_ event: UIEvent?) -> [UITouch] {
         Array(event?.allTouches ?? []).filter { $0.view === self && $0.phase != .ended && $0.phase != .cancelled }
     }
-    private func release() {
-        viewer?.input(["type":"release"])
-        primary = nil; scrolling = false; scrollRemainder = .zero
+
+    @objc private func releaseInput() {
+        if inputEnabled { viewer?.input(["type": "release"]) }
+        primary = nil
+        cursor.release()
+        scrolling = false
+        pressed = false
+        moved = false
+        scrollRemainder = .zero
     }
+
+    private func send(_ point: CGPoint, _ action: RemotePointer.Action) {
+        guard let viewer, inputEnabled else { return }
+        if !cursor.send(point, button: button, action: action, submit: { viewer.input($0) }) { releaseInput() }
+    }
+
+    private func absolute(_ point: CGPoint, _ action: RemotePointer.Action) {
+        if let value = viewport.normalized(point, clamp: pressed) { send(value, action) }
+        else if action == .up { releaseInput() }
+    }
+
+    private func press() {
+        guard !pressed, let point = viewport.normalized(start, clamp: false) else { return }
+        pressed = true
+        send(point, .down)
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        becomeFirstResponder()
         if liveTouches(event).count > 1 {
-            release(); scrolling = true
+            releaseInput()
+            scrolling = true
             return
         }
-        guard !scrolling, primary == nil, let touch = touches.first else { return }
+        guard inputEnabled, !scrolling, primary == nil, let touch = touches.first else { return }
+        becomeFirstResponder()
         primary = touch
+        start = touch.location(in: self)
+        last = start
+        moved = false
         let mask = event?.buttonMask.rawValue ?? 0
         button = mask & 2 != 0 ? 2 : (mask & 4 != 0 ? 3 : 1)
-        pointer(touch.location(in:self), down:true)
+        if touch.type == .indirectPointer { press() }
+        else if !trackpad {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(130)) { [weak self, weak touch] in
+                guard let self, let touch, self.primary === touch else { return }
+                self.press()
+            }
+        }
     }
+
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         if scrolling {
             let active = liveTouches(event)
             guard active.count == 2 else { return }
+            var delta = CGPoint.zero
             for touch in active where touches.contains(touch) {
-                let point = touch.location(in:self), previous = touch.previousLocation(in:self)
-                scrollRemainder.x += (point.x - previous.x) * 3
-                scrollRemainder.y += (point.y - previous.y) * 3
+                let point = touch.location(in: self), previous = touch.previousLocation(in: self)
+                delta.x += (point.x - previous.x) / 2
+                delta.y += (point.y - previous.y) / 2
             }
-            scrollRemainder.y = wheel(scrollRemainder.y, horizontal:false)
-            scrollRemainder.x = wheel(scrollRemainder.x, horizontal:true)
-        } else if let touch = primary, touches.contains(touch) {
-            pointer(touch.location(in:self), down:nil)
+            if zoom > 1 {
+                offset.x += delta.x
+                offset.y += delta.y
+                offset = viewport.translation
+                setNeedsLayout()
+            } else { wheel(delta) }
+            return
+        }
+        guard let touch = primary, touches.contains(touch) else { return }
+        let point = touch.location(in: self)
+        if !moved && hypot(point.x - start.x, point.y - start.y) >= 5 { moved = true }
+        if trackpad, touch.type != .indirectPointer {
+            guard moved else { return }
+            let delta = CGPoint(x: point.x - last.x, y: point.y - last.y)
+            send(viewport.relative(from: cursor.position, delta: delta), .move)
+            last = point
+        } else {
+            if moved { press() }
+            if pressed { absolute(point, .move) }
         }
     }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if scrolling {
-            if liveTouches(event).isEmpty { release() }
-        } else if let touch = primary, touches.contains(touch) {
-            pointer(touch.location(in:self), down:false); primary = nil
+            if liveTouches(event).isEmpty { scrolling = false; scrollRemainder = .zero }
+            return
+        }
+        guard let touch = primary, touches.contains(touch) else { return }
+        if pressed { absolute(touch.location(in: self), .up) }
+        else if trackpad && touch.type != .indirectPointer {
+            if !moved { send(cursor.position, .click) }
+        } else if !moved { absolute(start, .click) }
+        primary = nil
+        pressed = false
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { releaseInput() }
+    override func resignFirstResponder() -> Bool { releaseInput(); return super.resignFirstResponder() }
+    override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { releaseInput() } }
+
+    @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
+        if primary == nil, gesture.state == .began || gesture.state == .changed {
+            absolute(gesture.location(in: self), .move)
         }
     }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { release() }
-    override func resignFirstResponder() -> Bool { release(); return super.resignFirstResponder() }
-    override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { release() } }
-    private func pointer(_ point: CGPoint, down: Bool?) {
-        viewer?.pointer(x:point.x,y:point.y,viewWidth:bounds.width,viewHeight:bounds.height,down:down,button:button)
-    }
-    @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
-        if gesture.state == .began || gesture.state == .changed { pointer(gesture.location(in:self),down:nil) }
-    }
+
     @objc private func scroll(_ gesture: UIPanGestureRecognizer) {
         if gesture.state == .began || gesture.state == .changed {
-            pointer(gesture.location(in:self),down:nil)
-            let delta = gesture.translation(in:self)
-            gesture.setTranslation(.zero,in:self)
-            scrollRemainder.x += delta.x * 6; scrollRemainder.y += delta.y * 6
-            scrollRemainder.y = wheel(scrollRemainder.y,horizontal:false)
-            scrollRemainder.x = wheel(scrollRemainder.x,horizontal:true)
+            absolute(gesture.location(in: self), .move)
+            wheel(gesture.translation(in: self))
+            gesture.setTranslation(.zero, in: self)
         }
         if gesture.state == .ended || gesture.state == .cancelled { scrollRemainder = .zero }
     }
-    private func wheel(_ remainder: CGFloat, horizontal: Bool) -> CGFloat {
-        let delta = Int(max(-1200,min(1200,remainder)))
-        if delta != 0 { viewer?.input(["type":"wheel","delta":delta,"horizontal":horizontal]) }
-        return remainder - CGFloat(delta)
+
+    private func wheel(_ delta: CGPoint) {
+        guard inputEnabled else { return }
+        func step(_ distance: CGFloat, horizontal: Bool) -> CGFloat {
+            let amount = Int(max(-1200, min(1200, distance)))
+            if amount != 0 { viewer?.input(["type": "wheel", "delta": amount, "horizontal": horizontal]) }
+            return distance - CGFloat(amount)
+        }
+        scrollRemainder.x = step(scrollRemainder.x + delta.x * 6, horizontal: true)
+        scrollRemainder.y = step(scrollRemainder.y + delta.y * 6, horizontal: false)
     }
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) { keys(presses,down:true) }
-    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) { keys(presses,down:false) }
-    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { release() }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) { keys(presses, down: true) }
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) { keys(presses, down: false) }
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { releaseInput() }
     private func keys(_ presses: Set<UIPress>, down: Bool) {
+        guard inputEnabled else { return }
         for press in presses {
             guard let key = press.key else { continue }
             let hid = Int(key.keyCode.rawValue)
-            if let code = RemoteKeys.hid(hid) { viewer?.input(RemoteKeys.event(code,down:down,keypadEnter:hid == 88)) }
-            else if down && !key.characters.isEmpty { viewer?.input(["type":"text","text":key.characters]) }
+            if let code = RemoteKeys.hid(hid) { viewer?.input(RemoteKeys.event(code, down: down, keypadEnter: hid == 88)) }
+            else if down && !key.characters.isEmpty { viewer?.input(["type": "text", "text": key.characters]) }
         }
     }
 }
-#endif

@@ -1,0 +1,36 @@
+import Foundation
+
+@main
+struct RemoteViewportTests {
+    static func main() {
+        var frame = RemoteViewport(viewport: CGSize(width: 400, height: 400),
+                                   picture: CGSize(width: 1600, height: 900), zoom: 1, offset: .zero)
+        let middle = CGPoint(x: 0.5, y: 0.5)
+        precondition(frame.normalized(CGPoint(x: 200, y: 200), clamp: false) == middle)
+        precondition(frame.normalized(CGPoint(x: 200, y: 80), clamp: false) == nil)
+        precondition(frame.normalized(CGPoint(x: -10, y: 400), clamp: true) == CGPoint(x: 0, y: 1))
+        frame.zoom = 2
+        frame.offset = CGPoint(x: 600, y: -180)
+        precondition(frame.translation == CGPoint(x: 200, y: -25))
+        precondition(frame.layerFrame.origin == CGPoint(x: 0, y: -225))
+        precondition(frame.normalized(.zero, clamp: false) == CGPoint(x: 0, y: 50.0 / 450))
+        precondition(frame.relative(from: middle, delta: CGPoint(x: -800, y: 999)) == CGPoint(x: 0, y: 1))
+        frame.picture = .zero
+        precondition(frame.normalized(.zero, clamp: true) == nil)
+
+        var cursor = RemotePointer()
+        var batches = [[[String: Any]]]()
+        func send(_ events: [[String: Any]]) -> Bool { batches.append(events); return true }
+        precondition(cursor.send(middle, button: 1, action: .move, submit: send))
+        precondition(cursor.send(middle, button: 1, action: .move, submit: send))
+        precondition(batches.count == 1 && batches[0][0]["x"] as? Int == 32768)
+        precondition(cursor.send(middle, button: 2, action: .click, submit: send))
+        precondition(batches.count == 2 && batches[1].count == 3)
+        precondition(batches[1][1]["down"] as? Bool == true && batches[1][2]["down"] as? Bool == false)
+        precondition(!cursor.send(.zero, button: 1, action: .down, submit: { _ in false }))
+        precondition(cursor.position == middle)
+        cursor.release()
+        precondition(cursor.send(middle, button: 1, action: .up, submit: send))
+        precondition(batches[2][1]["down"] as? Bool == false)
+    }
+}

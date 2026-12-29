@@ -20,7 +20,12 @@ use std::{
     time::Duration,
 };
 use tokio::{net::UdpSocket, sync::watch, task::JoinHandle};
-use tun_rs::AsyncDevice;
+#[cfg(any(target_os = "ios", test))]
+mod packet_flow;
+#[cfg(target_os = "ios")]
+pub use packet_flow::PacketDevice as AsyncDevice;
+#[cfg(not(target_os = "ios"))]
+pub use tun_rs::AsyncDevice;
 
 mod health;
 mod peers;
@@ -39,11 +44,13 @@ type Probes = Arc<Mutex<BTreeMap<[u8; 12], tokio::sync::oneshot::Sender<SocketAd
 struct PeerTunnel {
     index: u32,
     ip: Ipv4Addr,
-    peer: Peer,
+    peer: TunnelPeer,
     tunnel: Mutex<Tunn>,
     endpoint: Mutex<Endpoint>,
     started: std::sync::atomic::AtomicBool,
     last_rx: std::sync::atomic::AtomicU64,
+    candidates: Vec<SocketAddr>,
+    last_probe: std::sync::atomic::AtomicU64,
 }
 #[derive(Clone, Default, PartialEq, Eq)]
 struct RelayPlan {
@@ -297,14 +304,7 @@ impl Network {
     }
     pub async fn gateway(secret: [u8; 32], config: &ServerConfig) -> Result<Self> {
         let mut node = Self::prepare(secret).await?;
-        let port = config
-            .site
-            .gateway_candidates
-            .first()
-            .and_then(|v| v.parse::<SocketAddr>().ok())
-            .map(|v| v.port())
-            .unwrap_or(18500);
-        node.socket = Arc::new(socket(port)?);
+        node.socket = Arc::new(socket(config.gateway_port())?);
         let settings = TunSettings {
             address: config.site.gateway_ip.clone(),
             prefix: config.overlay_cidr.prefix_len(),

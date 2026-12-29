@@ -1,231 +1,18 @@
 //! Owned installation, backups and VPS pairing. Existing data is preserved by default.
 use crate::{operations, relay::RelayConfig};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use netgo_domain::{crypto, *};
 use std::{
-    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
 };
+mod archive;
+pub use archive::{VPS, backup, import_vps, restore};
 fn archive_error(error: impl std::fmt::Display) -> Error {
     Error::Platform(error.to_string())
 }
 pub fn write_config(path: &Path, config: &ServerConfig) -> Result<()> {
     config.validate()?;
     netgo_platform::vault::atomic_write(path, &serde_json::to_vec_pretty(config)?)
-}
-pub fn backup(config_path: &Path, output: &Path) -> Result<()> {
-    if output.exists() {
-        return Err(Error::Invalid("backup_target_exists"));
-    }
-    if serde_json::from_slice::<RelayConfig>(&std::fs::read(config_path)?).is_ok() {
-        return backup_vps(config_path, output);
-    }
-    let config = operations::load(config_path)?;
-    let parent = config
-        .database
-        .parent()
-        .ok_or(Error::Invalid("invalid_database_path"))?;
-    let stage = parent.join(format!(".backup-{}", crypto::id()));
-    std::fs::create_dir_all(&stage)?;
-    let database = stage.join("database.sqlite");
-    let result = (|| -> Result<()> {
-        netgo_store::Sqlite::open(&config.database)?.snapshot(&database)?;
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(output)?;
-        let mut writer = zip::ZipWriter::new(file);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(0o600);
-        for (name, path) in [
-            ("site.json", config_path),
-            ("database.sqlite", database.as_path()),
-            ("tls.crt", config.tls_certificate.as_path()),
-            ("tls.key", config.tls_key.as_path()),
-            ("remote.seed", config.signing_key.as_path()),
-            (
-                "gateway.seed",
-                config_path
-                    .parent()
-                    .unwrap_or(parent)
-                    .join("gateway.seed")
-                    .as_path(),
-            ),
-        ] {
-            writer.start_file(name, options).map_err(archive_error)?;
-            let mut file = std::fs::File::open(path)?;
-            std::io::copy(&mut file, &mut writer)?;
-        }
-        let configuration_root = config_path
-            .parent()
-            .ok_or(Error::Invalid("invalid_configuration_path"))?;
-        for name in [
-            "rathole.toml",
-            "ddns.json",
-            "acme-renewal.json",
-            "acme-account.json",
-            "acme-staging.json",
-        ] {
-            let path = configuration_root.join(name);
-            if path.is_file() {
-                writer.start_file(name, options).map_err(archive_error)?;
-                let mut file = std::fs::File::open(path)?;
-                std::io::copy(&mut file, &mut writer)?;
-            }
-        }
-        let ddns = configuration_root.join("ddns.json");
-        if ddns.is_file() {
-            let ddns: crate::ddns::Config = serde_json::from_slice(&std::fs::read(ddns)?)?;
-            writer
-                .start_file("ddns-token", options)
-                .map_err(archive_error)?;
-            let mut file = std::fs::File::open(ddns.token_file)?;
-            std::io::copy(&mut file, &mut writer)?;
-        }
-        writer.finish().map_err(archive_error)?.sync_all()?;
-        Ok(())
-    })();
-    let _ = std::fs::remove_file(database);
-    let _ = std::fs::remove_dir(stage);
-    if result.is_err() {
-        let _ = std::fs::remove_file(output);
-    }
-    result
-}
-fn backup_vps(config: &Path, output: &Path) -> Result<()> {
-    let root = config
-        .parent()
-        .ok_or(Error::Invalid("invalid_configuration_path"))?;
-    let result = (|| -> Result<()> {
-        let file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(output)?;
-        let mut archive = zip::ZipWriter::new(file);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(0o600);
-        for name in ["relay.json", "tls.crt", "tls.key", "rathole.toml"] {
-            archive.start_file(name, options).map_err(archive_error)?;
-            archive.write_all(&std::fs::read(root.join(name))?)?;
-        }
-        archive.finish().map_err(archive_error)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(output);
-    }
-    result
-}
-pub fn restore(input: &Path, root: &Path) -> Result<PathBuf> {
-    if root.exists() {
-        return Err(Error::Invalid("fresh_restore_directory_required"));
-    }
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(input)?).map_err(archive_error)?;
-    if archive.len() == 4 {
-        drop(archive);
-        import_vps(input, root)?;
-        let path = root.join("relay.json");
-        let mut config: RelayConfig = serde_json::from_slice(&std::fs::read(&path)?)?;
-        config.certificate = root.join("tls.crt");
-        config.key = root.join("tls.key");
-        netgo_platform::vault::atomic_write(&path, &serde_json::to_vec_pretty(&config)?)?;
-        return Ok(path);
-    }
-    if !(6..=12).contains(&archive.len()) {
-        return Err(Error::Invalid("invalid_backup"));
-    }
-    let allowed = [
-        "site.json",
-        "database.sqlite",
-        "tls.crt",
-        "tls.key",
-        "remote.seed",
-        "gateway.seed",
-        "rathole.toml",
-        "ddns.json",
-        "acme-renewal.json",
-        "acme-account.json",
-        "acme-staging.json",
-        "ddns-token",
-    ];
-    let mut records = std::collections::BTreeMap::new();
-    let mut total = 0u64;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(archive_error)?;
-        let name = entry.name().map_err(archive_error)?.into_owned();
-        if !allowed.contains(&name.as_str())
-            || entry.is_dir()
-            || entry
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170000 == 0o120000)
-        {
-            return Err(Error::Invalid("invalid_backup_path"));
-        }
-        total = total
-            .checked_add(entry.size())
-            .ok_or(Error::Invalid("backup_too_large"))?;
-        if total > 1024 * 1024 * 1024 {
-            return Err(Error::Invalid("backup_too_large"));
-        }
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
-        if records.insert(name, bytes).is_some() {
-            return Err(Error::Invalid("duplicate_backup_entry"));
-        }
-    }
-    if [
-        "site.json",
-        "database.sqlite",
-        "tls.crt",
-        "tls.key",
-        "remote.seed",
-        "gateway.seed",
-    ]
-    .iter()
-    .any(|name| !records.contains_key(*name))
-    {
-        return Err(Error::Invalid("incomplete_backup"));
-    }
-    let mut config: ServerConfig = serde_json::from_slice(
-        records
-            .get("site.json")
-            .ok_or(Error::Invalid("invalid_backup"))?,
-    )?;
-    config.database = root.join("database.sqlite");
-    config.tls_certificate = root.join("tls.crt");
-    config.tls_key = root.join("tls.key");
-    config.signing_key = root.join("remote.seed");
-    config.helper_socket = root.join("helper.sock");
-    config.validate()?;
-    if let Some(bytes) = records.get("ddns.json") {
-        let mut ddns: crate::ddns::Config = serde_json::from_slice(bytes)?;
-        if records.contains_key("ddns-token") {
-            ddns.token_file = root.join("ddns-token");
-        }
-        records.insert("ddns.json".into(), serde_json::to_vec_pretty(&ddns)?);
-    }
-    records.insert("site.json".into(), serde_json::to_vec_pretty(&config)?);
-    std::fs::create_dir_all(root)?;
-    let result = (|| -> Result<PathBuf> {
-        for (name, bytes) in &records {
-            operations::private_write(&root.join(name), bytes)?;
-        }
-        netgo_store::Sqlite::open(&config.database)?;
-        Ok(root.join("site.json"))
-    })();
-    if result.is_err() {
-        for name in allowed {
-            let _ = std::fs::remove_file(root.join(name));
-        }
-        for suffix in ["-wal", "-shm"] {
-            let _ = std::fs::remove_file(root.join(format!("database.sqlite{suffix}")));
-        }
-        let _ = std::fs::remove_dir(root);
-    }
-    result
 }
 pub fn pair(
     config_path: &Path,
@@ -242,65 +29,18 @@ pub fn pair(
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec![host.to_string()]).map_err(archive_error)?;
     let certificate = cert.pem();
-    let noise = crypto::random_bytes::<32>();
-    let public = netgo_network::public_key(noise);
-    let control_token = crypto::id();
-    let data_token = crypto::id();
+    let client = crate::relay::SiteIdentity::generate()?;
     let signing = operations::signing_key(&config.signing_key)?;
     let site_key = crypto::encode(signing.verifying_key().as_bytes());
     let relay = RelayConfig {
         listen: std::net::SocketAddr::new(host, port),
         stun: std::net::SocketAddr::new(host, 3478),
-        control: "127.0.0.1:24443".parse().unwrap(),
-        wireguard: "127.0.0.1:28444".parse().unwrap(),
+        client_certificate: client.certificate.clone(),
         certificate: "/etc/netgo-vps/tls.crt".into(),
         key: "/etc/netgo-vps/tls.key".into(),
         site_id: config.site.id.clone(),
         site_key,
     };
-    let control_bind = if shared443 {
-        "127.0.0.1:24443".into()
-    } else {
-        std::net::SocketAddr::new(host, 24443).to_string()
-    };
-    let server = format!(
-        "[server]\nbind_addr = \"{}\"\n[server.transport]\ntype = \"noise\"\n[server.transport.noise]\nlocal_private_key = \"{}\"\n[server.services.control]\ntoken = \"{}\"\nbind_addr = \"{}\"\n[server.services.wireguard]\ntype = \"udp\"\ntoken = \"{}\"\nbind_addr = \"127.0.0.1:28444\"\n",
-        std::net::SocketAddr::new(host, 27000),
-        STANDARD.encode(noise),
-        control_token,
-        control_bind,
-        data_token
-    );
-    let gateway = std::net::SocketAddr::new(config.listen.ip(), 18500);
-    let client = format!(
-        "[client]\nremote_addr = \"{}\"\n[client.transport]\ntype = \"noise\"\n[client.transport.noise]\nremote_public_key = \"{}\"\n[client.services.control]\ntoken = \"{}\"\nlocal_addr = \"{}\"\n[client.services.wireguard]\ntype = \"udp\"\ntoken = \"{}\"\nlocal_addr = \"{}\"\n",
-        std::net::SocketAddr::new(host, 27000),
-        public,
-        control_token,
-        config.listen,
-        data_token,
-        gateway
-    );
-    let file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(output)?;
-    let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default().unix_permissions(0o600);
-    for (name, bytes) in [
-        ("relay.json", serde_json::to_vec_pretty(&relay)?),
-        ("tls.crt", certificate.as_bytes().to_vec()),
-        ("tls.key", signing_key.serialize_pem().into_bytes()),
-        ("rathole.toml", server.into_bytes()),
-    ] {
-        zip.start_file(name, options).map_err(archive_error)?;
-        zip.write_all(&bytes)?;
-    }
-    zip.finish().map_err(archive_error)?.sync_all()?;
-    let parent = config_path
-        .parent()
-        .ok_or(Error::Invalid("invalid_configuration_path"))?;
-    netgo_platform::vault::atomic_write(&parent.join("rathole.toml"), client.as_bytes())?;
     config.site.config_revision = config
         .site
         .config_revision
@@ -317,40 +57,25 @@ pub fn pair(
     });
     config.site.relays = vec![RelayEndpoint {
         address: relay_address,
-        ca: certificate,
+        ca: certificate.clone(),
     }];
-    write_config(config_path, &config)
-}
-pub fn import_vps(input: &Path, root: &Path) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(input)?).map_err(archive_error)?;
-    if archive.len() != 4 {
-        return Err(Error::Invalid("invalid_pairing_package"));
-    }
-    let mut records = std::collections::BTreeMap::new();
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(archive_error)?;
-        let name = entry.name().map_err(archive_error)?.into_owned();
-        if !["relay.json", "tls.crt", "tls.key", "rathole.toml"].contains(&name.as_str())
-            || entry.size() > 1_048_576
-        {
-            return Err(Error::Invalid("invalid_pairing_entry"));
-        }
-        let mut bytes = vec![];
-        entry.read_to_end(&mut bytes)?;
-        if records.insert(name, bytes).is_some() {
-            return Err(Error::Invalid("duplicate_pairing_entry"));
-        }
-    }
-    serde_json::from_slice::<RelayConfig>(
-        records
-            .get("relay.json")
-            .ok_or(Error::Invalid("invalid_pairing_package"))?,
+    config.validate()?;
+    let parent = config_path
+        .parent()
+        .ok_or(Error::Invalid("invalid_configuration_path"))?;
+    archive::pairing(
+        output,
+        [
+            ("relay.json", serde_json::to_vec_pretty(&relay)?),
+            ("tls.crt", certificate.into_bytes()),
+            ("tls.key", signing_key.serialize_pem().into_bytes()),
+        ],
     )?;
-    std::fs::create_dir_all(root)?;
-    for (name, bytes) in records {
-        netgo_platform::vault::atomic_write(&root.join(name), &bytes)?;
-    }
-    Ok(())
+    operations::private_write(
+        &parent.join(crate::relay::IDENTITY),
+        &serde_json::to_vec(&client)?,
+    )?;
+    write_config(config_path, &config)
 }
 fn checked(command: &str, args: &[&str]) -> Result<()> {
     let status = Command::new(command).args(args).status()?;
@@ -363,7 +88,7 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
     let destination = PathBuf::from(if vps { "/opt/netgo-vps" } else { "/opt/netgo" });
     let config = if vps { "/etc/netgo-vps" } else { "/etc/netgo" };
     let binaries = if vps {
-        vec!["netgo-relay", "netgoctl", "rathole"]
+        vec!["netgo-relay", "netgoctl"]
     } else {
         vec![
             "netgo-server",
@@ -371,10 +96,14 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
             "netgoctl",
             "netgo-ddns",
             "netgo-dns-hook",
-            "rathole",
         ]
     };
-    let value = serde_json::json!({"source":source,"destination":destination,"configuration":config,"binaries":binaries,"services":if vps{vec!["netgo-rathole","netgo-relay"]}else{vec!["netgo-helper","netgo-server","netgo-rathole-client","netgo-ddns"]}});
+    let services: &[&str] = if vps {
+        &["netgo-relay"]
+    } else {
+        &["netgo-helper", "netgo-server", "netgo-ddns"]
+    };
+    let value = serde_json::json!({"source":source,"destination":destination,"configuration":config,"binaries":binaries,"services":services});
     if plan {
         return Ok(value);
     }
@@ -453,19 +182,13 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
             }
         }
         let units = if vps {
-            vec![
-                (
-                    "netgo-rathole",
-                    format!("{}/rathole {config}/rathole.toml", destination.display()),
+            vec![(
+                "netgo-relay",
+                format!(
+                    "{}/netgo-relay --config {config}/relay.json",
+                    destination.display()
                 ),
-                (
-                    "netgo-relay",
-                    format!(
-                        "{}/netgo-relay --config {config}/relay.json",
-                        destination.display()
-                    ),
-                ),
-            ]
+            )]
         } else {
             vec![
                 (
@@ -483,10 +206,6 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
                     ),
                 ),
                 (
-                    "netgo-rathole-client",
-                    format!("{}/rathole {config}/rathole.toml", destination.display()),
-                ),
-                (
                     "netgo-ddns",
                     format!(
                         "{}/netgo-ddns --config {config}/ddns.json",
@@ -497,9 +216,7 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
         };
         for (name, command) in units {
             let helper = name == "netgo-helper";
-            let condition = if name.contains("rathole") {
-                format!("ConditionPathExists={config}/rathole.toml\n")
-            } else if name == "netgo-ddns" {
+            let condition = if name == "netgo-ddns" {
                 format!("ConditionPathExists={config}/ddns.json\n")
             } else {
                 String::new()
@@ -594,19 +311,12 @@ pub fn service(action: &str, vps: bool) -> Result<()> {
         }
     }
     let mut units = if vps {
-        vec!["netgo-rathole", "netgo-relay"]
+        vec!["netgo-relay"]
     } else {
         vec!["netgo-helper", "netgo-server"]
     };
-    if !vps {
-        for (name, path) in [
-            ("netgo-rathole-client", "/etc/netgo/rathole.toml"),
-            ("netgo-ddns", "/etc/netgo/ddns.json"),
-        ] {
-            if Path::new(path).is_file() {
-                units.push(name);
-            }
-        }
+    if !vps && Path::new("/etc/netgo/ddns.json").is_file() {
+        units.push("netgo-ddns");
     }
     if action == "stop" {
         units.reverse();
@@ -620,14 +330,9 @@ pub fn uninstall(vps: bool, purge: bool, plan: bool) -> Result<serde_json::Value
     let root = if vps { "/opt/netgo-vps" } else { "/opt/netgo" };
     let config = if vps { "/etc/netgo-vps" } else { "/etc/netgo" };
     let units = if vps {
-        vec!["netgo-rathole", "netgo-relay"]
+        vec!["netgo-relay"]
     } else {
-        vec![
-            "netgo-helper",
-            "netgo-server",
-            "netgo-rathole-client",
-            "netgo-ddns",
-        ]
+        vec!["netgo-helper", "netgo-server", "netgo-ddns"]
     };
     let value =
         serde_json::json!({"root":root,"configuration":config,"purge":purge,"services":units});

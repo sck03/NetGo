@@ -1,11 +1,42 @@
-//! ACME DNS-01 provisioning through an explicit native DNS provider hook.
+//! Shared TLS identities and ACME DNS-01 provisioning.
 use crate::{deployment, operations};
 use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, LetsEncrypt,
     NewAccount, NewOrder, OrderStatus, RetryPolicy,
 };
 use netgo_domain::{Error, Result};
-use std::path::Path;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use std::{path::Path, sync::Arc};
+
+pub struct TlsIdentity {
+    pub(crate) chain: Vec<CertificateDer<'static>>,
+    pub(crate) key: PrivateKeyDer<'static>,
+}
+
+impl TlsIdentity {
+    pub fn load(certificate: &Path, key: &Path) -> Result<Self> {
+        let chain = CertificateDer::pem_file_iter(certificate)
+            .map_err(error)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(error)?;
+        Ok(Self {
+            chain,
+            key: PrivateKeyDer::from_pem_file(key).map_err(error)?,
+        })
+    }
+
+    pub fn server(self) -> Result<rustls::ServerConfig> {
+        rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(error)?
+        .with_no_client_auth()
+        .with_single_cert(self.chain, self.key)
+        .map_err(error)
+    }
+}
+
 fn error(error: impl std::fmt::Display) -> Error {
     Error::Platform(error.to_string())
 }
@@ -53,15 +84,12 @@ pub async fn provision(
     )?;
     if config.site.ca.is_empty()
         && config.site.origin == format!("https://{domain}:{}", config.listen.port())
+        && let Ok(bytes) = std::fs::read(&config.tls_certificate)
+        && let Some(Ok(cert)) = rustls::pki_types::CertificateDer::pem_slice_iter(&bytes).next()
+        && let Ok((_, cert)) = x509_parser::parse_x509_certificate(cert.as_ref())
+        && cert.validity().not_after.timestamp() > netgo_domain::now().timestamp() + 30 * 86400
     {
-        use rustls::pki_types::pem::PemObject;
-        if let Ok(bytes) = std::fs::read(&config.tls_certificate)
-            && let Some(Ok(cert)) = rustls::pki_types::CertificateDer::pem_slice_iter(&bytes).next()
-            && let Ok((_, cert)) = x509_parser::parse_x509_certificate(cert.as_ref())
-            && cert.validity().not_after.timestamp() > netgo_domain::now().timestamp() + 30 * 86400
-        {
-            return Ok(());
-        }
+        return Ok(());
     }
     let account_path = root.join(if staging {
         "acme-staging.json"

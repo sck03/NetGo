@@ -58,7 +58,7 @@ test('account status renders the server decision and is omitted from mutation in
   const user = { id: 'expired', alias: 'user', name: 'User', resources: [], role: 'user', status: 'expired', expires_at: '2099-01-01T00:00:00Z', disabled: false, delete_pending: false }
   const { descriptor } = parse(fs.readFileSync(new URL('../../apps/ui/src/UserPanel.vue', import.meta.url), 'utf8'))
   const script = compileScript(descriptor, { id: 'account-status', inlineTemplate: true })
-  const context = { exports: {}, require: name => name.endsWith('/editor') ? editor : name === 'vue' ? vue : {} }
+  const context = { exports: {}, require: name => name.endsWith('/editor') ? editor : name === 'vue' ? vue : { __esModule: true, default: () => null } }
   vm.runInNewContext(ts.transpileModule(script.content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
   const html = await renderToString(vue.createSSRApp(context.exports.default, {
     users: [user], resources: [], request: async () => ({}), busy: false, create: async () => true, save: async () => true, remove: async () => true,

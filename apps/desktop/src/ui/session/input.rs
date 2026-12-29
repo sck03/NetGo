@@ -11,6 +11,8 @@ impl SessionWindow {
     pub(super) fn release(&mut self) {
         self.send_input(json!({"type":"release"}));
         self.modifiers = 0;
+        self.buttons = 0;
+        self.pointer = None;
     }
     pub(super) fn send_input(&self, event: Value) {
         if let Some(job) = self.session.upgrade()

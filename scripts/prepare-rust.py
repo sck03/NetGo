@@ -21,27 +21,39 @@ def extract_windows_sdk(archive, destination):
         destination.mkdir(parents=True,exist_ok=True)
         for name,entry in (('fxc.exe',compiler),('d3dcompiler_47.dll',libraries[0])):
             (destination/name).write_bytes(payload.read(entry))
+def prepare_windows():
+    version = '3.02'
+    archive = download(
+        f'https://www.nasm.us/pub/nasm/releasebuilds/{version}/win64/nasm-{version}-win64.zip',
+        ROOT/f'.cache/toolchain/downloads/nasm-{version}.zip',
+    )
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != '161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7':
+        raise ValueError('NASM checksum mismatch')
+    directory = ROOT/f'.tools/nasm-{version}'
+    directory.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as payload:
+        for name in ('nasm.exe', 'LICENSE'):
+            (directory/name).write_bytes(payload.read(f'nasm-{version}/{name}'))
+    fxc=ROOT/'.tools/windows-sdk/fxc.exe'
+    if not fxc.is_file() or not (fxc.parent/'d3dcompiler_47.dll').is_file():
+        sdk=download('https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/10.0.28000.3231/microsoft.windows.sdk.cpp.10.0.28000.3231.nupkg',ROOT/'.cache/toolchain/downloads/windows-sdk.nupkg')
+        extract_windows_sdk(sdk,fxc.parent)
+    archive=ROOT/'.tools/wintun-0.14.1.zip'
+    if not archive.exists():archive=download('https://www.wintun.net/builds/wintun-0.14.1.zip',ROOT/'.cache/toolchain/wintun-0.14.1.zip')
+    expected='07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
+    if hashlib.sha256(archive.read_bytes()).hexdigest()!=expected:raise ValueError('Wintun checksum mismatch')
+    destination=ROOT/'.tools/wintun-package';destination.mkdir(parents=True,exist_ok=True)
+    with zipfile.ZipFile(archive) as payload:
+        for entry in payload.infolist():
+            path=(destination/entry.filename).resolve()
+            if not path.is_relative_to(destination.resolve()):raise ValueError('Invalid driver archive path')
+            if entry.is_dir():path.mkdir(parents=True,exist_ok=True)
+            else:path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(payload.read(entry))
+
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--native',action='store_true');args=parser.parse_args()
-    if args.native:
-        target=ROOT/'.tools/native-json/nlohmann/json.hpp';download('https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp',target)
-        expected='aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63'
-        if hashlib.sha256(target.read_bytes()).hexdigest()!=expected:raise ValueError('JSON header checksum mismatch')
-        import platform
-        if platform.system()=='Windows':
-            fxc=ROOT/'.tools/windows-sdk/fxc.exe'
-            if not fxc.is_file() or not (fxc.parent/'d3dcompiler_47.dll').is_file():
-                sdk=download('https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/10.0.28000.3231/microsoft.windows.sdk.cpp.10.0.28000.3231.nupkg',ROOT/'.cache/toolchain/downloads/windows-sdk.nupkg')
-                extract_windows_sdk(sdk,fxc.parent)
-            archive=ROOT/'.tools/wintun-0.14.1.zip'
-            if not archive.exists():archive=download('https://www.wintun.net/builds/wintun-0.14.1.zip',ROOT/'.cache/toolchain/wintun-0.14.1.zip')
-            expected='07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
-            if hashlib.sha256(archive.read_bytes()).hexdigest()!=expected:raise ValueError('Wintun checksum mismatch')
-            destination=ROOT/'.tools/wintun-package';destination.mkdir(parents=True,exist_ok=True)
-            with zipfile.ZipFile(archive) as payload:
-                for entry in payload.infolist():
-                    path=(destination/entry.filename).resolve()
-                    if not path.is_relative_to(destination.resolve()):raise ValueError('Invalid driver archive path')
-                    if entry.is_dir():path.mkdir(parents=True,exist_ok=True)
-                    else:path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(payload.read(entry))
+    import platform
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--native', action='store_true')
+    if parser.parse_args().native and platform.system() == 'Windows':
+        prepare_windows()
 if __name__=='__main__':main()

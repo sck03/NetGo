@@ -1,5 +1,10 @@
 [build]
 target-dir = ".cache/toolchain/cargo-target"
 
+[env]
+# Bound libaom's allocations even before the first picture is decoded.
+LIB_AOM_DECODE_WIDTH_LIMIT = "8192"
+LIB_AOM_DECODE_HEIGHT_LIMIT = "8192"
+
 [target.x86_64-pc-windows-gnu]
 linker = "gcc"

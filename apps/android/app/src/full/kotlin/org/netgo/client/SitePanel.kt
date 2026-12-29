@@ -1,6 +1,7 @@
 package org.netgo.client
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,7 +38,7 @@ private val panelWidth = Modifier.widthIn(max = 760.dp)
         siteStatus(state, error), panelWidth) {
         if (online == false) Text("系统网络不可用，等待 Wi-Fi 或蜂窝网络恢复")
         if (active) {
-            if (state in ClientContract.activeStates) LinkSummary(status)
+            LinkSummary(status)
             OutlinedButton(onClick = {
                 model.pending = null
                 model.closeSiteRemote()
@@ -101,31 +102,53 @@ private val panelWidth = Modifier.widthIn(max = 760.dp)
 }
 
 @Composable private fun LinkSummary(status: JSONObject) {
-    val data = status.optJSONObject("data") ?: return
-    val peers = remember(data) { data.peerHealth() }
+    val vpnPresent by NetGoRuntime.vpnPresent.collectAsState()
+    val data = status.optJSONObject("data")
+    val peers = remember(data) { data?.peerHealth().orEmpty() }
     val gateway = peers.firstOrNull { it.gateway }
-    Text(data.optString("ip") + " · " + (gateway?.pathLabel() ?: "正在获取网关状态"),
-        style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-    Text("接收 " + formatBytes(data.optLong("rx")) + "/s · 发送 " + formatBytes(data.optLong("tx")) + "/s")
-    Text("累计接收 " + formatBytes(data.optLong("total_rx")) + " · 发送 " + formatBytes(data.optLong("total_tx")))
+    val ready = status.remoteReadyFor(NetGoRuntime.selectedSite)
+    val active = status.remoteActiveFor(NetGoRuntime.selectedSite)
+    NetworkFact("系统 VPN", if (vpnPresent) "已检测到 NetGo 隧道" else "等待系统隧道")
+    NetworkFact("站点网关", gateway?.pathLabel() ?: "等待网关")
+    NetworkFact("站点远控", when {
+        ready -> "可发起连接"
+        active -> "仅保留已有会话"
+        else -> "等待网络就绪"
+    })
+    if (data == null || status.optString("state") !in ClientContract.activeStates) return
+    HorizontalDivider()
+    data.optString("ip").takeIf { it.isNotBlank() }?.let {
+        Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    }
     if (data.optBoolean("stats_stale")) Text("正在刷新网络统计")
+    else Text("↓ " + formatBytes(data.optLong("rx")) + "/s    ↑ " + formatBytes(data.optLong("tx")) + "/s")
+    Text("累计接收 " + formatBytes(data.optLong("total_rx")) + " · 发送 " + formatBytes(data.optLong("total_tx")),
+        style = MaterialTheme.typography.bodySmall)
     if (peers.isNotEmpty()) {
-        var showPeers by remember { mutableStateOf(false) }
+        var showPeers by rememberSaveable { mutableStateOf(false) }
         TextButton(onClick = { showPeers = !showPeers }) {
-            Text("可达设备 " + peers.count { it.reachable } + " / " + peers.size + if (showPeers) " · 收起" else " · 展开")
+            Text("对端路径 · ${peers.size}" + if (showPeers) " · 收起" else " · 展开")
         }
         if (showPeers) PeerList(peers)
     }
     val entry = status.optString("control_candidate")
     if (entry.isNotEmpty()) Text("控制入口 $entry", style = MaterialTheme.typography.bodySmall)
     val resources = status.optJSONObject("lease")?.optJSONArray("resources") ?: return
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起资源" else "已授权资源 · ${resources.length()}") }
-    if (expanded) for (index in 0 until resources.length()) {
-        val item = resources.getJSONObject(index)
-        val target = if (item.optString("protocol") == "internet") {
-            if (status.optBoolean("internet")) "互联网出口已启用" else "互联网出口未启用"
-        } else "${item.optString("cidr")} · ${item.optString("protocol").uppercase()}"
-        Text("${item.optString("name")} · $target")
+    if (expanded) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+        items(resources.length()) { index ->
+            val item = resources.getJSONObject(index)
+            ListItem(supportingContent = { Text(item.resourceTarget(status.optBoolean("internet"))) }) {
+                Text(item.optString("name"))
+            }
+        }
+    }
+}
+
+@Composable private fun NetworkFact(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, Modifier.weight(2f), style = MaterialTheme.typography.titleSmall)
     }
 }

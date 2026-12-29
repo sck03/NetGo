@@ -5,6 +5,7 @@ pub mod engine;
 pub mod ffi;
 pub mod files;
 pub mod input;
+pub mod ports;
 #[cfg(test)]
 mod tests;
 pub mod wire;

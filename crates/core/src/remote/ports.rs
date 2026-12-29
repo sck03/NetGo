@@ -1,0 +1,52 @@
+//! Safe, synchronous session boundaries. The engine owns timing and authorization.
+//! Implementations can use Rust directly or adapt a caller-owned native ABI.
+use netgo_domain::{
+    Result,
+    media::{Capture, Codec},
+};
+use serde_json::Value;
+use std::sync::Arc;
+
+/// Recheck immediately before performing each deferred local action.
+pub type Allowed = Arc<dyn Fn() -> bool + Send + Sync>;
+/// A cancelled viewer may still need to release its server reservation.
+pub fn cleanup_timeout_ms(method: &str, path: &str) -> i32 {
+    if method == "DELETE" && path.starts_with("/netgo/v4/remote/sessions/") {
+        3000
+    } else {
+        0
+    }
+}
+
+pub trait Endpoint: Send + Sync {
+    fn capabilities(&self) -> u32;
+    fn active(&self) -> bool;
+    fn status(&self, code: &str);
+    fn control(&self, method: &str, path: &str, body: Option<Value>, key: &str) -> Result<Value>;
+}
+
+pub trait Controller: Endpoint {
+    fn event(&self, value: &Value);
+    fn sign(&self, message: &[u8]) -> Result<[u8; 64]>;
+    fn input(&self, scratch: &mut Vec<u8>) -> Result<Option<Value>>;
+    fn supports_av1(&self) -> bool;
+    fn format(&self, width: u32, height: u32, fps: u32, caps: u32, codec: Codec) -> Result<()>;
+    /// Return false for backpressure, leaving the access unit intact for retry.
+    fn video(&self, bytes: &mut Vec<u8>, time: i64) -> Result<bool>;
+    fn audio(&self, bytes: Vec<u8>);
+    fn tick(&self) {}
+}
+
+pub trait Sharer: Endpoint {
+    fn unattended(&self) -> bool;
+    fn consent(&self, peer: &str, caps: u32, remaining_ms: u32, expires: Option<&mut i64>) -> u32;
+    fn prefer_av1(&self) -> bool;
+    fn open(&self, caps: u32, codec: Codec) -> Result<(u32, u32, u32)>;
+    fn poll(&self, scratch: &mut Vec<u8>) -> Result<Option<Capture>>;
+    fn keyframe(&self);
+    fn close(&self);
+    /// Return false if the input must resume in a later time slice.
+    fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool>;
+    fn release(&self);
+    fn clipboard(&self, set: Option<&str>, allowed: Allowed) -> Result<String>;
+}

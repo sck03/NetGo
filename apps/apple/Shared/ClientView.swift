@@ -52,10 +52,18 @@ struct ClientView: View {
         }
         .tint(RemotePalette.accent)
         .scrollDismissesKeyboard(.interactively)
-        .onAppear { model.setVisible(scenePhase == .active) }
-        .onDisappear { model.setVisible(false) }
+        .onAppear {
+            model.setVisible(scenePhase == .active)
+            model.directory.setVisible(scenePhase == .active && page == .devices && !model.viewing)
+        }
+        .onDisappear {
+            model.setVisible(false)
+            model.directory.setVisible(false)
+        }
         .onChange(of: scenePhase) { _, value in model.setVisible(value == .active) }
-        .onChange(of: model.remoteReady) { _, ready in if ready { model.loadHosts() } }
+        .onChange(of: scenePhase == .active && page == .devices && !model.viewing) { _, visible in
+            model.directory.setVisible(visible)
+        }
         .modifier(ClientImport(model: model, importing: $importing, uploadEpoch: uploadEpoch))
     }
 

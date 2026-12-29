@@ -27,7 +27,7 @@ impl Service {
         previous: &str,
         renew_relay: bool,
     ) -> Result<NetworkPlan> {
-        let (lease, mut peers, remote_routes, revision) =
+        let (lease, peers, remote_routes, revision) =
             transaction(self.repository.as_ref(), false, |unit| {
                 let current = Self::principal(unit, &principal.token_hash, false)?;
                 let lease = Self::active_lease(unit, &current.device).map_err(|e| match e {
@@ -47,26 +47,23 @@ impl Service {
                 Ok((lease, peers, routes, unit.revision(false)?))
             })?;
         let at = now();
-        peers.retain(|p| p.last_seen + Duration::seconds(15) > at);
+        let mut peers: Vec<TunnelPeer> = peers
+            .into_iter()
+            .filter(|p| p.last_seen + Duration::seconds(15) > at)
+            .map(Into::into)
+            .collect();
         let site = &self.config.site;
-        peers.push(Peer {
+        peers.push(TunnelPeer {
             id: site.gateway_peer_id.clone(),
-            user_id: String::new(),
-            device_id: site.gateway_peer_id.clone(),
             public_key: site.gateway_key.clone(),
             ip: site.gateway_ip.clone(),
             endpoints: site.gateway_candidates.clone(),
-            last_seen: at,
         });
         // Heartbeats and deadlines change every cycle, connectivity does not.
-        let routing: Vec<_> = peers
-            .iter()
-            .map(|p| (&p.id, &p.public_key, &p.ip, &p.endpoints))
-            .collect();
         let topology_id = crypto::hash(serde_json::to_vec(&(
             site.config_revision,
             self.config.overlay_cidr,
-            &routing,
+            &peers,
             &remote_routes,
             &site.internet_dns,
             &site.relays,

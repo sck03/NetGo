@@ -93,7 +93,7 @@ test('device and lease pages retain independent cursors and owner labels', async
   assert.equal(ui.deviceAfter.value,'device-page-2')
   assert.equal(ui.inventory.value.devices[0].owner,'Bob')
   assert.equal(ui.inventory.value.devices[0].id,'device-page-2')
-  assert.equal(calls.filter(path=>path.startsWith('/netgo/v3/admin/devices?after=')).length,2)
+  assert.equal(calls.filter(path=>path.startsWith('/netgo/v4/admin/devices?after=')).length,2)
   ui.stop()
 })
 
@@ -104,7 +104,7 @@ test('leaving the page during revocation does not schedule new reads', async () 
   ui.stop()
   deleted.resolve({deleted:true})
   await saving
-  assert.deepEqual(calls,['/netgo/v3/admin/devices/obsolete'])
+  assert.deepEqual(calls,['/netgo/v4/admin/devices/obsolete'])
 })
 
 test('recovered reads clear read failures but retain failed revocations', async () => {

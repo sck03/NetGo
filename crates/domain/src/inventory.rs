@@ -88,7 +88,7 @@ impl HostSummary {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RemoteHostPage {
     pub hosts: Vec<HostSummary>,
     pub next_after: String,
@@ -101,9 +101,47 @@ fn valid_remote_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
+pub const MAX_HOST_SEARCH_CHARS: usize = 64;
+
+fn valid_host_search(encoded: &str) -> bool {
+    if encoded.len() > MAX_HOST_SEARCH_CHARS * 12
+        || !encoded
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~*+%".contains(&b))
+        || !encoded.split('%').skip(1).all(|part| {
+            part.as_bytes()
+                .get(..2)
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return false;
+    }
+    // Decode with the same form semantics used by the HTTP boundary.
+    let Some((value, _)) = url::form_urlencoded::parse(encoded.as_bytes()).next() else {
+        return false;
+    };
+    !value.trim().is_empty()
+        && value.chars().count() <= MAX_HOST_SEARCH_CHARS
+        && !value.contains('\u{fffd}')
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_inventory_query(query: &str) -> bool {
+    if let Some(q) = query.strip_prefix("q=") {
+        return valid_host_search(q);
+    }
+    let Some(after) = query.strip_prefix("after=") else {
+        return false;
+    };
+    match after.split_once("&q=") {
+        None => valid_remote_id(after),
+        Some((id, q)) => valid_remote_id(id) && valid_host_search(q),
+    }
+}
+
 /// Validate the raw request target before query decoding can merge duplicate keys.
 pub fn remote_allowed(method: &str, target: &str) -> bool {
-    let Some(path) = target.strip_prefix("/netgo/v3/remote") else {
+    let Some(path) = target.strip_prefix("/netgo/v4/remote") else {
         return false;
     };
     match (method, path) {
@@ -111,10 +149,7 @@ pub fn remote_allowed(method: &str, target: &str) -> bool {
             return true;
         }
         ("GET", query) if query.starts_with('?') => {
-            return query
-                .strip_prefix("?after=")
-                .or_else(|| query.strip_prefix("?host_id="))
-                .is_some_and(valid_remote_id);
+            return valid_inventory_query(&query[1..]);
         }
         _ => {}
     }
@@ -133,6 +168,24 @@ pub fn remote_allowed(method: &str, target: &str) -> bool {
 }
 
 impl RemoteHostPage {
+    /// Canonical order matches remote_allowed and the signed HTTP request target.
+    pub fn path(after: &str, search: &str) -> Option<String> {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        if !after.is_empty() {
+            query.append_pair("after", after);
+        }
+        let search = search.trim();
+        if !search.is_empty() {
+            query.append_pair("q", search);
+        }
+        let query = query.finish();
+        if query.is_empty() {
+            Some("/netgo/v4/remote".into())
+        } else {
+            valid_inventory_query(&query).then(|| format!("/netgo/v4/remote?{query}"))
+        }
+    }
+
     pub fn valid_after(&self, after: &str) -> bool {
         self.hosts.len() <= 50
             && (after.is_empty() || valid_remote_id(after))
@@ -179,6 +232,20 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[test]
+    fn inventory_search_uses_canonical_escaped_targets() {
+        assert_eq!(RemoteHostPage::path("", "  ").unwrap(), "/netgo/v4/remote");
+        let path = RemoteHostPage::path("cursor-1", " 甲 &+% ").unwrap();
+        assert_eq!(
+            path,
+            "/netgo/v4/remote?after=cursor-1&q=%E7%94%B2+%26%2B%25"
+        );
+        assert!(remote_allowed("GET", &path));
+        assert!(RemoteHostPage::path("a&b", "ok").is_none());
+        assert!(RemoteHostPage::path("", &"🏠".repeat(64)).is_some());
+        assert!(RemoteHostPage::path("", &"🏠".repeat(65)).is_none());
     }
 
     #[test]

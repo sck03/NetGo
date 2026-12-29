@@ -8,9 +8,32 @@ import org.junit.Test
 import org.json.JSONObject
 
 class RemoteHostPageTest {
+    @Test fun historyAndFavoritesOnlyExposeCurrentGrants() {
+        val status = JSONObject().put("site_id", "home")
+        assertEquals(null, status.directoryAccess())
+        val lease = JSONObject().put("user_id", "alpha").put("id", "lease-1")
+        status.put("lease", lease)
+        val first = checkNotNull(status.directoryAccess())
+        assertEquals("home/alpha", first.account)
+        lease.put("id", "lease-2")
+        val renewed = checkNotNull(status.directoryAccess())
+        assertTrue(first != renewed && first.account == renewed.account)
+        lease.put("user_id", "beta")
+        assertTrue(first.account != status.directoryAccess()?.account)
+        val a = RemoteHost("a", "A", "busy", 3)
+        val b = RemoteHost("b", "B", "ready", 1)
+        val hosts = listOf(a, b)
+        val saved = setOf("gone", "a")
+        val recent = listOf("b", "gone", "a")
+        assertEquals(listOf(a), DeviceFilter.FAVORITES.rows(hosts, false, saved, recent))
+        assertEquals(listOf(b, a), DeviceFilter.RECENT.rows(hosts, false, saved, recent))
+        assertEquals(listOf(b), DeviceFilter.RECENT.rows(hosts, true, saved, recent))
+        assertTrue(DeviceFilter.FAVORITES.rows(hosts, true, saved, recent).isEmpty())
+    }
+
     @Test fun siteStatusExplainsRecoveryAndHidesInternalErrors() {
         assertEquals("已连接", siteStatus("connected", "old error"))
-        assertTrue(siteStatus("recovering", "authentication_refresh_failed").contains("重试身份验证"))
+        assertTrue(siteStatus("recovering", "network_path_unavailable").contains("恢复站点网关"))
         assertTrue(siteStatus("failed", "session_conflict").contains("替换"))
         assertFalse(siteStatus("failed", "driver detail").contains("driver"))
         assertEquals("连接状态未知", siteStatus("future"))
@@ -64,7 +87,7 @@ class RemoteHostPageTest {
     }
 
     @Test fun remoteStatusContract() {
-        val messages = JSONObject(checkNotNull(javaClass.getResourceAsStream("/remote-status.json"))
+        val messages = JSONObject(checkNotNull(javaClass.getResourceAsStream("/i18n/remote-status.json"))
             .bufferedReader().use { it.readText() })
         assertTrue(messages.length() > 0)
         for (code in messages.keys()) assertEquals(code, messages.getString(code), remoteAccessMessage(code))
@@ -79,6 +102,9 @@ class RemoteHostPageTest {
         val items = page.merged()
         assertEquals(listOf("b", "c", "d", "f"), items.map { it.id })
         val (ready, busy, limited, offline) = items
+        assertEquals("长期有效", ready.expiryLabel)
+        assertEquals(1L, ready.grantRevision)
+        assertTrue(busy.expiryLabel.endsWith("到期"))
         assertTrue(!offline.ready && offline.label.contains("VPN 未连接"))
         assertTrue(ready.ready && ready.label.contains("需本机确认"))
         assertTrue(!busy.ready && busy.label.contains("授权免确认"))
@@ -98,6 +124,31 @@ class RemoteHostPageTest {
             assertFalse(item.ready)
             assertTrue(item.requireConsent == null && item.label.contains("确认方式未知"))
         }
+    }
+
+    @Test fun gatewayRoutingAndResourcePortsAreExplicit() {
+        val fallback = PeerHealth("id", "10.0.0.2", false, "gateway", null, null, 23, false)
+        assertEquals("经站点网关", fallback.pathLabel())
+        assertEquals("直连 · 23 ms", fallback.copy(reachable = true, path = "direct").pathLabel())
+        val target = JSONObject("""{"protocol":"tcp","cidr":"10.0.0.0/24","ports":[22,443]}""")
+        assertEquals("10.0.0.0/24 · TCP · 22, 443", target.resourceTarget(false))
+    }
+
+    @Test fun searchUsesEscapedTargetsAndDiscardsPreviousPages() {
+        assertEquals("/netgo/v4/remote?after=cursor-1&q=%E7%94%B2+%26%2B%25", RemoteHostPage.path("cursor-1", " 甲 &+% "))
+        assertEquals("/netgo/v4/remote", RemoteHostPage.path("", "   "))
+        RemoteHostPage.path("", "🏠".repeat(64))
+        for (invalid in listOf("🏠".repeat(65), "x\ny", "a\uD800")) {
+            assertThrows(IllegalStateException::class.java) { RemoteHostPage.path("", invalid) }
+        }
+        val first = RemoteHostInventory().begin(false)!!
+        val changed = first.begin(false, "office")!!
+        val page = RemoteHostPage.parse("""{"hosts":[{"id":"a","capabilities":1}],"next_after":"b"}""", "")
+        assertTrue(changed.finish(first.pending!!, page) === changed)
+        val more = changed.finish(changed.pending!!, page).begin(true)!!
+        assertEquals("office", more.pending!!.search)
+        assertEquals("b", more.pending.after)
+        assertTrue(more.begin(false, "home")!!.hosts.isEmpty())
     }
 
     @Test fun mergeRevocationsAndRejectStaleCallbacks() {

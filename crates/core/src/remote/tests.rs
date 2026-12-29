@@ -4,6 +4,7 @@ use super::{
     engine::{Host, HostMode, Viewer, ViewerMode},
     input::InputQueue,
 };
+use netgo_domain::media::Codec;
 use serde_json::{Value, json};
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -13,12 +14,17 @@ use std::{
     },
     time::Duration,
 };
+const H264_IDR: &[u8] = &[0, 0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 1, 0x65, 1, 2, 3];
+
 struct Context {
     alive: AtomicBool,
     ready: AtomicBool,
     frames: AtomicU32,
     opened: AtomicU32,
     closed: AtomicU32,
+    codec: AtomicU32,
+    formats: Mutex<Vec<u32>>,
+    reject_av1: bool,
     last_frame: std::sync::atomic::AtomicU64,
     input: InputQueue,
     applied: Mutex<Vec<Value>>,
@@ -32,6 +38,9 @@ impl Context {
             frames: AtomicU32::new(0),
             opened: AtomicU32::new(0),
             closed: AtomicU32::new(0),
+            codec: AtomicU32::new(0),
+            formats: Mutex::default(),
+            reject_av1: false,
             last_frame: std::sync::atomic::AtomicU64::new(0),
             input: InputQueue::default(),
             applied: Mutex::new(vec![]),
@@ -45,15 +54,22 @@ unsafe fn context<'a>(pointer: *mut c_void) -> &'a Context {
 unsafe extern "C" fn active(pointer: *mut c_void) -> i32 {
     i32::from(unsafe { context(pointer) }.alive.load(Ordering::SeqCst))
 }
-unsafe extern "C" fn consent(_: *mut c_void, _: *const c_char, _: u32, expires: *mut i64) -> i32 {
+unsafe extern "C" fn consent(
+    _: *mut c_void,
+    _: *const c_char,
+    offered: u32,
+    _: u32,
+    expires: *mut i64,
+) -> u32 {
     if !expires.is_null() {
         unsafe { *expires = 0 };
     }
-    1
+    offered
 }
 unsafe extern "C" fn open(
     pointer: *mut c_void,
     _: u32,
+    codec: u32,
     width: *mut u32,
     height: *mut u32,
     fps: *mut u32,
@@ -63,10 +79,10 @@ unsafe extern "C" fn open(
         *height = 360;
         *fps = 30;
     }
-    unsafe { context(pointer) }
-        .opened
-        .fetch_add(1, Ordering::SeqCst);
-    0
+    let context = unsafe { context(pointer) };
+    context.opened.fetch_add(1, Ordering::SeqCst);
+    context.codec.store(codec, Ordering::SeqCst);
+    i32::from(context.reject_av1 && codec == Codec::Av1 as u32)
 }
 unsafe extern "C" fn poll(
     pointer: *mut c_void,
@@ -85,7 +101,13 @@ unsafe extern "C" fn poll(
         return 0;
     }
     context.last_frame.store(now, Ordering::SeqCst);
-    let packet = [0, 0, 0, 1, 0x65, 1, 2, 3];
+    let packet: &[u8] = if context.codec.load(Ordering::SeqCst) == Codec::Av1 as u32 {
+        &[
+            0x12, 0, 0x0a, 10, 0, 0, 0, 36, 196, 255, 103, 0, 0, 2, 0x32, 2, 0x10, 1,
+        ]
+    } else {
+        H264_IDR
+    };
     unsafe {
         *kind = 5;
         *length = packet.len();
@@ -122,8 +144,19 @@ unsafe extern "C" fn status(pointer: *mut c_void, code: *const c_char) {
             .store(true, Ordering::SeqCst);
     }
 }
-unsafe extern "C" fn format(_: *mut c_void, _: u32, _: u32, _: u32, _: u32) -> i32 {
-    0
+unsafe extern "C" fn format(
+    pointer: *mut c_void,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+    codec: u32,
+) -> i32 {
+    let context = unsafe { context(pointer) };
+    if let Ok(mut formats) = context.formats.lock() {
+        formats.push(codec);
+    }
+    i32::from(context.reject_av1 && codec == Codec::Av1 as u32)
 }
 unsafe extern "C" fn video(pointer: *mut c_void, _: *const u8, _: usize, _: i64) -> i32 {
     unsafe { context(pointer) }
@@ -164,13 +197,14 @@ unsafe extern "C" fn event(pointer: *mut c_void, json: *const c_char) {
 fn host_options(context: &Context, caps: u32) -> HostOptions {
     HostOptions {
         struct_size: std::mem::size_of::<HostOptions>() as u32,
-        abi_version: 5,
+        abi_version: 7,
         site_id: std::ptr::null(),
         name: std::ptr::null(),
         platform: std::ptr::null(),
         exchange_directory: std::ptr::null(),
         capabilities: caps,
         unattended: 0,
+        prefer_av1: 0,
         context: (context as *const Context).cast_mut().cast(),
         active: Some(active),
         control: None,
@@ -187,10 +221,11 @@ fn host_options(context: &Context, caps: u32) -> HostOptions {
 fn client_options(context: &Context, caps: u32) -> ClientOptions {
     ClientOptions {
         struct_size: std::mem::size_of::<ClientOptions>() as u32,
-        abi_version: 4,
+        abi_version: 5,
         site_id: std::ptr::null(),
         host_id: std::ptr::null(),
         capabilities: caps,
+        supports_av1: 0,
         context: (context as *const Context).cast_mut().cast(),
         active: Some(active),
         control: None,
@@ -222,9 +257,104 @@ fn directory() -> std::path::PathBuf {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn direct_tls_input_and_file_exchange() {
-    // Synthetic Annex B marker tests transport/callback scheduling, not codec performance.
-    let server_context = Context::new();
-    let viewer_context = Context::new();
+    direct_session(false, false, false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn av1_negotiation_falls_back_once_before_streaming() {
+    direct_session(true, false, false, false).await;
+    direct_session(true, true, false, false).await;
+    direct_session(true, false, true, false).await;
+    direct_session(false, false, false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_input_keeps_the_picture_without_restoring_access() {
+    use super::wire::*;
+    let identity = Identity::new([1; 32]);
+    let listener = Listener::bind("127.0.0.1:0".parse().unwrap(), &identity.key, true)
+        .await
+        .unwrap();
+    let context = Context::new();
+    let viewer = Viewer::new(
+        unsafe { client_options(&context, 3).adapter() }.unwrap(),
+        ViewerMode::Direct {
+            identity: Identity::new([2; 32]),
+            endpoint: listener.address().unwrap(),
+            key: identity.key.verifying_key().to_bytes(),
+        },
+    )
+    .unwrap();
+    let peer = async {
+        let mut stream = listener.accept().await.unwrap().stream;
+        assert_eq!(receive(&mut stream).await.unwrap().kind, HELLO);
+        let format = json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":3});
+        send(&mut stream, &Message::json(ACCEPTED, &format).unwrap())
+            .await
+            .unwrap();
+        for caps in [1u32, 3] {
+            send(
+                &mut stream,
+                &Message {
+                    kind: PERMISSIONS,
+                    body: caps.to_be_bytes().to_vec(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let mut body = (H264_IDR.len() as u32).to_be_bytes().to_vec();
+        body.extend_from_slice(&0u32.to_be_bytes());
+        body.extend_from_slice(H264_IDR);
+        send(
+            &mut stream,
+            &Message {
+                kind: FRAGMENT,
+                body,
+            },
+        )
+        .await
+        .unwrap();
+        wait(|| context.frames.load(Ordering::SeqCst) > 0).await;
+        send(
+            &mut stream,
+            &Message {
+                kind: CLOSE,
+                body: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        let _ = receive(&mut stream).await;
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(viewer.run(), peer)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    let events = context.events.lock().unwrap();
+    let permissions: Vec<_> = events
+        .iter()
+        .filter(|v| v["action"] == "session.permissions")
+        .collect();
+    assert_eq!(
+        permissions,
+        [&json!({"action":"session.permissions","capabilities":1})]
+    );
+    assert_eq!(*context.formats.lock().unwrap(), [Codec::H264 as u32]);
+}
+
+// Synthetic access units exercise the wire and ABI. The media crate tests actual codecs.
+async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool, exchange: bool) {
+    let mut server_context = Context::new();
+    let mut viewer_context = Context::new();
+    server_context.reject_av1 = encoder_fails;
+    viewer_context.reject_av1 = decoder_fails;
+    let mut host_opts = host_options(&server_context, 51);
+    host_opts.prefer_av1 = u32::from(!exchange);
+    let mut client_opts = client_options(&viewer_context, 51);
+    client_opts.supports_av1 = u32::from(supports);
     let root = directory();
     let host_directory = root.join("exchange");
     std::fs::create_dir_all(&host_directory).unwrap();
@@ -236,11 +366,10 @@ async fn direct_tls_input_and_file_exchange() {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let identity = Identity::new([1; 32]);
     let host = Host::new(
-        host_options(&server_context, 51),
+        unsafe { host_opts.adapter() }.unwrap(),
         HostMode::Direct {
             identity: identity.clone(),
             endpoint: address,
-            select: None,
         },
         host_directory.to_string_lossy().into_owned(),
     )
@@ -249,7 +378,7 @@ async fn direct_tls_input_and_file_exchange() {
     let host_task = crate::runtime().spawn(async move { worker.run().await });
     wait(|| server_context.ready.load(Ordering::SeqCst)).await;
     let viewer = Viewer::new(
-        client_options(&viewer_context, 51),
+        unsafe { client_opts.adapter() }.unwrap(),
         ViewerMode::Direct {
             identity: Identity::new([2; 32]),
             endpoint: address,
@@ -260,43 +389,18 @@ async fn direct_tls_input_and_file_exchange() {
     let worker = viewer.clone();
     let viewer_task = crate::runtime().spawn(async move { worker.run().await });
     wait(|| viewer_context.frames.load(Ordering::SeqCst) >= 3).await;
-    viewer_context
-        .input
-        .push(json!({"type":"text","text":"rust","id":42}))
-        .unwrap();
-    wait(|| {
+    let expected = match (supports, encoder_fails, decoder_fails) {
+        (true, false, false) => vec![Codec::Av1 as u32],
+        (true, false, true) => vec![Codec::Av1 as u32, Codec::H264 as u32],
+        _ => vec![Codec::H264 as u32],
+    };
+    assert_eq!(*viewer_context.formats.lock().unwrap(), expected);
+    let attempts = 1 + u32::from(supports && (encoder_fails || decoder_fails));
+    assert_eq!(server_context.opened.load(Ordering::SeqCst), attempts);
+    if exchange {
         viewer_context
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| e["action"] == "input" && e["id"] == 42 && e["done"] == true)
-    })
-    .await;
-    let source = root.join("source.bin");
-    let bytes: Vec<_> = (0..327697).map(|i| (i % 251) as u8).collect();
-    std::fs::write(&source, &bytes).unwrap();
-    viewer
-        .command(json!({"action":"upload","name":"shared.bin","path":source}))
-        .unwrap();
-    wait(|| {
-        viewer_context
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| e["action"] == "upload" && e["done"] == true)
-    })
-    .await;
-    assert_eq!(
-        std::fs::read(host_directory.join("shared.bin")).unwrap(),
-        bytes
-    );
-    // A local name collision after opening the remote file must not leak any of
-    // the four available host slots. Each attempt uses a different transfer ID.
-    for attempt in 1..=5 {
-        viewer
-            .command(json!({"action":"download","name":"shared.bin","path":source}))
+            .input
+            .push(json!({"type":"text","text":"rust","id":42}))
             .unwrap();
         wait(|| {
             viewer_context
@@ -304,51 +408,86 @@ async fn direct_tls_input_and_file_exchange() {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|e| e["action"] == "download" && e["done"] == true)
-                .count()
-                == attempt
+                .any(|e| e["action"] == "input" && e["id"] == 42 && e["done"] == true)
         })
         .await;
-        assert_eq!(
+        let source = root.join("source.bin");
+        let bytes: Vec<_> = (0..327697).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&source, &bytes).unwrap();
+        viewer
+            .command(json!({"action":"upload","name":"shared.bin","path":source}))
+            .unwrap();
+        wait(|| {
             viewer_context
                 .events
                 .lock()
                 .unwrap()
                 .iter()
-                .rev()
-                .find(|e| e["action"] == "download" && e["done"] == true)
-                .unwrap()["error"],
-            "remote_file_exists"
+                .any(|e| e["action"] == "upload" && e["done"] == true)
+        })
+        .await;
+        assert_eq!(
+            std::fs::read(host_directory.join("shared.bin")).unwrap(),
+            bytes
+        );
+        // A local name collision after opening the remote file must not leak any of
+        // the four available host slots. Each attempt uses a different transfer ID.
+        for attempt in 1..=5 {
+            viewer
+                .command(json!({"action":"download","name":"shared.bin","path":source}))
+                .unwrap();
+            wait(|| {
+                viewer_context
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e["action"] == "download" && e["done"] == true)
+                    .count()
+                    == attempt
+            })
+            .await;
+            assert_eq!(
+                viewer_context
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|e| e["action"] == "download" && e["done"] == true)
+                    .unwrap()["error"],
+                "remote_file_exists"
+            );
+        }
+        let target = root.join("received.bin");
+        viewer
+            .command(json!({"action":"download","name":"shared.bin","path":target}))
+            .unwrap();
+        wait(|| {
+            viewer_context
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["action"] == "download" && e["done"] == true && e["error"].is_null())
+        })
+        .await;
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        std::fs::write(root.join("empty"), []).unwrap();
+        viewer
+            .command(json!({"action":"upload","name":"empty","path":root.join("empty")}))
+            .unwrap();
+        wait(|| host_directory.join("empty").exists()).await;
+        assert_eq!(
+            std::fs::metadata(host_directory.join("empty"))
+                .unwrap()
+                .len(),
+            0
         );
     }
-    let target = root.join("received.bin");
-    viewer
-        .command(json!({"action":"download","name":"shared.bin","path":target}))
-        .unwrap();
-    wait(|| {
-        viewer_context
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| e["action"] == "download" && e["done"] == true && e["error"].is_null())
-    })
-    .await;
-    assert_eq!(std::fs::read(&target).unwrap(), bytes);
-    std::fs::write(root.join("empty"), []).unwrap();
-    viewer
-        .command(json!({"action":"upload","name":"empty","path":root.join("empty")}))
-        .unwrap();
-    wait(|| host_directory.join("empty").exists()).await;
-    assert_eq!(
-        std::fs::metadata(host_directory.join("empty"))
-            .unwrap()
-            .len(),
-        0
-    );
     viewer.stop.cancel();
     viewer_task.await.unwrap().unwrap();
-    wait(|| server_context.closed.load(Ordering::SeqCst) > 0).await;
+    wait(|| server_context.closed.load(Ordering::SeqCst) == attempts).await;
     assert!(
         server_context
             .applied
@@ -359,6 +498,7 @@ async fn direct_tls_input_and_file_exchange() {
     );
     host.stop.cancel();
     host_task.await.unwrap().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
 fn input_validation_and_focus_release() {
@@ -392,9 +532,33 @@ async fn frame_limits_apply_per_message_and_precede_allocation() {
         .await
         .unwrap();
     }
-    stream.extend_from_slice(b"NGR5");
+    for length in [0, 3, 5] {
+        assert!(
+            send(
+                &mut Vec::new(),
+                &Message {
+                    kind: PERMISSIONS,
+                    body: vec![0; length]
+                }
+            )
+            .await
+            .is_err()
+        );
+    }
+    stream.extend_from_slice(b"NGR6");
     stream.extend_from_slice(&FILE_DATA.to_be_bytes());
     stream.extend_from_slice(&u32::MAX.to_be_bytes());
+    assert!(
+        send(
+            &mut Vec::new(),
+            &Message {
+                kind: CAPTURE_VIDEO,
+                body: vec![1]
+            }
+        )
+        .await
+        .is_err()
+    );
     let mut reader = stream.as_slice();
     for byte in 1..=3 {
         assert_eq!(receive(&mut reader).await.unwrap().body, vec![byte; 32768]);

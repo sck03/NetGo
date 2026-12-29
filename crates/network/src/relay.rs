@@ -2,6 +2,8 @@
 use netgo_domain::{Error, Result};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+pub const ALPN: &[u8] = b"ng-wg-relay-v1";
+
 // Each payload carries at most one datagram, regardless of stream length.
 const MAX_FRAME: usize = crate::MAX_DATAGRAM_BYTES;
 

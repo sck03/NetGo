@@ -38,6 +38,9 @@ struct RemoteSessionView: View {
     private enum Tool: String, CaseIterable { case keyboard = "键鼠", clipboard = "剪贴板", files = "文件" }
     @State private var tool = Tool.keyboard
     @State private var expanded = false
+    @State private var trackpad = false
+    @State private var zoom: CGFloat = 1
+    private var input: Bool { model.remoteCapabilities & ClientContract.input != 0 }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,6 +49,17 @@ struct RemoteSessionView: View {
                     .font(.subheadline).lineLimit(1)
                 Spacer()
                 if model.remoteCapabilities != 0 {
+                    Menu {
+                        Picker("画面比例", selection: $zoom) {
+                            Text("适应窗口").tag(CGFloat(1))
+                            Text("150%").tag(CGFloat(1.5))
+                            Text("200%").tag(CGFloat(2))
+                        }
+                        if input { Toggle("触控板模式", isOn: $trackpad) }
+                    } label: {
+                        Image(systemName: zoom == 1 ? "magnifyingglass" : "minus.magnifyingglass")
+                            .frame(minWidth: 40, minHeight: 44)
+                    }.accessibilityLabel("缩放与触控方式")
                     Button {
                         model.viewer.input(["type": "release"])
                         expanded.toggle()
@@ -74,6 +88,8 @@ struct RemoteSessionView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
+                if zoom > 1 { Text("双指平移画面") }
+                else if trackpad && input { Text("触控板模式 · 单指移动，轻点单击，双指滚动") }
                 if !model.videoStats.isEmpty { Text(model.videoStats).monospacedDigit() }
                 if !model.viewerMessage.isEmpty { Text(model.viewerMessage).textSelection(.enabled) }
             }.font(.caption).lineLimit(2).foregroundStyle(.secondary)
@@ -91,7 +107,7 @@ struct RemoteSessionView: View {
 
     private var stage: some View {
         ZStack {
-            ScreenView(viewer: model.viewer)
+            ScreenView(viewer: model.viewer, input: input, trackpad: trackpad, zoom: zoom)
             if model.remoteCapabilities == 0 {
                 VStack(spacing: 12) {
                     ProgressView().tint(.white)

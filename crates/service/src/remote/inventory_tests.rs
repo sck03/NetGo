@@ -39,7 +39,11 @@ fn inventory_wire_fields_match_the_mobile_and_web_fixture() {
             edit_token: String::new(),
             capabilities,
             revision: 1,
-            expires_at: netgo_domain::zero_time(),
+            expires_at: if id == "c" {
+                "2027-02-10T09:00:00Z".parse().unwrap()
+            } else {
+                netgo_domain::zero_time()
+            },
         };
         let row = json!(HostSummary::new(
             host.clone(),

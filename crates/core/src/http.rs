@@ -50,6 +50,8 @@ impl Pool {
 /// Share the canonical TLS identity across all candidate socket addresses.
 pub(crate) struct Dialer {
     authority: String,
+    site: String,
+    candidates: Vec<netgo_domain::Candidate>,
     server_name: ServerName<'static>,
     tls: TlsConnector,
     #[cfg(unix)]
@@ -58,7 +60,7 @@ pub(crate) struct Dialer {
 
 pub(crate) struct Transport {
     dialer: Arc<Dialer>,
-    address: SocketAddr,
+    address: std::sync::RwLock<SocketAddr>,
     pool: Mutex<Pool>,
     slots: Semaphore,
     clock: std::sync::Mutex<(i64, u64)>,
@@ -104,16 +106,60 @@ impl Dialer {
         .with_no_client_auth();
         Ok(Arc::new(Self {
             authority: origin.authority().to_owned(),
+            site: profile.id.clone(),
+            candidates: profile.candidates.clone(),
             server_name,
             tls: TlsConnector::from(Arc::new(tls)),
             #[cfg(unix)]
             factory,
         }))
     }
-    pub fn at(self: &Arc<Self>, address: SocketAddr) -> Arc<Transport> {
+    // All candidates share one TLS policy. A health probe never carries
+    // credentials, and a different site's reply cannot change the pool.
+    pub async fn probe(self: &Arc<Self>) -> Result<Arc<Transport>> {
+        let mut jobs = tokio::task::JoinSet::new();
+        for candidate in &self.candidates {
+            let candidate = candidate.clone();
+            let site = self.site.clone();
+            let dialer = self.clone();
+            jobs.spawn(async move {
+                if candidate.kind == "auxiliary" {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                }
+                let addresses = tokio::net::lookup_host(&candidate.address)
+                    .await
+                    .map_err(|e| Error::Transport(e.to_string()))?;
+                for address in addresses {
+                    let transport = dialer.at(address);
+                    if let Ok(Ok(health)) = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        transport.call("GET", "/netgo/v4/health", None, ""),
+                    )
+                    .await
+                    {
+                        if health["protocol"] != PROTOCOL || health["site_id"] != site {
+                            return Err(Error::Protocol);
+                        }
+                        let seconds = health["server_unix"].as_i64().ok_or(Error::Protocol)?;
+                        transport.anchor(seconds);
+                        return Ok(transport);
+                    }
+                }
+                Err(Error::Unavailable("control_unavailable"))
+            });
+        }
+        while let Some(result) = jobs.join_next().await {
+            if let Ok(Ok(transport)) = result {
+                return Ok(transport);
+            }
+        }
+        Err(Error::Unavailable("control_unavailable"))
+    }
+
+    fn at(self: &Arc<Self>, address: SocketAddr) -> Arc<Transport> {
         Arc::new(Transport {
             dialer: self.clone(),
-            address,
+            address: std::sync::RwLock::new(address),
             pool: Mutex::new(Pool::default()),
             slots: Semaphore::new(MAX_CONNECTIONS),
             clock: std::sync::Mutex::new((now().timestamp(), crate::clock::millis())),
@@ -123,7 +169,8 @@ impl Dialer {
 
 impl Transport {
     async fn dial(&self) -> Result<Connection> {
-        let socket = if self.address.is_ipv4() {
+        let address = self.address();
+        let socket = if address.is_ipv4() {
             tokio::net::TcpSocket::new_v4()?
         } else {
             tokio::net::TcpSocket::new_v6()?
@@ -134,7 +181,7 @@ impl Transport {
             self.dialer.factory.protect_socket(socket.as_raw_fd())?;
         }
         let stream = socket
-            .connect(self.address)
+            .connect(address)
             .await
             .map_err(|e| Error::Transport(e.to_string()))?;
         stream.set_nodelay(true)?;
@@ -181,7 +228,7 @@ impl Transport {
         body: Option<Value>,
         idempotency: &str,
     ) -> Result<Value> {
-        if !path.starts_with("/netgo/v3/") || path.contains(['\r', '\n', '#']) {
+        if !path.starts_with("/netgo/v4/") || path.contains(['\r', '\n', '#']) {
             return Err(Error::Invalid("invalid_control_path"));
         }
         let bytes = body
@@ -278,7 +325,20 @@ impl Transport {
     pub async fn reset(&self) {
         self.pool.lock().await.invalidate();
     }
+    pub async fn reselect(&self) -> Result<()> {
+        let selected = tokio::time::timeout(Duration::from_secs(5), self.dialer.probe())
+            .await
+            .map_err(|_| Error::Unavailable("control_timeout"))??;
+        let mut pool = self.pool.lock().await;
+        if pool.closed {
+            return Err(Error::Cancelled);
+        }
+        pool.invalidate();
+        *self.address.write().unwrap_or_else(|e| e.into_inner()) = selected.address();
+        self.anchor(selected.server_now().timestamp());
+        Ok(())
+    }
     pub fn address(&self) -> SocketAddr {
-        self.address
+        *self.address.read().unwrap_or_else(|e| e.into_inner())
     }
 }
