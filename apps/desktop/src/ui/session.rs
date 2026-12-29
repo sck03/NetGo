@@ -16,6 +16,7 @@ pub(super) struct SessionWindow {
     buttons: u8,
     pointer: Option<(u32, u32)>,
     drawer: bool,
+    controls: bool,
     toolbar: bool,
     activity: Instant,
     viewport: Arc<Mutex<Bounds<Pixels>>>,
@@ -128,6 +129,7 @@ impl SessionWindow {
                         this.expire_text(cx);
                         if this.toolbar
                             && !this.drawer
+                            && !this.controls
                             && this.activity.elapsed() >= Duration::from_secs(3)
                         {
                             this.toolbar = false;
@@ -150,6 +152,7 @@ impl SessionWindow {
             focus,
             modifiers: 0,
             drawer: false,
+            controls: false,
             buttons: 0,
             pointer: None,
             toolbar: true,
@@ -347,10 +350,10 @@ impl Render for SessionWindow {
         let visible = self.toolbar
             || !window.is_fullscreen()
             || self.drawer
+            || self.controls
             || !self.focus.is_focused(window)
             || self.image.is_none();
-        let drawer = self
-            .drawer
+        let drawer = (self.drawer && caps & (CAP_UPLOAD | CAP_DOWNLOAD) != 0)
             .then(|| entity.update(cx, |owner, cx| owner.transfers(cx).into_any_element()));
         // Fullscreen controls are painted over the picture, never inserted
         // into its layout. Revealing them must not rescale the live frame or
@@ -376,15 +379,35 @@ impl Render for SessionWindow {
                                     .child(div().truncate().child(status))
                                     .child(div().text_xs().text_color(rgb(muted)).child(stats)),
                             )
-                            .child(
-                                Button::new("drawer")
-                                    .label(if self.drawer {
-                                        "收起传输"
-                                    } else {
-                                        "文件传输"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
-                            )
+                            .when(caps & (CAP_INPUT | CAP_CLIPBOARD) != 0, |bar| {
+                                bar.child(
+                                    Button::new("controls")
+                                        .label(if self.controls {
+                                            "收起控制"
+                                        } else {
+                                            "控制工具"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.release();
+                                            this.controls = !this.controls;
+                                            this.activity = Instant::now();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(caps & (CAP_UPLOAD | CAP_DOWNLOAD) != 0, |bar| {
+                                bar.child(
+                                    Button::new("drawer")
+                                        .label(if self.drawer {
+                                            "收起传输"
+                                        } else {
+                                            "文件传输"
+                                        })
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.toggle_drawer(cx)),
+                                        ),
+                                )
+                            })
                             .child(
                                 Button::new("fullscreen")
                                     .label(if window.is_fullscreen() {
@@ -396,15 +419,14 @@ impl Render for SessionWindow {
                                         this.fullscreen(window, cx)
                                     })),
                             )
-                            .child(
-                                Button::new("release")
-                                    .label("释放按键")
-                                    .disabled(caps & CAP_INPUT == 0)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                            .when(caps & CAP_INPUT != 0, |bar| {
+                                bar.child(Button::new("release").label("释放按键").on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.release();
                                         window.focus(&this.focus, cx);
-                                    })),
-                            )
+                                    }),
+                                ))
+                            })
                             .child(
                                 Button::new("end")
                                     .danger()
@@ -473,16 +495,19 @@ impl Render for SessionWindow {
                     }),
             )
             .children(top)
-            .when(visible && caps & (CAP_INPUT | CAP_CLIPBOARD) != 0, |v| {
-                v.child(
-                    div()
-                        .w_full()
-                        .bg(rgb(surface))
-                        .occlude()
-                        .when(fullscreen, |bar| bar.absolute().bottom_0().left_0())
-                        .child(self.tools(caps, cx)),
-                )
-            })
+            .when(
+                self.controls && visible && caps & (CAP_INPUT | CAP_CLIPBOARD) != 0,
+                |v| {
+                    v.child(
+                        div()
+                            .w_full()
+                            .bg(rgb(surface))
+                            .occlude()
+                            .when(fullscreen, |bar| bar.absolute().bottom_0().left_0())
+                            .child(self.tools(caps, cx)),
+                    )
+                },
+            )
             .into_any_element()
     }
 }

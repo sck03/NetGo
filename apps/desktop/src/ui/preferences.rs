@@ -3,12 +3,24 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default)]
 struct Preferences {
     dark: Option<bool>,
     quality: u32,
     prefer_av1: bool,
+    close_to_tray: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            dark: None,
+            quality: 0,
+            prefer_av1: false,
+            close_to_tray: true,
+        }
+    }
 }
 
 impl Preferences {
@@ -37,6 +49,7 @@ impl Workspace {
             .unwrap_or_else(|| is_dark(window.appearance()));
         self.share_settings.quality = settings.quality;
         self.share_settings.prefer_av1 = settings.prefer_av1;
+        self.minimize_on_close = settings.close_to_tray;
         set_theme(self.dark, Some(window), cx);
     }
 
@@ -45,6 +58,7 @@ impl Workspace {
             dark: (!self.follow_system).then_some(self.dark),
             quality: self.share_settings.quality,
             prefer_av1: self.share_settings.prefer_av1,
+            close_to_tray: self.minimize_on_close,
         };
         if settings.save(&self.runtime.root).is_err() {
             self.message = "无法保存偏好设置，请检查数据目录".into();

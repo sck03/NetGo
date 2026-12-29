@@ -47,6 +47,10 @@ pub trait Sharer: Endpoint {
     fn close(&self);
     /// Return false if the input must resume in a later time slice.
     fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool>;
+    /// Completed Unicode scalars in the current text, when the injector reports it.
+    fn input_progress(&self) -> Option<usize> {
+        None
+    }
     fn release(&self);
     fn clipboard(&self, set: Option<&str>, allowed: Allowed) -> Result<String>;
 }

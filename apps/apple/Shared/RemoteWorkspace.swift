@@ -41,61 +41,82 @@ struct RemoteSessionView: View {
     @State private var trackpad = false
     @State private var zoom: CGFloat = 1
     private var input: Bool { model.remoteCapabilities & ClientContract.input != 0 }
+    private var availableTools: [Tool] {
+        Tool.allCases.filter { candidate in
+            switch candidate {
+            case .keyboard: return input
+            case .clipboard: return model.remoteCapabilities & ClientContract.clipboard != 0
+            case .files: return model.remoteCapabilities & (ClientContract.upload | ClientContract.download) != 0
+            }
+        }
+    }
+    private var selectedTool: Tool { availableTools.contains(tool) ? tool : availableTools.first ?? .keyboard }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Label(status, systemImage: "display")
-                    .font(.subheadline).lineLimit(1)
-                Spacer()
-                if model.remoteCapabilities != 0 {
-                    Menu {
-                        Picker("画面比例", selection: $zoom) {
-                            Text("适应窗口").tag(CGFloat(1))
-                            Text("150%").tag(CGFloat(1.5))
-                            Text("200%").tag(CGFloat(2))
-                        }
-                        if input { Toggle("触控板模式", isOn: $trackpad) }
-                    } label: {
-                        Image(systemName: zoom == 1 ? "magnifyingglass" : "minus.magnifyingglass")
-                            .frame(minWidth: 40, minHeight: 44)
-                    }.accessibilityLabel("缩放与触控方式")
+        GeometryReader { proxy in
+            let side = proxy.size.width >= 700 && proxy.size.width > proxy.size.height
+            ZStack(alignment: .top) {
+                stage
+                HStack(spacing: 16) {
+                    Label(status, systemImage: "display").font(.subheadline).lineLimit(1)
                     Button {
                         model.viewer.input(["type": "release"])
                         expanded.toggle()
-                    } label: { Label(expanded ? "收起" : "工具", systemImage: "slider.horizontal.3") }
-                }
-                Button(model.remoteCapabilities == 0 ? "取消" : "结束", role: .destructive) { model.stopViewer() }
-            }
-            .padding(.horizontal, 16).frame(minHeight: 48)
-            GeometryReader { proxy in
-                let side = proxy.size.width >= 700 && proxy.size.width > proxy.size.height
-                let layout = side ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-                layout {
-                    stage
-                    if expanded && model.remoteCapabilities != 0 {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 16) {
-                                Picker("会话工具", selection: $tool) {
-                                    ForEach(Tool.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                                }.pickerStyle(.segmented)
-                                tools
-                            }.padding(16)
-                        }
-                        .frame(width: side ? 300 : nil, height: side ? nil : min(320, proxy.size.height * 0.48))
-                        .background(RemotePalette.surface)
+                    } label: {
+                        Label(expanded ? "收起控制中心" : "控制中心", systemImage: "slider.horizontal.3")
                     }
                 }
+                .padding(.horizontal, 16).frame(minHeight: 44)
+                .background(.regularMaterial, in: Capsule()).padding(8)
+                if expanded {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack {
+                                Text("控制中心").font(.headline)
+                                Spacer()
+                                Button(model.remoteCapabilities == 0 ? "取消连接" : "结束观看", role: .destructive) { model.stopViewer() }
+                            }
+                            HStack {
+                                Text("画面比例 \(Int(zoom * 100))%")
+                                Spacer()
+                                Button("适应屏幕") { zoom = 1 }
+                            }
+                            Slider(value: $zoom, in: 1...4)
+                            if input {
+                                Toggle("触控板模式", isOn: $trackpad)
+                                Text(trackpad ? "单指移动，轻点单击，长按拖动，双指滚动。" : "轻点定位，滑动拖动，双指滚动。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            if !availableTools.isEmpty {
+                                Picker("会话工具", selection: Binding(get: { selectedTool }, set: { tool = $0 })) {
+                                    ForEach(availableTools, id: \.self) { Text($0.rawValue).tag($0) }
+                                }.pickerStyle(.segmented)
+                                tools
+                            } else {
+                                Text(model.remoteCapabilities == 0 ? "连接建立后可使用已授权工具" : "本次仅观看，可调整本地画面比例。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.padding(16)
+                    }
+                    .frame(width: side ? min(340, proxy.size.width * 0.48) : nil,
+                           height: max(80, proxy.size.height - 120))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                    .padding(.top, 64).padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side ? .trailing : .bottom)
+                    .padding(.bottom, 44)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    if zoom > 1 { Text("双指平移画面 · 捏合缩放") }
+                    else if trackpad && input { Text("触控板模式 · 单指移动，轻点单击，双指滚动") }
+                    if !model.videoStats.isEmpty { Text(model.videoStats).monospacedDigit() }
+                    if !model.viewerMessage.isEmpty { Text(model.viewerMessage).textSelection(.enabled) }
+                }.font(.caption).lineLimit(2).foregroundStyle(.white)
+                    .padding(8).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8)
+                    .allowsHitTesting(false)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                if zoom > 1 { Text("双指平移画面") }
-                else if trackpad && input { Text("触控板模式 · 单指移动，轻点单击，双指滚动") }
-                if !model.videoStats.isEmpty { Text(model.videoStats).monospacedDigit() }
-                if !model.viewerMessage.isEmpty { Text(model.viewerMessage).textSelection(.enabled) }
-            }.font(.caption).lineLimit(2).foregroundStyle(.secondary)
-                .padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(RemotePalette.canvas)
+        .background(RemotePalette.stage)
         .onChange(of: tool) { _, _ in model.viewer.input(["type": "release"]) }
         .onDisappear { model.viewer.input(["type": "release"]) }
     }
@@ -107,7 +128,7 @@ struct RemoteSessionView: View {
 
     private var stage: some View {
         ZStack {
-            ScreenView(viewer: model.viewer, input: input, trackpad: trackpad, zoom: zoom)
+            ScreenView(viewer: model.viewer, input: input && !expanded, trackpad: trackpad, zoom: $zoom)
             if model.remoteCapabilities == 0 {
                 VStack(spacing: 12) {
                     ProgressView().tint(.white)
@@ -120,7 +141,7 @@ struct RemoteSessionView: View {
     }
 
     @ViewBuilder private var tools: some View {
-        switch tool {
+        switch selectedTool {
         case .keyboard:
             VStack(alignment: .leading, spacing: 12) {
                 if model.remoteCapabilities & ClientContract.input == 0 { Text("未获得键鼠权限，连接前可申请。").font(.caption).foregroundStyle(.secondary) }

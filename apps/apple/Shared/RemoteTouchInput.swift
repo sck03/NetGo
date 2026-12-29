@@ -16,6 +16,8 @@ class RemoteTouchInput: UIView {
     private var trackpad = false
     private var inputEnabled = false
     private var zoom: CGFloat = 1
+    private var pinchStart: CGFloat = 1
+    var zoomChanged: ((CGFloat) -> Void)?
     private var offset = CGPoint.zero
     var viewport: RemoteViewport {
         RemoteViewport(viewport: bounds.size, picture: viewer?.pictureSize ?? .zero, zoom: zoom, offset: offset)
@@ -38,6 +40,7 @@ class RemoteTouchInput: UIView {
         super.init(frame: frame)
         clipsToBounds = true
         isMultipleTouchEnabled = true
+        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:))))
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
         let wheel = UIPanGestureRecognizer(target: self, action: #selector(scroll(_:)))
         wheel.allowedScrollTypesMask = .all
@@ -49,6 +52,20 @@ class RemoteTouchInput: UIView {
     }
     required init?(coder: NSCoder) { return nil }
     override var canBecomeFirstResponder: Bool { inputEnabled }
+
+    @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
+        if gesture.state == .began { releaseInput(); pinchStart = zoom }
+        guard gesture.state == .changed, gesture.scale.isFinite else { return }
+        let next = min(4, max(1, pinchStart * gesture.scale))
+        let ratio = next / zoom
+        let focus = gesture.location(in: self)
+        offset.x = focus.x - bounds.midX - (focus.x - bounds.midX - offset.x) * ratio
+        offset.y = focus.y - bounds.midY - (focus.y - bounds.midY - offset.y) * ratio
+        zoom = next
+        offset = viewport.translation
+        setNeedsLayout()
+        zoomChanged?(zoom)
+    }
 
     private func liveTouches(_ event: UIEvent?) -> [UITouch] {
         Array(event?.allTouches ?? []).filter { $0.view === self && $0.phase != .ended && $0.phase != .cancelled }
@@ -75,7 +92,13 @@ class RemoteTouchInput: UIView {
     }
 
     private func press() {
-        guard !pressed, let point = viewport.normalized(start, clamp: false) else { return }
+        guard !pressed else { return }
+        let point: CGPoint
+        if trackpad, primary?.type != .indirectPointer { point = cursor.position }
+        else {
+            guard let location = viewport.normalized(start, clamp: false) else { return }
+            point = location
+        }
         pressed = true
         send(point, .down)
     }
@@ -95,9 +118,10 @@ class RemoteTouchInput: UIView {
         let mask = event?.buttonMask.rawValue ?? 0
         button = mask & 2 != 0 ? 2 : (mask & 4 != 0 ? 3 : 1)
         if touch.type == .indirectPointer { press() }
-        else if !trackpad {
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(130)) { [weak self, weak touch] in
-                guard let self, let touch, self.primary === touch else { return }
+        else {
+            let delay = trackpad ? 450 : 130
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, weak touch] in
+                guard let self, let touch, self.primary === touch, !self.moved else { return }
                 self.press()
             }
         }
@@ -141,7 +165,10 @@ class RemoteTouchInput: UIView {
             return
         }
         guard let touch = primary, touches.contains(touch) else { return }
-        if pressed { absolute(touch.location(in: self), .up) }
+        if pressed {
+            if trackpad && touch.type != .indirectPointer { send(cursor.position, .up) }
+            else { absolute(touch.location(in: self), .up) }
+        }
         else if trackpad && touch.type != .indirectPointer {
             if !moved { send(cursor.position, .click) }
         } else if !moved { absolute(start, .click) }

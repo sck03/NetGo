@@ -7,15 +7,17 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from apple_project import check_ios_dependencies, create
-from build_config import model_contract
+from build_config import marketing_version, model_contract
 
 build = runpy.run_path(str(ROOT / 'scripts/build-rust.py'))
 linux_launcher = build['linux_launcher']
+prepare = runpy.run_path(str(ROOT / 'scripts/prepare-rust.py'))
 
 
 class ClientAssets(unittest.TestCase):
@@ -37,6 +39,21 @@ class ClientAssets(unittest.TestCase):
             self.assertEqual(metadata[field], value)
         import hashlib
         self.assertEqual((self.output/'SHA256SUMS').read_text(), f'{hashlib.sha256(info).hexdigest()}  BUILDINFO.json\n')
+
+    def test_interrupted_tool_download_does_not_poison_cache(self):
+        target = self.output / 'native.zip'
+        def interrupted(url, staged):
+            Path(staged).write_bytes(b'partial')
+            raise OSError('connection interrupted')
+        with patch('urllib.request.urlretrieve', side_effect=interrupted):
+            with self.assertRaises(OSError):
+                prepare['download']('https://example.invalid/native.zip', target)
+        self.assertEqual(list(self.output.iterdir()), [])
+        def completed(url, staged):
+            Path(staged).write_bytes(b'complete')
+        with patch('urllib.request.urlretrieve', side_effect=completed):
+            prepare['download']('https://example.invalid/native.zip', target)
+        self.assertEqual(target.read_bytes(), b'complete')
 
     def test_linux_launcher(self):
         for remote, app_id, binary in [(True, 'org.netgo.remote', 'netgo-remote'),
@@ -65,6 +82,33 @@ class ClientAssets(unittest.TestCase):
         with self.assertRaises(FileNotFoundError), build['package'](args, output):
             raise FileNotFoundError('incomplete build')
         self.assertEqual(output.read_bytes(), previous)
+
+    def test_mobile_distribution_replaces_old_sdk_set_only_after_success(self):
+        args = SimpleNamespace(target='ios', arch='arm64', version='0.5.0+audit.1')
+        output = self.output / 'ios-client'
+        with build['distribution'](args, output) as folder:
+            (folder / 'old-simulator.zip').write_bytes(b'old')
+        previous = (output / 'SHA256SUMS').read_bytes()
+        with self.assertRaises(RuntimeError), build['distribution'](args, output) as folder:
+            (folder / 'incomplete.zip').write_bytes(b'partial')
+            raise RuntimeError('device SDK failed')
+        self.assertEqual((output / 'SHA256SUMS').read_bytes(), previous)
+        with build['distribution'](args, output) as folder:
+            (folder / 'device.zip').write_bytes(b'new')
+        self.assertEqual({p.name for p in output.iterdir()}, {
+            'device.zip', 'BUILDINFO.json', 'SHA256SUMS',
+        })
+        self.assertNotIn('old-simulator', (output / 'SHA256SUMS').read_text())
+
+    def test_apple_marketing_version_omits_prerelease_and_metadata(self):
+        import plistlib
+        for selected in ('0.5.0+audit.1', '0.5.0-rc.2+audit.1'):
+            self.assertEqual(marketing_version(selected), '0.5.0')
+            project = create(self.output, self.output/'sdk.a', selected_version=selected)
+            pbx = (project / 'project.pbxproj').read_text(encoding='utf-8')
+            self.assertIn('"MARKETING_VERSION" = "0.5.0"', pbx)
+            info = plistlib.loads((self.output / 'NetGo-Info.plist').read_bytes())
+            self.assertEqual(info['NetGoBuildVersion'], selected)
 
     def test_apple_icons(self):
         project = create(self.output, self.output/'sdk.a')

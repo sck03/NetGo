@@ -9,6 +9,14 @@ export const sections = {
   diagnostics: { label: '诊断与审计', icon: 'M2 12h5l3-9 4 18 3-9h5' },
 } as const
 export type Page = keyof typeof sections
+export const descriptions: Record<Page, string> = {
+  overview: '掌握网络状态，快速进入常用管理任务。',
+  users: '管理账号、资源范围与访问权限。',
+  sessions: '查看已登记设备与当前网络连接。',
+  resources: '配置可访问的网络、资源与路由。',
+  remote: '集中管理共享电脑、访问授权与远控会话。',
+  diagnostics: '定位运行问题，核对操作记录。',
+}
 export type Destination = Page | 'devices' | 'live'
 
 // Overview counters can open a specific list within a top-level page.

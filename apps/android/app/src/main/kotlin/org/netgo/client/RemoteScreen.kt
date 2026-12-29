@@ -20,12 +20,15 @@ import org.json.JSONObject
 @Composable internal fun RemoteScreen(state: RemoteSessionState, picker: DocumentPicker, onClose: () -> Unit) {
     val message by viewerMessage.collectAsState()
     var toolsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var viewportRevision by remember { mutableIntStateOf(0) }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF111827)).safeDrawingPadding().imePadding()) {
-        if (!state.finished) RemoteStage(state, Modifier.fillMaxSize(), !toolsOpen)
-        Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("远程会话", style = MaterialTheme.typography.titleLarge)
+        if (!state.finished) RemoteStage(state, Modifier.fillMaxSize(), !toolsOpen, viewportRevision)
+        Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 520.dp),
+            shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f, fill = false)) {
                 val label = when (state.phase) {
                     RemotePhase.CONNECTING -> if (state.direct) "正在连接 · 独立直连" else "正在连接 · 站点连接"
                     RemotePhase.CONNECTED -> if (state.capabilities == VIEW) "仅观看" else "已连接 · 按本次授权操作"
@@ -34,9 +37,8 @@ import org.json.JSONObject
                 }
                 Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (!state.finished) TextButton(onClick = { NativeRemote.releaseCurrentInput(); toolsOpen = !toolsOpen }) { Text(if (toolsOpen) "收起" else "工具") }
+            if (!state.finished) TextButton(onClick = { NativeRemote.releaseCurrentInput(); toolsOpen = !toolsOpen }) { Text(if (toolsOpen) "收起控制中心" else "控制中心") }
             if (state.finished) Button(onClick = onClose) { Text("返回") }
-            else OutlinedButton(onClick = onClose, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("结束观看") }
         }
         }
         if (state.finished) {
@@ -44,7 +46,7 @@ import org.json.JSONObject
                 style = MaterialTheme.typography.bodyMedium, color = Color.White)
         } else if (toolsOpen) {
             val wide = maxWidth >= 700.dp || maxWidth > maxHeight * 1.6f
-            RemoteTools(state, picker, Modifier
+            RemoteTools(state, picker, onFit = { viewportRevision++ }, onClose = onClose, modifier = Modifier
                 .align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
                 .padding(top = 76.dp, bottom = 32.dp, start = 10.dp, end = 10.dp)
                 .width(if (wide) minOf(340.dp, maxWidth * 0.48f) else maxWidth)
@@ -59,21 +61,27 @@ import org.json.JSONObject
     }
 }
 
-@Composable private fun RemoteStage(state: RemoteSessionState, modifier: Modifier, interactive: Boolean) {
+@Composable private fun RemoteStage(state: RemoteSessionState, modifier: Modifier, interactive: Boolean, viewportRevision: Int) {
     Box(modifier) {
         BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)).background(Color(0xFF111827))) {
             val width = minOf(maxWidth, maxHeight * state.videoRatio)
             AndroidView(modifier = Modifier.width(width).aspectRatio(state.videoRatio).align(Alignment.Center),
                 onRelease = { it.release() }, factory = { RemoteDisplay(it, state) },
-                update = { it.setTrackpad(state.trackpad); it.setInputEnabled(interactive) })
+                update = { it.setTrackpad(state.trackpad); it.setInputEnabled(interactive); it.resetViewport(viewportRevision) })
         }
         if (state.videoStats.isNotEmpty()) Text(state.videoStats, Modifier.align(Alignment.BottomStart).padding(10.dp),
             style = MaterialTheme.typography.labelSmall, color = Color.White)
     }
 }
 
-@Composable private fun RemoteTools(state: RemoteSessionState, picker: DocumentPicker, modifier: Modifier) = with(state) {
+@Composable private fun RemoteTools(state: RemoteSessionState, picker: DocumentPicker, onFit: () -> Unit, onClose: () -> Unit, modifier: Modifier) = with(state) {
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    val tabs = buildList {
+        if (capabilities and ClientContract.input != 0) add(0 to "键鼠")
+        if (capabilities and ClientContract.clipboard != 0) add(1 to "剪贴板")
+        if (capabilities and (ClientContract.upload or ClientContract.download) != 0) add(2 to "文件")
+    }
+    val selectedTab = tabs.indexOfFirst { it.first == tab }.coerceAtLeast(0)
     var input by textInput::value
     val textLimit = remember { NativeRemote.textLimitNative() }
     var showFiles by remember(capabilities and ClientContract.download) { mutableStateOf(false) }
@@ -88,7 +96,12 @@ import org.json.JSONObject
         capabilities == VIEW -> "本次仅观看"
         else -> "已授权 · 观看及 ${Integer.bitCount(capabilities) - 1} 项"
     }
-    RemoteCard("会话工具", summary, modifier) {
+    RemoteCard("控制中心", summary, modifier) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onFit, modifier = Modifier.weight(1f)) { Text("适应屏幕") }
+            OutlinedButton(onClick = onClose, modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("结束观看") }
+        }
         if (capabilities and ClientContract.input != 0) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("触控板模式", Modifier.weight(1f))
@@ -98,12 +111,12 @@ import org.json.JSONObject
                 style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { NativeRemote.releaseCurrentInput() }) { Text("释放所有按键") }
         }
-        PrimaryTabRow(selectedTabIndex = tab) {
-            listOf("键鼠", "剪贴板", "文件").forEachIndexed { index, title ->
-                Tab(selected = tab == index, onClick = { NativeRemote.releaseCurrentInput(); tab = index }, text = { Text(title) })
+        if (tabs.isNotEmpty()) PrimaryTabRow(selectedTabIndex = selectedTab) {
+            tabs.forEachIndexed { index, (id, title) ->
+                Tab(selected = selectedTab == index, onClick = { NativeRemote.releaseCurrentInput(); tab = id }, text = { Text(title) })
             }
         }
-        when (tab) {
+        when (tabs.getOrNull(selectedTab)?.first) {
             0 -> {
                 if (phase == RemotePhase.CONNECTED && capabilities and ClientContract.input == 0) Text("本次未授予键鼠权限。", style = MaterialTheme.typography.bodySmall)
                 val tooLong = remember(input.text) { input.text.toByteArray(Charsets.UTF_8).size > textLimit }
@@ -124,9 +137,9 @@ import org.json.JSONObject
                     onClick = { remote?.command(JSONObject().put("action", "clipboard.get")) }) { Text("获取远端剪贴板") }
             }
             2 -> {
-                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and ClientContract.upload != 0 && !uploadPending,
+                if (capabilities and ClientContract.upload != 0) OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !uploadPending,
                     onClick = { transfers.selectUpload { picker.openDocument { upload.launch(arrayOf("*/*")) } } }) { Text("上传文件") }
-                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and ClientContract.download != 0 &&
+                if (capabilities and ClientContract.download != 0) OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled =
                     !downloadPending && !listing, onClick = { listFiles(); showFiles = true }) { Text("浏览远端文件") }
                 if (showFiles) AlertDialog(onDismissRequest = { showFiles = false },
                     title = { Text("选择下载文件") },

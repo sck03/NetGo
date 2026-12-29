@@ -70,21 +70,39 @@ impl HostInput {
         }
     }
 
-    pub(super) fn enqueue(&mut self, value: Value) -> Result<()> {
+    pub(super) fn enqueue(&mut self, value: Value) -> Result<Option<Value>> {
         let sequence = value["sequence"].as_u64().unwrap_or(0);
         if sequence <= self.sequence || !input::valid_batch(&value["events"]) {
             return Err(Error::Invalid("remote_invalid_input"));
         }
         self.sequence = sequence;
-        self.queue
-            .try_send(Batch {
-                value,
-                generation: self.generation.load(Ordering::Acquire),
-            })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => Error::Capacity("remote_input_full"),
-                mpsc::error::TrySendError::Closed(_) => Error::Cancelled,
-            })
+        match self.queue.try_send(Batch {
+            value,
+            generation: self.generation.load(Ordering::Acquire),
+        }) {
+            Ok(()) => Ok(None),
+            Err(mpsc::error::TrySendError::Full(batch)) => {
+                // A dropped batch may contain the only key-up. Invalidate queued
+                // presses and release held input while keeping the video session.
+                self.release();
+                Ok(Some(
+                    batch.value["events"]
+                        .as_array()
+                        .expect("validated batch")
+                        .iter()
+                        .map(|event| {
+                            let mut receipt = input::receipt(event, Some("remote_input_full"));
+                            if event["type"] == "text" {
+                                receipt["processed"] = 0.into();
+                            }
+                            receipt
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
+                ))
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(Error::Cancelled),
+        }
     }
 
     pub(super) fn release(&self) {
@@ -115,10 +133,12 @@ async fn apply(
     let events = batch.value["events"].as_array().expect("validated batch");
     let mut receipts = Vec::with_capacity(events.len());
     for event in events {
+        let mut started = false;
         let error = loop {
             if !allowed() {
                 break Some("remote_input_interrupted");
             }
+            started = true;
             match tokio::task::block_in_place(|| options.apply(event, allowed.clone())) {
                 Ok(true) => break None,
                 Ok(false) => tokio::time::sleep(Duration::from_millis(2)).await,
@@ -128,10 +148,25 @@ async fn apply(
                 Err(_) => break Some("remote_input_interrupted"),
             }
         };
+        let processed = if event["type"] == "text" {
+            if error.is_none() {
+                event["text"].as_str().map(|text| text.chars().count())
+            } else if !started {
+                Some(0)
+            } else {
+                tokio::task::block_in_place(|| options.input_progress())
+            }
+        } else {
+            None
+        };
         if error.is_some() {
             tokio::task::block_in_place(|| options.release());
         }
-        receipts.push(input::receipt(event, error));
+        let mut receipt = input::receipt(event, error);
+        if let Some(processed) = processed {
+            receipt["processed"] = processed.into();
+        }
+        receipts.push(receipt);
     }
     receipts.into()
 }
@@ -236,5 +271,58 @@ mod tests {
             .await
             .unwrap();
         assert!(options.released.load(Ordering::Relaxed) > 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saturated_input_releases_keys_and_recovers_without_ending_session() {
+        let options = Arc::new(SlowInput::default());
+        let gate = Gate::new(CancellationToken::new());
+        gate.set(CAP_VIEW | CAP_INPUT, u64::MAX);
+        let (replies, mut received) = mpsc::channel(16);
+        let mut worker = HostInput::start(options.clone(), gate.clone(), replies);
+        let batch =
+            |sequence, event| json!({"sequence":sequence,"deadline_ms":u64::MAX,"events":[event]});
+        worker
+            .enqueue(batch(1, json!({"type":"text","text":"slow","id":1})))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), options.started.notified())
+            .await
+            .unwrap();
+        for sequence in 2..=9 {
+            assert!(
+                worker
+                    .enqueue(batch(sequence, json!({"type":"key","code":65,"down":true})))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let rejected = worker
+            .enqueue(batch(10, json!({"type":"text","text":"retry","id":2})))
+            .unwrap()
+            .unwrap();
+        assert_eq!(rejected[0]["error"], "remote_input_full");
+        assert_eq!(rejected[0]["id"], 2);
+        for _ in 0..9 {
+            let reply = tokio::time::timeout(Duration::from_secs(2), received.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                reply.value().unwrap()[0]["error"],
+                "remote_input_interrupted"
+            );
+        }
+        worker
+            .enqueue(batch(11, json!({"type":"move","x":10,"y":20})))
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(reply.value().unwrap()[0]["error"].is_null());
+        assert_eq!(options.applied.lock().unwrap().len(), 1);
+        assert!(!gate.stop.is_cancelled());
+        gate.stop.cancel();
+        worker.join().await;
     }
 }

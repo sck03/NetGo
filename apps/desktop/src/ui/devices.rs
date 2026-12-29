@@ -58,72 +58,96 @@ impl Workspace {
         let (_, _, _, _, muted) = self.colors();
         v_flex()
             .gap_4()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_start()
+                    .child(
+                        self.panel()
+                            .flex_1()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(Icon::new(Symbol::Link).text_color(rgb(self.accent())))
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("使用邀请连接"),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_3()
+                                    .child(Input::new(&self.invitation).large().flex_1())
+                                    .child(
+                                        Button::new("connect")
+                                            .large()
+                                            .primary()
+                                            .label("连接")
+                                            .disabled(
+                                                self.viewer.is_some()
+                                                    || self
+                                                        .value(&self.invitation, cx)
+                                                        .trim()
+                                                        .is_empty(),
+                                            )
+                                            .icon(Symbol::ArrowRight)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.start_view(None, cx)
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_3()
+                                    .child(div().text_sm().text_color(rgb(muted)).flex_1().child(
+                                        if self.requested == CAP_VIEW {
+                                            "仅观看画面，不控制对方设备".into()
+                                        } else {
+                                            devices::access_label(self.requested)
+                                        },
+                                    ))
+                                    .child(
+                                        Button::new("extras")
+                                            .ghost()
+                                            .label(if self.expanded {
+                                                "收起权限"
+                                            } else {
+                                                "请求更多权限"
+                                            })
+                                            .icon(if self.expanded {
+                                                Symbol::ChevronUp
+                                            } else {
+                                                Symbol::ChevronDown
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.expanded = !this.expanded;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .when(self.expanded, |v| v.child(self.permissions(None, cx))),
+                    )
+                    .child(
+                        self.panel()
+                            .w(px(230.))
+                            .gap_3()
+                            .child(Icon::new(Symbol::MonitorUp).text_color(rgb(self.accent())))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("这台电脑"))
+                            .child(div().text_sm().text_color(rgb(muted)).child(
+                                "开启本机共享，把邀请发送给对方。授权、画质与屏幕在共享前设置。",
+                            ))
+                            .child(Button::new("go-share").label("共享本机").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate(Page::Sharing, window, cx)
+                                }),
+                            )),
+                    ),
+            )
             .when(self.site_connected() && !self.remote_only, |v| {
                 v.child(self.inventory(cx))
             })
-            .child(
-                self.panel()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Icon::new(Symbol::Link).text_color(rgb(self.accent())))
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("使用邀请连接"),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(Input::new(&self.invitation).large().flex_1())
-                            .child(
-                                Button::new("connect")
-                                    .large()
-                                    .primary()
-                                    .label("连接")
-                                    .disabled(
-                                        self.viewer.is_some()
-                                            || self.value(&self.invitation, cx).trim().is_empty(),
-                                    )
-                                    .icon(Symbol::ArrowRight)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.start_view(None, cx)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(div().text_sm().text_color(rgb(muted)).flex_1().child(
-                                if self.requested == CAP_VIEW {
-                                    "仅观看画面，不控制对方设备".into()
-                                } else {
-                                    devices::access_label(self.requested)
-                                },
-                            ))
-                            .child(
-                                Button::new("extras")
-                                    .ghost()
-                                    .label(if self.expanded {
-                                        "收起权限"
-                                    } else {
-                                        "请求更多权限"
-                                    })
-                                    .icon(if self.expanded {
-                                        Symbol::ChevronUp
-                                    } else {
-                                        Symbol::ChevronDown
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.expanded = !this.expanded;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .when(self.expanded, |v| v.child(self.permissions(None, cx))),
-            )
             .when(!self.recent.is_empty(), |v| {
                 v.child(
                     v_flex()
@@ -184,21 +208,6 @@ impl Workspace {
                     ),
                 )
             })
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(Icon::new(Symbol::MonitorUp).text_color(rgb(muted)))
-                    .child(
-                        div()
-                            .text_sm()
-                            .flex_1()
-                            .text_color(rgb(muted))
-                            .child("要让对方连接这台电脑？"),
-                    )
-                    .child(Button::new("go-share").label("共享本机").on_click(
-                        cx.listener(|this, _, window, cx| this.navigate(Page::Sharing, window, cx)),
-                    )),
-            )
     }
 
     fn inventory(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -208,6 +217,12 @@ impl Workspace {
         let count = list.rows.len();
         v_flex()
             .gap_3()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("我的设备"),
+            )
             .child(
                 h_flex()
                     .gap_3()

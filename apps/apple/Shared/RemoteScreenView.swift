@@ -5,7 +5,7 @@ struct ScreenView: UIViewRepresentable {
     let viewer: RemoteViewer
     let input: Bool
     let trackpad: Bool
-    let zoom: CGFloat
+    @Binding var zoom: CGFloat
 
     func makeUIView(context: Context) -> Screen {
         let screen = Screen()
@@ -15,6 +15,7 @@ struct ScreenView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Screen, context: Context) {
+        view.zoomChanged = { zoom = $0 }
         view.configure(trackpad: trackpad, zoom: zoom, input: input)
     }
     final class Screen: RemoteTouchInput {

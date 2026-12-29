@@ -219,6 +219,9 @@ impl Share {
             s.keys.apply(&mut s.host, event, &*allowed)
         })
     }
+    pub fn input_progress(&self) -> Option<usize> {
+        self.call(|s| Ok(s.keys.progress())).ok()
+    }
     pub fn release(&self) {
         let _ = self.call(|s| {
             s.keys.release(&mut s.host);

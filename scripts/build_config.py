@@ -36,6 +36,11 @@ def config(target, selected_version=None, arch=None):
         raise ValueError(f'{target} 当前支持架构：{", ".join(ARCHITECTURES[target])}')
     return {'target': target, 'version': version(selected_version), 'arch': arch}
 
+
+def marketing_version(value):
+    """Apple's display version accepts only the three numeric SemVer fields."""
+    return version(value).split('-', 1)[0].split('+', 1)[0]
+
 def model_contract(root=ROOT):
     source = (root / 'crates/domain/src/lib.rs').read_text(encoding='utf-8')
     constants = re.findall(r'pub const (PROTOCOL|SCHEMA|REMOTE_WIRE_VERSION): u32 = ([0-9]+);', source)

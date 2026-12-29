@@ -87,8 +87,18 @@ impl Workspace {
                     .checked(self.runtime.login_startup_enabled().unwrap_or(false))
                     .on_click(cx.listener(|this, checked, _, cx| this.set_login_startup(*checked, cx))),
             )
+            .child(
+                Checkbox::new("close-to-tray")
+                    .label("关闭主窗口时保留后台运行")
+                    .checked(self.minimize_on_close)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.minimize_on_close = *checked;
+                        this.save_preferences();
+                        cx.notify();
+                    })),
+            )
             .child(div().text_sm().text_color(rgb(self.colors().4)).child(
-                "关闭主窗口后继续共享。可通过系统托盘打开主窗口、停止共享或退出程序。登录启动不会自动授权远程设备。",
+                "后台运行时可通过系统托盘打开主窗口、停止共享或退出；托盘不可用时保留在任务栏。关闭此选项后，关闭主窗口会结束全部连接并退出。登录启动不会自动授权远程设备。",
             ))
             .child(
                 Checkbox::new("resume-sharing")

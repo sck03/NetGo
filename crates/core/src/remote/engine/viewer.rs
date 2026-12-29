@@ -301,9 +301,42 @@ impl ControllerInput {
         let message = Message::json(
             wire::INPUT,
             &json!({
-                "sequence":self.sequence, "deadline_ms":host_now.saturating_add(1000), "events":events
+                "sequence":self.sequence, "deadline_ms":host_now.saturating_add(input_budget(&events)), "events":events
             }),
         )?;
         channels.send_control(message).await
+    }
+}
+
+fn input_budget(events: &Value) -> u64 {
+    // Text injection yields every 16 Unicode scalars. Budget the whole batch,
+    // including separate short texts, rather than timing every batch as a key.
+    let slices: u64 = events
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|event| event["text"].as_str())
+        .map(|text| text.chars().count().div_ceil(16) as u64)
+        .sum();
+    1000 + slices * 4
+}
+
+#[cfg(test)]
+mod input_budget_tests {
+    use super::*;
+
+    #[test]
+    fn text_budget_covers_unicode_and_every_event_in_a_batch() {
+        let text = json!({"type":"text","text":"a".repeat(input::TEXT_LIMIT)});
+        assert_eq!(input_budget(&json!([text.clone()])), 3048);
+        assert_eq!(input_budget(&json!([text.clone(), text])), 5096);
+        assert_eq!(
+            input_budget(&json!([{"type":"text","text":"😀".repeat(16)}])),
+            1004
+        );
+        assert_eq!(
+            input_budget(&json!([{"type":"key","code":65,"down":true}])),
+            1000
+        );
     }
 }

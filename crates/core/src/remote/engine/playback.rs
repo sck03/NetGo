@@ -179,8 +179,8 @@ impl Playback {
         };
         let codec = self.format.codec;
         options.event(&json!({
-            "action":"video.stats","codec":codec,"fps":fps,"kbps":kbps,"rtt_ms":rtt,
-            "recoveries":self.recoveries,"summary":format!("{} · {fps} FPS · {delay} · {kbps} kbps",codec.label())
+            "action":"video.stats","codec":codec,"submitted_fps":fps,"kbps":kbps,"rtt_ms":rtt,
+            "recoveries":self.recoveries,"summary":format!("{} · 提交 {fps} FPS · {delay} · {kbps} kbps",codec.label())
         }));
         self.decoded = 0;
         self.received = 0;

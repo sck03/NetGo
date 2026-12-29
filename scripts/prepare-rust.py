@@ -2,12 +2,18 @@
 import argparse
 import hashlib
 from pathlib import Path
+import tempfile
 import urllib.request
 import zipfile
 ROOT=Path(__file__).resolve().parents[1]
 def download(url,target):
+    target=Path(target)
     target.parent.mkdir(parents=True,exist_ok=True)
-    if not target.exists():urllib.request.urlretrieve(url,target)
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=target.parent,prefix='.download-') as temporary:
+            staged=Path(temporary)/target.name
+            urllib.request.urlretrieve(url,staged)
+            staged.replace(target)
     return target
 def extract_windows_sdk(archive, destination):
     destination=Path(destination)

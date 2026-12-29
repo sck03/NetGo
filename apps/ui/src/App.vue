@@ -4,7 +4,7 @@ import { AdminSession } from '../../../packages/ui/auth'
 import { useAdminPage } from './useAdminPage'
 import { RequestError } from '../../../packages/ui/errors'
 import { adminAPI } from '../../../packages/ui/admin-api'
-import { sections, useNavigation } from './navigation'
+import { descriptions, sections, useNavigation } from './navigation'
 import SiteNavigation from './SiteNavigation.vue'
 import LoginPanel from './LoginPanel.vue'
 import CatalogToolbar from './CatalogToolbar.vue'
@@ -137,7 +137,7 @@ onUnmounted(() => admin.logout())
     <SiteNavigation v-if="logged" v-model="page" :version="serverVersion" />
     <main id="content">
       <header v-if="logged">
-        <div><small class="origin">{{ origin }}</small><h1 ref="heading" tabindex="-1">{{ sections[page].label }}</h1></div>
+        <div><small class="origin">{{ origin }}</small><h1 ref="heading" tabindex="-1">{{ sections[page].label }}</h1><p class="page-description">{{ descriptions[page] }}</p></div>
         <button class="secondary" :disabled="busy" @click="logout">退出登录</button>
       </header>
       <div v-if="logged && error" class="alert error" role="alert">{{ error }}</div>

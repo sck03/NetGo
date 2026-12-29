@@ -306,7 +306,9 @@ impl Host {
                                 let _ = channels.urgent.try_send(Message {kind:wire::PING, body});
                             }
                             wire::INPUT => {
-                                inputs.enqueue(message.value()?)?;
+                                if let Some(receipts) = inputs.enqueue(message.value()?)? {
+                                    channels.send_control(Message::json(wire::INPUT_RESULT, &receipts)?).await?;
+                                }
                             }
                             wire::INPUT_RELEASE => inputs.release(),
                             wire::KEYFRAME => self.keyframe(&gate),

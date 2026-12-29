@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { hostAccessLabel, hostStatusLabel, remotePermissions as permissions } from '../../../packages/ui/remote'
 import { LatestQuery } from '../../../packages/ui/query'
 import { pollDelay, visiblePoll } from '../../../packages/ui/poll'
 import { adminAPI } from '../../../packages/ui/admin-api'
@@ -8,6 +7,7 @@ import RemoteLive from './RemoteLive.vue'
 import RemoteHistory from './RemoteHistory.vue'
 import ListPager from './ListPager.vue'
 import RemoteGrants from './RemoteGrants.vue'
+import RemoteHostDirectory from './RemoteHostDirectory.vue'
 import type { RemoteHost as Host, RemoteInventory, AdminRequest } from '../../../packages/ui/contracts'
 const props = defineProps<{ request: AdminRequest; openLive?: boolean }>()
 const inventory = ref<RemoteInventory>({ hosts: [], sessions: [], users: {}, next_after: '', server_unix_ms: 0 })
@@ -23,11 +23,6 @@ const hostID = ref('')
 const activeSessions = computed(() => inventory.value.sessions.filter(s => s.state !== 'closed'))
 const readyCount = computed(() => inventory.value.hosts.filter(h => h.status === 'ready').length)
 const filteredHosts = computed(() => inventory.value.hosts.filter(h => statusFilter.value === 'all' || h.status === statusFilter.value))
-const hints: Record<string, string> = {
-  ready: '主机与 VPN 在线。连接时还需核对账号授权、配额和系统权限。', busy: '已有远控会话，请在结束后重试。',
-  offline: '请在对方电脑上重新开启远程桌面共享。', disabled: '请在对方电脑的「共享本机」中选择「通过站点」，再点击「开启共享」。',
-  vpn_disconnected: '请让对方先登录站点并连接 VPN。',
-}
 function chooseHost(host: Host) {
   hostID.value = host.id
   pane.value = 'grants'
@@ -109,15 +104,7 @@ onUnmounted(() => { alive = false; query.invalidate(); clearTimeout(searchTimer)
   <section v-if="pane === 'hosts'" class="card" :aria-busy="loading">
     <div class="panel-heading"><div><h3>远程主机</h3><p>桌面权限需要单独授予。这里只管理站点授权。独立直连由被控端在本机确认，不经过站点。</p></div><small class="muted" v-if="updated">更新于 {{ updated }}</small></div>
     <div class="filter-bar"><label class="search-field">查找电脑<input v-model="search" type="search" maxlength="128" placeholder="搜索所有电脑的名称或系统"></label><label>本页状态<select v-model="statusFilter"><option value="all">全部状态</option><option value="ready">主机就绪</option><option value="busy">正在使用</option><option value="offline">主机失联</option><option value="vpn_disconnected">VPN 未连接</option><option value="disabled">共享已关闭</option></select></label></div>
-    <div class="host-grid">
-      <article v-for="host in filteredHosts" :key="host.id" class="host-card" :class="{ selected: hostID === host.id }">
-        <div class="panel-heading"><div class="host-identity"><svg class="device-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-5 0h10"/></svg><div><h4>{{ host.name }}</h4><small>{{ host.platform }}</small></div></div><span class="status-pill" :class="host.status">{{ hostStatusLabel(host.status) }}</span></div>
-        <p class="host-hint">{{ hints[host.status] || '请刷新状态，或检查客户端版本。' }}</p>
-        <small class="muted">最近在线：{{ host.last_seen && !host.last_seen.startsWith('0001-') ? new Date(host.last_seen).toLocaleString() : '暂无记录' }}</small>
-        <div class="capability-tags"><span v-for="permission in permissions.filter(p => host.capabilities & p.bit)" :key="permission.bit">{{ permission.name }}</span></div>
-        <div class="host-footer"><small>{{ hostAccessLabel(host.require_consent, host.desktop_scope) }}</small><button class="secondary" @click="chooseHost(host)">设置授权</button></div>
-      </article>
-    </div>
+    <RemoteHostDirectory :hosts="filteredHosts" @manage="chooseHost" />
     <div v-if="!filteredHosts.length" class="empty"><strong>{{ !loaded ? (loadError ? '暂时无法读取主机' : '正在读取主机…') : (search.trim() || inventory.hosts.length) ? '没有匹配的电脑' : '还没有共享的电脑' }}</strong><p v-if="loaded && !inventory.hosts.length && !search.trim()">在目标电脑连接站点网络，进入「共享本机」，选择「通过站点」并点击「开启共享」，然后刷新此页。</p></div>
   </section>
   <RemoteGrants v-if="openedGrants" v-show="pane === 'grants'" :active="pane === 'grants'"

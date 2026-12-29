@@ -26,8 +26,12 @@ impl Workspace {
         }
     }
 
-    pub(super) fn close_to_tray(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        crate::tray::hide(window, self.tray.is_some());
+    pub(super) fn close_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.minimize_on_close {
+            crate::tray::hide(window, self.tray.is_some());
+        } else {
+            self.quit(cx);
+        }
     }
 
     pub(super) fn show_main(&self, cx: &mut Context<Self>) {

@@ -19,7 +19,10 @@ pub use policy::*;
 pub const PROTOCOL: u32 = 4;
 pub const SCHEMA: u32 = 13;
 pub const REMOTE_WIRE_VERSION: u32 = 6;
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = match option_env!("NETGO_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 /// One JSON control body, excluding the transport envelope.
 pub const MAX_CONTROL_BODY_BYTES: usize = 64 * 1024;
 pub const CAP_VIEW: u32 = 1;

@@ -43,14 +43,20 @@ pub(super) trait Injector {
 pub(super) struct Keys {
     held: Vec<Input>,
     offset: usize,
+    progress: usize,
 }
 
 impl Keys {
     pub fn release(&mut self, device: &mut impl Injector) {
         self.offset = 0;
+        self.progress = 0;
         for event in self.held.drain(..).rev() {
             let _ = device.send(&event);
         }
+    }
+
+    pub fn progress(&self) -> usize {
+        self.progress
     }
 
     pub fn apply(
@@ -75,11 +81,16 @@ impl Keys {
                     }
                     device.character(ch)?;
                     self.offset += ch.len_utf8();
+                    self.progress += 1;
                 }
                 if self.offset != text.len() {
                     return Ok(false);
                 }
                 self.offset = 0;
+                // Successful receipts count the source text in core. Retain
+                // progress only while partial, so a subsequent rejected event
+                // cannot inherit the previous text's completed count.
+                self.progress = 0;
                 return Ok(true);
             }
             Input::Release => {
@@ -159,7 +170,9 @@ mod tests {
         };
         assert!(!keys.apply(&mut device, text(), &|| true).unwrap());
         assert!(keys.apply(&mut device, text(), &|| false).is_err());
+        assert_eq!(keys.progress(), 16);
         keys.release(&mut device);
+        assert_eq!(keys.progress(), 0);
         assert_eq!(device.1, [key(true), key(true), key(false)]);
         assert_eq!(device.0, "好".repeat(16));
         assert!(
@@ -173,5 +186,7 @@ mod tests {
             .unwrap()
         );
         assert!(device.0.ends_with('😀'));
+        assert!(keys.apply(&mut device, text(), &|| false).is_err());
+        assert_eq!(keys.progress(), 0);
     }
 }

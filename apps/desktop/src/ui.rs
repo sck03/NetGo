@@ -107,6 +107,7 @@ pub struct Workspace {
     main_window: AnyWindowHandle,
     tray: Option<crate::tray::Tray>,
     login_startup: bool,
+    minimize_on_close: bool,
 }
 fn input_state(
     window: &mut Window,
@@ -191,6 +192,7 @@ impl Workspace {
             main_window: window.window_handle(),
             tray: None,
             login_startup: false,
+            minimize_on_close: true,
         };
         this.restore_preferences(window, cx);
         if !remote_only {
@@ -223,7 +225,9 @@ impl Workspace {
         this.initialize_tray(cx);
         window.focus(&this.focus, cx);
         if background {
-            cx.defer_in(window, |this, window, cx| this.close_to_tray(window, cx));
+            cx.defer_in(window, |this, window, _| {
+                crate::tray::hide(window, this.tray.is_some())
+            });
         }
         this
     }

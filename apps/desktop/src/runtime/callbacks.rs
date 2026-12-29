@@ -182,6 +182,9 @@ impl Controller for Adapter {
 }
 
 impl Sharer for Adapter {
+    fn input_progress(&self) -> Option<usize> {
+        self.share.as_ref().and_then(Share::input_progress)
+    }
     fn unattended(&self) -> bool {
         self.unattended
     }

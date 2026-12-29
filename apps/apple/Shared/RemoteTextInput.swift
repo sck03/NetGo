@@ -22,7 +22,7 @@ import SwiftUI
         changed?("文字已排队，等待对方执行")
         timeout = Task { [weak self] in
             // Cover both bounded queues and the native acknowledgement deadline.
-            do { try await Task.sleep(for: .seconds(11)) } catch { return }
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
             guard let self, self.pending, self.sequence == id else { return }
             self.reset()
             self.changed?("尚未收到输入结果；请检查远端后再重试，文字已保留")
@@ -32,10 +32,17 @@ import SwiftUI
     func receive(_ value: [String:Any]) {
         let matches = pending && (value["id"] as? NSNumber)?.uint64Value == sequence
         if value["id"] != nil && !matches { return }
+        if matches, value["error"] != nil, text == submitted,
+           let processed = value["processed"] as? Int,
+           processed >= 0, processed <= submitted.unicodeScalars.count {
+            text = String(String.UnicodeScalarView(submitted.unicodeScalars.dropFirst(processed)))
+        }
         if let error = value["error"] as? String {
             changed?(error == "remote_input_unsupported"
                 ? "对方键盘布局不支持这次输入；可尝试发送剪贴板"
-                : "输入已中断，可能已输入部分文字；请检查远端后再重试")
+                : matches && value["processed"] != nil
+                    ? "输入已中断，已保留未完成文字；请检查远端后再重试"
+                    : "输入已中断，可能已输入部分文字；请检查远端后再重试")
         } else if matches {
             if text == submitted { text = "" }
             changed?("文字已输入")

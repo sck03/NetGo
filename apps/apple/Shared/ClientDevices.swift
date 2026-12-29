@@ -29,13 +29,11 @@ struct ClientDevices: View {
     var body: some View {
         GeometryReader { size in
             ScrollView {
-                let layout = size.size.width >= 750
-                    ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
-                    : AnyLayout(VStackLayout(spacing: 16))
-                layout {
+                VStack(spacing: 16) {
                     directPanel
                     if model.remoteReady {
-                        DeviceDirectory(directory: model.directory, peers: model.traffic?.peers ?? [], connect: model.view)
+                        DeviceDirectory(directory: model.directory, peers: model.traffic?.peers ?? [],
+                            wide: size.size.width >= 800, connect: model.view)
                     } else {
                         RemoteCard("站点设备") {
                             Label(model.connected ? model.message : "连接站点网络后，可浏览已授权的设备。", systemImage: "network")

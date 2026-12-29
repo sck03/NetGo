@@ -28,6 +28,13 @@ internal class RemoteViewport(private val view: TextureView) {
         refresh()
     }
 
+    fun reset() {
+        scale = 1f
+        offsetX = 0f
+        offsetY = 0f
+        refresh()
+    }
+
     fun refresh() {
         offsetX = offsetX.coerceIn(-view.width * (scale - 1) / 2, view.width * (scale - 1) / 2)
         offsetY = offsetY.coerceIn(-view.height * (scale - 1) / 2, view.height * (scale - 1) / 2)

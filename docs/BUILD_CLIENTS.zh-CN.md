@@ -62,6 +62,10 @@ Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good
 
 `BUILDINFO.json` 记录 Git 提交、目标、版本、架构和后端。`protocol`、`schema`、`remote_wire_version` 由 [build_config.py](../scripts/build_config.py) 读取 [Rust 版本常量](../crates/domain/src/lib.rs)。打包需要可解析的 Git HEAD。`SHA256SUMS` 覆盖同目录发布内容。两者位于桌面和服务端压缩包内，macOS 位于应用的 Contents/Resources 目录，移动版与 APK 或应用压缩包同级。Android 仅收集 full 和 remote 各一个 release APK。构建任务的产物可在 [GitHub Actions](https://github.com/sck03/NetGo/actions/workflows/rust.yml) 里按提交下载。
 
+`--version` 或 `NETGO_VERSION` 选择的完整 SemVer 通过进程内 `NETGO_BUILD_VERSION` 编入 Rust 应用，和发布清单、原生应用版本保持一致。直接使用 Cargo 时默认采用 workspace 版本。Apple 的 `CFBundleShortVersionString` 只写入三段数字，预发布及构建标识保存在 `NetGoBuildVersion` 中。Android 和 iOS 在独立暂存目录收集本次产物并生成清单，全部成功后替换对应发行目录；中途失败保留上一组有效产物。只构建一个 iOS SDK 时，清单不会包含上次构建的另一个 SDK 或旧版本。
+
+原生依赖下载先写入项目内的临时目录，完整取得后才发布到缓存路径。网络中断不会留下被下次运行误认为完整归档的文件。下载仍执行系统 TLS 校验及已有归档校验和检查。
+
 ## 更新跨端契约
 
 修改 Rust 公共模型、权限常量、连接样本或共享文案后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。仅管理台使用的组合视图保留在 `packages/ui/admin-views.ts`。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。CI 使用 `--check` 校验生成物，不会代为更新文件。
@@ -69,6 +73,8 @@ Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good
 ## 定向验证与清理
 
 GitHub Actions 先用 GCC 和 G++ 独立编译各个公开的 C11 和 C++20 头文件，并检查 SDK 导出名称与管理台路由。随后检查格式、核心库、生成契约和构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test`，覆盖 JNI 签名和主机清单，检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行主机清单、连接状态、隧道生命周期和下载任务测试。
+
+向 main 提交拉取请求时运行共享检查任务；推送 main 或手动触发时执行对应的原生产物构建。
 
 macOS 的 arm64 和 x86_64 两个任务均使用 Intel 构建机，Cargo 并行度限制为 2。打包前通过 `xcrun lipo -verify_arch` 验证桌面主程序和完整版的后台程序。手动构建可通过 `macos_arch` 选择单一架构。
 

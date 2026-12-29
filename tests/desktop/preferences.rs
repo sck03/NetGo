@@ -10,17 +10,20 @@ fn presentation_preferences_survive_restart() {
         dark: Some(true),
         quality: 3,
         prefer_av1: true,
+        close_to_tray: false,
     };
     settings.save(&root).unwrap();
     let loaded = Preferences::load(&root);
     assert_eq!(loaded.dark, Some(true));
     assert_eq!(loaded.quality, 3);
     assert!(loaded.prefer_av1);
+    assert!(!loaded.close_to_tray);
 
     Preferences {
         dark: None,
         quality: 99,
         prefer_av1: false,
+        close_to_tray: true,
     }
     .save(&root)
     .unwrap();
@@ -33,6 +36,7 @@ fn presentation_preferences_survive_restart() {
     assert_eq!(loaded.dark, None);
     assert_eq!(loaded.quality, 0);
     assert!(!loaded.prefer_av1);
+    assert!(loaded.close_to_tray);
     std::fs::remove_file(root.join("preferences.json")).unwrap();
     std::fs::remove_dir(root).unwrap();
 }

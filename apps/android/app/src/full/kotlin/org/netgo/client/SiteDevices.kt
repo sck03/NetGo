@@ -84,8 +84,9 @@ internal fun PeerHealth.pathLabel(): String {
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             LazyColumn(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)) {
+                item("direct") { InvitationCard(model) }
                 item("filters") {
-                    RemoteCard("站点设备", "已加载 ${inventory.hosts.size} 台 · $readyCount 台可连接") {
+                    RemoteCard("我的设备", "已加载 ${inventory.hosts.size} 台 · $readyCount 台可连接") {
                         OutlinedTextField(inventory.search, { selected = null; directory.load(search = it) },
                             label = { Text("搜索名称、系统或编号") }, singleLine = true,
                             modifier = Modifier.fillMaxWidth(), isError = inventory.error.isNotEmpty(),
@@ -142,14 +143,15 @@ internal fun PeerHealth.pathLabel(): String {
                 if (inventory.hasMore) item("more") {
                     OutlinedButton(onClick = { directory.load(more = true) }, enabled = !inventory.loading) { Text("加载更多") }
                 }
-                if (!wide) item("direct") { InvitationCard(model) }
             }
             if (wide) Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 (current ?: hosts.firstOrNull())?.let { host ->
                     HostDetails(host, peers[host.id], model, access, idle)
                 }
-                InvitationCard(model)
+                if (hosts.isEmpty()) RemoteCard("设备详情", "选择设备后查看连接方式与授权") {
+                    Text("可使用左侧邀请直接连接，或调整设备筛选条件。")
+                }
             }
         }
     }

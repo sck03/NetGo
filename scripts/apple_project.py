@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
-from build_config import version
+from build_config import marketing_version, version
 
 ROOT=Path(__file__).resolve().parents[1]
 def ident(name):return hashlib.sha256(name.encode()).hexdigest()[:24].upper()
@@ -29,7 +29,7 @@ def create(output, rust_archive, selected_version=None, build_number='1'):
     if archive.suffix != '.a':
         raise ValueError('iOS requires a static Rust SDK archive')
     resources = [ROOT/'apps/apple/iOS/Assets.xcassets']
-    app_version=version(selected_version);marketing=app_version.split('-',1)[0].split('+',1)[0]
+    app_version=version(selected_version);marketing=marketing_version(app_version)
     if not str(build_number).isdigit() or int(build_number)<1:raise ValueError('Apple build number must be positive')
     output=Path(output);project=output/'NetGo.xcodeproj';project.mkdir(parents=True,exist_ok=True)
     objects={};project_id=ident('project');group=ident('group');products=ident('products')

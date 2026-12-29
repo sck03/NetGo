@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import tomllib
 import zipfile
-from build_config import ARCHITECTURES, config, write_buildinfo
+from build_config import ARCHITECTURES, config, marketing_version, write_buildinfo
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / '.cache' / 'toolchain'
@@ -94,6 +94,27 @@ def package(args, output, *, bundle=None):
         yield folder
         manifest(folder, args, metadata=metadata)
         zip_folder(folder, output, root_name=bundle)
+
+
+@contextmanager
+def distribution(args, output):
+    """Publish only this invocation's mobile artifacts; retain the last good set on failure."""
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.release-') as temp:
+        folder = Path(temp) / 'current'
+        folder.mkdir()
+        yield folder
+        manifest(folder, args)
+        previous = Path(temp) / 'previous'
+        if output.exists():
+            output.replace(previous)
+        try:
+            folder.replace(output)
+        except OSError:
+            if previous.exists():
+                previous.replace(output)
+            raise
 
 def web():
     run(['npm.cmd' if os.name=='nt' else 'npm','ci','--ignore-scripts'])
@@ -178,7 +199,8 @@ def build_macos(args):
                 'CFBundleExecutable': name, 'CFBundleIconFile': 'NetGo.icns',
                 'CFBundleIdentifier': 'org.netgo.remote.mac' if remote else 'org.netgo.client.mac',
                 'CFBundleName': name, 'CFBundlePackageType': 'APPL',
-                'CFBundleShortVersionString': args.version.split('-', 1)[0], 'CFBundleVersion': args.build_number,
+                'CFBundleShortVersionString': marketing_version(args.version), 'CFBundleVersion': args.build_number,
+                'NetGoBuildVersion': args.version,
                 'LSMinimumSystemVersion': '14.0', 'NSHighResolutionCapable': True,
                 'NSLocalNetworkUsageDescription': '连接您授权的远程设备。',
                 'NSScreenCaptureUsageDescription': '在您开启共享后采集当前用户桌面。',
@@ -196,34 +218,32 @@ def build_android(args):
     copy(binary/'libnetgo_sdk.so',CACHE/'android-jni/arm64-v8a/libnetgo_sdk.so')
     command=ROOT/'apps/android'/('gradlew.bat' if os.name=='nt' else 'gradlew')
     run([command,'--no-daemon','--console=plain',f'-PnetgoVersion={args.version}',f'-PnetgoVersionCode={args.version_code}','assembleFullRelease','assembleRemoteRelease'],cwd=ROOT/'apps/android')
-    folder=ROOT/'dist/android-client';folder.mkdir(parents=True,exist_ok=True)
-    for flavor in ('full', 'remote'):
-        release = ROOT/'apps/android/app/build/outputs/apk'/flavor/'release'
-        packages = list(release.glob('*.apk'))
-        if len(packages) != 1:
-            raise ValueError(f'Expected one {flavor} release APK in {release}')
-        copy(packages[0], folder/packages[0].name)
-    manifest(folder, args)
+    with distribution(args, ROOT/'dist/android-client') as folder:
+        for flavor in ('full', 'remote'):
+            release = ROOT/'apps/android/app/build/outputs/apk'/flavor/'release'
+            packages = list(release.glob('*.apk'))
+            if len(packages) != 1:
+                raise ValueError(f'Expected one {flavor} release APK in {release}')
+            copy(packages[0], folder/packages[0].name)
 
 def build_ios(args):
     from apple_project import check_ios_dependencies, create
-    for kind in (['iphoneos','iphonesimulator'] if args.sdk=='both' else [args.sdk]):
-        target='aarch64-apple-ios' if kind=='iphoneos' else 'aarch64-apple-ios-sim' if args.arch=='arm64' else 'x86_64-apple-ios'
-        sysroot=subprocess.check_output(['xcrun','--sdk',kind,'--show-sdk-path'],text=True).strip()
-        binary=cargo('netgo-sdk',target,{'SDKROOT':sysroot,'IPHONEOS_DEPLOYMENT_TARGET':'17.0'})
-        arch = 'arm64' if target.startswith('aarch64') else 'x86_64'
-        project=create(CACHE/f'ios-project-{kind}',binary/'libnetgo_sdk.a',selected_version=args.version,build_number=args.build_number)
-        derived=CACHE/f'ios-derived-{kind}'
-        run(['xcodebuild', '-project', project, '-scheme', 'NetGo', '-configuration', 'Release',
-             '-sdk', kind, '-derivedDataPath', derived, 'CODE_SIGNING_ALLOWED=NO',
-             f'ARCHS={arch}', 'ONLY_ACTIVE_ARCH=YES', 'build'])
-        folder=ROOT/'dist/ios-client';folder.mkdir(parents=True,exist_ok=True)
-        app=next((derived/'Build/Products').glob('Release-*/NetGo.app'))
-        for executable in (app/'NetGo', app/'PlugIns/NetGoTunnel.appex/NetGoTunnel'):
-            report = subprocess.check_output(['xcrun', 'otool', '-L', executable], env=ENV, text=True)
-            check_ios_dependencies(report)
-        zip_folder(app,folder/f'NetGo-{args.version}-{kind}-{args.arch}.zip',root_name=app.name)
-    manifest(ROOT/'dist/ios-client', args)
+    with distribution(args, ROOT/'dist/ios-client') as folder:
+        for kind in (['iphoneos','iphonesimulator'] if args.sdk=='both' else [args.sdk]):
+            target='aarch64-apple-ios' if kind=='iphoneos' else 'aarch64-apple-ios-sim' if args.arch=='arm64' else 'x86_64-apple-ios'
+            sysroot=subprocess.check_output(['xcrun','--sdk',kind,'--show-sdk-path'],text=True).strip()
+            binary=cargo('netgo-sdk',target,{'SDKROOT':sysroot,'IPHONEOS_DEPLOYMENT_TARGET':'17.0'})
+            arch = 'arm64' if target.startswith('aarch64') else 'x86_64'
+            project=create(CACHE/f'ios-project-{kind}',binary/'libnetgo_sdk.a',selected_version=args.version,build_number=args.build_number)
+            derived=CACHE/f'ios-derived-{kind}'
+            run(['xcodebuild', '-project', project, '-scheme', 'NetGo', '-configuration', 'Release',
+                 '-sdk', kind, '-derivedDataPath', derived, 'CODE_SIGNING_ALLOWED=NO',
+                 f'ARCHS={arch}', 'ONLY_ACTIVE_ARCH=YES', 'build'])
+            app=next((derived/'Build/Products').glob('Release-*/NetGo.app'))
+            for executable in (app/'NetGo', app/'PlugIns/NetGoTunnel.appex/NetGoTunnel'):
+                report = subprocess.check_output(['xcrun', 'otool', '-L', executable], env=ENV, text=True)
+                check_ios_dependencies(report)
+            zip_folder(app,folder/f'NetGo-{args.version}-{kind}-{args.arch}.zip',root_name=app.name)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -241,6 +261,7 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     if args.plan: print(json.dumps(vars(args),indent=2));return
+    ENV['NETGO_BUILD_VERSION'] = args.version
     (ROOT/'dist').mkdir(exist_ok=True)
     {'windows':build_windows,'linux-client':build_linux,'linux-server':build_server,'vps':build_server,'macos':build_macos,'android':build_android,'ios':build_ios}[args.target](args)
 if __name__=='__main__': main()

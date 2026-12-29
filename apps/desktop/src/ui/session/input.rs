@@ -116,7 +116,7 @@ impl SessionWindow {
         if self
             .pending_text
             .as_ref()
-            .is_some_and(|t| t.queued.elapsed() >= Duration::from_secs(11))
+            .is_some_and(|t| t.queued.elapsed() >= Duration::from_secs(30))
         {
             self.pending_text = None;
             self.with_owner(cx, |owner, cx| {
@@ -131,15 +131,25 @@ impl SessionWindow {
         &mut self,
         id: u64,
         success: bool,
+        processed: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(pending) = self.pending_text.take_if(|t| t.id == id) else {
             return false;
         };
-        if success && self.text.read(cx).value().as_ref() == pending.submitted.as_str() {
-            self.text
-                .update(cx, |field, cx| field.set_value("", window, cx));
+        if self.text.read(cx).value().as_ref() == pending.submitted.as_str() {
+            let remainder = if success {
+                Some(String::new())
+            } else {
+                processed
+                    .filter(|count| *count <= pending.submitted.chars().count())
+                    .map(|count| pending.submitted.chars().skip(count).collect::<String>())
+            };
+            if let Some(remainder) = remainder {
+                self.text
+                    .update(cx, |field, cx| field.set_value(remainder, window, cx));
+            }
         }
         cx.notify();
         true
@@ -196,10 +206,13 @@ impl Workspace {
             return false;
         };
         let success = event["error"].is_null();
+        let processed = event["processed"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok());
         handle
             .update(cx, |_, window, cx| {
                 view.update(cx, |viewer, cx| {
-                    viewer.confirm_text(id, success, window, cx)
+                    viewer.confirm_text(id, success, processed, window, cx)
                 })
                 .unwrap_or(false)
             })

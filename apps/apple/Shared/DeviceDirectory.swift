@@ -3,10 +3,11 @@ import SwiftUI
 struct DeviceDirectory: View {
     @Bindable var directory: HostDirectory
     let peers: [PeerHealth]
+    var wide = false
     let connect: (HostItem) -> Void
 
     var body: some View {
-        RemoteCard("站点设备") {
+        RemoteCard("我的设备") {
             HStack {
                 TextField("搜索本站设备名称或 ID", text: Binding(get: { directory.search }, set: directory.searchFor))
                     .textFieldStyle(.roundedBorder)
@@ -30,11 +31,16 @@ struct DeviceDirectory: View {
                 ContentUnavailableView("没有匹配的设备", systemImage: "desktopcomputer",
                     description: Text(directory.hasMore ? "可加载下一页或更改筛选。" : "试试其他关键词或检查设备授权。"))
             }
-            LazyVStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                 ForEach(rows) { host in
                     row(host)
-                    if directory.selection == host { details(host) }
+                    if !wide && directory.selection == host { details(host) }
                     Divider()
+                }
+                }.frame(maxWidth: .infinity)
+                if wide, let selected = directory.selection ?? rows.first {
+                    details(selected).frame(maxWidth: .infinity)
                 }
             }
             if directory.loading { ProgressView("正在加载设备…") }
