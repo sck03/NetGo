@@ -106,6 +106,7 @@ impl Plane {
     async fn inbound(self, probes: Probes, mut cancel: watch::Receiver<bool>) {
         let mut input = vec![0; MAX_DATAGRAM_BYTES];
         let mut output = vec![0; MAX_DATAGRAM_BYTES];
+        let mut fragments = crate::fragments::Fragments::default();
         loop {
             let received = tokio::select! {
                 _ = cancel.changed() => break,
@@ -163,17 +164,18 @@ impl Plane {
                         let _ = send(&self.socket, bytes, address).await;
                     }
                     Received::Packet(bytes) => {
-                        let valid = self
-                            .filter
-                            .read()
-                            .is_ok_and(|f| f.as_ref().is_some_and(|f| f.allows(peer.ip, bytes)));
-                        if valid {
-                            match self.device.send(bytes).await {
-                                Ok(n) => {
-                                    self.counters.rx.fetch_add(n as u64, Ordering::Relaxed);
+                        if let Some(bytes) = fragments.packet(peer.index, bytes, clock::millis()) {
+                            let valid = self.filter.read().is_ok_and(|f| {
+                                f.as_ref().is_some_and(|f| f.allows(peer.ip, &bytes))
+                            });
+                            if valid {
+                                match self.device.send(&bytes).await {
+                                    Ok(n) => {
+                                        self.counters.rx.fetch_add(n as u64, Ordering::Relaxed);
+                                    }
+                                    Err(error) if retryable(&error) => {}
+                                    Err(_) => return,
                                 }
-                                Err(error) if retryable(&error) => {}
-                                Err(_) => return,
                             }
                         }
                     }

@@ -43,7 +43,7 @@ jobs:
           node-version: '26.15.1'
       - run: npm ci --ignore-scripts && npm test && npm run build
       - run: cargo fmt --all --check
-      - run: cargo test --locked -p netgo-domain -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
+      - run: cargo test --locked -p netgo-domain -p netgo-platform -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
       - run: python3 -B scripts/generate-contracts.py --check
       - run: python3 -B -m unittest discover -s tests/build
   linux-server:
@@ -208,7 +208,7 @@ jobs:
           .cache/tests/ios/state
           swiftc apps/apple/Shared/ClientContract.swift apps/apple/iOS/TunnelLifecycle.swift apps/apple/tests/TunnelLifecycleTests.swift -o .cache/tests/ios/lifecycle
           .cache/tests/ios/lifecycle tests/contracts/connection.json
-          for test in Shared/ControlResponse Shared/RemoteViewport iOS/TunnelPackets iOS/TunnelNetworkUpdates iOS/TunnelRequestQueue; do
+          for test in Shared/ControlResponse Shared/RemoteViewport Shared/RemoteKeys iOS/TunnelPackets iOS/TunnelNetworkUpdates iOS/TunnelRequestQueue; do
             name=${test##*/}
             swiftc "apps/apple/$test.swift" "apps/apple/tests/${name}Tests.swift" -o ".cache/tests/ios/$name"
             ".cache/tests/ios/$name"

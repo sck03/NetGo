@@ -75,6 +75,13 @@ impl Host {
     pub fn active(&self) -> bool {
         Desktop::unlocked()
     }
+    pub fn check_active(&self) -> Result<()> {
+        if self.active() {
+            Ok(())
+        } else {
+            Err(Error::Cancelled)
+        }
+    }
     pub fn display(&self) -> Display {
         self.display
     }

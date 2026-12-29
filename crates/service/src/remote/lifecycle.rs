@@ -2,48 +2,6 @@
 use super::*;
 
 impl Service {
-    pub(crate) fn remote_valid(
-        &self,
-        unit: &dyn UnitOfWork,
-        remote: &RemoteSession,
-    ) -> Result<bool> {
-        let check = || -> Result<bool> {
-            if remote.state == RemotePhase::Closed
-                || remote.expires_at <= now()
-                || remote.issued_at > now()
-            {
-                return Ok(false);
-            }
-            let principal = Self::principal(unit, &remote.controller_auth, false)?;
-            let host: Host = get(unit, Kind::Host, &remote.host_id)?;
-            let host_device: Device = get(unit, Kind::Device, &host.id)?;
-            let host_user: User = get(unit, Kind::User, &host_device.user_id)?;
-            let grant: RemoteGrant = get(unit, Kind::Grant, &remote.grant_id)?;
-            let controller_lease: Lease = get(unit, Kind::Lease, &remote.controller_lease)?;
-            let host_lease: Lease = get(unit, Kind::Lease, &remote.host_lease)?;
-            Ok(host.enabled
-                && host.boot == remote.host_boot
-                && host.last_seen + Duration::seconds(15) > now()
-                && host_user.active(now())
-                && grant.revision == remote.policy_revision
-                && (never(grant.expires_at) || grant.expires_at > now())
-                && remote.capabilities & !(grant.capabilities & host.capabilities) == 0
-                && principal.device.id == remote.controller_id
-                && controller_lease.device_id == principal.device.id
-                && controller_lease.expires_at > now()
-                && controller_lease.peer_id == principal.device.peer_id
-                && controller_lease.ip == principal.device.ip
-                && host_lease.device_id == host_device.id
-                && host_lease.expires_at > now()
-                && host_lease.peer_id == host_device.peer_id
-                && host_lease.ip == host_device.ip)
-        };
-        match check() {
-            Ok(value) => Ok(value),
-            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
     fn remote_expiry(
         &self,
         principal: &Principal,

@@ -50,7 +50,16 @@ impl Host {
         ))
     }
     pub fn active(&self) -> bool {
-        desktop::active() && desktop::select(self.display.id).ok() == Some(self.display)
+        self.check_active().is_ok()
+    }
+    pub fn check_active(&self) -> Result<()> {
+        if !desktop::active() {
+            Err(Error::Cancelled)
+        } else if desktop::select(self.display.id).ok() != Some(self.display) {
+            Err(Error::Unavailable("remote_display_changed"))
+        } else {
+            Ok(())
+        }
     }
     pub fn display(&self) -> Display {
         self.display

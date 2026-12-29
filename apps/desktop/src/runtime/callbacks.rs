@@ -68,6 +68,12 @@ impl Endpoint for Adapter {
     fn active(&self) -> bool {
         !self.context.stop.load(Ordering::Acquire) && self.share.as_ref().is_none_or(Share::active)
     }
+    fn check_active(&self) -> Result<()> {
+        if self.context.stop.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        self.share.as_ref().map_or(Ok(()), Share::check_active)
+    }
     fn status(&self, code: &str) {
         self.context.state.send_if_modified(|state| {
             if state.status == code {

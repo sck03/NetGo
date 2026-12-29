@@ -27,6 +27,7 @@ pub use packet_flow::PacketDevice as AsyncDevice;
 #[cfg(not(target_os = "ios"))]
 pub use tun_rs::AsyncDevice;
 
+mod fragments;
 mod health;
 mod peers;
 mod policy;

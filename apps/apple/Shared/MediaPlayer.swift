@@ -7,6 +7,7 @@ final class MediaPlayer {
     private let renderer: AVSampleBufferVideoRenderer
     private let queue = DispatchQueue(label: "org.netgo.media", qos: .userInteractive)
     private var active = false
+    private var presenting = true
     private var flushing = 0
     private var samples: VideoSamples?
     private var audioEngine: AVAudioEngine?
@@ -28,6 +29,21 @@ final class MediaPlayer {
         queue.sync {
             active = true
             audioDisabled = false
+        }
+    }
+
+    // System file selection preserves video decoder state as a deliberate
+    // exception. Real background transitions stop the session in ClientModel.
+    // Audio can be discarded independently without needing a new keyframe.
+    func setPresenting(_ value: Bool) {
+        queue.sync {
+            guard presenting != value else { return }
+            presenting = value
+            if !value {
+                let disabled = audioDisabled
+                resetAudio()
+                audioDisabled = disabled
+            }
         }
     }
 
@@ -73,7 +89,7 @@ final class MediaPlayer {
     func audio(_ bytes: UnsafePointer<UInt8>?, count: Int) -> AudioResult {
         queue.sync {
             guard active, let bytes, count > 0, count % 4 == 0, count <= 3840 else { return .failed }
-            if audioDisabled { return .accepted }
+            if !presenting || audioDisabled { return .accepted }
             if audioEngine == nil {
                 let engine = AVAudioEngine()
                 let node = AVAudioPlayerNode()

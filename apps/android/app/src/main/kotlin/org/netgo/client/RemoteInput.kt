@@ -162,7 +162,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     fun key(event: KeyEvent): Boolean {
         if (session()?.capabilities?.and(ClientContract.input) != ClientContract.input || (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP)) return false
         val code = remoteKey(event.keyCode) ?: return false
-        val extended = code in 33..40 || code == 45 || code == 46 || code == 91 || code == 92 || code == 111 || code == 144 || code == 163 || code == 165 || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        val extended = remoteKeyExtended(code, event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
         if (!send(JSONObject().put("type", "key").put("code", code).put("extended", extended).put("down", event.action == KeyEvent.ACTION_DOWN))) {
             release()
             viewerMessage.value = "按键尚未发送，请重试"
@@ -170,6 +170,10 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         return true
     }
 }
+
+internal fun remoteKeyExtended(code: Int, keypadEnter: Boolean = false): Boolean =
+    keypadEnter || code in 33..40 || code in 45..46 || code in 91..93 ||
+        code == 111 || code == 144 || code == 163 || code == 165
 
 internal fun remoteKey(code: Int): Int? = when (code) {
     in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 65 + code - KeyEvent.KEYCODE_A
@@ -208,6 +212,7 @@ internal fun remoteKey(code: Int): Int? = when (code) {
     KeyEvent.KEYCODE_FORWARD_DEL -> 46
     KeyEvent.KEYCODE_META_LEFT -> 91
     KeyEvent.KEYCODE_META_RIGHT -> 92
+    KeyEvent.KEYCODE_MENU -> 93
     KeyEvent.KEYCODE_SEMICOLON -> 186
     KeyEvent.KEYCODE_EQUALS -> 187
     KeyEvent.KEYCODE_COMMA -> 188

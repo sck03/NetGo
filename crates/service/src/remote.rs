@@ -3,10 +3,11 @@ mod inventory;
 #[cfg(test)]
 mod inventory_tests;
 mod lifecycle;
+mod validity;
 use crate::{Principal, Service};
 use chrono::Duration;
 use netgo_domain::{crypto, ticket, *};
-use netgo_store::{Kind, Selection, UnitOfWork, get, put, select, transaction};
+use netgo_store::{Kind, RemoteScope, Selection, UnitOfWork, get, put, select, transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -58,14 +59,14 @@ impl Service {
         }
         Ok(())
     }
-    pub(crate) fn close_remote_matching(
+    pub(crate) fn close_remote_sessions(
         &self,
         unit: &mut dyn UnitOfWork,
-        predicate: impl Fn(&RemoteSession) -> bool,
+        scope: RemoteScope<'_>,
         reason: &str,
     ) -> Result<()> {
-        for mut remote in select::<RemoteSession>(unit, Selection::Live)? {
-            if predicate(&remote) && remote.close(now(), reason) {
+        for mut remote in select::<RemoteSession>(unit, Selection::RemoteMatching { scope })? {
+            if remote.close(now(), reason) {
                 put(unit, Kind::Remote, &remote.id, &remote)?;
                 Self::audit(unit, "system", "remote.session.close", &remote.id)?;
             }
@@ -211,7 +212,7 @@ impl Service {
                     .ok_or(Error::Conflict)?,
             };
             put(unit, Kind::Grant, &id, &grant)?;
-            self.close_remote_matching(unit, |r| r.grant_id == id, "grant_changed")?;
+            self.close_remote_sessions(unit, RemoteScope::Grant(&id), "grant_changed")?;
             Self::audit(unit, &current.user.id, "remote.grant.put", &id)?;
             self.apply_policy(unit)?;
             let mut value = serde_json::to_value(grant)?;
@@ -227,7 +228,7 @@ impl Service {
                 return Err(Error::EditConflict);
             }
             unit.delete(Kind::Grant, id)?;
-            self.close_remote_matching(unit, |r| r.grant_id == id, "grant_removed")?;
+            self.close_remote_sessions(unit, RemoteScope::Grant(id), "grant_removed")?;
             Self::audit(unit, &current.user.id, "remote.grant.delete", id)?;
             self.apply_policy(unit)?;
             Ok(json!({"deleted":true}))

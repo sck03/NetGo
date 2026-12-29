@@ -72,36 +72,17 @@ fn cleanup(name: &str, routes: &[String], dns: &[String]) {
 
 fn run(program: &str, args: &[&str]) -> Result<()> {
     let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let output = command.args(args).output()?;
-    if !output.status.success() {
-        let detail = if output.stderr.is_empty() {
-            output.stdout
-        } else {
-            output.stderr
-        };
-        return Err(Error::Platform(
-            String::from_utf8_lossy(&detail).into_owned(),
-        ));
-    }
+    command.args(args);
+    netgo_platform::process::run(command, None, Duration::from_secs(5))?;
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
 fn check_conflicts(name: &str, routes: &[String]) -> Result<()> {
     // A single snapshot avoids spawning an extra process for every split prefix.
-    let output = Command::new("ip")
-        .args(["-j", "-4", "route", "show"])
-        .output()?;
-    if !output.status.success() {
-        return Err(Error::Platform(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
-    }
+    let mut command = Command::new("ip");
+    command.args(["-j", "-4", "route", "show"]);
+    let output = netgo_platform::process::run(command, None, Duration::from_secs(5))?;
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)?;
     let requested: std::collections::HashSet<_> = routes.iter().map(String::as_str).collect();
     for row in rows {
@@ -226,7 +207,6 @@ fn change_route(name: &str, route: &str, add: bool) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn change_dns(name: &str, servers: &[String], add: bool) -> Result<()> {
-    use std::{io::Write, process::Stdio};
     let key = format!("State:/Network/Service/{name}/DNS");
     let script = if !add {
         format!("remove {key}\nquit\n")
@@ -236,16 +216,10 @@ fn change_dns(name: &str, servers: &[String], add: bool) -> Result<()> {
             servers.join(" ")
         )
     };
-    let mut command = Command::new("scutil").stdin(Stdio::piped()).spawn()?;
-    let write = command
-        .stdin
-        .take()
-        .ok_or(Error::Platform("dns input unavailable".into()))?
-        .write_all(script.as_bytes());
-    let status = command.wait()?;
-    write?;
-    if !status.success() {
-        return Err(Error::Platform("dns configuration failed".into()));
-    }
+    netgo_platform::process::run(
+        Command::new("scutil"),
+        Some(script.as_bytes()),
+        Duration::from_secs(5),
+    )?;
     Ok(())
 }

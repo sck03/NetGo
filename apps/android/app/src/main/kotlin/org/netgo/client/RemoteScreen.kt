@@ -2,6 +2,7 @@ package org.netgo.client
 
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,14 +14,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
 
-@Composable internal fun RemoteScreen(state: RemoteSessionState, picker: DocumentPicker, onClose: () -> Unit) {
+@Composable internal fun RemoteScreen(state: RemoteSessionState, picker: DocumentPicker, onReconnect: () -> Unit, onClose: () -> Unit) {
     val message by viewerMessage.collectAsState()
     var toolsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var confirmingEnd by remember { mutableStateOf(false) }
     var viewportRevision by remember { mutableIntStateOf(0) }
+    val view = LocalView.current
+    LaunchedEffect(state.finished) {
+        if (state.finished) { toolsOpen = false; confirmingEnd = false }
+    }
+    DisposableEffect(view, state.finished) {
+        val previous = view.keepScreenOn
+        view.keepScreenOn = !state.finished
+        onDispose { view.keepScreenOn = previous }
+    }
+    BackHandler {
+        NativeRemote.releaseCurrentInput()
+        when {
+            toolsOpen -> toolsOpen = false
+            state.finished -> onClose()
+            else -> confirmingEnd = true
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF111827)).safeDrawingPadding().imePadding()) {
         if (!state.finished) RemoteStage(state, Modifier.fillMaxSize(), !toolsOpen, viewportRevision)
         Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 520.dp),
@@ -36,29 +56,43 @@ import org.json.JSONObject
                     RemotePhase.FAILED -> "远程会话异常结束"
                 }
                 Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.phase == RemotePhase.CONNECTED && !toolsOpen) Text(
+                    if (state.capabilities and ClientContract.input == 0) "双指缩放与平移画面"
+                    else if (state.trackpad) "触控板 · 单指移动，轻点单击" else "直接触控 · 轻点定位，滑动拖动",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!state.finished) TextButton(onClick = { NativeRemote.releaseCurrentInput(); toolsOpen = !toolsOpen }) { Text(if (toolsOpen) "收起控制中心" else "控制中心") }
             if (state.finished) Button(onClick = onClose) { Text("返回") }
         }
         }
         if (state.finished) {
-            Text(state.endReason, Modifier.align(Alignment.Center).padding(24.dp),
-                style = MaterialTheme.typography.bodyMedium, color = Color.White)
+            Column(Modifier.align(Alignment.Center).padding(24.dp).widthIn(max = 440.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(state.endReason, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                Button(onClick = onReconnect) { Text("重新连接") }
+                TextButton(onClick = onClose) { Text("返回设备列表") }
+            }
         } else if (toolsOpen) {
             val wide = maxWidth >= 700.dp || maxWidth > maxHeight * 1.6f
-            RemoteTools(state, picker, onFit = { viewportRevision++ }, onClose = onClose, modifier = Modifier
+            RemoteTools(state, picker, onFit = { NativeRemote.releaseCurrentInput(); viewportRevision++ },
+                onClose = { NativeRemote.releaseCurrentInput(); confirmingEnd = true }, modifier = Modifier
                 .align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
                 .padding(top = 76.dp, bottom = 32.dp, start = 10.dp, end = 10.dp)
                 .width(if (wide) minOf(340.dp, maxWidth * 0.48f) else maxWidth)
                 .heightIn(max = (maxHeight - 108.dp).coerceAtLeast(80.dp))
                 .verticalScroll(rememberScrollState()))
         }
-        if (message.isNotEmpty()) Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+        if (!state.finished && message.isNotEmpty()) Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
             Text(message, Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.bodySmall, maxLines = 2)
         }
     }
+    if (confirmingEnd) AlertDialog(onDismissRequest = { confirmingEnd = false },
+        title = { Text("结束观看？") },
+        text = { Text("远程连接和正在进行的文件传输将停止，已下载的文件会保留。") },
+        confirmButton = { TextButton(onClick = { confirmingEnd = false; onClose() }) { Text("结束观看") } },
+        dismissButton = { TextButton(onClick = { confirmingEnd = false }) { Text("继续观看") } })
 }
 
 @Composable private fun RemoteStage(state: RemoteSessionState, modifier: Modifier, interactive: Boolean, viewportRevision: Int) {
@@ -68,6 +102,11 @@ import org.json.JSONObject
             AndroidView(modifier = Modifier.width(width).aspectRatio(state.videoRatio).align(Alignment.Center),
                 onRelease = { it.release() }, factory = { RemoteDisplay(it, state) },
                 update = { it.setTrackpad(state.trackpad); it.setInputEnabled(interactive); it.resetViewport(viewportRevision) })
+        }
+        if (state.phase == RemotePhase.CONNECTING) Column(Modifier.align(Alignment.Center).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            CircularProgressIndicator()
+            Text("正在连接，请等待远端确认", color = Color.White, style = MaterialTheme.typography.bodyMedium)
         }
         if (state.videoStats.isNotEmpty()) Text(state.videoStats, Modifier.align(Alignment.BottomStart).padding(10.dp),
             style = MaterialTheme.typography.labelSmall, color = Color.White)
@@ -105,8 +144,8 @@ import org.json.JSONObject
         RemotePictureSettings(state)
         if (capabilities and ClientContract.input != 0) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("触控板模式", Modifier.weight(1f))
-                Switch(checked = trackpad, onCheckedChange = { trackpad = it })
+                Text(if (trackpad) "操控模式 · 触控板" else "操控模式 · 直接触控", Modifier.weight(1f))
+                Switch(checked = trackpad, onCheckedChange = { NativeRemote.releaseCurrentInput(); trackpad = it })
             }
             Text(if (trackpad) "滑动移动指针，轻点单击，长按后拖动。双指滚动，捏合缩放，放大后双指平移。" else "轻点定位并单击，滑动或长按后拖动。双指滚动，捏合缩放，放大后双指平移。",
                 style = MaterialTheme.typography.bodySmall)

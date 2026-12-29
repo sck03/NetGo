@@ -162,7 +162,7 @@ impl Viewer {
                             wire::ACCEPTED => {
                                 playback.reconfigure(self.update_format(&message.value()?, format.codec)?);
                             }
-                            wire::CLOSE => break Ok(()),
+                            wire::CLOSE => break lifecycle::closed(&message),
                             _ => break Err(Error::Invalid("remote_unexpected_message")),
                         }
                     },
@@ -171,7 +171,8 @@ impl Viewer {
                         playback.decode(self.options.as_ref(), &channels)?;
                     },
                     _ = ticker.tick() => {
-                        if !self.options.active() || !self.gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
+                        self.options.check_active()?;
+                        if !self.gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
                         let now = crate::clock::millis();
                         if now.saturating_sub(last_rx) > 15000 { break Err(Error::Unavailable("remote_heartbeat_timeout")); }
                         self.options.tick();
@@ -198,10 +199,15 @@ impl Viewer {
         } else {
             result
         };
+        let reason = result
+            .as_ref()
+            .err()
+            .filter(|error| !matches!(error, Error::Cancelled))
+            .map(lifecycle::status);
         self.gate.set(0, 0);
         drop(commands_tx);
         self.stop.cancel();
-        channels.stop().await;
+        channels.stop_with_reason(reason).await;
         drop(events_rx);
         let _ = tokio::task::block_in_place(|| worker.join());
         drop(monitor);

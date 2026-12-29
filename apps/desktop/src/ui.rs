@@ -305,51 +305,6 @@ pub fn set_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
         theme.button_primary_active = theme.primary_active;
     });
 }
-fn keycode(key: &str) -> Option<u32> {
-    if let Some(number) = key
-        .strip_prefix('f')
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|n| (1..=24).contains(n))
-    {
-        return Some(111 + number);
-    }
-    if key.len() == 1 {
-        let value = key.as_bytes()[0].to_ascii_uppercase();
-        if value.is_ascii_alphanumeric() {
-            return Some(value as u32);
-        }
-    }
-    Some(match key {
-        "insert" => 45,
-        "capslock" => 20,
-        ";" | ":" => 186,
-        "=" | "+" => 187,
-        "," | "<" => 188,
-        "-" | "_" => 189,
-        "." | ">" => 190,
-        "/" | "?" => 191,
-        "`" | "~" => 192,
-        "[" | "{" => 219,
-        "\\" | "|" => 220,
-        "]" | "}" => 221,
-        "'" | "\"" => 222,
-        "enter" => 13,
-        "backspace" => 8,
-        "tab" => 9,
-        "escape" => 27,
-        "space" => 32,
-        "left" => 37,
-        "up" => 38,
-        "right" => 39,
-        "down" => 40,
-        "delete" => 46,
-        "home" => 36,
-        "end" => 35,
-        "pageup" => 33,
-        "pagedown" => 34,
-        _ => return None,
-    })
-}
 fn host_state(state: HostStatus) -> &'static str {
     match state {
         HostStatus::Ready => "可连接",

@@ -125,6 +125,7 @@ func remoteAccessMessage(_ code: String) -> String {
     case "remote_client_failed": return "无法启动远程桌面，请检查连接设置"
     case "remote_host_failed": return "无法启动桌面共享，请检查本机地址与权限"
     case "remote_capture_unavailable": return "无法采集桌面，请检查屏幕录制权限和桌面状态"
+    case "remote_display_changed": return "主机显示器配置已变化，共享已停止。请在主机重新选择屏幕后开启共享并重新连接"
     case "remote_closed": return "连接已关闭"
     case "remote_disconnected": return "远程桌面已结束"
     case "remote_host_busy": return "对方正在使用远程桌面，请稍后刷新"

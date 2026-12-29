@@ -5,6 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["agent"]
+agent = ["dep:clap"]
+
+[[bin]]
+name = "netgo-agent"
+path = "src/bin/netgo-agent.rs"
+required-features = ["agent"]
+
 [dependencies]
 netgo-domain.workspace = true
 netgo-platform.workspace = true
@@ -30,4 +39,4 @@ rcgen.workspace = true
 x509-parser.workspace = true
 sha2.workspace = true
 hex.workspace = true
-clap.workspace = true
+clap = { workspace = true, optional = true }

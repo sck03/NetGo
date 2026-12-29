@@ -110,7 +110,7 @@ pub(super) struct Screen {
     display: Display,
     layout: Layout,
     wheel: [i32; 2],
-    valid: Cell<bool>,
+    failure: Cell<Option<&'static str>>,
 }
 impl Screen {
     pub fn new(id: u64, input: bool) -> Result<Self> {
@@ -148,23 +148,31 @@ impl Screen {
             display,
             layout,
             wheel: [0; 2],
-            valid: Cell::new(true),
+            failure: Cell::new(None),
         })
     }
     pub fn active(&self) -> bool {
+        self.check_active().is_ok()
+    }
+    pub fn check_active(&self) -> Result<()> {
         // XImageSrc captures a rectangle. A changed monitor layout invalidates
         // that selection, so never keep streaming the pixels now under it.
-        while self.valid.get() {
+        while self.failure.get().is_none() {
             match self.conn.poll_for_event() {
                 Ok(None) => break,
-                Err(_)
-                | Ok(Some(
-                    Event::Error(_) | Event::RandrNotify(_) | Event::RandrScreenChangeNotify(_),
-                )) => self.valid.set(false),
+                Err(_) | Ok(Some(Event::Error(_))) => {
+                    self.failure.set(Some("remote_capture_unavailable"));
+                }
+                Ok(Some(Event::RandrNotify(_) | Event::RandrScreenChangeNotify(_))) => {
+                    self.failure.set(Some("remote_display_changed"));
+                }
                 _ => {}
             }
         }
-        self.valid.get()
+        match self.failure.get() {
+            None => Ok(()),
+            Some(code) => Err(Error::Unavailable(code)),
+        }
     }
     pub fn controls(&self) -> bool {
         !self.layout.is_empty()

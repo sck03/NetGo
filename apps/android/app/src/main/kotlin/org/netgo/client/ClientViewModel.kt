@@ -16,6 +16,7 @@ internal open class ClientViewModel : ViewModel() {
     var lastTransfers by mutableStateOf<TransferQueue?>(null)
         private set
     var documentPickerActive = false
+    var documentPickerDeadline = 0L
     var remote by mutableStateOf<RemoteSessionState?>(null)
         private set
 
@@ -34,6 +35,15 @@ internal open class ClientViewModel : ViewModel() {
         remote?.let { lastTransfers = it.queue; it.close() }
         remote = null
         documentPickerActive = false
+        documentPickerDeadline = 0L
+    }
+
+    fun reconnectRemote() {
+        val previous = remote?.takeIf { it.finished } ?: return
+        lastTransfers = previous.queue
+        previous.close()
+        remote = previous.reconnect()
+        viewerMessage.value = "正在重新连接，请等待对方授权"
     }
 
     override fun onCleared() {

@@ -48,6 +48,20 @@ pub(super) fn status(error: &Error) -> &str {
     }
 }
 
+pub(super) fn closed(message: &Message) -> Result<()> {
+    if message.body.is_empty() {
+        return Ok(());
+    }
+    let value = message.value()?;
+    let code = value["error"].as_str().ok_or(Error::Protocol)?;
+    let error = Error::remote(code);
+    match &error {
+        Error::Remote(code) if code.starts_with("remote_") => Err(error),
+        Error::Protocol => Err(error),
+        _ => Err(Error::Protocol),
+    }
+}
+
 pub(super) struct Gate {
     pub(super) caps: AtomicU32,
     pub(super) deadline: AtomicU64,
@@ -101,4 +115,37 @@ pub(super) fn deadline(auth: &Authorization, requested_at: u64) -> Result<u64> {
         return Err(Error::Forbidden);
     }
     Ok(requested_at.saturating_add(remaining as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_close_preserves_valid_remote_reason() {
+        let message =
+            Message::json(wire::CLOSE, &json!({"error":"remote_display_changed"})).unwrap();
+        assert_eq!(
+            status(&closed(&message).unwrap_err()),
+            "remote_display_changed"
+        );
+        assert!(
+            closed(&Message {
+                kind: wire::CLOSE,
+                body: vec![]
+            })
+            .is_ok()
+        );
+        for value in [
+            json!({}),
+            json!({"error":"remote_<invalid>"}),
+            json!({"error":true}),
+            json!({"error":"unexpected"}),
+        ] {
+            assert!(matches!(
+                closed(&Message::json(wire::CLOSE, &value).unwrap()),
+                Err(Error::Protocol)
+            ));
+        }
+    }
 }

@@ -1,7 +1,7 @@
 //! SQLite adapter and transaction port. Business services never receive SQL handles.
 mod query;
 use netgo_domain::{Error, Result, SCHEMA};
-pub use query::{Selection, select};
+pub use query::{REMOTE_CHECK_BATCH, RemoteScope, Selection, select};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;

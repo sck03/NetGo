@@ -46,6 +46,7 @@ internal class RemoteSessionState(
     var texture: SurfaceTexture? = null
         private set
     private var presentationOwner: Any? = null
+    private var foreground = true
     private var started = false
     var phase by mutableStateOf(RemotePhase.CONNECTING)
         private set
@@ -53,6 +54,7 @@ internal class RemoteSessionState(
     var endReason by mutableStateOf("")
         private set
     private var closed = false
+    private var stoppedReason: String? = null
     val transfers = RemoteTransfers(context, scope) { action, file, name ->
         !closed && remote?.command(JSONObject().put("action", action)
             .put("name", name).put("path", file.absolutePath)) == true
@@ -78,13 +80,14 @@ internal class RemoteSessionState(
             session.finished = ::finish
             session.start()
         }
-        remote?.presenting = true
+        remote?.presenting = foreground
         return output
     }
 
     private fun finish(failure: String?) {
-        phase = if (failure == null) RemotePhase.ENDED else RemotePhase.FAILED
-        endReason = failure ?: "可以返回主机列表或使用邀请重新连接。"
+        phase = if (failure == null || stoppedReason != null) RemotePhase.ENDED else RemotePhase.FAILED
+        endReason = stoppedReason ?: failure ?: "可以重新连接，或返回设备列表。"
+        textInput.interrupt()
         remote = null
         transfers.drained()
         queue.drain()
@@ -100,6 +103,27 @@ internal class RemoteSessionState(
         remote?.presenting = false
         releaseTextureIfUnused()
     }
+
+    fun setForeground(value: Boolean) {
+        foreground = value
+        if (!value) {
+            NativeRemote.releaseCurrentInput()
+            textInput.interrupt()
+        }
+        remote?.presenting = value && presentationOwner != null
+    }
+
+    // Keep the reason and connection target in memory for an explicit retry.
+    // A retry establishes a new session and obtains fresh remote authorization.
+    fun stopForBackground(reason: String = "应用已进入后台或锁屏，已停止远控以保护隐私并释放资源。返回前台后可重新连接。") {
+        if (finished) return
+        stoppedReason = reason
+        phase = RemotePhase.ENDED
+        endReason = reason
+        close()
+    }
+
+    fun reconnect() = RemoteSessionState(context, site, host, requested, control).also { it.trackpad = trackpad }
 
     private fun receive(value: JSONObject) {
         if (value.optBoolean("done") && value.has("path")) {
@@ -155,7 +179,7 @@ internal class RemoteSessionState(
     }
 
     private fun releaseTextureIfUnused() {
-        if ((finished || (closed && !started)) && presentationOwner == null) {
+        if ((finished || closed) && remote == null && presentationOwner == null) {
             texture?.release()
             texture = null
         }

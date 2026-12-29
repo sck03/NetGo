@@ -58,7 +58,17 @@ import SwiftUI
     }
     @Published var directRequest = ClientContract.view
     enum ViewerSource { case direct, site }
+    struct ViewerTarget {
+        let source: ViewerSource
+        let site: String
+        let host: String
+        let permissions: UInt32
+        let control: RemoteRequest?
+        let direct: DirectDevice?
+    }
+    var viewerTarget: ViewerTarget?
     @Published var viewerSource: ViewerSource?
+    @Published var viewerEnded = false
     @Published var viewerMessage = ""
     var viewing: Bool { viewerSource != nil }
     var viewingHost: String?

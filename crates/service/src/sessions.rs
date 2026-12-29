@@ -1,7 +1,7 @@
 use crate::{Principal, Service};
 use chrono::Duration;
 use netgo_domain::{crypto, *};
-use netgo_store::{Kind, Selection, UnitOfWork, get, list, put, select, transaction};
+use netgo_store::{Kind, RemoteScope, Selection, UnitOfWork, get, list, put, select, transaction};
 use serde_json::{Value, json};
 
 const PENDING_POLICY: &str = "policy:pending";
@@ -62,14 +62,16 @@ impl Service {
                     return Ok(());
                 }
                 match kind {
-                    Kind::Remote => {
-                        self.close_remote_matching(unit, |r| r.id == id, "gateway_apply_failed")?
-                    }
+                    Kind::Remote => self.close_remote_sessions(
+                        unit,
+                        RemoteScope::Id(&id),
+                        "gateway_apply_failed",
+                    )?,
                     Kind::Lease => {
                         unit.delete(kind, &id)?;
-                        self.close_remote_matching(
+                        self.close_remote_sessions(
                             unit,
-                            |r| r.controller_lease == id || r.host_lease == id,
+                            RemoteScope::Leases(std::slice::from_ref(&id)),
                             "gateway_apply_failed",
                         )?;
                     }
@@ -287,9 +289,9 @@ impl Service {
                     return Err(Error::Forbidden);
                 }
                 unit.delete(Kind::Lease, id)?;
-                self.close_remote_matching(
+                self.close_remote_sessions(
                     unit,
-                    |remote| remote.controller_lease == id || remote.host_lease == id,
+                    RemoteScope::Leases(&[id.to_owned()]),
                     "lease_removed",
                 )?;
                 Self::audit(unit, &current.user.id, "session.revoke", id)?;
@@ -318,12 +320,7 @@ impl Service {
         for kind in [Kind::Credential, Kind::Lease] {
             Self::delete_owned(unit, kind, owner)?;
         }
-        let devices: Vec<String> = select(unit, Selection::DeviceIds { owner })?;
-        self.close_remote_matching(
-            unit,
-            |remote| remote.user_id == owner || devices.contains(&remote.host_id),
-            reason,
-        )?;
+        self.close_remote_sessions(unit, RemoteScope::Owner(owner), reason)?;
         Ok(())
     }
     fn revoke_leases(
@@ -332,17 +329,13 @@ impl Service {
         leases: impl Iterator<Item = Lease>,
         reason: &str,
     ) -> Result<()> {
-        let mut removed = std::collections::HashSet::new();
+        let mut removed = Vec::new();
         for lease in leases {
             unit.delete(Kind::Lease, &lease.id)?;
-            removed.insert(lease.id);
+            removed.push(lease.id);
         }
         if !removed.is_empty() {
-            self.close_remote_matching(
-                unit,
-                |r| removed.contains(&r.controller_lease) || removed.contains(&r.host_lease),
-                reason,
-            )?;
+            self.close_remote_sessions(unit, RemoteScope::Leases(&removed), reason)?;
         }
         Ok(())
     }
@@ -416,6 +409,7 @@ impl Service {
         Ok(())
     }
     pub fn sweep(&self) -> Result<()> {
+        let invalid_remote = self.invalid_remote_sessions()?;
         let status = self.gate.status();
         transaction(self.repository.as_ref(), true, |unit| {
             let mut changed = unit.secret(PENDING_POLICY)?.is_some();
@@ -443,14 +437,7 @@ impl Service {
             for id in select::<String>(unit, Selection::OldHistory { before: &before })? {
                 unit.delete(Kind::Remote, &id)?;
             }
-            for mut remote in select::<RemoteSession>(unit, Selection::Live)? {
-                if remote.state != RemotePhase::Closed && !self.remote_valid(unit, &remote)? {
-                    remote.close(now(), "authorization_expired");
-                    put(unit, Kind::Remote, &remote.id, &remote)?;
-                    Self::audit(unit, "system", "remote.session.expire", &remote.id)?;
-                    changed = true;
-                }
-            }
+            changed |= self.expire_remote_sessions(unit, &invalid_remote)?;
             if changed {
                 self.apply_policy(unit)?;
             }

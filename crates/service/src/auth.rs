@@ -2,9 +2,12 @@ use crate::{Principal, Service};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use chrono::{DateTime, Duration, Utc};
 use netgo_domain::{crypto, *};
-use netgo_store::{Kind, Selection, get, list, put, select, transaction};
+use netgo_store::{Kind, Selection, UnitOfWork, get, put, select, transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+#[cfg(test)]
+mod tests;
 
 /// The request as received, before decoding its body or normalizing its URI.
 #[derive(Clone, Copy)]
@@ -84,6 +87,61 @@ fn proof(auth: &Authentication) -> String {
         auth.begin.site_id, auth.id, auth.nonce
     )
 }
+
+const LOGIN_LIMIT_OWNER: &str = "login-limit";
+const MAX_LOGIN_LIMITS: u64 = 2048;
+const LOGIN_WINDOW_MS: i64 = 60_000;
+
+fn login_attempt(unit: &mut dyn UnitOfWork, alias: &str, at: DateTime<Utc>) -> Result<bool> {
+    let id = format!("login-limit:{alias}");
+    let saved = unit.get(Kind::Operation, &id)?;
+    let mut attempts: Vec<i64> = saved
+        .as_ref()
+        .map(|value| serde_json::from_value(value["attempts"].clone()))
+        .transpose()?
+        .unwrap_or_default();
+    let now_ms = at.timestamp_millis();
+    attempts.retain(|stamp| *stamp > now_ms - LOGIN_WINDOW_MS);
+    if attempts.len() >= 5 {
+        return Ok(false);
+    }
+    if saved.is_none() {
+        // Expired buckets are reclaimed before admitting a new alias. Existing
+        // aliases keep their own budget even when the global bucket cap is full.
+        for id in select::<String>(
+            unit,
+            Selection::ExpiredOperations {
+                owner: LOGIN_LIMIT_OWNER,
+                now_ms,
+            },
+        )? {
+            unit.delete(Kind::Operation, &id)?;
+        }
+        if select::<u64>(
+            unit,
+            Selection::OperationCount {
+                owner: LOGIN_LIMIT_OWNER,
+                now_ms,
+            },
+        )?[0]
+            >= MAX_LOGIN_LIMITS
+        {
+            return Ok(false);
+        }
+    }
+    attempts.push(now_ms);
+    unit.put(
+        Kind::Operation,
+        &id,
+        &json!({
+            "user_id": LOGIN_LIMIT_OWNER,
+            "attempts": attempts,
+            "expires_at": at + Duration::milliseconds(LOGIN_WINDOW_MS),
+        }),
+    )?;
+    Ok(true)
+}
+
 impl Service {
     pub fn begin(&self, begin: Begin) -> Result<Value> {
         if begin.site_id != self.config.site.id
@@ -95,22 +153,25 @@ impl Service {
         crypto::fixed::<32>(&begin.challenge)?;
         netgo_network::wireguard_key(&begin.wireguard_key)?;
         transaction(self.repository.as_ref(), true, |unit| {
-            let active: Vec<Value> = list(unit, Kind::Operation, Some("authentication"), "", 2049)?;
-            let mut live = 0usize;
-            for auth in &active {
-                if auth["expires_at"]
-                    .as_str()
-                    .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
-                    .is_some_and(|v| v <= now())
-                {
-                    if let Some(id) = auth["id"].as_str() {
-                        unit.delete(Kind::Operation, &format!("auth:{id}"))?;
-                    }
-                } else {
-                    live += 1;
-                }
+            let now_ms = now().timestamp_millis();
+            for id in select::<String>(
+                unit,
+                Selection::ExpiredOperations {
+                    owner: "authentication",
+                    now_ms,
+                },
+            )? {
+                unit.delete(Kind::Operation, &id)?;
             }
-            if live >= 2048 {
+            if select::<u64>(
+                unit,
+                Selection::OperationCount {
+                    owner: "authentication",
+                    now_ms,
+                },
+            )?[0]
+                >= 2048
+            {
                 return Err(Error::Capacity("authentication_capacity_exceeded"));
             }
             let auth = Authentication {
@@ -152,18 +213,9 @@ impl Service {
             value["user_id"] = "authentication".into();
             unit.put(Kind::Operation, &format!("auth:{id}"), &value)?;
             let alias = request.alias.trim().to_ascii_lowercase();
-            let limit_id = format!("login-limit:{alias}");
-            let mut attempts: Vec<i64> = unit
-                .secret(&limit_id)?
-                .map(|v| serde_json::from_slice(&v))
-                .transpose()?
-                .unwrap_or_default();
-            attempts.retain(|stamp| *stamp > now().timestamp() - 60);
-            if attempts.len() >= 5 {
+            if !login_attempt(unit, &alias, now())? {
                 return Ok((auth, None, None));
             }
-            attempts.push(now().timestamp());
-            unit.save_secret(&limit_id, &serde_json::to_vec(&attempts)?)?;
             let user = select::<User>(
                 unit,
                 Selection::Account {
@@ -202,7 +254,10 @@ impl Service {
             saved["user_id"] = "authentication".into();
             saved["account_id"] = user.id.clone().into();
             unit.put(Kind::Operation, &format!("auth:{id}"), &saved)?;
-            unit.remove_secret(&format!("login-limit:{}", user.alias.to_ascii_lowercase()))?;
+            unit.delete(
+                Kind::Operation,
+                &format!("login-limit:{}", user.alias.to_ascii_lowercase()),
+            )?;
             Ok(json!({"authorized":true}))
         })
     }

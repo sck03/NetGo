@@ -302,7 +302,6 @@ impl Decoder {
                 .is_none_or(|s| s.sets[0] != sps || s.sets[1] != pps)
         {
             self.session = Some(Session::new(sps, pps, self.format)?);
-            self.session = Some(Session::new(sps, pps, self.format)?);
         }
         let session = self.session.as_ref().ok_or_else(decode_error)?;
         let sample = buffers::sample(&self.bytes, &session.description, time, self.format.fps)?;

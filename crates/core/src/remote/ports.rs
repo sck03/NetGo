@@ -1,7 +1,7 @@
 //! Safe, synchronous session boundaries. The engine owns timing and authorization.
 //! Implementations can use Rust directly or adapt a caller-owned native ABI.
 use netgo_domain::{
-    Result,
+    Error, Result,
     media::{Capture, Codec, PictureConfig, PictureSettings},
 };
 use serde_json::Value;
@@ -21,6 +21,14 @@ pub fn cleanup_timeout_ms(method: &str, path: &str) -> i32 {
 pub trait Endpoint: Send + Sync {
     fn capabilities(&self) -> u32;
     fn active(&self) -> bool;
+    /// Preserve a terminal local failure instead of reporting every stop as cancellation.
+    fn check_active(&self) -> Result<()> {
+        if self.active() {
+            Ok(())
+        } else {
+            Err(Error::Cancelled)
+        }
+    }
     fn status(&self, code: &str);
     fn control(&self, method: &str, path: &str, body: Option<Value>, key: &str) -> Result<Value>;
 }

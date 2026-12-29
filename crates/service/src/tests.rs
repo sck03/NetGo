@@ -506,3 +506,228 @@ fn local_account_creation_is_atomic_and_retry_recovers_initial_password() {
     assert_eq!(users.len(), 2);
     assert!(!first["initial_password"].as_str().unwrap().is_empty());
 }
+
+#[test]
+fn failed_login_commits_its_budget_and_success_removes_the_bucket() {
+    let service = setup();
+    let key = SigningKey::from_bytes(&[23; 32]);
+    let auth = service
+        .begin(Begin {
+            client_type: "admin".into(),
+            site_id: "test".into(),
+            public_key: crypto::encode(key.verifying_key().as_bytes()),
+            wireguard_key: netgo_network::public_key(crypto::random_bytes()),
+            challenge: crypto::challenge(&crypto::id()),
+        })
+        .unwrap();
+    let id = auth["id"].as_str().unwrap();
+    let proof = format!(
+        "netgo-native-v1\ntest\n{id}\n{}",
+        auth["nonce"].as_str().unwrap()
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            service.complete(
+                id,
+                Complete {
+                    alias: " ADMIN ".into(),
+                    password: "wrong-password".into(),
+                    signature: crypto::sign(&key, proof.as_bytes()),
+                }
+            ),
+            Err(Error::Unauthorized)
+        ));
+    }
+    transaction(service.repository.as_ref(), false, |unit| {
+        let saved = unit.get(Kind::Operation, "login-limit:admin")?.unwrap();
+        assert_eq!(saved["attempts"].as_array().unwrap().len(), 1);
+        assert!(unit.secret("login-limit:admin")?.is_none());
+        Ok(())
+    })
+    .unwrap();
+    login(&service, &key);
+    transaction(service.repository.as_ref(), false, |unit| {
+        assert!(unit.get(Kind::Operation, "login-limit:admin")?.is_none());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn remote_sweep_preserves_renewed_candidates_and_matches_transition_checks() {
+    use crate::remote::{GrantInput, RemoteRequest};
+    use netgo_store::{get, put};
+    let service = setup();
+    let connect = |seed| {
+        let auth = login_type(&service, &SigningKey::from_bytes(&[seed; 32]), "");
+        let client = principal(&service, &auth);
+        let peer = service.register_peer(&client, vec![]).unwrap();
+        service
+            .acquire_lease(&client, &peer.id, 1, false, &crypto::id())
+            .unwrap();
+        principal(&service, &auth)
+    };
+    let host = connect(21);
+    let viewer = connect(22);
+    let boot = crypto::encode(&[1; 16]);
+    service
+        .register_host(
+            &host,
+            Host {
+                id: host.device.id.clone(),
+                name: "Workstation".into(),
+                platform: "linux".into(),
+                boot: boot.clone(),
+                transport_key: crypto::encode(&[3; 32]),
+                enabled: true,
+                capabilities: CAP_VIEW,
+                require_consent: false,
+                port: 29990,
+                revision: 0,
+                last_seen: zero_time(),
+            },
+        )
+        .unwrap();
+    service
+        .save_grant(
+            &host,
+            GrantInput {
+                user_id: viewer.user.id.clone(),
+                host_id: host.device.id.clone(),
+                capabilities: CAP_VIEW,
+                edit_token: String::new(),
+                expires_at: zero_time(),
+            },
+        )
+        .unwrap();
+    let issued = service
+        .acquire_remote(
+            &viewer,
+            RemoteRequest {
+                host_id: host.device.id.clone(),
+                capabilities: CAP_VIEW,
+            },
+            &crypto::id(),
+        )
+        .unwrap();
+    let remote: RemoteSession = transaction(service.repository.as_ref(), false, |unit| {
+        get(unit, Kind::Remote, &issued.session.id)
+    })
+    .unwrap();
+    assert!(service.invalid_remote_sessions().unwrap().is_empty());
+    service.sweep().unwrap();
+    transaction(service.repository.as_ref(), true, |unit| {
+        assert!(service.remote_valid(unit, &remote)?);
+        let mut stale: Host = get(unit, Kind::Host, &host.device.id)?;
+        stale.last_seen = now() - chrono::Duration::seconds(16);
+        put(unit, Kind::Host, &stale.id, &stale)
+    })
+    .unwrap();
+    let candidates = service.invalid_remote_sessions().unwrap();
+    assert_eq!(candidates, [remote.id.clone()]);
+    service
+        .heartbeat_host(&host, &host.device.id, &boot)
+        .unwrap();
+    transaction(service.repository.as_ref(), true, |unit| {
+        assert!(!service.expire_remote_sessions(unit, &candidates)?);
+        assert!(service.remote_valid(unit, &remote)?);
+        Ok(())
+    })
+    .unwrap();
+
+    // Mutate one dependency at a time to keep both authorization paths aligned.
+    for (kind, id, field, value) in [
+        (
+            Kind::Credential,
+            remote.controller_auth.clone(),
+            "auth_revision",
+            json!(u64::MAX),
+        ),
+        (
+            Kind::Credential,
+            remote.controller_auth.clone(),
+            "expires_at",
+            json!(now() - chrono::Duration::seconds(1)),
+        ),
+        (Kind::User, viewer.user.id.clone(), "disabled", json!(true)),
+        (Kind::Host, host.device.id.clone(), "enabled", json!(false)),
+        (
+            Kind::Host,
+            host.device.id.clone(),
+            "boot",
+            json!("different-boot"),
+        ),
+        (
+            Kind::Grant,
+            remote.grant_id.clone(),
+            "revision",
+            json!(u64::MAX),
+        ),
+        (
+            Kind::Grant,
+            remote.grant_id.clone(),
+            "capabilities",
+            json!(0),
+        ),
+        (
+            Kind::Grant,
+            remote.grant_id.clone(),
+            "expires_at",
+            json!(now() - chrono::Duration::seconds(1)),
+        ),
+        (
+            Kind::Lease,
+            remote.controller_lease.clone(),
+            "peer_id",
+            json!("different-peer"),
+        ),
+        (
+            Kind::Lease,
+            remote.host_lease.clone(),
+            "ip",
+            json!("100.96.255.254"),
+        ),
+        (
+            Kind::Lease,
+            remote.host_lease.clone(),
+            "expires_at",
+            json!(now() - chrono::Duration::seconds(1)),
+        ),
+    ] {
+        let original = transaction(service.repository.as_ref(), true, |unit| {
+            let original = unit.get(kind, &id)?.unwrap();
+            let mut changed = original.clone();
+            changed[field] = value;
+            unit.put(kind, &id, &changed)?;
+            assert!(!service.remote_valid(unit, &remote)?, "{kind:?}.{field}");
+            Ok(original)
+        })
+        .unwrap();
+        assert_eq!(
+            service.invalid_remote_sessions().unwrap(),
+            [remote.id.clone()],
+            "{kind:?}.{field}"
+        );
+        transaction(service.repository.as_ref(), true, |unit| {
+            unit.put(kind, &id, &original)
+        })
+        .unwrap();
+    }
+
+    transaction(service.repository.as_ref(), true, |unit| {
+        unit.delete(Kind::Grant, &remote.grant_id)
+    })
+    .unwrap();
+    assert_eq!(
+        service.invalid_remote_sessions().unwrap(),
+        [remote.id.clone()]
+    );
+    service.sweep().unwrap();
+    let closed: RemoteSession = transaction(service.repository.as_ref(), false, |unit| {
+        get(unit, Kind::Remote, &remote.id)
+    })
+    .unwrap();
+    assert_eq!(closed.state, RemotePhase::Closed);
+    assert_eq!(closed.close_reason, "authorization_expired");
+    assert!(service.invalid_remote_sessions().unwrap().is_empty());
+}

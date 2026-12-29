@@ -108,7 +108,7 @@ impl Host {
                 tokio::select! {
                     _ = self.stop.cancelled() => return Ok(()),
                     update = Monitor::next(&mut monitor) => update.ok_or(Error::Cancelled)??,
-                    _ = ticker.tick() => if !self.options.active() { return Ok(()); },
+                    _ = ticker.tick() => self.options.check_active()?,
                     connection = &mut accepting => break connection,
                 }
             };
@@ -360,12 +360,13 @@ impl Host {
                             }
                             wire::COMMAND | wire::FILE_WRITE => enqueue_command(&commands, &channels, message).await?,
                             wire::RENEW => check_renewal(auth.as_ref().ok_or(Error::Protocol)?, &message.value()?)?,
-                            wire::CLOSE => break Ok(()),
+                            wire::CLOSE => break lifecycle::closed(&message),
                             _ => break Err(Error::Invalid("remote_unexpected_message")),
                         }
                     },
                     _ = ticker.tick() => {
-                        if !self.options.active() || !gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
+                        self.options.check_active()?;
+                        if !gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
                         if crate::clock::millis().saturating_sub(last_rx) > 15000 {
                             break Err(Error::Unavailable("remote_heartbeat_timeout"));
                         }
@@ -417,13 +418,24 @@ impl Host {
                 }
             }
         }.await;
+        let reason = result
+            .as_ref()
+            .err()
+            .filter(|error| !matches!(error, Error::Cancelled))
+            .map(lifecycle::status);
+        // Layout invalidation is local: the capture owner has already stopped.
+        // Flush its reason before interrupting a possibly partial media frame.
+        // Permission loss still revokes the gate immediately below.
+        if reason == Some("remote_display_changed") && gate.allows(CAP_VIEW) {
+            channels.close(reason).await;
+        }
         gate.set(0, 0);
         gate.stop.cancel();
         if let Some(task) = configuration {
             let _ = task.await;
         }
         drop(commands);
-        channels.stop().await;
+        channels.stop_with_reason(reason).await;
         inputs.join().await;
         let _ = tokio::task::block_in_place(|| worker.join());
         drop(monitor);

@@ -3,7 +3,14 @@ import UIKit
 
 extension ClientModel {
     func bindViewer() {
-        viewer.ended = { [weak self] in self?.viewerSource = nil; self?.viewingHost = nil }
+        viewer.ended = { [weak self] reason in
+            guard let self, self.viewing else { return }
+            self.viewerEnded = true
+            self.viewingHost = nil
+            self.textInput.interrupt()
+            self.updatePermissions(0)
+            self.viewerMessage = reason
+        }
         viewer.changed = { [weak self] text in self?.viewerMessage = text }
         textInput.changed = { [weak self] text in self?.viewerMessage = text }
         viewer.event = { [weak self] value, session, current in
@@ -23,26 +30,33 @@ extension ClientModel {
         if bits & ClientContract.view == 0 { videoStats = ""; picture = nil; picturePending = false }
         if bits & ClientContract.input == 0 { textInput.interrupt() }
     }
-    private func beginViewing(_ source: ViewerSource) {
+    private func beginViewing(_ target: ViewerTarget) {
         updatePermissions(0)
-        viewerSource = source
+        viewerTarget = target
+        viewerSource = target.source
+        viewerEnded = false
+        viewingHost = target.source == .site ? target.host : nil
         viewerMessage = "正在连接…"
+        viewer.control = target.control
+        queue.begin(viewer.start(site: target.site, host: target.host,
+                                 requestedCapabilities: target.permissions, direct: target.direct))
     }
     func viewDirect(_ invitation: String) {
         let value = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !viewing, directDevice.destination(value) != nil else {
             message = "请粘贴完整直连邀请"; return
         }
-        beginViewing(.direct)
-        viewer.control = nil
-        queue.begin(viewer.start(site: "", host: value, requestedCapabilities: directRequest, direct: directDevice))
+        beginViewing(.init(source: .direct, site: "", host: value, permissions: directRequest, control: nil, direct: directDevice))
         directRequest = ClientContract.view
     }
     func stopViewer() {
         guard viewing else { return }
         viewerSource = nil
+        viewerTarget = nil
+        viewerEnded = false
         viewingHost = nil
         viewerMessage = "已结束观看"
+        textInput.interrupt()
         viewer.stop()
         updatePermissions(0)
     }
@@ -51,15 +65,45 @@ extension ClientModel {
         if viewerSource == .site { stopViewer() }
     }
 
+    func suspendViewer() {
+        guard viewing, !viewerEnded else { return }
+        viewer.input(["type": "release"])
+        textInput.interrupt()
+        viewerEnded = true
+        viewingHost = nil
+        viewer.stop()
+        updatePermissions(0)
+        viewerMessage = "应用已进入后台或锁屏，已停止远控以保护隐私并释放资源。返回前台后可重新连接。"
+    }
+
+    func reconnectViewer() {
+        guard viewerEnded, let target = viewerTarget else { return }
+        if target.source == .site {
+            guard target.site == selected, remoteReady, let request = remoteRequest else {
+                viewerMessage = "请先恢复站点网络，再重新连接。"
+                return
+            }
+            beginViewing(.init(source: .site, site: target.site, host: target.host,
+                               permissions: target.permissions, control: request, direct: nil))
+        } else {
+            beginViewing(target)
+        }
+    }
+
+    func setRemoteVisible(_ visible: Bool) {
+        if !visible {
+            viewer.input(["type": "release"])
+            textInput.interrupt()
+        }
+        viewer.media.setPresenting(visible)
+    }
+
     func view(_ host: HostItem) {
         guard !viewing, host.ready, remoteReady, host == directory.selection,
               !directory.loading, directory.error.isEmpty, let request = remoteRequest else { return }
         let permissions = directory.permissions & UInt32(host.capabilities)
         directory.select(nil)
-        beginViewing(.site)
-        viewingHost = host.id
-        viewer.control = request
-        queue.begin(viewer.start(site: selected, host: host.id, requestedCapabilities: permissions))
+        beginViewing(.init(source: .site, site: selected, host: host.id, permissions: permissions, control: request, direct: nil))
     }
 
     private func exchangeEvent(_ value: [String: Any], session: UInt64, current: Bool) {

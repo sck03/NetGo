@@ -134,11 +134,17 @@ impl Host {
         ))
     }
     pub fn active(&self) -> bool {
-        self.login.active(&self.runtime)
-            && match &self.desktop {
-                Desktop::Wayland(grant) => grant.active(),
-                Desktop::X11(screen) => screen.active(),
-            }
+        self.check_active().is_ok()
+    }
+    pub fn check_active(&self) -> Result<()> {
+        if !self.login.active(&self.runtime) {
+            return Err(Error::Cancelled);
+        }
+        match &self.desktop {
+            Desktop::Wayland(grant) if !grant.active() => Err(capture_error()),
+            Desktop::Wayland(_) => Ok(()),
+            Desktop::X11(screen) => screen.check_active(),
+        }
     }
     pub fn display(&self) -> Display {
         match &self.desktop {

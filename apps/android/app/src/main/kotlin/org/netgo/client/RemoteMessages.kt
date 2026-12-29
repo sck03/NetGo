@@ -138,6 +138,7 @@ fun remoteAccessMessage(code: String): String = when (code) {
     "remote_client_failed" -> "无法启动远程桌面，请检查连接设置"
     "remote_host_failed" -> "无法启动桌面共享，请检查本机地址与权限"
     "remote_capture_unavailable" -> "无法采集桌面，请检查屏幕录制权限和桌面状态"
+    "remote_display_changed" -> "主机显示器配置已变化，共享已停止。请在主机重新选择屏幕后开启共享并重新连接"
     "remote_closed" -> "连接已关闭"
     "remote_disconnected" -> "远程桌面已结束"
     "remote_host_busy" -> "对方正在使用远程桌面，请稍后刷新"

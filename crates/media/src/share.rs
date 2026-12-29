@@ -23,6 +23,7 @@ pub struct Share {
     tx: SyncSender<Command>,
     packets: Mutex<Option<Receiver<Packet>>>,
     live: Arc<AtomicBool>,
+    failure: Arc<Mutex<Option<String>>>,
     caps: u32,
 }
 
@@ -78,6 +79,8 @@ impl Share {
         let (tx, rx) = mpsc::sync_channel::<Command>(8);
         let (ready, started) = mpsc::sync_channel(1);
         let live = Arc::new(AtomicBool::new(true));
+        let failure = Arc::new(Mutex::new(None));
+        let failed = failure.clone();
         let running = live.clone();
         std::thread::Builder::new()
             .name("netgo-capture".into())
@@ -102,7 +105,14 @@ impl Share {
                     active_quality,
                     codec: None,
                 };
-                if !allowed() || !state.host.active() || ready.send(Ok(actual)).is_err() {
+                if !allowed() {
+                    return;
+                }
+                if let Err(error) = state.host.check_active() {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+                if ready.send(Ok(actual)).is_err() {
                     return;
                 }
                 let mut check = Instant::now();
@@ -110,7 +120,12 @@ impl Share {
                 while running.load(Ordering::Acquire) && allowed() {
                     let now = Instant::now();
                     if now >= check {
-                        if !state.host.active() {
+                        if let Err(error) = state.host.check_active() {
+                            if !matches!(error, Error::Cancelled)
+                                && let Ok(mut failure) = failed.lock()
+                            {
+                                *failure = Some(error.to_string());
+                            }
                             break;
                         }
                         check = now + Duration::from_millis(100);
@@ -141,6 +156,7 @@ impl Share {
             tx,
             packets: Mutex::default(),
             live,
+            failure,
             caps: actual,
         })
     }
@@ -152,13 +168,28 @@ impl Share {
         self.live.load(Ordering::Acquire)
     }
 
+    pub fn check_active(&self) -> Result<()> {
+        // The owner stores its reason before WorkerGuard publishes live=false.
+        if self.active() {
+            Ok(())
+        } else {
+            Err(self.failure())
+        }
+    }
+
+    fn failure(&self) -> Error {
+        self.failure
+            .lock()
+            .ok()
+            .and_then(|failure| failure.as_ref().map(|code| Error::remote(code)))
+            .unwrap_or(Error::Cancelled)
+    }
+
     fn call<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Session) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        if !self.active() {
-            return Err(Error::Cancelled);
-        }
+        self.check_active()?;
         let (tx, rx) = mpsc::sync_channel(1);
         self.tx
             .try_send(Box::new(move |session| {
@@ -196,7 +227,10 @@ impl Share {
         match rx.as_ref().ok_or_else(capture_error)?.try_recv() {
             Ok(result) => result.map(Some),
             Err(mpsc::TryRecvError::Empty) => Ok(None),
-            Err(_) => Err(capture_error()),
+            Err(_) => Err(match self.failure() {
+                Error::Cancelled => capture_error(),
+                error => error,
+            }),
         }
     }
     pub fn keyframe(&self) {

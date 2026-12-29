@@ -3,7 +3,7 @@ import NetGoApple
 
 final class RemoteViewer {
     var drained: (@MainActor (UInt64) -> Void)?
-    var ended: (@MainActor () -> Void)?
+    var ended: (@MainActor (String) -> Void)?
     static let textLimit = Int(ng_remote_input_text_limit())
     let media = MediaPlayer()
     private let lock = NSLock()
@@ -26,6 +26,8 @@ final class RemoteViewer {
     var permissionsChanged: (@MainActor (UInt32) -> Void)?
     private var site = ""
     private var capabilities: UInt32 = 0
+    private var terminalStatus: String?
+    private var endMessage = remoteAccessMessage("remote_disconnected")
 
     // These callbacks arrive serially from run(). Change permissions in place
     // so an audio/input revocation never discards the current picture.
@@ -53,6 +55,21 @@ final class RemoteViewer {
         DispatchQueue.main.async { if self.current(epoch) { self.changed?(message) } }
     }
 
+    // Native status callbacks are serial. Keep the first specific failure when
+    // a transport close follows it, so the recovery screen explains the cause.
+    private func status(_ code: String) {
+        let message = remoteAccessMessage(code)
+        switch code {
+        case "remote_connected", "remote_waiting_consent": break
+        case "remote_closed", "remote_disconnected": endMessage = message
+        default:
+            if terminalStatus == nil {
+                terminalStatus = message == code ? remoteAccessMessage("remote_failed") : message
+            }
+        }
+        report(terminalStatus ?? message)
+    }
+
     func start(site: String, host: String, requestedCapabilities: UInt32, direct: DirectDevice? = nil) -> UInt64 {
         stop()
         let selectedControl = control
@@ -62,6 +79,8 @@ final class RemoteViewer {
             guard generation == requested else { lock.unlock(); return }
             running = true
             sessionGeneration = requested
+            terminalStatus = nil
+            endMessage = remoteAccessMessage("remote_disconnected")
             media.start()
             ng_remote_input_clear(inputs)
             lock.unlock()
@@ -138,7 +157,7 @@ final class RemoteViewer {
             }
             options.status = { ctx, code in
                 let viewer = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
-                viewer.report(remoteAccessMessage(String(cString: code!)))
+                viewer.status(String(cString: code!))
             }
             var created: OpaquePointer?
             let result: Int32
@@ -150,7 +169,9 @@ final class RemoteViewer {
                 _ = ng_remote_client_run(created)
                 lock.lock(); client = nil; lock.unlock(); ng_remote_client_destroy(created)
             } else {
-                DispatchQueue.main.async { if self.current(requested) { self.changed?("无法连接，请检查邀请或主机信息") } }
+                let message = "无法连接，请检查邀请或主机信息"
+                terminalStatus = message
+                report(message)
             }
             lock.withLock {
                 running = false
@@ -159,9 +180,10 @@ final class RemoteViewer {
             }
             media.stop()
             sessionControl = nil
+            let reason = terminalStatus ?? endMessage
             DispatchQueue.main.async {
                 self.drained?(requested)
-                if self.current(requested) { self.permissionsChanged?(0); self.ended?() }
+                if self.current(requested) { self.permissionsChanged?(0); self.ended?(reason) }
             }
         }
         return requested
@@ -180,9 +202,8 @@ final class RemoteViewer {
             ng_remote_input_push(inputs, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), bytes.count) == 0
         }
     }
-    func key(_ code: Int) -> Bool {
-        let events: [[String:Any]] = [["type":"key","code":code,"down":true],["type":"key","code":code,"down":false]]
-        return input(events)
+    func key(_ codes: [Int]) -> Bool {
+        input(RemoteKeys.chord(codes))
     }
     @discardableResult func command(_ value:[String:Any]) -> Bool {
         let accepted: Bool = {

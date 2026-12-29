@@ -78,6 +78,8 @@ internal class RemoteTransfers(
     fun uploadSelected(uri: Uri?) {
         if (!selecting) return
         selecting = false
+        // The picker may return after timeout, permission revocation or teardown.
+        if (!scope.isActive || capabilities and ClientContract.upload == 0) return
         if (uri != null) upload.prepare { accept -> stageRemoteUpload(context, uri, accept) }
     }
 

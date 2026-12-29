@@ -267,11 +267,7 @@ impl Service {
         if !device.peer_id.is_empty() {
             unit.delete(Kind::Peer, &device.peer_id)?;
         }
-        self.close_remote_matching(
-            unit,
-            |r| r.host_id == id || r.controller_id == id,
-            "device_removed",
-        )?;
+        self.close_remote_sessions(unit, netgo_store::RemoteScope::Device(id), "device_removed")?;
         loop {
             let grants = unit.select(Selection::Grants {
                 after: "",

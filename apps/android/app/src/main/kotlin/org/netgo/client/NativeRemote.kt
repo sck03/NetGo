@@ -65,7 +65,7 @@ class NativeRemote internal constructor(private val site: String, private val ho
     fun send(value: JSONObject): Boolean = sendInput(value.toString())
     fun key(vararg codes: Int): Boolean {
         val batch = JSONArray()
-        fun event(code: Int, down: Boolean) = JSONObject().put("type", "key").put("code", code).put("down", down).put("extended", code in 33..40 || code == 45 || code == 46 || code == 91 || code == 92)
+        fun event(code: Int, down: Boolean) = JSONObject().put("type", "key").put("code", code).put("down", down).put("extended", remoteKeyExtended(code))
         for (code in codes) batch.put(event(code, true))
         for (code in codes.reversed()) batch.put(event(code, false))
         return sendInput(batch.toString())
@@ -102,7 +102,7 @@ class NativeRemote internal constructor(private val site: String, private val ho
     @Keep fun onVideo(bytes: ByteArray, stamp: Long): Int = try {
         if (active) decoder?.write(bytes, stamp) ?: -1 else -1
     } catch (_: Exception) { -1 }
-    @Keep fun onAudio(bytes: ByteArray): Boolean = active && sound?.write(bytes) == true
+    @Keep fun onAudio(bytes: ByteArray): Boolean = active && (!presenting || sound?.write(bytes) == true)
     @Keep fun onStatus(code: String) {
         if (!active) return
         val message = remoteAccessMessage(code)

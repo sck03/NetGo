@@ -14,7 +14,7 @@ mod linux {
             net::{UnixListener, UnixStream},
         },
         path::PathBuf,
-        process::{Command, Stdio},
+        process::{Command, Output},
     };
     #[derive(Parser)]
     #[command(version)]
@@ -24,25 +24,13 @@ mod linux {
         #[arg(long)]
         allow_uid: Option<u32>,
     }
+    fn run(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        let mut command = Command::new(program);
+        command.args(args);
+        netgo_platform::process::run(command, input, Duration::from_secs(2))
+    }
     fn run_nft(script: &str) -> Result<()> {
-        let mut child = Command::new("nft")
-            .args(["-f", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or(Error::Platform("nft input unavailable".into()))?
-            .write_all(script.as_bytes())?;
-        let output = child.wait_with_output()?;
-        if !output.status.success() {
-            return Err(Error::Platform(
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            ));
-        }
-        Ok(())
+        run("nft", &["-f", "-"], Some(script.as_bytes())).map(|_| ())
     }
     fn credential(stream: &UnixStream) -> Result<u32> {
         use std::os::fd::AsRawFd;
@@ -83,8 +71,9 @@ mod linux {
         if config.bypass.enabled {
             let gateway = &config.bypass.gateway;
             let table = "51820";
-            let route = Command::new("ip")
-                .args([
+            run(
+                "ip",
+                &[
                     "route",
                     "replace",
                     "default",
@@ -94,21 +83,18 @@ mod linux {
                     &config.lan_interface,
                     "table",
                     table,
-                ])
-                .status()?;
-            if !route.success() {
-                return Err(Error::Platform("bypass_route_failed".into()));
-            }
-            let status = Command::new("ip").args(["rule", "show"]).output()?;
+                ],
+                None,
+            )?;
+            let status = run("ip", &["rule", "show"], None)?;
             if !String::from_utf8_lossy(&status.stdout).contains("51820") {
-                let status = Command::new("ip")
-                    .args([
+                run(
+                    "ip",
+                    &[
                         "rule", "add", "priority", "18500", "fwmark", "51820", "lookup", table,
-                    ])
-                    .status()?;
-                if !status.success() {
-                    return Err(Error::Platform("bypass_rule_failed".into()));
-                }
+                    ],
+                    None,
+                )?;
             }
         }
         let socket = &config.helper_socket;
@@ -153,14 +139,13 @@ mod linux {
                     config.interface.as_str(),
                 )))
             {
-                let status = Command::new("ip")
-                    .args([
+                run(
+                    "ip",
+                    &[
                         "route", "replace", &cidr, "dev", interface, "table", "51820",
-                    ])
-                    .status()?;
-                if !status.success() {
-                    return Err(Error::Platform("bypass_local_route_failed".into()));
-                }
+                    ],
+                    None,
+                )?;
             }
         }
 

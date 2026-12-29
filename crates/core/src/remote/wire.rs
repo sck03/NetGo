@@ -474,21 +474,33 @@ impl Channels {
                 mpsc::error::SendTimeoutError::Closed(_) => Error::Cancelled,
             })
     }
-    pub async fn stop(mut self) {
-        if self
-            .urgent
-            .try_send(Message {
+    /// Complete the final control frame while the caller's grant is still live.
+    /// Revoking a partially written media frame must reset the stream instead.
+    pub async fn close(&mut self, reason: Option<&str>) {
+        let close = reason
+            .and_then(|code| Message::json(CLOSE, &serde_json::json!({"error":code})).ok())
+            .unwrap_or(Message {
                 kind: CLOSE,
                 body: vec![],
-            })
+            });
+        if self
+            .urgent
+            .send_timeout(close, Duration::from_millis(250))
+            .await
             .is_ok()
             && let Some(writer) = self.tasks.last_mut()
-            && tokio::time::timeout(Duration::from_millis(100), writer)
+            && tokio::time::timeout(Duration::from_millis(250), writer)
                 .await
                 .is_ok()
         {
             self.tasks.pop();
         }
+    }
+    pub async fn stop(self) {
+        self.stop_with_reason(None).await;
+    }
+    pub async fn stop_with_reason(mut self, reason: Option<&str>) {
+        self.close(reason).await;
         for task in self.tasks.drain(..) {
             task.abort();
             let _ = task.await;

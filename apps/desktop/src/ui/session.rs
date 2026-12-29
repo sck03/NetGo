@@ -1,6 +1,7 @@
 //! A viewer owns its input focus and render resources. The workspace owns the job,
 //! so closing this window never terminates a concurrent local share.
 mod input;
+mod keys;
 mod settings;
 use super::*;
 use std::sync::Weak;

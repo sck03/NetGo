@@ -27,25 +27,29 @@ impl SessionWindow {
     }
     pub(super) fn modifiers(&mut self, keys: &Modifiers) {
         let mut current = 0u32;
-        for (bit, pressed, code) in [
-            (1, keys.control, 17),
-            (2, keys.alt, 18),
-            (4, keys.shift, 16),
-            (8, keys.platform, 91),
+        // GPUI exposes aggregate modifiers. Use explicit left-side VKs and
+        // mark the platform key extended, as mobile viewers do.
+        for (bit, pressed, code, extended) in [
+            (1, keys.control, 162, false),
+            (2, keys.alt, 164, false),
+            (4, keys.shift, 160, false),
+            (8, keys.platform, 91, true),
         ] {
             if pressed {
                 current |= bit;
             }
             if (self.modifiers & bit != 0) != pressed {
-                self.send_input(json!({"type":"key","code":code,"down":pressed}));
+                self.send_input(
+                    json!({"type":"key","code":code,"down":pressed,"extended":extended}),
+                );
             }
         }
         self.modifiers = current;
     }
     pub(super) fn key(&mut self, event: &Keystroke, down: bool) {
         self.modifiers(&event.modifiers);
-        if let Some(code) = keycode(&event.key) {
-            self.send_input(json!({"type":"key","code":code,"down":down}));
+        if let Some((code, extended)) = keys::keycode(&event.key) {
+            self.send_input(json!({"type":"key","code":code,"down":down,"extended":extended}));
         }
     }
     pub(super) fn coordinates(&self, position: Point<Pixels>) -> Option<(u32, u32)> {

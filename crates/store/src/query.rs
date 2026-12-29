@@ -11,8 +11,38 @@ CREATE INDEX IF NOT EXISTS lease_device ON vpn_leases(device_id,expires_ms);
 CREATE INDEX IF NOT EXISTS client_devices ON devices(owner) WHERE coalesce(json_extract(data,'$.client_type'),'')!='admin';
 CREATE INDEX IF NOT EXISTS live_controller_sessions ON remote_sessions(live_controller) WHERE state!='closed';
 CREATE INDEX IF NOT EXISTS live_user_sessions ON remote_sessions(owner,expires_ms) WHERE state!='closed';
+CREATE INDEX IF NOT EXISTS live_grant_sessions ON remote_sessions(json_extract(data,'$.grant_id')) WHERE state!='closed';
+CREATE INDEX IF NOT EXISTS live_controller_lease ON remote_sessions(json_extract(data,'$.controller_lease')) WHERE state!='closed';
+CREATE INDEX IF NOT EXISTS live_host_lease ON remote_sessions(json_extract(data,'$.host_lease')) WHERE state!='closed';
+CREATE INDEX IF NOT EXISTS operation_owner_expiry ON operations(owner,expires_ms);
 CREATE INDEX IF NOT EXISTS grant_host ON remote_grants(host,id);
 CREATE INDEX IF NOT EXISTS history_cursor ON remote_sessions(replace(json_extract(data,'$.created_at'),'Z','+00:00') DESC,id DESC) WHERE state='closed';";
+
+pub const REMOTE_CHECK_BATCH: usize = 256;
+
+const REMOTE_CHECKS: &str = "SELECT json_object(
+    'remote',json(r.data),'credential',json(c.data),'controller',json(u.data),
+    'controller_device',json(d.data),'host',json(h.data),'host_device',json(hd.data),
+    'host_user',json(hu.data),'grant',json(g.data),
+    'controller_lease',json(cl.data),'host_lease',json(hl.data))
+    FROM remote_sessions r
+    LEFT JOIN credentials c ON c.id=json_extract(r.data,'$.controller_auth')
+    LEFT JOIN users u ON u.id=c.owner
+    LEFT JOIN devices d ON d.id=c.device_id
+    LEFT JOIN hosts h ON h.id=r.host
+    LEFT JOIN devices hd ON hd.id=h.id
+    LEFT JOIN users hu ON hu.id=hd.owner
+    LEFT JOIN remote_grants g ON g.id=json_extract(r.data,'$.grant_id')
+    LEFT JOIN vpn_leases cl ON cl.id=json_extract(r.data,'$.controller_lease')
+    LEFT JOIN vpn_leases hl ON hl.id=json_extract(r.data,'$.host_lease')";
+
+pub enum RemoteScope<'a> {
+    Id(&'a str),
+    Device(&'a str),
+    Owner(&'a str),
+    Grant(&'a str),
+    Leases(&'a [String]),
+}
 
 pub enum Selection<'a> {
     Account {
@@ -74,8 +104,13 @@ pub enum Selection<'a> {
         ids: &'a [String],
     },
     PermanentAdmins,
-    DeviceIds {
+    OperationCount {
         owner: &'a str,
+        now_ms: i64,
+    },
+    ExpiredOperations {
+        owner: &'a str,
+        now_ms: i64,
     },
     ResourceUsers {
         id: &'a str,
@@ -92,7 +127,15 @@ pub enum Selection<'a> {
         host: Option<&'a str>,
         owner: Option<&'a str>,
     },
-    Live,
+    RemoteMatching {
+        scope: RemoteScope<'a>,
+    },
+    RemoteCheckPage {
+        after: &'a str,
+    },
+    RemoteChecks {
+        ids: &'a [String],
+    },
     HostReservation {
         host: &'a str,
     },
@@ -213,7 +256,8 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
              WHERE r.state!='closed' AND r.expires_ms>?1 AND (?2 IS NULL OR r.live_controller=?2 OR r.host=?2)
              ORDER BY r.id",params![now_ms,device]),
         Selection::PermanentAdmins => rows("SELECT data FROM users WHERE json_extract(data,'$.role')='admin' AND expires_ms=?",params![zero_time().timestamp_millis()]),
-        Selection::DeviceIds {owner} => rows("SELECT json_quote(id) FROM devices WHERE owner=? AND coalesce(json_extract(data,'$.client_type'),'')!='admin'",params![owner]),
+        Selection::OperationCount {owner,now_ms} => rows("SELECT CAST(count(*) AS TEXT) FROM operations WHERE owner=? AND expires_ms>?",params![owner,now_ms]),
+        Selection::ExpiredOperations {owner,now_ms} => rows("SELECT json_quote(id) FROM operations WHERE owner=? AND expires_ms<=?",params![owner,now_ms]),
         Selection::OccupiedIps => rows("SELECT json_quote(json_extract(data,'$.ip')) FROM peers",params![]),
         Selection::ResourceUsers {id} => rows("SELECT data FROM users WHERE EXISTS (SELECT 1 FROM json_each(data,'$.resources') WHERE value=?)",params![id]),
         Selection::Hosts {
@@ -264,9 +308,20 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
             "SELECT data FROM remote_sessions WHERE state!='closed' AND (host=?1 OR owner=?2)",
             params![host,owner],
         ),
-        Selection::Live => rows(
-            "SELECT data FROM remote_sessions WHERE state!='closed'",
-            params![],
+        Selection::RemoteMatching { scope } => match scope {
+            RemoteScope::Id(id) => rows("SELECT data FROM remote_sessions WHERE state!='closed' AND id=?",params![id]),
+            RemoteScope::Device(id) => rows("SELECT data FROM remote_sessions WHERE state!='closed' AND (live_controller=?1 OR host=?1)",params![id]),
+            RemoteScope::Owner(id) => rows("SELECT data FROM remote_sessions WHERE state!='closed' AND (owner=?1 OR host IN (SELECT id FROM devices WHERE owner=?1))",params![id]),
+            RemoteScope::Grant(id) => rows("SELECT data FROM remote_sessions WHERE state!='closed' AND json_extract(data,'$.grant_id')=?",params![id]),
+            RemoteScope::Leases(ids) => rows("SELECT data FROM remote_sessions WHERE state!='closed' AND (json_extract(data,'$.controller_lease') IN (SELECT value FROM json_each(?1)) OR json_extract(data,'$.host_lease') IN (SELECT value FROM json_each(?1)))",params![serde_json::to_string(ids)?]),
+        },
+        Selection::RemoteCheckPage { after } => rows(
+            &format!("{REMOTE_CHECKS} WHERE r.state!='closed' AND r.host>? ORDER BY r.host LIMIT {REMOTE_CHECK_BATCH}"),
+            params![after],
+        ),
+        Selection::RemoteChecks { ids } => rows(
+            &format!("{REMOTE_CHECKS} WHERE r.id IN (SELECT value FROM json_each(?)) AND r.state!='closed'"),
+            params![serde_json::to_string(ids)?],
         ),
         // remote_host_active is unique for unclosed rows. Use it as a stable
         // cursor without scanning unrelated hosts or retained history.
@@ -308,6 +363,178 @@ mod tests {
     use super::*;
     use crate::{Sqlite, transaction};
     use serde_json::json;
+
+    #[test]
+    fn revocations_target_both_roles_and_include_expired_reservations() {
+        let db = Sqlite::open(&crate::tests::path("revocations")).unwrap();
+        transaction(&db, true, |unit| {
+            for id in ["a", "b"] {
+                unit.put(Kind::User, id, &json!({"id":id}))?;
+            }
+            for (id, owner) in [
+                ("own-host", "a"),
+                ("own-controller", "a"),
+                ("other-1", "b"),
+                ("other-2", "b"),
+                ("other-3", "b"),
+                ("expired", "b"),
+                ("closed-host", "b"),
+            ] {
+                unit.put(Kind::Device, id, &json!({"user_id":owner}))?;
+                unit.put(Kind::Host, id, &json!({"id":id}))?;
+            }
+            for (
+                id,
+                host,
+                controller,
+                owner,
+                state,
+                grant,
+                controller_lease,
+                host_lease,
+                expires,
+            ) in [
+                (
+                    "controller-owned",
+                    "other-1",
+                    "own-controller",
+                    "a",
+                    "active",
+                    "ga",
+                    "ca",
+                    "ha",
+                    "2030-01-01T00:00:00Z",
+                ),
+                (
+                    "host-owned",
+                    "own-host",
+                    "other-2",
+                    "b",
+                    "issued",
+                    "gb",
+                    "cb",
+                    "hb",
+                    "2030-01-01T00:00:00Z",
+                ),
+                (
+                    "unrelated",
+                    "other-3",
+                    "other-2",
+                    "b",
+                    "active",
+                    "gc",
+                    "cc",
+                    "hc",
+                    "2030-01-01T00:00:00Z",
+                ),
+                (
+                    "expired",
+                    "expired",
+                    "other-2",
+                    "b",
+                    "issued",
+                    "gd",
+                    "cd",
+                    "hd",
+                    "2020-01-01T00:00:00Z",
+                ),
+                (
+                    "closed",
+                    "closed-host",
+                    "own-controller",
+                    "a",
+                    "closed",
+                    "ga",
+                    "ca",
+                    "ha",
+                    "2030-01-01T00:00:00Z",
+                ),
+            ] {
+                unit.put(
+                    Kind::Remote,
+                    id,
+                    &json!({
+                        "id":id, "host_id":host, "controller_id":controller, "user_id":owner,
+                        "state":state, "grant_id":grant, "controller_lease":controller_lease,
+                        "host_lease":host_lease, "expires_at":expires,
+                    }),
+                )?;
+            }
+            let lease_ids = ["ca".into(), "hb".into()];
+            let ids = |scope| -> Result<Vec<String>> {
+                let mut ids: Vec<String> = unit
+                    .select(Selection::RemoteMatching { scope })?
+                    .into_iter()
+                    .map(|row| row["id"].as_str().unwrap().to_owned())
+                    .collect();
+                ids.sort();
+                Ok(ids)
+            };
+            assert_eq!(
+                ids(RemoteScope::Owner("a"))?,
+                ["controller-owned", "host-owned"]
+            );
+            assert_eq!(
+                ids(RemoteScope::Device("own-controller"))?,
+                ["controller-owned"]
+            );
+            assert_eq!(ids(RemoteScope::Device("own-host"))?, ["host-owned"]);
+            assert_eq!(ids(RemoteScope::Grant("ga"))?, ["controller-owned"]);
+            assert_eq!(
+                ids(RemoteScope::Leases(&lease_ids))?,
+                ["controller-owned", "host-owned"]
+            );
+            assert_eq!(ids(RemoteScope::Device("expired"))?, ["expired"]);
+            assert!(ids(RemoteScope::Id("closed"))?.is_empty());
+            assert!(ids(RemoteScope::Leases(&[]))?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn remote_check_pages_are_bounded_and_preserve_missing_dependencies() {
+        let db = Sqlite::open(&crate::tests::path("remote-checks")).unwrap();
+        transaction(&db, true, |unit| {
+            unit.put(Kind::User, "u", &json!({"id":"u"}))?;
+            unit.put(Kind::Device, "controller", &json!({"user_id":"u"}))?;
+            for index in 0..=REMOTE_CHECK_BATCH {
+                let host = format!("h{index:04}");
+                let id = format!("r{index:04}");
+                unit.put(Kind::Device, &host, &json!({"user_id":"u"}))?;
+                unit.put(Kind::Host, &host, &json!({"id":host}))?;
+                unit.put(
+                    Kind::Remote,
+                    &id,
+                    &json!({
+                        "id":id, "user_id":"u", "host_id":host, "controller_id":"controller",
+                        "state":"issued", "controller_auth":"missing", "grant_id":"missing",
+                        "controller_lease":"missing", "host_lease":"missing",
+                    }),
+                )?;
+            }
+            let first = unit.select(Selection::RemoteCheckPage { after: "" })?;
+            assert_eq!(first.len(), REMOTE_CHECK_BATCH);
+            assert_eq!(first[0]["remote"]["id"], "r0000");
+            assert!(first[0]["credential"].is_null());
+            assert!(first[0]["grant"].is_null());
+            assert!(first[0]["controller_lease"].is_null());
+            assert_eq!(first[0]["host"]["id"], "h0000");
+            assert_eq!(first[0]["host_user"]["id"], "u");
+            let after = first.last().unwrap()["remote"]["host_id"].as_str().unwrap();
+            let second = unit.select(Selection::RemoteCheckPage { after })?;
+            assert_eq!(second.len(), 1);
+            assert_eq!(second[0]["remote"]["id"], "r0256");
+            let selected = unit.select(Selection::RemoteChecks {
+                ids: &["r0001".into(), "missing".into()],
+            })?;
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0]["remote"]["id"], "r0001");
+            Ok(())
+        })
+        .unwrap();
+    }
+
     #[test]
     fn catalog_filters_before_paging_and_counts_distinct_impact() {
         let db = Sqlite::open(&crate::tests::path("catalog")).unwrap();

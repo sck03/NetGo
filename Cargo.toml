@@ -11,7 +11,7 @@ publish = false
 [workspace.dependencies]
 netgo-domain = { path = "crates/domain" }
 netgo-store = { path = "crates/store" }
-netgo-core = { path = "crates/core" }
+netgo-core = { path = "crates/core", default-features = false }
 netgo-platform = { path = "crates/platform" }
 netgo-network = { path = "crates/network" }
 netgo-media = { path = "crates/media" }

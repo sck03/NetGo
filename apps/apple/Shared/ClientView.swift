@@ -22,6 +22,7 @@ struct ClientView: View {
     @State private var importing = false
     @State private var uploadEpoch: UInt64?
     @State private var page = ClientPage.devices
+    @State private var wakeOwner = UUID()
 
     var body: some View {
         Group {
@@ -53,18 +54,33 @@ struct ClientView: View {
         .tint(RemotePalette.accent)
         .scrollDismissesKeyboard(.interactively)
         .onAppear {
-            model.setVisible(scenePhase == .active)
+            updateVisibility()
             model.directory.setVisible(scenePhase == .active && page == .devices && !model.viewing)
         }
         .onDisappear {
             model.setVisible(false)
+            model.setRemoteVisible(false)
+            RemoteScreenAwake.set(wakeOwner, enabled: false)
             model.directory.setVisible(false)
         }
-        .onChange(of: scenePhase) { _, value in model.setVisible(value == .active) }
+        .onChange(of: scenePhase) { _, _ in updateVisibility() }
+        .onChange(of: importing) { _, _ in updateVisibility() }
+        .onChange(of: model.viewing) { _, _ in updateVisibility() }
+        .onChange(of: model.viewerEnded) { _, _ in updateVisibility() }
         .onChange(of: scenePhase == .active && page == .devices && !model.viewing) { _, visible in
             model.directory.setVisible(visible)
         }
         .modifier(ClientImport(model: model, importing: $importing, uploadEpoch: uploadEpoch))
+    }
+
+    private func updateVisibility() {
+        let active = scenePhase == .active
+        model.setVisible(active)
+        model.setRemoteVisible(active && !importing)
+        RemoteScreenAwake.set(wakeOwner, enabled: active && !importing && model.viewing && !model.viewerEnded)
+        // Native file selection and temporary inactive states preserve the
+        // session. A real background/lock transition always stops the viewer.
+        if scenePhase == .background { model.suspendViewer() }
     }
 
     @ViewBuilder private func content(_ item: ClientPage) -> some View {

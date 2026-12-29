@@ -346,6 +346,49 @@ async fn removing_input_keeps_the_picture_without_restoring_access() {
     assert_eq!(*context.formats.lock().unwrap(), [Codec::H264 as u32]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_terminal_reason_reaches_the_viewer_over_tls() {
+    use super::wire::*;
+    let identity = Identity::new([1; 32]);
+    let listener = Listener::bind("127.0.0.1:0".parse().unwrap(), &identity.key, true)
+        .await
+        .unwrap();
+    let context = Context::new();
+    let viewer = Viewer::new(
+        unsafe { client_options(&context, 1).adapter() }.unwrap(),
+        ViewerMode::Direct {
+            identity: Identity::new([2; 32]),
+            endpoint: listener.address().unwrap(),
+            key: identity.key.verifying_key().to_bytes(),
+        },
+    )
+    .unwrap();
+    let peer = async {
+        let mut stream = listener.accept().await.unwrap().stream;
+        assert_eq!(receive(&mut stream).await.unwrap().kind, HELLO);
+        send(
+            &mut stream,
+            &Message::json(
+                ACCEPTED,
+                &json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":1}),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        wait(|| !context.formats.lock().unwrap().is_empty()).await;
+        let mut channels = Channels::authorized(stream, std::sync::Arc::new(|_| true));
+        channels.close(Some("remote_display_changed")).await;
+        channels.stop().await;
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(viewer.run(), peer)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err().to_string(), "remote_display_changed");
+}
+
 // Synthetic access units exercise the wire and ABI. The media crate tests actual codecs.
 async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool, exchange: bool) {
     let mut server_context = Context::new();
