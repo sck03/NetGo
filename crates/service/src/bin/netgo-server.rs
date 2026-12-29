@@ -1,6 +1,6 @@
 use clap::Parser;
 use netgo_service::{certificates::TlsIdentity, http, operations};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{future::IntoFuture, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
@@ -48,8 +48,17 @@ impl axum::serve::Listener for TlsListener {
         self.listener.local_addr()
     }
 }
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    // Blocking OS/database work cannot be aborted by dropping an async task.
+    runtime.shutdown_timeout(Duration::from_secs(3));
+    result
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -68,6 +77,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         handshakes: tokio::task::JoinSet::new(),
     };
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
+    let final_stop = stop.clone();
+    let mut draining = stop.subscribe();
     let mut link_stop = stop.subscribe();
     let uplink = tokio::spawn(async move {
         if let Some(link) = link {
@@ -94,11 +105,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = tokio::signal::ctrl_c().await;
         let _ = stop.send(true);
     };
-    axum::serve(listener, http::router(service.clone()))
+    let server = axum::serve(listener, http::router(service.clone()))
         .with_graceful_shutdown(shutdown)
-        .await?;
-    uplink.await?;
-    task.await?;
-    let _ = service.gate.fail_closed();
+        .into_future();
+    tokio::pin!(server);
+    let result = tokio::select! {
+        result = &mut server => result,
+        _ = draining.changed() => match tokio::time::timeout(Duration::from_secs(10), &mut server).await {
+            Ok(result) => result,
+            Err(_) => { tracing::warn!("HTTP shutdown drain timed out"); Ok(()) }
+        }
+    };
+    let _ = final_stop.send(true);
+    tokio::join!(finish(uplink, "uplink"), finish(task, "expiry sweep"));
+    let gate = service.gate.clone();
+    let closed = tokio::task::spawn_blocking(move || gate.fail_closed());
+    match tokio::time::timeout(Duration::from_secs(3), closed).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error))) => tracing::warn!(%error, "gateway shutdown failed"),
+        Ok(Err(error)) => tracing::warn!(%error, "gateway shutdown worker stopped"),
+        Err(_) => tracing::warn!("gateway shutdown timed out"),
+    }
+    result?;
     Ok(())
+}
+
+async fn finish(mut task: tokio::task::JoinHandle<()>, name: &str) {
+    match tokio::time::timeout(Duration::from_secs(3), &mut task).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, task=name, "background task stopped"),
+        Err(_) => {
+            tracing::warn!(task = name, "background shutdown timed out");
+            task.abort();
+        }
+    }
 }

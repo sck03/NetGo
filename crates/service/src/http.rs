@@ -13,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::any,
 };
+mod admission;
 mod routes;
 mod views;
 use netgo_domain::*;
@@ -26,7 +27,10 @@ pub fn router(service: Service) -> Router {
     Router::new()
         .route("/netgo/v4/{*path}", any(api))
         .fallback(web)
-        .with_state(service)
+        .with_state(admission::Boundary {
+            service,
+            admission: Default::default(),
+        })
 }
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
@@ -72,10 +76,15 @@ fn response(result: Result<Value>, success: u16) -> Response {
     }
     response
 }
-async fn api(State(service): State<Service>, request: Request<Body>) -> Response {
+async fn api(State(boundary): State<admission::Boundary>, request: Request<Body>) -> Response {
     use std::sync::atomic::Ordering;
+    let service = boundary.service;
     let metrics = service.metrics.clone();
     metrics.requests.fetch_add(1, Ordering::Relaxed);
+    let permit = match boundary.admission.accept() {
+        Ok(permit) => permit,
+        Err(error) => return response(Err(error), 200),
+    };
     let (parts, body) = request.into_parts();
     let method = parts.method.as_str().to_owned();
     let uri = parts.uri.to_string();
@@ -113,9 +122,9 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
             return response(Err(Error::Forbidden), 200);
         }
     }
-    let bytes = match to_bytes(body, MAX_CONTROL_BODY_BYTES).await {
+    let bytes = match admission::body(body).await {
         Ok(bytes) => bytes,
-        Err(_) => return response(Err(Error::Invalid("request_too_large")), 200),
+        Err(error) => return response(Err(error), 200),
     };
     let success = if method == "POST"
         && (path == "sessions"
@@ -127,31 +136,41 @@ async fn api(State(service): State<Service>, request: Request<Body>) -> Response
     } else {
         200
     };
-    let gate = service.gate.clone();
-    metrics.active.fetch_add(1, Ordering::Relaxed);
+    let work = match boundary.admission.work(permit, &method, &path) {
+        Ok(work) => work,
+        Err(error) => return response(Err(error), 200),
+    };
+    let active_metrics = metrics.clone();
     let result = tokio::task::spawn_blocking(move || {
-        routes::RequestData {
-            method,
-            uri,
-            path,
-            query,
-            headers,
-            bytes,
-            health,
+        // Cancellation of the HTTP future must not release running work's budget.
+        let _work = work;
+        let _active = admission::Active::start(active_metrics);
+        let gate = service.gate.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            routes::RequestData {
+                method,
+                uri,
+                path,
+                query,
+                headers,
+                bytes,
+                health,
+            }
+            .dispatch(service)
+        }))
+        .unwrap_or_else(|_| Err(Error::Storage("request worker panicked".into())));
+        if matches!(result, Err(Error::Storage(_) | Error::Platform(_))) {
+            let _ = gate.fail_closed();
         }
-        .dispatch(service)
+        result
     })
     .await
     .unwrap_or_else(|error| Err(Error::Storage(error.to_string())));
-    metrics.active.fetch_sub(1, Ordering::Relaxed);
     if let Err(error) = &result {
         metrics.errors.fetch_add(1, Ordering::Relaxed);
         if matches!(error, Error::Unauthorized) {
             metrics.failed_auth();
         }
-    }
-    if matches!(result, Err(Error::Storage(_) | Error::Platform(_))) {
-        let _ = tokio::task::spawn_blocking(move || gate.fail_closed()).await;
     }
     response(result, success)
 }

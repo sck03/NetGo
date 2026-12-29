@@ -119,6 +119,9 @@ impl Controller for Callbacks {
     fn input(&self, _: &mut Vec<u8>) -> Result<Option<Value>> {
         self.input.take()
     }
+    fn input_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
+        Some(self.input.signal())
+    }
     fn supports_av1(&self) -> bool {
         self.java
             .call(|env, object| {

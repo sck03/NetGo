@@ -1,6 +1,7 @@
 """Prepare only the project-local native inputs required by Rust platform builds."""
 import argparse
 import hashlib
+import shutil
 from pathlib import Path
 import tempfile
 import urllib.request
@@ -12,7 +13,8 @@ def download(url,target):
     if not target.exists():
         with tempfile.TemporaryDirectory(dir=target.parent,prefix='.download-') as temporary:
             staged=Path(temporary)/target.name
-            urllib.request.urlretrieve(url,staged)
+            with urllib.request.urlopen(url,timeout=30) as source, staged.open('wb') as output:
+                shutil.copyfileobj(source,output,length=64*1024)
             staged.replace(target)
     return target
 def extract_windows_sdk(archive, destination):

@@ -119,9 +119,17 @@ impl Transform {
         encoding: bool,
         manager: Option<&IMFDXGIDeviceManager>,
     ) -> WinResult<Self> {
+        Self::select(format, encoding, manager, manager.is_some())
+    }
+    fn select(
+        format: Format,
+        encoding: bool,
+        manager: Option<&IMFDXGIDeviceManager>,
+        hardware: bool,
+    ) -> WinResult<Self> {
         let raw = media_type(format, MFVideoFormat_NV12)?;
         let compressed = media_type(format, MFVideoFormat_H264)?;
-        for source in discover(encoding, manager.is_some())? {
+        for source in discover(encoding, hardware)? {
             let Ok(transform) = (unsafe { source.ActivateObject::<IMFTransform>() }) else {
                 continue;
             };
@@ -155,6 +163,9 @@ impl Transform {
                 mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
             }
             if let Ok(attrs) = mft.GetAttributes() {
+                if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
+                    attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
+                }
                 let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
             }
             if let Ok(control) = mft.cast::<ICodecAPI>() {
@@ -232,16 +243,39 @@ pub(super) struct Decoder {
     sink: Sink,
     stride: u32,
     rows: u32,
+    events: Option<IMFMediaEventGenerator>,
+    need: u32,
+    ready: u32,
+    hardware: bool,
+    needs_keyframe: bool,
 }
 
 impl Decoder {
     pub fn new(format: Format, sink: Sink) -> WinResult<Self> {
-        let codec = Transform::new(format, false, None)?;
+        Self::create(format, sink.clone(), true).or_else(|_| Self::create(format, sink, false))
+    }
+    fn create(format: Format, sink: Sink, hardware: bool) -> WinResult<Self> {
+        let codec = Transform::select(format, false, None, hardware)?;
+        let asynchronous = unsafe {
+            codec
+                .transform
+                .GetAttributes()
+                .ok()
+                .and_then(|attrs| attrs.GetUINT32(&MF_TRANSFORM_ASYNC).ok())
+                .unwrap_or(0)
+                != 0
+        };
+        let events = asynchronous.then(|| codec.transform.cast()).transpose()?;
         Ok(Self {
             codec,
             sink,
             stride: format.width,
             rows: format.height,
+            events,
+            need: 0,
+            ready: 0,
+            hardware,
+            needs_keyframe: false,
         })
     }
     fn reconfigure(&mut self) -> WinResult<()> {
@@ -303,14 +337,92 @@ impl Decoder {
         Ok(())
     }
     pub fn submit(&mut self, data: &[u8], time: i64) -> WinResult<()> {
+        if self.needs_keyframe && !netgo_domain::media::random_access(data) {
+            return Ok(());
+        }
+        self.needs_keyframe = false;
+        match self.decode(data, time) {
+            Ok(()) => Ok(()),
+            Err(_) if self.hardware => {
+                let mut fallback = Self::create(self.codec.format, self.sink.clone(), false)?;
+                fallback.needs_keyframe = !netgo_domain::media::random_access(data);
+                if !fallback.needs_keyframe {
+                    fallback.decode(data, time)?;
+                }
+                *self = fallback;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn update(&mut self) -> WinResult<()> {
+        let Some(events) = &self.events else {
+            return Ok(());
+        };
+        for _ in 0..32 {
+            unsafe {
+                let event = match events.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                    Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                    event => event?,
+                };
+                event.GetStatus()?.ok()?;
+                match event.GetType()? {
+                    ty if ty == METransformNeedInput.0 as u32 => {
+                        self.need = self.need.saturating_add(1).min(4)
+                    }
+                    ty if ty == METransformHaveOutput.0 as u32 => {
+                        self.ready = self.ready.saturating_add(1).min(32)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+    fn decode(&mut self, data: &[u8], time: i64) -> WinResult<()> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        self.update()?;
+        while self.events.is_some() && self.need == 0 {
+            self.drain()?;
+            if std::time::Instant::now() >= deadline {
+                return Err(E_FAIL.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.update()?;
+        }
         let encoded = sample(data, time, self.codec.format.fps)?;
         unsafe {
             self.codec.transform.ProcessInput(0, &encoded, 0)?;
         }
+        self.need = self.need.saturating_sub(1);
+        if self.events.is_some() {
+            loop {
+                self.update()?;
+                if self.ready > 0 {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(E_FAIL.into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        self.drain()
+    }
+    fn drain(&mut self) -> WinResult<()> {
         for _ in 0..32 {
+            if self.events.is_some() && self.ready == 0 {
+                return Ok(());
+            }
             match self.codec.pull() {
-                Ok(Some(sample)) => read(&sample, |bytes| self.frame(bytes))?,
-                Ok(None) => return Ok(()),
+                Ok(Some(sample)) => {
+                    self.ready = self.ready.saturating_sub(1);
+                    read(&sample, |bytes| self.frame(bytes))?;
+                }
+                Ok(None) => {
+                    self.ready = 0;
+                    return Ok(());
+                }
                 Err(err) if err.code() == MF_E_TRANSFORM_STREAM_CHANGE => self.reconfigure()?,
                 Err(err) => return Err(err),
             }

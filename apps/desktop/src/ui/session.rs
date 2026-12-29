@@ -1,6 +1,7 @@
 //! A viewer owns its input focus and render resources. The workspace owns the job,
 //! so closing this window never terminates a concurrent local share.
 mod input;
+mod settings;
 use super::*;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
@@ -379,7 +380,7 @@ impl Render for SessionWindow {
                                     .child(div().truncate().child(status))
                                     .child(div().text_xs().text_color(rgb(muted)).child(stats)),
                             )
-                            .when(caps & (CAP_INPUT | CAP_CLIPBOARD) != 0, |bar| {
+                            .when(caps & CAP_VIEW != 0, |bar| {
                                 bar.child(
                                     Button::new("controls")
                                         .label(if self.controls {
@@ -495,19 +496,23 @@ impl Render for SessionWindow {
                     }),
             )
             .children(top)
-            .when(
-                self.controls && visible && caps & (CAP_INPUT | CAP_CLIPBOARD) != 0,
-                |v| {
-                    v.child(
-                        div()
-                            .w_full()
-                            .bg(rgb(surface))
-                            .occlude()
-                            .when(fullscreen, |bar| bar.absolute().bottom_0().left_0())
-                            .child(self.tools(caps, cx)),
-                    )
-                },
-            )
+            .when(self.controls && visible && caps & CAP_VIEW != 0, |v| {
+                v.child(
+                    div()
+                        .w_full()
+                        .bg(rgb(surface))
+                        .occlude()
+                        .when(fullscreen, |bar| bar.absolute().bottom_0().left_0())
+                        .child(
+                            v_flex()
+                                .gap_2()
+                                .child(self.picture_settings(cx))
+                                .when(caps & (CAP_INPUT | CAP_CLIPBOARD) != 0, |v| {
+                                    v.child(self.tools(caps, cx))
+                                }),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }

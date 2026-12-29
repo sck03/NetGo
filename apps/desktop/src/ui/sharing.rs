@@ -48,6 +48,7 @@ impl Workspace {
             self.share_settings,
         ) {
             Ok(job) => {
+                self.share_settings.allow_display_switch = false;
                 self.shared_address = address;
                 self.watch(job, false, cx);
                 self.message.clear();
@@ -238,7 +239,17 @@ impl Workspace {
                             ),
                         ))
                     })
-                    .when(!active, |v| v.child(self.display_picker(cx)))
+                    .when(!active, |v| {
+                        v.child(self.display_picker(cx)).child(
+                            Checkbox::new("remote-display-switch")
+                                .label("允许获得键鼠权限的连接方切换到其他屏幕")
+                                .checked(self.share_settings.allow_display_switch)
+                                .on_click(cx.listener(|this, checked, _, cx| {
+                                    this.share_settings.allow_display_switch = *checked;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when(!self.site_share && !active, |v| {
                         v.child(Input::new(&self.bind))
                     })

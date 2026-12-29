@@ -3,7 +3,7 @@ import Foundation
 
 enum ClientContract {
     static let protocolVersion = 4
-    static let remoteWireVersion = 6
+    static let remoteWireVersion = 7
     static let maxHostSearchChars = 64
     static let maxRequestBytes = 65536
     static let maxProfileBytes = 1048576
@@ -57,6 +57,32 @@ struct TransferProgress: Decodable, Equatable {
         case size
         case bytesPerSecond = "bytes_per_second"
         case etaSeconds = "eta_seconds"
+    }
+}
+
+struct PictureDisplay: Decodable, Equatable {
+    let id: UInt64
+    let width: Int
+    let height: Int
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case width
+        case height
+    }
+}
+
+struct PictureSettings: Decodable, Equatable {
+    let quality: Int
+    let activeQuality: Int
+    let display: UInt64
+    let canSwitchDisplay: Bool
+    let displays: [PictureDisplay]
+    private enum CodingKeys: String, CodingKey {
+        case quality
+        case activeQuality = "active_quality"
+        case display
+        case canSwitchDisplay = "can_switch_display"
+        case displays
     }
 }
 

@@ -268,10 +268,29 @@ impl Host {
         let mut last_rx = crate::clock::millis();
         let mut needs_keyframe = true;
         let mut requested_at = None;
+        let mut settings = None;
+        let mut configuration: picture::Configuration = None;
+        let mut automatic = false;
+        let mut adaptive = picture::Adaptive::new(last_rx);
         let result = async {
+            settings = picture::send(self.options.as_ref(), &gate, &channels).await?;
             loop {
                 tokio::select! {
                     _ = gate.stop.cancelled() => break Ok(()),
+                    configured = picture::completed(&mut configuration) => {
+                        configuration = None;
+                        match configured {
+                            Ok(()) => {
+                                settings = picture::send(self.options.as_ref(), &gate, &channels).await?;
+                                needs_keyframe = true;
+                            }
+                            Err(error) if !automatic => {
+                                channels.send_control(Message::json(wire::SETTINGS, &picture::failure(&error))?).await?;
+                            }
+                            Err(_) => {}
+                        }
+                        if !automatic { adaptive = picture::Adaptive::new(crate::clock::millis()); }
+                    },
                     update = Monitor::next(&mut monitor) => match update.ok_or(Error::Cancelled)? {
                         Ok((fresh, until)) => {
                             let previous = auth.as_ref().ok_or(Error::Protocol)?;
@@ -291,6 +310,7 @@ impl Host {
                                 }
                                 let caps = gate.caps.load(Ordering::Acquire);
                                 channels.send_control(Message { kind: wire::PERMISSIONS, body: caps.to_be_bytes().to_vec() }).await?;
+                                settings = picture::send(self.options.as_ref(), &gate, &channels).await?;
                             }
                         }
                         Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => break Err(Error::Forbidden),
@@ -306,12 +326,38 @@ impl Host {
                                 let _ = channels.urgent.try_send(Message {kind:wire::PING, body});
                             }
                             wire::INPUT => {
-                                if let Some(receipts) = inputs.enqueue(message.value()?)? {
+                                let value = message.value()?;
+                                if configuration.is_some() {
+                                    if !input::valid_batch(&value["events"]) { return Err(Error::Protocol); }
+                                    let receipts: Vec<_> = value["events"].as_array().expect("validated batch").iter()
+                                        .map(|event| input::receipt(event, Some("remote_input_interrupted"))).collect();
+                                    channels.send_control(Message::json(wire::INPUT_RESULT, &json!(receipts))?).await?;
+                                } else if let Some(receipts) = inputs.enqueue(value)? {
                                     channels.send_control(Message::json(wire::INPUT_RESULT, &receipts)?).await?;
                                 }
                             }
                             wire::INPUT_RELEASE => inputs.release(),
                             wire::KEYFRAME => self.keyframe(&gate),
+                            wire::CONFIGURE => {
+                                let requested = picture::parse_config(message.value()?);
+                                let checked = requested.and_then(|config| {
+                                    if configuration.is_some() { return Err(Error::Capacity("remote_command_busy")); }
+                                    if !gate.allows(picture::required(config)) { return Err(Error::Forbidden); }
+                                    let settings = settings.as_ref().ok_or(Error::Unavailable("remote_capture_unavailable"))?;
+                                    if config.display.is_some_and(|id| !settings.can_switch_display || !settings.displays.iter().any(|d|d.id == id)) {
+                                        return Err(Error::Forbidden);
+                                    }
+                                    Ok(config)
+                                });
+                                match checked {
+                                    Ok(config) => {
+                                        inputs.release();
+                                        automatic = false;
+                                        configuration = Some(picture::start(self.options.clone(), gate.clone(), config, None));
+                                    }
+                                    Err(error) => channels.send_control(Message::json(wire::SETTINGS, &picture::failure(&error))?).await?,
+                                }
+                            }
                             wire::COMMAND | wire::FILE_WRITE => enqueue_command(&commands, &channels, message).await?,
                             wire::RENEW => check_renewal(auth.as_ref().ok_or(Error::Protocol)?, &message.value()?)?,
                             wire::CLOSE => break Ok(()),
@@ -322,6 +368,12 @@ impl Host {
                         if !self.options.active() || !gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
                         if crate::clock::millis().saturating_sub(last_rx) > 15000 {
                             break Err(Error::Unavailable("remote_heartbeat_timeout"));
+                        }
+                        if configuration.is_none() && let Some(settings) = settings.as_ref().filter(|s| s.quality == 0)
+                            && let Some(quality) = adaptive.next(crate::clock::millis(), settings.active_quality) {
+                            inputs.release();
+                            automatic = true;
+                            configuration = Some(picture::start(self.options.clone(), gate.clone(), PictureConfig::default(), Some(quality)));
                         }
                         if needs_keyframe && channels.video.capacity() > 0 {
                             let now = crate::clock::millis();
@@ -336,9 +388,11 @@ impl Host {
                         match packet {
                             Capture::Video(body) if !body.is_empty() && body.len() <= wire::MAX_PICTURE => {
                                 let Ok(permit) = channels.video.try_reserve() else {
+                                    adaptive.observe(true);
                                     needs_keyframe = true;
                                     continue;
                                 };
+                                adaptive.observe(false);
                                 if !format.accepts(&body, needs_keyframe)? {
                                     continue;
                                 }
@@ -365,6 +419,9 @@ impl Host {
         }.await;
         gate.set(0, 0);
         gate.stop.cancel();
+        if let Some(task) = configuration {
+            let _ = task.await;
+        }
         drop(commands);
         channels.stop().await;
         inputs.join().await;

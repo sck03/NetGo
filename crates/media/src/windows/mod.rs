@@ -75,6 +75,35 @@ impl Host {
     pub fn active(&self) -> bool {
         Desktop::unlocked()
     }
+    pub fn display(&self) -> Display {
+        self.display
+    }
+    pub fn can_switch_display(&self) -> bool {
+        true
+    }
+    pub fn configure(
+        &mut self,
+        quality: u32,
+        display: Option<u64>,
+        _caps: u32,
+        codec: Codec,
+        allowed: &Allowed,
+    ) -> Result<Format> {
+        if !allowed() || !self.active() {
+            return Err(Error::Forbidden);
+        }
+        let display = Desktop::find(display.unwrap_or(self.display.id))?;
+        let screen = capture::Screen::new(display, quality, codec).map_err(|_| capture_error())?;
+        let format = screen.format();
+        if !allowed() || !self.active() {
+            return Err(Error::Forbidden);
+        }
+        self.capture = Some(screen);
+        self.display = display;
+        self.quality = quality;
+        self.prefer_video = true;
+        Ok(format)
+    }
     pub fn open(&mut self, caps: u32, codec: Codec) -> Result<Format> {
         self.display = Desktop::find(self.display.id)?;
         let screen =
@@ -139,7 +168,6 @@ enum Decoder {
 
 pub(super) struct Viewer {
     decoder: Decoder,
-    sound: Option<audio::Player>,
     _runtime: Runtime,
 }
 
@@ -154,7 +182,6 @@ impl Viewer {
         };
         Ok(Self {
             decoder,
-            sound: None,
             _runtime: runtime,
         })
     }
@@ -164,15 +191,22 @@ impl Viewer {
             Decoder::Av1(decoder) => decoder.submit(&data),
         }
     }
-    pub fn audio(&mut self, bytes: Vec<u8>) {
-        if self.sound.is_none() {
-            self.sound = audio::Player::new().ok();
-        }
-        if let Some(sound) = &mut self.sound
-            && sound.play(&bytes).is_err()
-        {
-            self.sound = None;
-        }
+}
+
+pub(super) struct AudioPlayer {
+    sound: audio::Player,
+    _runtime: Runtime,
+}
+impl AudioPlayer {
+    pub fn new() -> Result<Self> {
+        let runtime = Runtime::start().map_err(|_| decode_error())?;
+        Ok(Self {
+            sound: audio::Player::new().map_err(|_| decode_error())?,
+            _runtime: runtime,
+        })
+    }
+    pub fn play(&mut self, bytes: Vec<u8>) -> Result<()> {
+        self.sound.play(&bytes).map_err(|_| decode_error())
     }
 }
 

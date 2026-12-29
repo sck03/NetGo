@@ -14,6 +14,7 @@ use std::{
     },
     time::Duration,
 };
+mod picture;
 const H264_IDR: &[u8] = &[0, 0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 1, 0x65, 1, 2, 3];
 
 struct Context {
@@ -366,7 +367,7 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let identity = Identity::new([1; 32]);
     let host = Host::new(
-        unsafe { host_opts.adapter() }.unwrap(),
+        picture::adapter(unsafe { host_opts.adapter() }.unwrap()),
         HostMode::Direct {
             identity: identity.clone(),
             endpoint: address,
@@ -398,6 +399,7 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
     let attempts = 1 + u32::from(supports && (encoder_fails || decoder_fails));
     assert_eq!(server_context.opened.load(Ordering::SeqCst), attempts);
     if exchange {
+        picture::exercise(&viewer, &viewer_context).await;
         viewer_context
             .input
             .push(json!({"type":"text","text":"rust","id":42}))
@@ -545,7 +547,7 @@ async fn frame_limits_apply_per_message_and_precede_allocation() {
             .is_err()
         );
     }
-    stream.extend_from_slice(b"NGR6");
+    stream.extend_from_slice(b"NGR7");
     stream.extend_from_slice(&FILE_DATA.to_be_bytes());
     stream.extend_from_slice(&u32::MAX.to_be_bytes());
     assert!(

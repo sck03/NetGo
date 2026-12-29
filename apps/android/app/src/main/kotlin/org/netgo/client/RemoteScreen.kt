@@ -102,6 +102,7 @@ import org.json.JSONObject
             OutlinedButton(onClick = onClose, modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("结束观看") }
         }
+        RemotePictureSettings(state)
         if (capabilities and ClientContract.input != 0) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("触控板模式", Modifier.weight(1f))

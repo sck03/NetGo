@@ -49,6 +49,7 @@ def fields(source, name):
 SOURCES = {
     'domain/src/model.rs': ['LoginUser', 'LoginResponse', 'Resource', 'RemoteGrant', 'RemoteActivation'],
     'domain/src/inventory.rs': ['HostSummary'],
+    'domain/src/media/settings.rs': ['PictureConfig', 'PictureDisplay', 'PictureSettings'],
     'service/src/accounts.rs': ['NewUser', 'UpdateUser'],
     'service/src/remote.rs': ['GrantInput', 'RemoteRequest'],
     'service/src/views.rs': [],
@@ -188,14 +189,17 @@ def mobile(swift):
         lines.append(f'    static let {flag}States: Set<String> = [{values}]' if swift
                      else f'    val {flag}States = setOf({values})')
     lines += ['}', '']
-    for model in ('PeerHealth', 'TransferProgress'):
+    for model in ('PeerHealth', 'TransferProgress', 'PictureDisplay', 'PictureSettings'):
         lines.append(f'struct {model}: Decodable, Equatable {{' if swift else f'internal data class {model}(')
         ctor, keys = [], []
         for key, rust, _ in MODELS[model]:
             optional = rust.startswith('Option<')
             base = rust[7:-1] if optional else rust
-            kind = {'String': 'String', 'bool': 'Bool' if swift else 'Boolean',
-                    'u32': 'Int' if swift else 'Long', 'u64': 'Int64' if swift else 'Long'}[base]
+            kinds = {'String': 'String', 'bool': 'Bool' if swift else 'Boolean',
+                     'u32': 'Int' if swift or model.startswith('Picture') else 'Long',
+                     'u64': ('UInt64' if model.startswith('Picture') else 'Int64') if swift else 'Long'}
+            vector = re.fullmatch(r'Vec<(\w+)>', base)
+            kind = (f'[{vector[1]}]' if swift else f'List<{vector[1]}>') if vector else kinds[base]
             prop = camel(key)
             decl = f'{prop}: {kind}{"?" if optional else ""}'
             if swift:
@@ -203,7 +207,8 @@ def mobile(swift):
                 keys.append('        case ' + prop + (' = "' + key + '"' if prop != key else ''))
             else:
                 lines.append(f'    val {decl},')
-                get = f'value.get{kind}("{key}")'
+                get = (f'value.getJSONArray("{key}").let {{ items -> '
+                       f'(0 until items.length()).map {{ {vector[1]}.parse(items.getJSONObject(it)) }} }}') if vector else f'value.get{kind}("{key}")'
                 if optional:
                     get = f'if (value.isNull("{key}")) null else {get}'
                 ctor.append(f'            {prop} = {get},')

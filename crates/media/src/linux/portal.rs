@@ -196,6 +196,13 @@ impl Grant {
     pub fn disconnect(&mut self) {
         self.fd = None;
     }
+    // Keep the old PipeWire connection alive until its encoder has reached NULL.
+    pub fn take_source(&mut self) -> Option<OwnedFd> {
+        self.fd.take()
+    }
+    pub fn restore_source(&mut self, fd: Option<OwnedFd>) {
+        self.fd = fd;
+    }
     pub async fn close(&self) {
         let _ = timeout(Duration::from_millis(500), async {
             match &self.session {

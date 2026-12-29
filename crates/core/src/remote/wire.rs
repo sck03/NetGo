@@ -1,4 +1,4 @@
-//! Pinned TLS 1.3 and bounded NGR6 framing. Only complete pictures reach a decoder.
+//! Pinned TLS 1.3 and bounded NGR7 framing. Only complete pictures reach a decoder.
 use ed25519_dalek::{SigningKey, pkcs8::EncodePrivateKey};
 use netgo_domain::{Error, Result};
 use rustls::{
@@ -21,7 +21,7 @@ pub const PROOF: u32 = 3;
 pub const ACCEPTED: u32 = 4;
 /// Local capture callback tag. Never valid as an on-wire message.
 pub const CAPTURE_VIDEO: u32 = 5;
-const MAGIC: &[u8; 4] = b"NGR6";
+const MAGIC: &[u8; 4] = b"NGR7";
 pub const INPUT: u32 = 6;
 pub const RENEW: u32 = 7;
 pub const CLOSE: u32 = 8;
@@ -38,6 +38,8 @@ pub const FILE_DATA: u32 = 18;
 pub const FILE_METADATA: usize = 1024;
 pub const DECODER_READY: u32 = 19;
 pub const PERMISSIONS: u32 = 20;
+pub const SETTINGS: u32 = 21;
+pub const CONFIGURE: u32 = 22;
 pub use netgo_domain::media::MAX_PICTURE;
 pub const FRAGMENT_BYTES: usize = 32768;
 #[derive(Clone, Debug)]
@@ -371,7 +373,7 @@ pub async fn receive<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message> {
     .map_err(|_| Error::Unavailable("remote_transport_timeout"))?
 }
 fn validate(kind: u32, length: usize) -> Result<()> {
-    if !(HELLO..=PERMISSIONS).contains(&kind)
+    if !(HELLO..=CONFIGURE).contains(&kind)
         || (kind == PERMISSIONS && length != 4)
         || (kind == DECODER_READY && length != 1)
         || (matches!(kind, FILE_WRITE | FILE_DATA)

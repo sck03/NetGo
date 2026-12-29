@@ -24,6 +24,7 @@ fn gpui_loopback() {
                 quality: 1,
                 display: 0,
                 prefer_av1: true,
+                allow_display_switch: false,
             },
         )
         .unwrap();

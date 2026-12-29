@@ -20,7 +20,7 @@ extension ClientModel {
         }
         transfers.update(bits)
         if bits & ClientContract.download == 0 { queue.clearFiles() }
-        if bits == 0 { videoStats = "" }
+        if bits & ClientContract.view == 0 { videoStats = ""; picture = nil; picturePending = false }
         if bits & ClientContract.input == 0 { textInput.interrupt() }
     }
     private func beginViewing(_ source: ViewerSource) {
@@ -71,6 +71,15 @@ extension ClientModel {
         guard current else { return }
         if action == "video.stats" { videoStats = value["summary"] as? String ?? ""; return }
         if action == "input" { textInput.receive(value); return }
+        if action == "session.configure", value["error"] != nil { picturePending = false }
+        if action == "session.settings", value["error"] == nil {
+            if let data = try? JSONSerialization.data(withJSONObject: value),
+               let settings = try? JSONDecoder().decode(RemotePicture.self, from: data) {
+                picture = settings
+                picturePending = false
+            }
+            return
+        }
         if let error = value["error"] as? String {
             viewerMessage = remoteAccessMessage(error)
         } else if remoteCapabilities & ClientContract.clipboard != 0, action == "clipboard.get",
@@ -85,5 +94,16 @@ extension ClientModel {
     func sendClipboard() {
         guard remoteCapabilities & ClientContract.clipboard != 0 else { return }
         viewer.command(["action": "clipboard.set", "text": UIPasteboard.general.string ?? ""])
+    }
+
+    func configurePicture(quality: Int? = nil, display: UInt64? = nil) {
+        guard let picture, !picturePending, remoteCapabilities & ClientContract.view != 0,
+              display == nil || picture.canSwitchDisplay else { return }
+        viewer.input(["type": "release"])
+        var request: [String: Any] = ["action": "session.configure"]
+        if let quality { request["quality"] = quality }
+        if let display { request["display"] = display }
+        picturePending = viewer.command(request)
+        if !picturePending { viewerMessage = "画面设置尚未发送，请重试" }
     }
 }

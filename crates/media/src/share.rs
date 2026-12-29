@@ -2,7 +2,10 @@
 //! Preparation may show a system picker. No frames leave until open succeeds.
 use super::*;
 use input::{Input, Keys};
-use netgo_domain::{CAP_CLIPBOARD, CAP_INPUT, CAP_VIEW, capabilities_valid, media::Capture};
+use netgo_domain::{
+    CAP_CLIPBOARD, CAP_INPUT, CAP_VIEW, capabilities_valid,
+    media::{Capture, PictureConfig, PictureDisplay, PictureSettings},
+};
 use serde::Deserialize;
 use std::{
     sync::{
@@ -30,6 +33,9 @@ struct Session {
     output: Option<SyncSender<Packet>>,
     pending: Option<Packet>,
     caps: u32,
+    quality: u32,
+    active_quality: u32,
+    codec: Option<Codec>,
 }
 
 impl Session {
@@ -64,13 +70,8 @@ impl Drop for Session {
 
 impl Share {
     pub fn prepare(caps: u32, display: u64, quality: u32, allowed: Allowed) -> Result<Self> {
-        let quality = match quality {
-            0 => match std::env::var("NETGO_REMOTE_QUALITY").as_deref() {
-                Ok("low") => 1,
-                Ok("detail") => 3,
-                Ok("fast") => 4,
-                _ => 2,
-            },
+        let active_quality = match quality {
+            0 => 2,
             1..=4 => quality,
             _ => return Err(Error::Invalid("remote_invalid_options")),
         };
@@ -82,14 +83,14 @@ impl Share {
             .name("netgo-capture".into())
             .spawn(move || {
                 let _guard = WorkerGuard(running.clone());
-                let (host, actual) = match platform::Host::prepare(caps, display, quality, &allowed)
-                {
-                    Ok(result) => result,
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
-                        return;
-                    }
-                };
+                let (host, actual) =
+                    match platform::Host::prepare(caps, display, active_quality, &allowed) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            let _ = ready.send(Err(error));
+                            return;
+                        }
+                    };
                 let mut state = Session {
                     host,
                     keys: Keys::default(),
@@ -97,6 +98,9 @@ impl Share {
                     output: None,
                     pending: None,
                     caps: 0,
+                    quality,
+                    active_quality,
+                    codec: None,
                 };
                 if !allowed() || !state.host.active() || ready.send(Ok(actual)).is_err() {
                     return;
@@ -179,6 +183,7 @@ impl Share {
             state.close();
             let format = state.host.open(caps, codec)?;
             state.caps = caps;
+            state.codec = Some(codec);
             state.output = Some(tx);
             Ok(format.dimensions())
         })?;
@@ -200,6 +205,78 @@ impl Share {
                 s.host.keyframe();
             }
         }));
+    }
+    pub fn picture_settings(&self) -> Result<PictureSettings> {
+        self.call(|state| {
+            let display = state.host.display();
+            let can_switch_display = state.host.can_switch_display();
+            let displays = if can_switch_display {
+                platform::displays()?
+                    .into_iter()
+                    .take(64)
+                    .map(|d| PictureDisplay {
+                        id: d.id,
+                        width: d.width,
+                        height: d.height,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Ok(PictureSettings {
+                quality: state.quality,
+                active_quality: state.active_quality,
+                display: display.id,
+                can_switch_display,
+                displays,
+            })
+        })
+    }
+    pub fn configure(
+        &self,
+        config: PictureConfig,
+        active_quality: Option<u32>,
+        allowed: Allowed,
+    ) -> Result<()> {
+        self.call(move |state| {
+            if !allowed() || state.caps & CAP_VIEW == 0 {
+                return Err(Error::Forbidden);
+            }
+            if active_quality.is_some() {
+                if state.quality != 0 || config.quality.is_some() || config.display.is_some() {
+                    return Err(Error::Invalid("remote_invalid_options"));
+                }
+            } else {
+                config.validate()?;
+            }
+            let quality = config.quality.unwrap_or(state.quality);
+            let active = active_quality.unwrap_or_else(|| {
+                config
+                    .quality
+                    .map_or(state.active_quality, |q| if q == 0 { 2 } else { q })
+            });
+            if !(1..=4).contains(&active) {
+                return Err(Error::Invalid("remote_invalid_options"));
+            }
+            if active != state.active_quality
+                || config
+                    .display
+                    .is_some_and(|id| id != state.host.display().id)
+            {
+                state.keys.release(&mut state.host);
+                let format = state.host.configure(
+                    active,
+                    config.display,
+                    state.caps,
+                    state.codec.ok_or_else(capture_error)?,
+                    &allowed,
+                )?;
+                state.pending = Some(Ok(Capture::Format(format.width, format.height, format.fps)));
+            }
+            state.quality = quality;
+            state.active_quality = active;
+            Ok(())
+        })
     }
     pub fn close(&self) {
         let _ = self.call(|s| {

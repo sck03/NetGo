@@ -12,8 +12,8 @@ use tokio::runtime::{Builder, Runtime};
 mod pipeline;
 mod portal;
 mod x11;
-pub(super) use pipeline::Viewer;
 pub use pipeline::supports_av1;
+pub(super) use pipeline::{AudioPlayer, Viewer};
 use pipeline::{Encoder, Recorder};
 
 fn wayland() -> bool {
@@ -139,6 +139,70 @@ impl Host {
                 Desktop::Wayland(grant) => grant.active(),
                 Desktop::X11(screen) => screen.active(),
             }
+    }
+    pub fn display(&self) -> Display {
+        match &self.desktop {
+            Desktop::Wayland(grant) => grant.display(),
+            Desktop::X11(screen) => screen.display(),
+        }
+    }
+    pub fn can_switch_display(&self) -> bool {
+        matches!(self.desktop, Desktop::X11(_))
+    }
+    pub fn configure(
+        &mut self,
+        quality: u32,
+        display: Option<u64>,
+        caps: u32,
+        codec: Codec,
+        allowed: &Allowed,
+    ) -> Result<Format> {
+        if !allowed() || !self.active() {
+            return Err(Error::Forbidden);
+        }
+        match &mut self.desktop {
+            Desktop::Wayland(grant) => {
+                if display.is_some() {
+                    return Err(Error::Forbidden);
+                }
+                let d = grant.display();
+                let format = Format::capture(d.width, d.height, quality)?.with_codec(codec);
+                let previous_fd = grant.take_source();
+                let candidate = Encoder::new(|| self.runtime.block_on(grant.source()), format);
+                match candidate {
+                    Ok(encoder) if allowed() && grant.active() => {
+                        self.encoder = Some(encoder);
+                        drop(previous_fd);
+                        self.quality = quality;
+                        Ok(format)
+                    }
+                    candidate => {
+                        drop(candidate);
+                        grant.restore_source(previous_fd);
+                        Err(capture_error())
+                    }
+                }
+            }
+            Desktop::X11(current) => {
+                let screen = x11::Screen::new(
+                    display.unwrap_or(current.display().id),
+                    caps & CAP_INPUT != 0,
+                )?;
+                if caps & CAP_INPUT != 0 && !screen.controls() {
+                    return Err(Error::Forbidden);
+                }
+                let d = screen.display();
+                let format = Format::capture(d.width, d.height, quality)?.with_codec(codec);
+                let encoder = Encoder::new(|| Ok(screen.source()), format)?;
+                if !allowed() || !screen.active() {
+                    return Err(Error::Forbidden);
+                }
+                self.encoder = Some(encoder);
+                *current = Box::new(screen);
+                self.quality = quality;
+                Ok(format)
+            }
+        }
     }
     pub fn open(&mut self, caps: u32, codec: Codec) -> Result<Format> {
         let display = match &self.desktop {

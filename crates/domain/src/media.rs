@@ -36,6 +36,8 @@ impl Codec {
 }
 
 pub mod av1;
+mod settings;
+pub use settings::{PictureConfig, PictureDisplay, PictureSettings};
 
 pub enum Capture {
     Video(Vec<u8>),

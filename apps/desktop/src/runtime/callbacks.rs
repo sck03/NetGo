@@ -8,6 +8,7 @@ pub(super) struct Adapter {
     caps: u32,
     unattended: bool,
     prefer_av1: bool,
+    allow_display_switch: bool,
     share: Option<Share>,
     player: Mutex<Option<Player>>,
 }
@@ -19,6 +20,7 @@ impl Adapter {
             caps,
             unattended: false,
             prefer_av1: false,
+            allow_display_switch: false,
             share: None,
             player: Mutex::default(),
         }
@@ -44,6 +46,7 @@ impl Adapter {
             caps: share.capabilities(),
             unattended,
             prefer_av1: settings.prefer_av1,
+            allow_display_switch: settings.allow_display_switch,
             share: Some(share),
             player: Mutex::default(),
         })
@@ -101,6 +104,9 @@ impl Controller for Adapter {
     }
     fn input(&self, _: &mut Vec<u8>) -> Result<Option<Value>> {
         self.context.input.take()
+    }
+    fn input_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
+        Some(self.context.input.signal())
     }
     fn supports_av1(&self) -> bool {
         netgo_media::supports_av1()
@@ -201,6 +207,25 @@ impl Sharer for Adapter {
         if let Some(s) = &self.share {
             s.keyframe();
         }
+    }
+    fn picture_settings(&self) -> Result<Option<netgo_domain::media::PictureSettings>> {
+        let mut settings = self.share()?.picture_settings()?;
+        settings.can_switch_display &= self.allow_display_switch;
+        if !settings.can_switch_display {
+            settings.displays.clear();
+        }
+        Ok(Some(settings))
+    }
+    fn configure(
+        &self,
+        config: netgo_domain::media::PictureConfig,
+        active_quality: Option<u32>,
+        allowed: Allowed,
+    ) -> Result<()> {
+        if config.display.is_some() && !self.allow_display_switch {
+            return Err(Error::Forbidden);
+        }
+        self.share()?.configure(config, active_quality, allowed)
     }
     fn release(&self) {
         if let Some(s) = &self.share {

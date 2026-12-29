@@ -242,8 +242,6 @@ fn frame(sample: &gst::Sample, format: Format) -> Option<Frame> {
 pub(crate) struct Viewer {
     pipeline: Pipeline,
     video: AppSrc,
-    audio: Option<(Pipeline, AppSrc)>,
-    attempted_audio: bool,
     duration: gst::ClockTime,
 }
 impl Viewer {
@@ -277,8 +275,6 @@ impl Viewer {
         Ok(Self {
             pipeline,
             video,
-            audio: None,
-            attempted_audio: false,
             duration: gst::ClockTime::SECOND / u64::from(fps),
         })
     }
@@ -302,21 +298,15 @@ impl Viewer {
         self.video.push_buffer(buffer).map_err(|_| decode_error())?;
         Ok(())
     }
-    pub fn audio(&mut self, bytes: Vec<u8>) {
-        if !self.attempted_audio {
-            self.attempted_audio = true;
-            self.audio = Self::speaker().ok();
-        }
-        if let Some((pipeline, audio)) = &self.audio
-            && (!pipeline.healthy()
-                || audio
-                    .push_buffer(gst::Buffer::from_mut_slice(bytes))
-                    .is_err())
-        {
-            self.audio = None;
-        }
-    }
-    fn speaker() -> Result<(Pipeline, AppSrc)> {
+}
+
+pub(crate) struct AudioPlayer {
+    pipeline: Pipeline,
+    source: AppSrc,
+}
+impl AudioPlayer {
+    pub fn new() -> Result<Self> {
+        gst::init().map_err(|_| decode_error())?;
         let pipeline = Pipeline::new(
             "appsrc name=input is-live=true format=time do-timestamp=true max-buffers=4 max-bytes=0 leaky-type=downstream \
             caps=audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved \
@@ -324,7 +314,16 @@ impl Viewer {
         )?;
         let source = pipeline.source()?;
         pipeline.start()?;
-        Ok((pipeline, source))
+        Ok(Self { pipeline, source })
+    }
+    pub fn play(&mut self, bytes: Vec<u8>) -> Result<()> {
+        if !self.pipeline.healthy() {
+            return Err(decode_error());
+        }
+        self.source
+            .push_buffer(gst::Buffer::from_mut_slice(bytes))
+            .map_err(|_| decode_error())?;
+        Ok(())
     }
 }
 

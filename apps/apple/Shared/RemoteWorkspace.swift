@@ -76,6 +76,7 @@ struct RemoteSessionView: View {
                                 Spacer()
                                 Button(model.remoteCapabilities == 0 ? "取消连接" : "结束观看", role: .destructive) { model.stopViewer() }
                             }
+                            RemotePictureSettings(model: model)
                             HStack {
                                 Text("画面比例 \(Int(zoom * 100))%")
                                 Spacer()

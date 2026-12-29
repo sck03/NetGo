@@ -30,6 +30,10 @@ internal class RemoteSessionState(
         private set
     var videoStats by mutableStateOf("")
         private set
+    var picture by mutableStateOf<RemotePicture?>(null)
+        private set
+    var picturePending by mutableStateOf(false)
+        private set
     var capabilities by mutableStateOf(0)
         private set
     val queue = TransferQueue()
@@ -68,6 +72,7 @@ internal class RemoteSessionState(
                 transfers.permissions(it)
                 if (it and ClientContract.download == 0) { files = emptyList(); nextAfter = ""; listing = false }
                 if (it and ClientContract.input == 0) textInput.interrupt()
+                if (it and ClientContract.view == 0) { picture = null; picturePending = false }
             }
             session.event = ::receive
             session.finished = ::finish
@@ -84,6 +89,8 @@ internal class RemoteSessionState(
         transfers.drained()
         queue.drain()
         videoStats = ""
+        picture = null
+        picturePending = false
         releaseTextureIfUnused()
     }
 
@@ -103,6 +110,12 @@ internal class RemoteSessionState(
         if (value.optString("action") == "file.list") listing = false
         if (value.optString("action") == "video.stats") { videoStats = value.optString("summary"); return }
         if (value.optString("action") == "input") { textInput.receive(value); return }
+        if (value.optString("action") == "session.configure" && value.has("error")) picturePending = false
+        if (value.optString("action") == "session.settings" && !value.has("error")) {
+            picture = RemotePicture.parse(value)
+            picturePending = false
+            return
+        }
         when {
             value.has("error") -> viewerMessage.value = remoteAccessMessage(value.optString("error"))
             value.optString("action") == "clipboard.get" && capabilities and ClientContract.clipboard != 0 -> {
@@ -122,6 +135,18 @@ internal class RemoteSessionState(
         if (listing || capabilities and ClientContract.download == 0) return
         listing = remote?.command(JSONObject().put("action", "file.list").put("after", after)) == true
         if (listing) { files = emptyList(); nextAfter = "" }
+    }
+
+    fun configurePicture(quality: Int? = null, display: Long? = null) {
+        val current = picture ?: return
+        if (picturePending || capabilities and ClientContract.view == 0 ||
+            (display != null && !current.canSwitchDisplay)) return
+        NativeRemote.releaseCurrentInput()
+        val request = JSONObject().put("action", "session.configure")
+        quality?.let { request.put("quality", it) }
+        display?.let { request.put("display", it) }
+        picturePending = remote?.command(request) == true
+        if (!picturePending) viewerMessage.value = "画面设置尚未发送，请重试"
     }
 
     fun cancelTransfer(id: Long? = null) {

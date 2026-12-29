@@ -2,7 +2,7 @@
 //! Implementations can use Rust directly or adapt a caller-owned native ABI.
 use netgo_domain::{
     Result,
-    media::{Capture, Codec},
+    media::{Capture, Codec, PictureConfig, PictureSettings},
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -29,6 +29,9 @@ pub trait Controller: Endpoint {
     fn event(&self, value: &Value);
     fn sign(&self, message: &[u8]) -> Result<[u8; 64]>;
     fn input(&self, scratch: &mut Vec<u8>) -> Result<Option<Value>>;
+    fn input_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
     fn supports_av1(&self) -> bool;
     fn format(&self, width: u32, height: u32, fps: u32, caps: u32, codec: Codec) -> Result<()>;
     /// Return false for backpressure, leaving the access unit intact for retry.
@@ -44,6 +47,21 @@ pub trait Sharer: Endpoint {
     fn open(&self, caps: u32, codec: Codec) -> Result<(u32, u32, u32)>;
     fn poll(&self, scratch: &mut Vec<u8>) -> Result<Option<Capture>>;
     fn keyframe(&self);
+    /// None means this capture adapter does not expose live picture controls.
+    fn picture_settings(&self) -> Result<Option<PictureSettings>> {
+        Ok(None)
+    }
+    /// Internal automatic adjustment uses active_quality without changing quality=0.
+    fn configure(
+        &self,
+        _config: PictureConfig,
+        _active_quality: Option<u32>,
+        _allowed: Allowed,
+    ) -> Result<()> {
+        Err(netgo_domain::Error::Unavailable(
+            "remote_capture_unavailable",
+        ))
+    }
     fn close(&self);
     /// Return false if the input must resume in a later time slice.
     fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool>;

@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 internal object ClientContract {
     const val protocolVersion = 4
-    const val remoteWireVersion = 6
+    const val remoteWireVersion = 7
     const val maxHostSearchChars = 64
     const val maxRequestBytes = 65536
     const val maxProfileBytes = 1048576
@@ -64,6 +64,38 @@ internal data class TransferProgress(
             size = value.getLong("size"),
             bytesPerSecond = value.getLong("bytes_per_second"),
             etaSeconds = if (value.isNull("eta_seconds")) null else value.getLong("eta_seconds"),
+        )
+    }
+}
+
+internal data class PictureDisplay(
+    val id: Long,
+    val width: Int,
+    val height: Int,
+) {
+    companion object {
+        fun parse(value: JSONObject) = PictureDisplay(
+            id = value.getLong("id"),
+            width = value.getInt("width"),
+            height = value.getInt("height"),
+        )
+    }
+}
+
+internal data class PictureSettings(
+    val quality: Int,
+    val activeQuality: Int,
+    val display: Long,
+    val canSwitchDisplay: Boolean,
+    val displays: List<PictureDisplay>,
+) {
+    companion object {
+        fun parse(value: JSONObject) = PictureSettings(
+            quality = value.getInt("quality"),
+            activeQuality = value.getInt("active_quality"),
+            display = value.getLong("display"),
+            canSwitchDisplay = value.getBoolean("can_switch_display"),
+            displays = value.getJSONArray("displays").let { items -> (0 until items.length()).map { PictureDisplay.parse(items.getJSONObject(it)) } },
         )
     }
 }

@@ -1,7 +1,11 @@
 //! Bounded input queue. Input acknowledgments are never replayed as user actions.
 use netgo_domain::{Error, Result};
 use serde_json::{Value, json};
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::Notify;
 pub const TEXT_LIMIT: usize = 8192;
 pub const BATCH_LIMIT: usize = 61440;
 pub fn valid(value: &Value) -> bool {
@@ -57,6 +61,7 @@ struct State {
 #[derive(Default)]
 pub struct InputQueue {
     state: Mutex<State>,
+    signal: Arc<Notify>,
 }
 impl State {
     fn release(&mut self) {
@@ -96,6 +101,10 @@ pub fn receipt(event: &Value, error: Option<&str>) -> Value {
     value
 }
 impl InputQueue {
+    pub fn signal(&self) -> Arc<Notify> {
+        self.signal.clone()
+    }
+
     pub fn push(&self, value: Value) -> Result<()> {
         let values = match value {
             Value::Array(events) => events,
@@ -116,6 +125,8 @@ impl InputQueue {
             .state
             .lock()
             .map_err(|_| Error::Invalid("remote_input_failed"))?;
+        // Notify stores a permit even when the consumer has not started waiting.
+        self.signal.notify_one();
         state.expire();
         if values.len() == 1 && values[0]["type"] == "release" {
             state.release();
@@ -160,6 +171,9 @@ impl InputQueue {
             .map_err(|_| Error::Invalid("remote_input_failed"))?;
         state.expire();
         if !state.receipts.is_empty() {
+            if !state.events.is_empty() {
+                self.signal.notify_one();
+            }
             return Ok(Some(std::mem::take(&mut state.receipts).into()));
         }
         if state.events.is_empty() {
@@ -173,5 +187,43 @@ impl InputQueue {
         if let Ok(mut state) = self.state.lock() {
             *state = State::default();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    async fn notified(signal: &Notify) {
+        tokio::time::timeout(Duration::from_millis(100), signal.notified())
+            .await
+            .expect("queued input must wake the viewer");
+    }
+
+    #[tokio::test]
+    async fn input_queued_before_wait_keeps_its_notification() {
+        let queue = InputQueue::default();
+        queue.push(json!({"type":"move","x":1,"y":2})).unwrap();
+        notified(&queue.signal()).await;
+        assert_eq!(queue.take().unwrap().unwrap()[0]["type"], "move");
+    }
+
+    #[tokio::test]
+    async fn interrupted_text_receipt_wakes_the_pending_release() {
+        let queue = InputQueue::default();
+        let signal = queue.signal();
+        queue
+            .push(json!({"type":"text","text":"hello","id":1}))
+            .unwrap();
+        queue.push(json!({"type":"release"})).unwrap();
+        notified(&signal).await;
+        assert_eq!(
+            queue.take().unwrap().unwrap()[0]["error"],
+            "remote_input_interrupted"
+        );
+        notified(&signal).await;
+        assert_eq!(queue.take().unwrap().unwrap()[0]["type"], "release");
+        assert!(queue.take().unwrap().is_none());
     }
 }

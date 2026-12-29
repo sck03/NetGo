@@ -63,6 +63,8 @@ import SwiftUI
     var viewing: Bool { viewerSource != nil }
     var viewingHost: String?
     @Published var videoStats = ""
+    @Published var picture: RemotePicture?
+    @Published var picturePending = false
 
     init() {
         let defaults = UserDefaults.standard

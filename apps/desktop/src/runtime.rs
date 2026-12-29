@@ -43,6 +43,7 @@ pub struct ShareSettings {
     pub quality: u32,
     pub display: u64,
     pub prefer_av1: bool,
+    pub allow_display_switch: bool,
 }
 use platform::{DeviceStore, MemoryVault, hostname, read_device, startup, write_device};
 pub struct Runtime {

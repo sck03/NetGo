@@ -52,6 +52,35 @@ impl Host {
     pub fn active(&self) -> bool {
         desktop::active() && desktop::select(self.display.id).ok() == Some(self.display)
     }
+    pub fn display(&self) -> Display {
+        self.display
+    }
+    pub fn can_switch_display(&self) -> bool {
+        true
+    }
+    pub fn configure(
+        &mut self,
+        quality: u32,
+        display: Option<u64>,
+        caps: u32,
+        codec: Codec,
+        allowed: &Allowed,
+    ) -> Result<Format> {
+        if !allowed() || !self.active() {
+            return Err(Error::Forbidden);
+        }
+        let display = desktop::select(display.unwrap_or(self.display.id))?;
+        let format = Format::capture(display.width, display.height, quality)?.with_codec(codec);
+        let screen = capture::Screen::new(display.id as u32, format, caps & CAP_AUDIO != 0)?;
+        if !allowed() || !self.active() {
+            return Err(Error::Forbidden);
+        }
+        self.screen = Some(screen);
+        self.controls = desktop::Controls::new(display);
+        self.display = display;
+        self.quality = quality;
+        Ok(format)
+    }
     pub fn open(&mut self, caps: u32, codec: Codec) -> Result<Format> {
         let d = self.display;
         let format = Format::capture(d.width, d.height, self.quality)?.with_codec(codec);
@@ -82,7 +111,6 @@ enum Decoder {
 }
 pub(super) struct Viewer {
     decoder: Decoder,
-    sound: Option<audio::Player>,
 }
 impl Viewer {
     pub fn new(format: Format, sink: Sink) -> Result<Self> {
@@ -90,10 +118,7 @@ impl Viewer {
             Codec::H264 => Decoder::H264(h264::Decoder::new(format, sink)),
             Codec::Av1 => Decoder::Av1(av1::Decoder::new(format, sink)?),
         };
-        Ok(Self {
-            decoder,
-            sound: None,
-        })
+        Ok(Self { decoder })
     }
     pub fn video(&mut self, data: Vec<u8>, time: i64) -> Result<()> {
         match &mut self.decoder {
@@ -101,14 +126,14 @@ impl Viewer {
             Decoder::Av1(d) => d.submit(&data),
         }
     }
-    pub fn audio(&mut self, data: Vec<u8>) {
-        if self.sound.is_none() {
-            self.sound = audio::Player::new().ok();
-        }
-        if let Some(player) = &mut self.sound
-            && player.play(&data).is_err()
-        {
-            self.sound = None;
-        }
+}
+
+pub(super) struct AudioPlayer(audio::Player);
+impl AudioPlayer {
+    pub fn new() -> Result<Self> {
+        audio::Player::new().map(Self)
+    }
+    pub fn play(&mut self, data: Vec<u8>) -> Result<()> {
+        self.0.play(&data)
     }
 }

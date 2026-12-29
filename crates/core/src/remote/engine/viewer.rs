@@ -14,10 +14,23 @@ impl Viewer {
             stop,
             running: AtomicBool::new(false),
             jobs: Arc::new(Jobs::default()),
+            configure: Mutex::default(),
             gate,
         }))
     }
     pub fn command(&self, value: Value) -> Result<()> {
+        if value["action"] == "session.configure" {
+            let config = picture::parse_config(value)?;
+            if !self.gate.allows(picture::required(config)) {
+                return Err(Error::Forbidden);
+            }
+            let mut pending = self.configure.lock().map_err(|_| Error::Cancelled)?;
+            if pending.is_some() {
+                return Err(Error::Capacity("remote_command_busy"));
+            }
+            *pending = Some(config);
+            return Ok(());
+        }
         if !files::command_valid(&value) {
             return Err(Error::Invalid("remote_invalid_command"));
         }
@@ -95,10 +108,21 @@ impl Viewer {
         let mut last_rx = crate::clock::millis();
         let mut playback = playback::Playback::new(last_rx, format);
         let mut input = ControllerInput::new(input_clock, last_rx);
+        let input_signal = self.options.input_signal();
         let result = async {
             loop {
                 tokio::select! {
                     _ = self.stop.cancelled() => break Ok(()),
+                    _ = async {
+                        match &input_signal {
+                            Some(signal) => signal.notified().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if self.gate.allows(CAP_INPUT) {
+                            input.send(self, &channels, crate::clock::millis()).await?;
+                        }
+                    },
                     update = Monitor::next(&mut monitor) => match update.ok_or(Error::Cancelled)? {
                         Ok((caps, until, ticket, sequence)) => {
                             self.restrict(caps, until)?;
@@ -118,6 +142,18 @@ impl Viewer {
                             wire::AUDIO => self.audio(message.body),
                             wire::RESPONSE | wire::FILE_DATA => rpc.complete(TransferPacket::response(message)?)?,
                             wire::INPUT_RESULT => self.receipts(&message.value()?)?,
+                            wire::SETTINGS => {
+                                let mut value = message.value()?;
+                                if value["action"] == "session.settings" {
+                                    let mut settings: PictureSettings = serde_json::from_value(value)?;
+                                    settings.validate()?;
+                                    picture::restrict(&mut settings, self.gate.allows(CAP_INPUT));
+                                    value = picture::event(settings)?;
+                                } else if value["action"] != "session.configure" || !value["error"].is_string() {
+                                    return Err(Error::Protocol);
+                                }
+                                self.options.event(&value);
+                            }
                             wire::PING => input.pong(&message.body, last_rx)?,
                             wire::PERMISSIONS => {
                                 let caps = u32::from_be_bytes(message.body.try_into().map_err(|_|Error::Protocol)?);
@@ -143,6 +179,14 @@ impl Viewer {
                         input.heartbeat(&channels, now);
                         playback.tick(self.options.as_ref(), &channels, now, input.rtt)?;
                         self.jobs.dispatch(&commands_tx, self.options.as_ref())?;
+                        let config = self.configure.lock().map_err(|_| Error::Cancelled)?.take();
+                        if let Some(config) = config {
+                            if self.gate.allows(picture::required(config)) {
+                                channels.send_control(Message::json(wire::CONFIGURE, &json!(config))?).await?;
+                            } else {
+                                self.options.event(&picture::failure(&Error::Forbidden));
+                            }
+                        }
                     }
                 }
             }

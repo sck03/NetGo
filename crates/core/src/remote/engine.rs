@@ -9,7 +9,7 @@ use super::{
 use ed25519_dalek::VerifyingKey;
 use netgo_domain::{
     crypto,
-    media::{Capture, Codec, MAX_PCM},
+    media::{Capture, Codec, MAX_PCM, PictureConfig, PictureSettings},
     ticket, *,
 };
 use serde_json::{Value, json};
@@ -31,6 +31,7 @@ mod jobs;
 mod lifecycle;
 mod monitor;
 mod packet;
+mod picture;
 mod playback;
 mod transfers;
 mod viewer;
@@ -71,6 +72,7 @@ pub struct Viewer {
     pub stop: CancellationToken,
     pub running: AtomicBool,
     jobs: Arc<Jobs>,
+    configure: Mutex<Option<PictureConfig>>,
     gate: Arc<Gate>,
 }
 pub struct Host {
@@ -152,7 +154,7 @@ fn request_capability(action: &str) -> Result<u32> {
     Ok(match action {
         "upload" | "file.begin" | "file.write" | "file.commit" => CAP_UPLOAD,
         "download" | "file.list" | "file.open" | "file.read" => CAP_DOWNLOAD,
-        "cancel" | "file.cancel" => CAP_VIEW,
+        "cancel" | "file.cancel" | "session.configure" => CAP_VIEW,
         "clipboard.get" | "clipboard.set" => CAP_CLIPBOARD,
         _ => return Err(Error::Invalid("remote_invalid_command")),
     })

@@ -41,17 +41,18 @@ class ClientAssets(unittest.TestCase):
         self.assertEqual((self.output/'SHA256SUMS').read_text(), f'{hashlib.sha256(info).hexdigest()}  BUILDINFO.json\n')
 
     def test_interrupted_tool_download_does_not_poison_cache(self):
+        import io
         target = self.output / 'native.zip'
-        def interrupted(url, staged):
-            Path(staged).write_bytes(b'partial')
-            raise OSError('connection interrupted')
-        with patch('urllib.request.urlretrieve', side_effect=interrupted):
+        class Interrupted(io.BytesIO):
+            def read(self, size=-1):
+                if self.tell(): raise OSError('connection interrupted')
+                return super().read(size)
+        with patch('urllib.request.urlopen', return_value=Interrupted(b'partial')) as request:
             with self.assertRaises(OSError):
                 prepare['download']('https://example.invalid/native.zip', target)
+            request.assert_called_once_with('https://example.invalid/native.zip', timeout=30)
         self.assertEqual(list(self.output.iterdir()), [])
-        def completed(url, staged):
-            Path(staged).write_bytes(b'complete')
-        with patch('urllib.request.urlretrieve', side_effect=completed):
+        with patch('urllib.request.urlopen', return_value=io.BytesIO(b'complete')):
             prepare['download']('https://example.invalid/native.zip', target)
         self.assertEqual(target.read_bytes(), b'complete')
 
