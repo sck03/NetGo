@@ -3,6 +3,7 @@ import UIKit
 
 struct ScreenView: UIViewRepresentable {
     let viewer: RemoteViewer
+    let pictureSize: CGSize
     let input: Bool
     let trackpad: Bool
     let pointerSensitivity: Double
@@ -19,7 +20,7 @@ struct ScreenView: UIViewRepresentable {
     func updateUIView(_ view: Screen, context: Context) {
         view.zoomChanged = { zoom = $0 }
         view.configure(trackpad: trackpad, zoom: zoom, input: input,
-                       pointer: pointerSensitivity, scroll: scrollSensitivity)
+                       pointer: pointerSensitivity, scroll: scrollSensitivity, picture: pictureSize)
     }
     final class Screen: RemoteTouchInput {
         override func layoutSubviews() {

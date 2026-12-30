@@ -142,8 +142,12 @@ async fn apply(
             match tokio::task::block_in_place(|| options.apply(event, allowed.clone())) {
                 Ok(true) => break None,
                 Ok(false) => tokio::time::sleep(Duration::from_millis(2)).await,
-                Err(Error::Unavailable("remote_input_unsupported")) => {
-                    break Some("remote_input_unsupported");
+                Err(Error::Unavailable(
+                    code @ ("remote_input_unsupported"
+                    | "remote_input_denied"
+                    | "remote_input_unavailable"),
+                )) => {
+                    break Some(code);
                 }
                 Err(_) => break Some("remote_input_interrupted"),
             }
@@ -180,6 +184,7 @@ mod tests {
         started: Notify,
         applied: Mutex<Vec<Value>>,
         released: AtomicU32,
+        input_error: Option<&'static str>,
     }
     impl Endpoint for SlowInput {
         fn capabilities(&self) -> u32 {
@@ -212,6 +217,9 @@ mod tests {
         fn keyframe(&self) {}
         fn close(&self) {}
         fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool> {
+            if let Some(code) = self.input_error {
+                return Err(Error::Unavailable(code));
+            }
             if event["type"] == "text" {
                 self.started.notify_one();
                 return Ok(false);
@@ -226,6 +234,38 @@ mod tests {
         }
         fn clipboard(&self, _: Option<&str>, _: Allowed) -> Result<String> {
             Err(Error::Protocol)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn runtime_input_failures_reach_receipts_and_release_held_input() {
+        for code in ["remote_input_denied", "remote_input_unavailable"] {
+            let options = Arc::new(SlowInput {
+                input_error: Some(code),
+                ..SlowInput::default()
+            });
+            let gate = Gate::new(CancellationToken::new());
+            gate.set(CAP_VIEW | CAP_INPUT, u64::MAX);
+            let (replies, mut received) = mpsc::channel(1);
+            let mut worker = HostInput::start(options.clone(), gate.clone(), replies);
+            worker
+                .enqueue(json!({
+                    "sequence": 1,
+                    "deadline_ms": u64::MAX,
+                    "events": [{"type": "key", "code": 65, "down": true}]
+                }))
+                .unwrap();
+            let reply = tokio::time::timeout(Duration::from_secs(2), received.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.value().unwrap()[0]["error"], code);
+            assert_eq!(options.released.load(Ordering::Relaxed), 1);
+            assert!(!gate.stop.is_cancelled());
+            gate.stop.cancel();
+            tokio::time::timeout(Duration::from_secs(2), worker.join())
+                .await
+                .unwrap();
         }
     }
 

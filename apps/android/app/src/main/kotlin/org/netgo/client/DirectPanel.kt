@@ -2,7 +2,6 @@ package org.netgo.client
 
 import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.net.NetworkCapabilities
@@ -20,8 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
-    if (Build.VERSION.SDK_INT < 37 || context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) ==
-        PackageManager.PERMISSION_GRANTED) return false
+    if (!requiresLocalNetworkPermission(context)) return false
     val address = InetAddresses.parseNumericAddress(literal)
     val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
     val network = manager.activeNetwork ?: return address.isLocalDirectTarget(false)
@@ -45,7 +43,7 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
     }
     val invite = model.directInvitation
     val idle = model.remote == null && model.pendingDirect == null
-    var requested by remember(invite) { mutableIntStateOf(VIEW) }
+    var requested by remember(invite) { mutableIntStateOf(ClientContract.all) }
     var denied by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = model.pendingDirect
@@ -83,12 +81,12 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
     Text(address, style = MaterialTheme.typography.titleMedium)
     HorizontalDivider()
     ViewerPermissions(requested, idle) { requested = it }
-    if (denied) Text("未连接。访问局域网主机需要附近设备权限，可在系统设置中允许后重试。", color = MaterialTheme.colorScheme.error)
+    if (denied) Text(localNetworkPermissionDenied, color = MaterialTheme.colorScheme.error)
     Button(modifier = Modifier.fillMaxWidth(), enabled = idle && code.isNotEmpty(),
         onClick = {
             denied = false
             val request = DirectRequest(invite, requested)
-            requested = VIEW
+            requested = ClientContract.all
             if (Build.VERSION.SDK_INT >= 37 && mustAskForLocalNetwork(context, address)) {
                 model.pendingDirect = request
                 permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)

@@ -114,7 +114,7 @@ impl Workspace {
                                             .label(if self.expanded {
                                                 "收起权限"
                                             } else {
-                                                "请求更多权限"
+                                                "调整权限"
                                             })
                                             .icon(if self.expanded {
                                                 Symbol::ChevronUp

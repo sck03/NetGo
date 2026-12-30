@@ -34,6 +34,7 @@ impl RemotePlatform {
                 ("任务管理器 · Ctrl+Shift+Esc", &[162, 160, 27]),
                 ("恢复标签页 · Ctrl+Shift+T", &[162, 160, 84]),
                 ("全屏 · F11", &[122]),
+                ("切换大小写锁定 · Caps Lock", &[20]),
             ],
             Self::Mac => &[
                 ("显示桌面 · ⌘F3", &[91, 114]),
@@ -43,6 +44,7 @@ impl RemotePlatform {
                 ("强制退出面板 · ⌥⌘Esc", &[164, 91, 27]),
                 ("恢复标签页 · ⇧⌘T", &[160, 91, 84]),
                 ("全屏 · Ctrl+⌘F", &[162, 91, 70]),
+                ("切换大小写锁定 · Caps Lock", &[20]),
             ],
             Self::Linux => &[
                 ("显示桌面 · Super+D", &[91, 68]),
@@ -51,8 +53,17 @@ impl RemotePlatform {
                 ("关闭窗口 · Alt+F4", &[164, 115]),
                 ("恢复标签页 · Ctrl+Shift+T", &[162, 160, 84]),
                 ("全屏 · F11", &[122]),
+                ("切换大小写锁定 · Caps Lock", &[20]),
             ],
         }
+    }
+
+    pub(super) fn input_help(self, error: &str) -> Option<&'static str> {
+        (self == Self::Windows
+            && matches!(error, "remote_input_denied" | "remote_input_unavailable"))
+        .then_some(
+            "Windows 被控端：先在普通窗口测试。管理员窗口、UAC 和锁屏可能限制输入；请对方在本机完成系统提示、解锁并切回普通窗口，再点击画面重试。",
+        )
     }
 }
 
@@ -174,6 +185,9 @@ impl SessionWindow {
                     .child(div().text_xs().child(
                         "本机 F11 切换观看全屏，Ctrl+Shift+Esc 释放远端按键。下列按钮发送远端快捷键。",
                     ))
+                    .child(div().text_xs().child(
+                        "本机 Caps Lock 状态与远端独立，请用下方「切换大小写锁定」操作远端。",
+                    ))
                     .child(v_flex().gap_2().children(
                         self.remote_platform.shortcuts().iter().enumerate().map(
                             |(index, &(label, codes))| {
@@ -185,6 +199,9 @@ impl SessionWindow {
                                     }))
                             },
                         ),
+                    ))
+                    .child(div().text_xs().child(
+                        "中文等文字可在下方文字框用本机输入法编辑，再点击「发送文字」。",
                     ))
                     .child(self.tools(CAP_INPUT, cx))
                     .into_any_element(),
@@ -316,6 +333,7 @@ mod tests {
             RemotePlatform::Mac,
             RemotePlatform::Linux,
         ] {
+            assert!(platform.shortcuts().iter().any(|(_, codes)| *codes == [20]));
             for &(_, codes) in platform.shortcuts() {
                 let value = chord(codes);
                 assert!(netgo_core::remote::input::valid_batch(&value));
@@ -330,6 +348,19 @@ mod tests {
             }
         }
         assert_eq!(chord(&[91, 9])[0]["extended"], true);
+        assert_eq!(chord(&[20])[0]["extended"], false);
         assert_eq!(RemotePlatform::from_name("macos"), RemotePlatform::Mac);
+    }
+
+    #[test]
+    fn windows_injection_failures_have_targeted_recovery_help() {
+        for error in ["remote_input_denied", "remote_input_unavailable"] {
+            assert!(RemotePlatform::Windows.input_help(error).is_some());
+            assert!(RemotePlatform::Mac.input_help(error).is_none());
+            assert!(RemotePlatform::Linux.input_help(error).is_none());
+        }
+        for error in ["", "remote_input_full", "remote_input_unsupported"] {
+            assert!(RemotePlatform::Windows.input_help(error).is_none());
+        }
     }
 }

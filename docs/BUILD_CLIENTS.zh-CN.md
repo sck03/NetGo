@@ -21,6 +21,8 @@ python3 -B scripts/build-rust.py --target linux-client
 
 macOS 桌面仅支持 Apple Silicon（arm64），最低系统版本为 macOS 14；在 Xcode 环境编译，另需 CMake。Rust 目标固定为 `aarch64-apple-darwin`，不再提供 Intel 或 Universal 构建。共享构建配置拒绝其他 macOS 架构，包括通过 `NETGO_ARCH` 传入的值；桌面应用和网络代理入口也在直接 Cargo 构建时拒绝 Intel macOS。Android 使用 NDK 30、SDK 37.2、Java 17 和 arm64 Rust SDK，Gradle 版本由仓库固定。
 
+Android target 37 的本地网络运行时授权与 VPN 授权独立处理。full 站点连接先申请本地网络访问，再申请系统 VPN，服务启动时复查；直连按目标地址与实际路由判断是否需要本地网络授权。拒绝后展示恢复说明及系统设置入口。参见 [Android 本地网络权限](https://developer.android.com/privacy-and-security/local-network-permission)，权限声明和编译成功不能替代真机授权验证。
+
 iOS 最低部署版本为 17。构建脚本分别生成 iphoneos 与 iphonesimulator 工程，把 ARCHS 固定为对应的 Rust 架构。主应用和 PacketTunnel 扩展都使用静态归档的完整路径链接 Rust SDK，避免 Xcode 在 Cargo 输出目录选中同名动态库。打包前对两个可执行文件分别执行 `xcrun otool -L`，发现系统库和 Swift 运行库以外的动态依赖即停止打包。
 
 iOS 的独立 CI 任务仍使用 Intel macOS 宿主交叉编译 arm64 iOS 目标，与 macOS 桌面支持的处理器范围分开。Apple ZIP 保留完整的 .app 根目录。iOS CI 关闭签名，未启动 arm64 模拟器。真机运行还需签名、配置 NetworkExtension 权限并验证系统授权流程。
@@ -113,3 +115,30 @@ python -B -m unittest discover -s tests/build
 桌面普通测试跳过标记为 ignored 的 GPUI 回环；涉及真实输入或采集的回归应在独立测试桌面运行。以上命令是可选的验证入口，本次实际执行范围与环境限制以[验证记录](RUST_REWRITE.zh-CN.md)为准。
 
 停止客户端和构建任务后，先运行 `./scripts/clean-workspace.ps1 -AuditName local-build -IncludeTestData -IncludeToolchains` 查看范围。核对 `.cache/cleanup/local-build/cleanup-plan.json`，确认目录内仅有可重建文件，使用相同参数加 `-Apply` 执行。`-ReviewedPaths` 可显式选择已核对的生成目录或安装包，包含旧的解压目录、移动构建产物和版本化 ZIP。只有确认不再使用时才选择这些路径。删除依赖缓存后首次构建需要重新下载并编译。
+
+## 远程键鼠输入探针
+
+[Windows 主机夹具](../tests/remote/input_probe_host.rs)和[无界面控制端](../tests/remote/input_probe_viewer.rs)通过真实直连链路测试左键按下/释放和 F24 按下/释放；控制端由 [core example](../crates/core/examples/remote-input-probe.rs) 启动，主机使用独立的 media 集成测试目标。请在专用、已解锁的 Windows 测试桌面运行，保持探针窗口可见；测试会移动指针并发送输入。每次使用新的项目内运行目录，避免读取旧邀请或旧结果。
+
+在第一终端加载项目环境，生成控制端测试身份并启动主机。将地址占位符替换为控制端可达的宿主 IPv4；主机只接受这里生成的测试身份，默认等待 180 秒：
+
+```powershell
+. ./scripts/project-environment.ps1
+$probeRoot = Join-Path $PWD ('.cache/tests/remote-input-probe/' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$viewerRoot = Join-Path $probeRoot 'controller'
+$env:NETGO_INPUT_PROBE_ROOT = $probeRoot
+$env:NETGO_INPUT_PROBE_PEER = (cargo run --quiet --locked -p netgo-core --example remote-input-probe -- identity $viewerRoot).Trim()
+$env:NETGO_INPUT_PROBE_ADDRESS = '<控制端可达的宿主 IPv4>'
+Write-Host "NETGO_INPUT_PROBE_ROOT=$probeRoot"
+cargo test --locked -j 1 -p netgo-media --test remote-input-host remote_native_input_host -- --ignored --nocapture --test-threads=1
+```
+
+待第一终端显示 `probe ready` 后，在第二终端使用同一个运行目录启动控制端：
+
+```powershell
+. ./scripts/project-environment.ps1
+$probeRoot = '<第一终端打印的 NETGO_INPUT_PROBE_ROOT>'
+cargo run --locked -p netgo-core --example remote-input-probe -- run (Join-Path $probeRoot 'controller') (Join-Path $probeRoot 'host-ready.json')
+```
+
+通过需要两个独立判据：`controller/controller-result.json` 中 `success` 为真，且包含无错误的五条输入回执；`native-result.json` 中 `success` 为真，且 Windows 窗口实际收到左键及 F24 的按下和释放。仅有回执或已授权状态不能证明系统收到输入。该探针不经过 GPUI、Android 或 iOS 界面，未覆盖移动真机、UAC/安全桌面、多屏 DPI、旋转和物理键鼠适配；这些仍需单独验证。实际执行结果及环境见[验证记录](RUST_REWRITE.zh-CN.md)。

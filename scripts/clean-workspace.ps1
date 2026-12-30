@@ -26,7 +26,7 @@ $taskPlan=@()
 foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     $taskNormalized=$taskRelative.Replace('\','/').TrimEnd('/')
     if($taskNormalized -match '(^|/)([.]{1,2}|[^/]*[. ])(/|$)|:|//'){throw "Invalid cleanup path: $taskRelative"}
-    $taskLegacyOutputs=@('dist/windows-client','dist/remote-windows-amd64','dist/windows-amd64','internal/webui/dist','cmd','internal','upstream')
+    $taskLegacyOutputs=@('dist/windows-client','dist/windows-client.zip','dist/remote-windows-amd64','dist/windows-amd64','internal/webui/dist','cmd','internal','upstream')
     # Match the build entry point's output names, including extracted packages.
     # Never accept an arbitrary directory supplied under dist.
     $taskRelease=$taskNormalized -cmatch '^dist/NetGo(?:Remote)?-[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.-]+)?(?:[+][0-9A-Za-z.-]+)?-(?:windows|linux-client|linux-server|vps|macos)-(?:amd64|arm64|x86_64)(?:[.]zip)?$'

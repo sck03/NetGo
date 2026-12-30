@@ -110,7 +110,7 @@ struct ClientView: View {
                 }
                 Section("关于") {
                     LabeledContent("NetGo", value: Bundle.main.object(forInfoDictionaryKey: "NetGoBuildVersion") as? String ?? "")
-                    Text("每次连接默认仅观看。键鼠、声音、剪贴板和文件访问均需单独申请。")
+                    Text("默认申请键鼠、声音、剪贴板和双向文件权限，可在连接前调整。实际权限以对方授权和平台能力为准。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

@@ -135,6 +135,7 @@ impl Workspace {
                         };
                         let changed = next.status != previous.status
                             || next.capabilities != previous.capabilities
+                            || next.input_error != previous.input_error
                             || !events.is_empty();
                         let refresh_device = !viewer
                             && (next.status != previous.status

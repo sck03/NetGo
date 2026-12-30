@@ -10,7 +10,15 @@ netgo-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 arboard = { version = "3.7.0", default-features = false }
+
+[[test]]
+name = "remote-input-host"
+path = "../../tests/remote/input_probe_host.rs"
+
+[target.'cfg(windows)'.dev-dependencies]
+netgo-core.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 libaom-sys = "0.18.1"

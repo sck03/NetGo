@@ -170,6 +170,11 @@ impl Controller for Adapter {
     }
     fn event(&self, value: &Value) {
         let context = &self.context;
+        if value["action"] == "input" {
+            context
+                .state
+                .send_if_modified(|state| state.input_result(value));
+        }
         if value["action"] == "session.permissions" {
             if let Some(caps) = value["capabilities"].as_u64() {
                 context

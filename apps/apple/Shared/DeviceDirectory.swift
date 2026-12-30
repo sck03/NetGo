@@ -52,12 +52,15 @@ struct DeviceDirectory: View {
                 }
             }
         }
+        .onChange(of: wide && directory.selection == nil ? directory.rows.first : nil, initial: true) { _, host in
+            if let host { directory.select(host) }
+        }
     }
 
     private func row(_ host: HostItem) -> some View {
         HStack(spacing: 8) {
             Button {
-                directory.select(directory.selection == host ? nil : host)
+                directory.select(!wide && directory.selection == host ? nil : host)
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "desktopcomputer").foregroundStyle(host.ready ? RemotePalette.accent : Color.secondary)

@@ -24,7 +24,7 @@ import Observation
     @ObservationIgnored private var request: RemoteRequest?
     @ObservationIgnored private var visible = false
     @ObservationIgnored private let defaults: UserDefaults
-    var permissions = ClientContract.view
+    var permissions = ClientContract.all
     var filter = Filter.all { didSet { select(nil) } }
     var readyOnly = false { didSet { select(nil) } }
 
@@ -68,7 +68,7 @@ import Observation
 
     func select(_ host: HostItem?) {
         selection = host
-        permissions = ClientContract.view
+        permissions = host.map { ClientContract.all & UInt32($0.capabilities) } ?? ClientContract.all
     }
 
     func toggleFavorite(_ host: HostItem) {

@@ -31,7 +31,7 @@ use gpui_kit::{
     *,
 };
 use netgo_domain::{
-    CAP_AUDIO, CAP_CLIPBOARD, CAP_DOWNLOAD, CAP_INPUT, CAP_UPLOAD, CAP_VIEW, HostStatus,
+    CAP_ALL, CAP_AUDIO, CAP_CLIPBOARD, CAP_DOWNLOAD, CAP_INPUT, CAP_UPLOAD, CAP_VIEW, HostStatus,
     HostSummary, Profile,
 };
 use serde_json::{Value, json};
@@ -176,7 +176,7 @@ impl Workspace {
             password: input_state(window, cx, "密码", true),
             bind: input_state(window, cx, "留空自动选择本机地址", false),
             site_json: input_state(window, cx, "粘贴管理员提供的站点配置", false),
-            requested: CAP_VIEW,
+            requested: CAP_ALL,
             internet: false,
             remember: false,
             unattended: false,

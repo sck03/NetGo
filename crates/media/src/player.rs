@@ -1,5 +1,6 @@
 //! Keep decoding off the session loop, with bounded latency and explicit retry.
 use super::*;
+use crate::worker::Worker;
 use netgo_domain::{
     CAP_AUDIO,
     media::{MAX_PCM, MAX_PICTURE},
@@ -8,7 +9,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, SyncSender, TrySendError},
 };
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 struct Video(Vec<u8>, i64);
@@ -18,24 +18,20 @@ pub struct Player {
     audio: Option<Audio>,
     live: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
-    workers: Vec<JoinHandle<()>>,
+    worker: Option<Worker>,
 }
 
 struct Audio {
     sender: Option<SyncSender<Vec<u8>>>,
     live: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<Worker>,
 }
 
 impl Drop for Audio {
     fn drop(&mut self) {
         self.live.store(false, Ordering::Release);
         self.sender = None;
-        if let Some(worker) = self.worker.take()
-            && worker.thread().id() != std::thread::current().id()
-        {
-            let _ = worker.join();
-        }
+        self.worker = None;
     }
 }
 
@@ -75,33 +71,31 @@ impl Player {
         let keyframe = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         let recovery = keyframe.clone();
-        let decoder = std::thread::Builder::new()
-            .name("netgo-decode".into())
-            .spawn(move || {
-                let _guard = WorkerGuard(running.clone());
-                let mut player = match platform::Viewer::new(format, sink) {
-                    Ok(player) => player,
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
-                        return;
-                    }
-                };
-                if ready.send(Ok(())).is_err() {
+        let decoder = Worker::spawn("netgo-decode", move || {
+            let _guard = WorkerGuard(running.clone());
+            let mut player = match platform::Viewer::new(format, sink) {
+                Ok(player) => player,
+                Err(error) => {
+                    let _ = ready.send(Err(error));
                     return;
                 }
-                while let Ok(Video(data, time)) = rx.recv() {
-                    if !running.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if player.video(data, time).is_err() {
-                        break;
-                    }
-                    #[cfg(windows)]
-                    if player.take_keyframe_request() {
-                        recovery.store(true, Ordering::Release);
-                    }
+            };
+            if ready.send(Ok(())).is_err() {
+                return;
+            }
+            while let Ok(Video(data, time)) = rx.recv() {
+                if !running.load(Ordering::Acquire) {
+                    break;
                 }
-            })?;
+                if player.video(data, time).is_err() {
+                    break;
+                }
+                #[cfg(windows)]
+                if player.take_keyframe_request() {
+                    recovery.store(true, Ordering::Release);
+                }
+            }
+        })?;
         if let Err(error) = started
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| decode_error())
@@ -117,7 +111,7 @@ impl Player {
             audio: None,
             live,
             keyframe,
-            workers: vec![decoder],
+            worker: Some(decoder),
         };
         if caps & CAP_AUDIO != 0 {
             player.start_audio();
@@ -129,26 +123,24 @@ impl Player {
         let (tx, rx) = mpsc::sync_channel(3);
         let live = Arc::new(AtomicBool::new(true));
         let running = live.clone();
-        let worker = std::thread::Builder::new()
-            .name("netgo-audio-play".into())
-            .spawn(move || {
-                // Open the device only when authorized sound actually arrives.
-                let Ok(first) = rx.recv() else { return };
-                if !running.load(Ordering::Acquire) {
-                    return;
+        let worker = Worker::spawn("netgo-audio-play", move || {
+            // Open the device only when authorized sound actually arrives.
+            let Ok(first) = rx.recv() else { return };
+            if !running.load(Ordering::Acquire) {
+                return;
+            }
+            let Ok(mut player) = platform::AudioPlayer::new() else {
+                return;
+            };
+            let mut packet = first;
+            loop {
+                if !running.load(Ordering::Acquire) || player.play(packet).is_err() {
+                    break;
                 }
-                let Ok(mut player) = platform::AudioPlayer::new() else {
-                    return;
-                };
-                let mut packet = first;
-                loop {
-                    if !running.load(Ordering::Acquire) || player.play(packet).is_err() {
-                        break;
-                    }
-                    let Ok(next) = rx.recv() else { break };
-                    packet = next;
-                }
-            });
+                let Ok(next) = rx.recv() else { break };
+                packet = next;
+            }
+        });
         // Audio is optional: a missing device or worker must not end video.
         if let Ok(worker) = worker {
             self.audio = Some(Audio {
@@ -200,13 +192,9 @@ impl Drop for Player {
         self.live.store(false, Ordering::Release);
         self.video = None;
         self.mute();
-        // Wake both receivers before joining. Native objects are destroyed on
-        // their creating threads, including after decoding/playback errors.
-        for worker in self.workers.drain(..) {
-            if worker.thread().id() != std::thread::current().id() {
-                let _ = worker.join();
-            }
-        }
+        // Native objects remain on their creating threads. Retiring those
+        // owners must not stall permission events or the next session.
+        self.worker = None;
     }
 }
 
@@ -221,7 +209,7 @@ mod tests {
             live: Arc::new(AtomicBool::new(true)),
             keyframe: Arc::new(AtomicBool::new(false)),
             audio: None,
-            workers: Vec::new(),
+            worker: None,
         };
         let mut data = vec![1, 2, 3];
         assert!(player.video(&mut data, 0).unwrap());
@@ -248,7 +236,7 @@ mod tests {
             }),
             live: Arc::new(AtomicBool::new(true)),
             keyframe: Arc::new(AtomicBool::new(false)),
-            workers: Vec::new(),
+            worker: None,
         };
         player.audio(vec![0; 4]);
         player.audio(vec![1; 4]);
@@ -268,13 +256,14 @@ mod tests {
         // The native owner must observe revocation before consuming any queued
         // packet, including packets accepted just before the permission event.
         let (release, released) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
+        let worker = Worker::spawn("mute-test", move || {
             while running.load(Ordering::Acquire) {
                 std::thread::yield_now();
             }
             assert_eq!(sound.try_iter().count(), 3);
             release.send(()).unwrap();
-        });
+        })
+        .unwrap();
         let mut player = Player {
             video: Some(video),
             audio: Some(Audio {
@@ -284,13 +273,13 @@ mod tests {
             }),
             live: Arc::new(AtomicBool::new(true)),
             keyframe: Arc::new(AtomicBool::new(false)),
-            workers: Vec::new(),
+            worker: None,
         };
         for n in 0..3 {
             player.audio(vec![n; 4]);
         }
         player.mute();
-        released.try_recv().unwrap();
+        released.recv_timeout(Duration::from_secs(2)).unwrap();
         player.audio(vec![9; 4]);
         let mut picture = vec![7];
         assert!(player.video(&mut picture, 1).unwrap());
@@ -299,21 +288,62 @@ mod tests {
     }
 
     #[test]
-    fn drop_closes_the_queue_and_joins_the_owner() {
+    fn muting_does_not_wait_for_a_blocked_native_owner() {
+        let (unblock, blocked) = mpsc::channel();
+        let (entered, ready) = mpsc::channel();
+        let worker = Worker::spawn("blocked-audio-test", move || {
+            entered.send(()).unwrap();
+            blocked.recv().unwrap();
+        })
+        .unwrap();
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        let live = Arc::new(AtomicBool::new(true));
+        let running = live.clone();
+        let mut player = Player {
+            video: None,
+            audio: Some(Audio {
+                sender: None,
+                live,
+                worker: Some(worker),
+            }),
+            live: Arc::new(AtomicBool::new(true)),
+            keyframe: Arc::new(AtomicBool::new(false)),
+            worker: None,
+        };
+        let (muted, done) = mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            player.mute();
+            muted.send(()).unwrap();
+        });
+        let result = done.recv_timeout(Duration::from_secs(2));
+        // Always unblock the test owner, even if synchronous joining regresses.
+        unblock.send(()).unwrap();
+        caller.join().unwrap();
+        result.expect("mute waited for the native owner");
+        assert!(!running.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn drop_closes_the_queue_and_retires_the_owner() {
         let (video, pictures) = mpsc::sync_channel::<Video>(1);
         let finished = Arc::new(AtomicBool::new(false));
         let done = finished.clone();
-        let worker = std::thread::spawn(move || {
+        let worker = Worker::spawn("drop-test", move || {
             assert!(pictures.recv().is_err());
             done.store(true, Ordering::Release);
-        });
+        })
+        .unwrap();
         drop(Player {
             video: Some(video),
             audio: None,
             live: Arc::new(AtomicBool::new(true)),
             keyframe: Arc::new(AtomicBool::new(false)),
-            workers: vec![worker],
+            worker: Some(worker),
         });
-        assert!(finished.load(Ordering::Acquire));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !finished.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
     }
 }

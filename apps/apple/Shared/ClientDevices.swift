@@ -48,11 +48,11 @@ struct ClientDevices: View {
             .background(RemotePalette.canvas)
         }
         .onChange(of: model.directDevice.code) { _, _ in validateInvitation() }
-        .onDisappear { model.directRequest = ClientContract.view }
+        .onDisappear { model.directRequest = ClientContract.all }
     }
 
     private func validateInvitation() {
-        model.directRequest = ClientContract.view
+        model.directRequest = ClientContract.all
         destination = model.directDevice.destination(invitation.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 

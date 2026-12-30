@@ -2,7 +2,7 @@ use super::*;
 use input::{Injector, Input};
 use windows::{
     Win32::{
-        Foundation::{LPARAM, RECT},
+        Foundation::{ERROR_ACCESS_DENIED, GetLastError, LPARAM, RECT, SetLastError, WIN32_ERROR},
         Graphics::Gdi::*,
         System::{RemoteDesktop::*, Threading::GetCurrentProcessId},
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -84,11 +84,43 @@ impl Desktop {
     }
 }
 
-fn inject(events: &[INPUT]) -> Result<()> {
-    if unsafe { SendInput(events, size_of::<INPUT>() as i32) } as usize != events.len() {
-        return Err(unsupported());
+#[derive(Default)]
+pub(super) struct InputState {
+    failure: Option<u32>,
+}
+
+impl InputState {
+    fn inject(&mut self, events: &[INPUT]) -> Result<()> {
+        // SendInput does not identify UIPI failures. Clear stale thread errors,
+        // report only what Windows actually returned, and never log key contents.
+        unsafe { SetLastError(WIN32_ERROR(0)) };
+        let inserted = unsafe { SendInput(events, size_of::<INPUT>() as i32) } as usize;
+        if inserted != events.len() {
+            let error = unsafe { GetLastError() };
+            if self.failure != Some(error.0) {
+                tracing::warn!(
+                    expected = events.len(),
+                    inserted,
+                    win32_error = error.0,
+                    "remote input injection failed; check host desktop and privilege level"
+                );
+            }
+            self.failure = Some(error.0);
+            return Err(injection_error(error.0));
+        }
+        if self.failure.take().is_some() {
+            tracing::info!("remote input injection recovered");
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+fn injection_error(error: u32) -> Error {
+    Error::Unavailable(if error == ERROR_ACCESS_DENIED.0 {
+        "remote_input_denied"
+    } else {
+        "remote_input_unavailable"
+    })
 }
 fn key(code: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
@@ -125,7 +157,7 @@ impl Injector for Host {
                 if extended {
                     flags |= KEYEVENTF_EXTENDEDKEY;
                 }
-                return inject(&[key(code.into(), 0, flags)]);
+                return self.input.inject(&[key(code.into(), 0, flags)]);
             }
             Input::Move { x, y } => unsafe {
                 let d = self.display;
@@ -164,7 +196,7 @@ impl Injector for Host {
             }
             _ => return Err(unsupported()),
         };
-        inject(&[INPUT {
+        self.input.inject(&[INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 { mi: mouse },
         }])
@@ -177,7 +209,7 @@ impl Injector for Host {
             events[count + 1] = key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
             count += 2;
         }
-        inject(&events[..count])
+        self.input.inject(&events[..count])
     }
 }
 #[cfg(test)]
@@ -188,5 +220,14 @@ mod tests {
         assert!(position(0, -1920, 1920, -1920, 3840) < 20);
         assert!(position(65535, -1920, 1920, -1920, 3840) < 32768);
         assert!(position(0, 0, 1920, -1920, 3840) >= 32768);
+    }
+
+    #[test]
+    fn injection_failures_preserve_runtime_reason() {
+        assert_eq!(
+            injection_error(ERROR_ACCESS_DENIED.0).to_string(),
+            "remote_input_denied"
+        );
+        assert_eq!(injection_error(0).to_string(), "remote_input_unavailable");
     }
 }

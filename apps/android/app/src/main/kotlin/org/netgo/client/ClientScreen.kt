@@ -86,7 +86,7 @@ private enum class Destination(val label: String, val icon: Int) {
                                     if (ready) SelectionContainer { Text(remember { NativeRemote.deviceCodeNative() }, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary) }
                                     else Text(status)
                                     HorizontalDivider()
-                                    Text("默认仅观看。每次连接前可单独请求键鼠、声音、剪贴板与文件权限。")
+                                    Text("默认申请键鼠、声音、剪贴板和双向文件权限，可在连接前调整。实际权限以对方授权和平台能力为准。")
                                 }
                                 }
                             }

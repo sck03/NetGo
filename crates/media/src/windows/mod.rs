@@ -43,6 +43,7 @@ impl Drop for Runtime {
 
 pub(super) struct Host {
     display: Display,
+    input: desktop::InputState,
     quality: u32,
     capture: Option<capture::Screen>,
     audio: Option<audio::Recorder>,
@@ -62,6 +63,7 @@ impl Host {
         Ok((
             Self {
                 display,
+                input: desktop::InputState::default(),
                 quality,
                 capture: None,
                 audio: None,

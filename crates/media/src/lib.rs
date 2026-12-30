@@ -12,6 +12,7 @@ mod input;
 mod platform;
 mod player;
 mod share;
+mod worker;
 pub use platform::{displays, supports_av1};
 pub use player::Player;
 pub use share::Share;

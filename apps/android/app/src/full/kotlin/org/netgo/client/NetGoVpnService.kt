@@ -88,6 +88,11 @@ class NetGoVpnService : VpnService() {
         if (intent?.action == "connect") {
             val request = NetGoRuntime.takeRequest(intent.getLongExtra("request", 0))
                 ?: return START_NOT_STICKY
+            if (requiresLocalNetworkPermission(this)) {
+                NetGoRuntime.message.value = localNetworkPermissionDenied
+                stopSelf()
+                return START_NOT_STICKY
+            }
             if (prepare(this) != null) { NetGoRuntime.message.value = "请先允许 VPN 连接"; stopSelf(); return START_NOT_STICKY }
             val notifications = getSystemService(NotificationManager::class.java)
             notifications.createNotificationChannel(NotificationChannel("netgo-vpn", "NetGo 网络连接", NotificationManager.IMPORTANCE_LOW))

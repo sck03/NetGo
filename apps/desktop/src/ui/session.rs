@@ -125,12 +125,16 @@ impl SessionWindow {
         if let Some(workspace) = owner.upgrade() {
             cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
         }
-        cx.on_blur(&focus, window, |this, _, _| this.release())
-            .detach();
-        cx.observe_window_activation(window, |this, window, _| {
+        cx.on_blur(&focus, window, |this, _, cx| {
+            this.release();
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.release();
             }
+            cx.notify();
         })
         .detach();
         let weak = cx.weak_entity();
@@ -380,6 +384,7 @@ impl SessionWindow {
                             this.buttons |= 1 << code;
                             this.send_input(json!([{"type":"move","x":x,"y":y},
                                 {"type":"button","button":code,"down":true}]));
+                            cx.notify();
                             cx.stop_propagation();
                         }
                     }),
@@ -493,16 +498,30 @@ impl Render for SessionWindow {
         }
         let caps = state.capabilities;
         let (bg, surface, _, fg, muted) = owner.colors();
+        let input_error = if caps & CAP_INPUT != 0 {
+            state.input_error.clone()
+        } else {
+            String::new()
+        };
+        let input_status = if caps & CAP_INPUT == 0 {
+            "仅观看"
+        } else if self.confirming_end {
+            "操控已暂停 · 等待结束确认"
+        } else if self.controls || self.drawer {
+            "操控已暂停 · 收起工具后继续"
+        } else if !window.is_window_active() {
+            "操控已暂停 · 窗口未激活"
+        } else if !input_error.is_empty() {
+            "输入未生效 · 请查看下方提示"
+        } else if !self.focus.is_focused(window) {
+            "键鼠已授权 · 点击画面开始操控"
+        } else if self.image.is_none() {
+            "键鼠已授权 · 等待远程画面"
+        } else {
+            "键鼠已授权"
+        };
         let status = if caps & CAP_VIEW != 0 {
-            format!(
-                "{} · {}",
-                human(&state.status),
-                if caps & CAP_INPUT != 0 {
-                    "可操控"
-                } else {
-                    "仅观看"
-                }
-            )
+            format!("{} · {}", human(&state.status), input_status)
         } else if state.status.is_empty() {
             "发起连接…".into()
         } else {
@@ -524,6 +543,7 @@ impl Render for SessionWindow {
             || !window.is_fullscreen()
             || self.drawer
             || self.controls
+            || !input_error.is_empty()
             || !self.focus.is_focused(window)
             || self.image.is_none();
         let drawer = (self.drawer && caps & (CAP_UPLOAD | CAP_DOWNLOAD) != 0)
@@ -531,110 +551,129 @@ impl Render for SessionWindow {
         // Session controls are painted over the picture, never inserted
         // into its layout. Revealing them must not rescale the live frame or
         // move the remote pointer underneath a stationary local mouse.
-        let top = (!ended && (visible || !message.is_empty())).then(|| {
-            v_flex()
-                .w_full()
-                .occlude()
-                .bg(rgb(surface))
-                .absolute()
-                .top_0()
-                .left_0()
-                .when(visible, |v| {
-                    v.child(
-                        h_flex()
-                            .p_2()
-                            .gap_2()
-                            .bg(rgb(surface))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(div().truncate().child(status))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(rgb(muted))
-                                            .child(stats),
-                                    ),
-                            )
-                            .children(
-                                [
-                                    (controls::ControlTab::Picture, "画面", CAP_VIEW),
-                                    (controls::ControlTab::Keyboard, "键盘", CAP_INPUT),
-                                    (controls::ControlTab::Clipboard, "剪贴板", CAP_CLIPBOARD),
-                                ]
-                                .into_iter()
-                                .filter(|(_, _, bit)| caps & bit != 0)
-                                .enumerate()
-                                .map(|(index, (tab, label, _))| {
-                                    Button::new(("quick-control", index))
-                                        .label(label)
-                                        .when(self.controls && self.control_tab == tab, |button| {
-                                            button.primary()
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.toggle_controls(tab, window, cx)
-                                        }))
-                                }),
-                            )
-                            .when(caps & (CAP_UPLOAD | CAP_DOWNLOAD) != 0, |bar| {
-                                bar.child(
-                                    Button::new("drawer")
-                                        .when(self.drawer, |button| button.primary())
-                                        .label(if self.drawer {
-                                            "收起传输"
+        let top =
+            (!ended && (visible || !message.is_empty() || !input_error.is_empty())).then(|| {
+                v_flex()
+                    .w_full()
+                    .occlude()
+                    .bg(rgb(surface))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .when(visible, |v| {
+                        v.child(
+                            h_flex()
+                                .p_2()
+                                .gap_2()
+                                .bg(rgb(surface))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(div().truncate().child(status))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(muted))
+                                                .child(stats),
+                                        ),
+                                )
+                                .when(caps & CAP_VIEW != 0, |bar| {
+                                    bar.child(
+                                        Button::new("control-center")
+                                            .label("控制中心")
+                                            .when(self.controls, |button| button.primary())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_controls(this.control_tab, window, cx)
+                                            })),
+                                    )
+                                })
+                                .when(
+                                    caps & CAP_INPUT != 0
+                                        && (self.controls
+                                            || self.drawer
+                                            || !self.focus.is_focused(window)),
+                                    |bar| {
+                                        bar.child(
+                                            Button::new("resume-input")
+                                                .primary()
+                                                .label("恢复操控")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.close_tools(window, cx)
+                                                })),
+                                        )
+                                    },
+                                )
+                                .when(caps & (CAP_UPLOAD | CAP_DOWNLOAD) != 0, |bar| {
+                                    bar.child(
+                                        Button::new("drawer")
+                                            .when(self.drawer, |button| button.primary())
+                                            .label(if self.drawer {
+                                                "收起传输"
+                                            } else {
+                                                "文件传输"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_drawer(window, cx)
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    Button::new("fullscreen")
+                                        .label(if window.is_fullscreen() {
+                                            "退出全屏"
                                         } else {
-                                            "文件传输"
+                                            "全屏 F11"
                                         })
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_drawer(window, cx)
+                                            this.fullscreen(window, cx)
                                         })),
                                 )
-                            })
-                            .child(
-                                Button::new("fullscreen")
-                                    .label(if window.is_fullscreen() {
-                                        "退出全屏"
-                                    } else {
-                                        "全屏 F11"
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.fullscreen(window, cx)
-                                    })),
-                            )
-                            .when(caps & CAP_INPUT != 0, |bar| {
-                                bar.child(Button::new("release").label("释放按键").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.release();
-                                        window.focus(&this.focus, cx);
+                                .when(caps & CAP_INPUT != 0, |bar| {
+                                    bar.child(Button::new("release").label("释放按键").on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.release();
+                                            window.focus(&this.focus, cx);
+                                        }),
+                                    ))
+                                })
+                                .child(
+                                    Button::new("end").danger().label("结束会话").on_click(
+                                        cx.listener(|this, _, _, cx| this.confirm_end(cx)),
+                                    ),
+                                ),
+                        )
+                    })
+                    .when(!input_error.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .text_sm()
+                                .child(format!("输入未生效：{}", human(&input_error)))
+                                .when_some(
+                                    self.remote_platform.input_help(&input_error),
+                                    |v, help| v.child(div().text_xs().child(help)),
+                                ),
+                        )
+                    })
+                    .when(!message.is_empty(), |v| {
+                        v.child(
+                            h_flex()
+                                .px_3()
+                                .child(div().flex_1().text_sm().child(message))
+                                .child(Button::new("hide-tip").ghost().label("关闭提示").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.with_owner(cx, |owner, cx| {
+                                            owner.message.clear();
+                                            cx.notify();
+                                        })
                                     }),
-                                ))
-                            })
-                            .child(
-                                Button::new("end")
-                                    .danger()
-                                    .label("结束会话")
-                                    .on_click(cx.listener(|this, _, _, cx| this.confirm_end(cx))),
-                            ),
-                    )
-                })
-                .when(!message.is_empty(), |v| {
-                    v.child(
-                        h_flex()
-                            .px_3()
-                            .child(div().flex_1().text_sm().child(message))
-                            .child(Button::new("hide-tip").ghost().label("关闭提示").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.with_owner(cx, |owner, cx| {
-                                        owner.message.clear();
-                                        cx.notify();
-                                    })
-                                }),
-                            )),
-                    )
-                })
-        });
+                                )),
+                        )
+                    })
+            });
         v_flex()
             .relative()
             .size_full()

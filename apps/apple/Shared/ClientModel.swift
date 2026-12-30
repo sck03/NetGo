@@ -59,7 +59,7 @@ import NetGoApple
     func retryDirectIdentity() {
         if directDevice.policy == nil { directDevice=DirectDevice() }
     }
-    @Published var directRequest = ClientContract.view
+    @Published var directRequest = ClientContract.all
     enum ViewerSource { case direct, site }
     struct ViewerTarget {
         let source: ViewerSource
@@ -78,6 +78,7 @@ import NetGoApple
     var viewing: Bool { viewerSource != nil }
     var viewingHost: String?
     @Published var videoStats = ""
+    @Published var remotePictureSize = CGSize.zero
     @Published var picture: RemotePicture?
     @Published var picturePending = false
 

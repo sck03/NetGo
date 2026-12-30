@@ -9,9 +9,9 @@ internal fun InetAddress.isLocalDirectTarget(onLink: Boolean): Boolean {
     if (isAnyLocalAddress || isLoopbackAddress || isMulticastAddress) return false
     if (isLinkLocalAddress || isSiteLocalAddress) return true
     val bytes = address
-    return if (this is Inet4Address) {
+    return onLink || if (this is Inet4Address) {
         bytes[0].toInt() == 100 && (bytes[1].toInt() and 0xc0) == 0x40 // 100.64.0.0/10
     } else {
-        onLink || (bytes[0].toInt() and 0xfe) == 0xfc // fc00::/7
+        (bytes[0].toInt() and 0xfe) == 0xfc // fc00::/7
     }
 }

@@ -87,17 +87,20 @@ struct RemoteSessionView: View {
                         .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
                 if !model.viewerEnded, panel == nil, actionsVisible {
-                    VStack(spacing: 4) {
-                        if !model.viewerMessage.isEmpty {
-                            Text(model.viewerMessage).font(.caption).lineLimit(2).foregroundStyle(.white)
-                                .padding(8).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
-                                .allowsHitTesting(false)
-                        }
-                        RemoteSessionActions(model: model, trackpad: $trackpad, onKeyboard: { open(.keyboard) }, onFit: fit,
-                            onHelp: { model.viewer.input(["type": "release"]); showingGestureHelp = true })
-                            .background(.regularMaterial, in: Capsule())
-                    }.frame(maxWidth: 760).padding(8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    if !model.viewerMessage.isEmpty {
+                        Text(model.viewerMessage).font(.caption).lineLimit(2).foregroundStyle(.white)
+                            .padding(8).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+                            .allowsHitTesting(false)
+                            .frame(maxWidth: 760)
+                            .padding(.leading, 8).padding(.trailing, side ? 144 : 8).padding(.bottom, side ? 8 : 64)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    }
+                    RemoteSessionActions(model: model, trackpad: $trackpad, onKeyboard: { open(.keyboard) }, onFit: fit,
+                        onHelp: { model.viewer.input(["type": "release"]); showingGestureHelp = true }, vertical: side)
+                        .frame(maxWidth: side ? 136 : 760, maxHeight: side ? max(48, proxy.size.height - 80) : nil)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side ? .trailing : .bottom)
                 }
             }
         }
@@ -142,7 +145,9 @@ struct RemoteSessionView: View {
     private var status: String {
         if model.viewerEnded { return "远程会话已停止" }
         if model.remoteCapabilities == 0 { return "连接中" }
-        return model.remoteCapabilities == ClientContract.view ? "仅观看" : "已连接"
+        if !input { return "仅观看 · 未授权键鼠" }
+        if panel != nil || confirmingEnd || showingGestureHelp { return "键鼠已授权 · 画面输入暂停" }
+        return trackpad ? "键鼠已授权 · 触控板" : "键鼠已授权 · 直接触控"
     }
 
     private var stage: some View {
@@ -155,7 +160,8 @@ struct RemoteSessionView: View {
                     Button("返回设备列表") { model.stopViewer() }.buttonStyle(.bordered)
                 }.padding(24).frame(maxWidth: 440).foregroundStyle(.white)
             } else {
-                ScreenView(viewer: model.viewer, input: input && panel == nil && !confirmingEnd && !showingGestureHelp, trackpad: trackpad,
+                ScreenView(viewer: model.viewer, pictureSize: model.remotePictureSize,
+                           input: input && panel == nil && !confirmingEnd && !showingGestureHelp, trackpad: trackpad,
                            pointerSensitivity: pointerSensitivity, scrollSensitivity: scrollSensitivity, zoom: $zoom)
             }
             if !model.viewerEnded && model.remoteCapabilities == 0 {

@@ -174,6 +174,8 @@ func remoteAccessMessage(_ code: String) -> String {
     case "remote_input_interrupted": return "远程输入未送达，请重试"
     case "remote_input_full": return "输入操作过多，请稍后重试"
     case "remote_input_unsupported": return "主机不支持远程输入"
+    case "remote_input_denied": return "系统未允许注入输入，请检查被控端与目标窗口的权限"
+    case "remote_input_unavailable": return "输入暂不可用，请检查被控端当前桌面与权限"
     case "remote_invalid_input": return "无效的输入内容，请重试"
     case "remote_host_ready": return "本机共享已开启"
     case "remote_invalid_format": return "对方的画面尺寸或帧率无效"

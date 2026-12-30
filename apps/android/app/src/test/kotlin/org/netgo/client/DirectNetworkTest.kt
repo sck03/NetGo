@@ -16,6 +16,9 @@ class DirectNetworkTest {
             assertFalse(ip, InetAddress.getByName(ip).isLocalDirectTarget(false))
         }
         assertTrue(InetAddress.getByName("2001:db8::1").isLocalDirectTarget(true))
+        assertTrue(InetAddress.getByName("192.0.2.1").isLocalDirectTarget(true))
+        assertFalse(InetAddress.getByName("127.0.0.1").isLocalDirectTarget(true))
+        assertFalse(InetAddress.getByName("224.0.0.1").isLocalDirectTarget(true))
         assertFalse(InetAddress.getByName("::1").isLocalDirectTarget(true))
     }
 }

@@ -60,6 +60,7 @@ import org.json.JSONObject
     // Tool overlays can move above the IME without changing pointer geometry.
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF111827))
         .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
+        val wide = maxWidth >= 700.dp || maxWidth > maxHeight * 1.3f
         if (!state.finished) RemoteStage(state, Modifier.fillMaxSize(), !toolsOpen && !keyboardOpen && !confirmingEnd && !helpOpen, viewportRevision)
         if (!keyboardOpen && (actionsVisible || toolsOpen || state.finished || state.phase == RemotePhase.CONNECTING)) Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 600.dp),
             shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
@@ -69,7 +70,12 @@ import org.json.JSONObject
             Column(Modifier.weight(1f, fill = false)) {
                 val label = when (state.phase) {
                     RemotePhase.CONNECTING -> if (state.direct) "正在连接 · 独立直连" else "正在连接 · 站点连接"
-                    RemotePhase.CONNECTED -> if (state.capabilities == VIEW) "仅观看" else "已连接 · 按本次授权操作"
+                    RemotePhase.CONNECTED -> when {
+                        state.capabilities and ClientContract.input == 0 -> "仅观看 · 未授权键鼠"
+                        toolsOpen || confirmingEnd || helpOpen -> "键鼠已授权 · 画面输入暂停"
+                        state.trackpad -> "键鼠已授权 · 触控板"
+                        else -> "键鼠已授权 · 直接触控"
+                    }
                     RemotePhase.ENDED -> "远程会话已结束"
                     RemotePhase.FAILED -> "远程会话异常结束"
                 }
@@ -97,7 +103,6 @@ import org.json.JSONObject
                 TextButton(onClick = onClose) { Text("返回设备列表") }
             }
         } else if (toolsOpen) {
-            val wide = maxWidth >= 700.dp || maxWidth > maxHeight * 1.3f
             RemoteTools(state, picker, onFit = ::fit, onKeyboard = ::openKeyboard,
                 onClose = { NativeRemote.releaseCurrentInput(); confirmingEnd = true }, modifier = Modifier
                 .align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
@@ -107,16 +112,19 @@ import org.json.JSONObject
                 .verticalScroll(rememberScrollState()))
         }
         if (!state.finished && !toolsOpen && !keyboardOpen && actionsVisible) {
-            Column(Modifier.align(Alignment.BottomCenter).padding(8.dp).widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (message.isNotEmpty()) Surface(shape = RoundedCornerShape(8.dp), color = Color.Black.copy(alpha = 0.7f)) {
+                if (message.isNotEmpty()) Surface(Modifier.align(Alignment.BottomCenter)
+                    .padding(start = 8.dp, end = if (wide) 144.dp else 8.dp, top = 8.dp, bottom = if (wide) 8.dp else 64.dp)
+                    .widthIn(max = 760.dp), shape = RoundedCornerShape(8.dp), color = Color.Black.copy(alpha = 0.7f)) {
                     Text(message, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Color.White,
                         style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 }
-                Surface(shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
+                Surface(Modifier.align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter).padding(8.dp)
+                    .widthIn(max = if (wide) 136.dp else 760.dp)
+                    .heightIn(max = (maxHeight - 80.dp).coerceAtLeast(48.dp)),
+                    shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
-                    RemoteSessionActions(state, ::openKeyboard, ::fit) { NativeRemote.releaseCurrentInput(); helpOpen = true }
+                    RemoteSessionActions(state, ::openKeyboard, ::fit, wide) { NativeRemote.releaseCurrentInput(); helpOpen = true }
                 }
-            }
         }
         if (!state.finished && keyboardOpen) BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
             RemoteKeyboardPanel(state, ::closeKeyboard, Modifier.align(Alignment.BottomCenter).padding(8.dp)
@@ -174,10 +182,12 @@ import org.json.JSONObject
     }
     val summary = when {
         phase != RemotePhase.CONNECTED -> "连接建立后可使用已授权工具"
-        capabilities == VIEW -> "本次仅观看"
+        capabilities and ClientContract.input == 0 -> "未授权键鼠 · 其他工具按本次授权开放"
         else -> "已授权 · 观看及 ${Integer.bitCount(capabilities) - 1} 项"
     }
     RemoteCard("控制中心", summary, modifier) {
+        Text("控制中心打开时暂停画面键鼠输入；点“完成”返回操控。", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall, maxLines = 3)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onFit, modifier = Modifier.weight(1f)) { Text("适应屏幕") }

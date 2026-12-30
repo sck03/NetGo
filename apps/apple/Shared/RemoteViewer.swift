@@ -24,6 +24,7 @@ final class RemoteViewer {
     // Retired transfers still release their resources, but cannot update UI.
     var event: (@MainActor ([String:Any], UInt64, Bool) -> Void)?
     var permissionsChanged: (@MainActor (UInt32) -> Void)?
+    var pictureChanged: (@MainActor (CGSize) -> Void)?
     private var site = ""
     private var capabilities: UInt32 = 0
     private var terminalStatus: String?
@@ -34,7 +35,10 @@ final class RemoteViewer {
     private func apply(_ bits: UInt32, size: CGSize? = nil) {
         lock.lock()
         guard running else { lock.unlock(); return }
+        let previousPicture = picture
         if let size { picture = size }
+        let resized = picture != previousPicture
+        let effectivePicture = picture
         let previous = capabilities
         capabilities = size == nil ? previous & bits : bits
         let effective = capabilities
@@ -43,9 +47,11 @@ final class RemoteViewer {
         if removed & ClientContract.input != 0 { ng_remote_input_clear(inputs) }
         lock.unlock()
         if removed & ClientContract.audio != 0 { media.mute() }
-        if previous != effective {
+        if previous != effective || resized {
             DispatchQueue.main.async {
-                if self.current(epoch) { self.permissionsChanged?(effective) }
+                guard self.current(epoch) else { return }
+                if resized { self.pictureChanged?(effectivePicture) }
+                if previous != effective { self.permissionsChanged?(effective) }
             }
         }
     }

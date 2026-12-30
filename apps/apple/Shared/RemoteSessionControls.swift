@@ -6,31 +6,38 @@ struct RemoteSessionActions: View {
     let onKeyboard: () -> Void
     let onFit: () -> Void
     let onHelp: () -> Void
+    var vertical = false
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 16) {
-                if model.remoteCapabilities & ClientContract.input != 0 {
-                    Button("键盘", action: onKeyboard).frame(minHeight: 44)
-                    Button(trackpad ? "触控板" : "直接触控") {
-                        model.viewer.input(["type": "release"])
-                        trackpad.toggle()
-                    }.frame(minHeight: 44)
-                        .accessibilityLabel("切换操控模式")
-                        .accessibilityValue(trackpad ? "触控板" : "直接触控")
-                        .accessibilityHint(trackpad ? "切换到直接触控" : "切换到触控板")
-                    Button("右键") {
-                        model.viewer.input(["type": "release"])
-                        if !model.viewer.input([["type": "button", "button": 2, "down": true],
-                                                ["type": "button", "button": 2, "down": false]]) {
-                            model.viewerMessage = "操作尚未发送，请重试"
-                        }
-                    }.frame(minHeight: 44)
+        ScrollView(vertical ? .vertical : .horizontal, showsIndicators: false) {
+            if vertical {
+                VStack(spacing: 8) { actions }.padding(8)
+            } else {
+                HStack(spacing: 16) { actions }.padding(.horizontal, 16)
+            }
+        }.fixedSize(horizontal: false, vertical: !vertical)
+    }
+
+    @ViewBuilder private var actions: some View {
+        if model.remoteCapabilities & ClientContract.input != 0 {
+            Button("键盘", action: onKeyboard).frame(minHeight: 44)
+            Button(trackpad ? "触控板" : "直接触控") {
+                model.viewer.input(["type": "release"])
+                trackpad.toggle()
+            }.frame(minHeight: 44)
+                .accessibilityLabel("切换操控模式")
+                .accessibilityValue(trackpad ? "触控板" : "直接触控")
+                .accessibilityHint(trackpad ? "切换到直接触控" : "切换到触控板")
+            Button("右键") {
+                model.viewer.input(["type": "release"])
+                if !model.viewer.input([["type": "button", "button": 2, "down": true],
+                                        ["type": "button", "button": 2, "down": false]]) {
+                    model.viewerMessage = "操作尚未发送，请重试"
                 }
-                Button("适应屏幕", action: onFit).frame(minHeight: 44)
-                Button("操作指南", action: onHelp).frame(minHeight: 44)
-            }.padding(.horizontal, 16)
-        }.fixedSize(horizontal: false, vertical: true)
+            }.frame(minHeight: 44)
+        }
+        Button("适应屏幕", action: onFit).frame(minHeight: 44)
+        Button("操作指南", action: onHelp).frame(minHeight: 44)
     }
 }
 
@@ -47,13 +54,15 @@ struct RemoteKeyboardPanel: View {
                     Spacer()
                     Button("完成", action: onDismiss).frame(minHeight: 44)
                 }
+                Text("文字编辑后点“发送”；下方按键和快捷键立即生效。")
+                    .font(.caption).foregroundStyle(.secondary)
                 if !model.viewerMessage.isEmpty {
                     Text(model.viewerMessage).font(.caption).foregroundStyle(.secondary)
                 }
                 RemoteTextField(input: model.textInput, viewer: model.viewer, enabled: input)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 16) {
-                        ForEach(RemoteKeys.navigation.prefix(4).indices, id: \.self) { index in
+                        ForEach(RemoteKeys.navigation.indices, id: \.self) { index in
                             let shortcut = RemoteKeys.navigation[index]
                             Button(shortcut.title) {
                                 if !model.viewer.key(shortcut.codes) { model.viewerMessage = "操作尚未发送，请重试" }
@@ -101,6 +110,8 @@ struct RemoteControlCenter: View {
                     Spacer()
                     Button(model.remoteCapabilities == 0 ? "取消连接" : "结束观看", role: .destructive, action: onEnd)
                 }
+                Text("控制中心打开时暂停画面键鼠输入；点“完成”返回操控。")
+                    .font(.caption).foregroundStyle(.secondary)
                 if !model.viewerMessage.isEmpty {
                     Text(model.viewerMessage).font(.caption).foregroundStyle(.secondary)
                 }

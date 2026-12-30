@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 // A separate overlay keeps typing reachable without scrolling through picture
@@ -31,6 +33,8 @@ import androidx.compose.ui.unit.dp
                 Text("远程键盘", style = MaterialTheme.typography.titleMedium)
                 TextButton(onClick = onDismiss) { Text("完成") }
             }
+            Text("文字编辑后点“发送”；下方按键和快捷键立即生效。", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall, maxLines = 3)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value, onValueChange = { value = it }, enabled = enabled,
@@ -43,8 +47,17 @@ import androidx.compose.ui.unit.dp
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((label, code) in listOf("Esc" to 27, "Tab" to 9, "退格" to 8, "回车" to 13)) {
-                    OutlinedButton(enabled = enabled, onClick = {
+                for ((label, code) in listOf("Esc" to 27, "Tab" to 9, "退格" to 8, "回车" to 13,
+                    "←" to 37, "↑" to 38, "↓" to 40, "→" to 39)) {
+                    OutlinedButton(enabled = enabled, modifier = Modifier.semantics {
+                        contentDescription = when (code) {
+                            37 -> "方向键 向左"
+                            38 -> "方向键 向上"
+                            39 -> "方向键 向右"
+                            40 -> "方向键 向下"
+                            else -> label
+                        }
+                    }, onClick = {
                         if (state.remote?.key(code) != true) viewerMessage.value = "操作尚未发送，请重试"
                     }) { Text(label) }
                 }

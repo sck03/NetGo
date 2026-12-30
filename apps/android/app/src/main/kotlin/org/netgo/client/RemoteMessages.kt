@@ -187,6 +187,8 @@ fun remoteAccessMessage(code: String): String = when (code) {
     "remote_input_interrupted" -> "远程输入未送达，请重试"
     "remote_input_full" -> "输入操作过多，请稍后重试"
     "remote_input_unsupported" -> "主机不支持远程输入"
+    "remote_input_denied" -> "系统未允许注入输入，请检查被控端与目标窗口的权限"
+    "remote_input_unavailable" -> "输入暂不可用，请检查被控端当前桌面与权限"
     "remote_invalid_input" -> "无效的输入内容，请重试"
     "remote_host_ready" -> "本机共享已开启"
     "remote_invalid_format" -> "对方的画面尺寸或帧率无效"

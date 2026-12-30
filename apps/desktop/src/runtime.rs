@@ -28,8 +28,27 @@ use frames::Frames;
 pub struct SessionState {
     pub status: String,
     pub capabilities: u32,
+    pub input_error: String,
     pub finished: bool,
     pub consent: Option<(u64, String, u32, u64)>,
+}
+impl SessionState {
+    fn input_result(&mut self, value: &Value) -> bool {
+        if value["action"] != "input" {
+            return false;
+        }
+        let error = match value["error"].as_str().filter(|error| !error.is_empty()) {
+            Some(error) => error,
+            // Releasing held input does not prove that the failed action worked.
+            None if value["done"] == true && value["type"] != "release" => "",
+            None => return false,
+        };
+        if self.input_error == error {
+            return false;
+        }
+        error.clone_into(&mut self.input_error);
+        true
+    }
 }
 mod callbacks;
 mod platform;
@@ -246,12 +265,15 @@ impl Context {
             .unwrap_or_default()
     }
     pub fn report_input_error(&self, error: Error) {
+        let event = json!({"action":"input","error":error.to_string()});
         if let Ok(mut events) = self.events.lock()
             && events.len() < 128
         {
-            events.push_back(json!({"action":"input","error":error.to_string()}));
+            events.push_back(event.clone());
         }
-        self.state.send_modify(|_| {});
+        self.state.send_modify(|state| {
+            state.input_result(&event);
+        });
     }
     fn finish(&self, result: Result<()>) {
         self.stop.store(true, Ordering::Release);
@@ -259,6 +281,7 @@ impl Context {
             state.finished = true;
             state.consent = None;
             state.capabilities = 0;
+            state.input_error.clear();
             state.status = match result {
                 Ok(()) | Err(Error::Cancelled) => "remote_disconnected".into(),
                 Err(Error::Forbidden) => "remote_view_forbidden".into(),
@@ -327,6 +350,20 @@ impl Drop for RemoteJob {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn failed_input_remains_visible_until_an_action_succeeds() {
+        let mut state = SessionState::default();
+        assert!(state.input_result(&json!({
+            "action":"input", "type":"button", "done":true, "error":"remote_input_denied"
+        })));
+        assert_eq!(state.input_error, "remote_input_denied");
+        assert!(!state.input_result(&json!({"action":"input", "type":"release", "done":true})));
+        assert!(!state.input_result(&json!({"action":"video.stats", "done":true})));
+        assert_eq!(state.input_error, "remote_input_denied");
+        assert!(state.input_result(&json!({"action":"input", "type":"button", "done":true})));
+        assert!(state.input_error.is_empty());
+    }
 
     #[test]
     fn dropping_a_job_cancels_and_wakes_a_pending_consent_request() {

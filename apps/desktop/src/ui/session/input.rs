@@ -65,7 +65,9 @@ impl SessionWindow {
         self.modifiers = current;
     }
     pub(super) fn key(&mut self, event: &Keystroke, down: bool) {
-        self.modifiers(&event.modifiers);
+        let mut modifiers = event.modifiers;
+        modifiers.shift |= keys::unshifted(&event.key).is_some();
+        self.modifiers(&modifiers);
         if let Some((code, extended)) = keys::keycode(&event.key) {
             self.send_input(json!({"type":"key","code":code,"down":down,"extended":extended}));
         }

@@ -1,4 +1,5 @@
 //! Ordered, hash-checked file exchange. Cancellation removes only owned staging files.
+mod open_file;
 use netgo_domain::{Error, Result, crypto};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -290,7 +291,13 @@ impl Files {
                 let token = text("token")?.to_owned();
                 self.reserve(&token)?;
                 let target = self.path(text("name")?)?;
-                let file = File::open(&target)?;
+                let file = open_file::download(&target).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::InvalidInput {
+                        Error::Invalid("remote_linked_file")
+                    } else {
+                        error.into()
+                    }
+                })?;
                 let metadata = file.metadata()?;
                 if !metadata.is_file() || metadata.len() > MAX_FILE {
                     return Err(Error::Invalid("remote_file_too_large"));

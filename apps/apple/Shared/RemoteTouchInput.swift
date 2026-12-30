@@ -27,17 +27,18 @@ class RemoteTouchInput: UIView {
         RemoteViewport(viewport: bounds.size, picture: viewer?.pictureSize ?? .zero, zoom: zoom, offset: offset)
     }
 
-    func configure(trackpad: Bool, zoom: CGFloat, input: Bool, pointer: Double, scroll: Double) {
+    func configure(trackpad: Bool, zoom: CGFloat, input: Bool, pointer: Double, scroll: Double, picture: CGSize) {
         let pointer = CGFloat(pointer.isFinite ? min(2, max(0.5, pointer)) : 1)
         let scroll = CGFloat(scroll.isFinite ? min(2, max(0.5, scroll)) : 1)
         guard self.trackpad != trackpad || self.zoom != zoom || inputEnabled != input ||
-              pointerSensitivity != pointer || scrollSensitivity != scroll else { return }
+              pointerSensitivity != pointer || scrollSensitivity != scroll || pictureSize != picture else { return }
         releaseInput()
         if !input { resignFirstResponder() }
         self.trackpad = trackpad
         pointerSensitivity = pointer
         scrollSensitivity = scroll
         inputEnabled = input
+        if pictureSize != picture { setNeedsLayout() }
         if self.zoom != zoom {
             self.zoom = zoom
             offset = .zero

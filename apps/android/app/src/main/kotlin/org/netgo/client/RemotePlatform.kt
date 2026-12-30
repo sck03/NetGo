@@ -53,5 +53,5 @@ internal fun remoteGestureHelp(trackpad: Boolean, input: Boolean = true): String
     val viewport = "捏合缩放，放大后双指平移。"
     if (!input) return viewport
     return (if (trackpad) "单指移动指针，轻点单击，长按后拖动。" else "轻点定位并单击，滑动拖动。") +
-        "右键请点底部工具条的“右键”。原始比例下双指滚动，" + viewport
+        "右键请点工具条的“右键”。原始比例下双指滚动，" + viewport
 }

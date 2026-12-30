@@ -18,6 +18,7 @@ extension ClientModel {
         }
         viewer.drained = { [weak self] session in self?.queue.drain(session) }
         viewer.permissionsChanged = { [weak self] bits in self?.updatePermissions(bits) }
+        viewer.pictureChanged = { [weak self] size in self?.remotePictureSize = size }
     }
 
     private func updatePermissions(_ bits: UInt32) {
@@ -27,7 +28,9 @@ extension ClientModel {
         }
         transfers.update(bits)
         if bits & ClientContract.download == 0 { queue.clearFiles() }
-        if bits & ClientContract.view == 0 { videoStats = ""; picture = nil; picturePending = false }
+        if bits & ClientContract.view == 0 {
+            videoStats = ""; picture = nil; picturePending = false; remotePictureSize = .zero
+        }
         if bits & ClientContract.input == 0 { textInput.interrupt() }
     }
     private func beginViewing(_ target: ViewerTarget) {
@@ -48,7 +51,7 @@ extension ClientModel {
             message = "请粘贴完整直连邀请"; return
         }
         beginViewing(.init(source: .direct, site: "", host: value, permissions: directRequest, control: nil, direct: directDevice))
-        directRequest = ClientContract.view
+        directRequest = ClientContract.all
     }
     func stopViewer() {
         guard viewing else { return }

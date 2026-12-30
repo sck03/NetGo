@@ -160,7 +160,7 @@ internal fun PeerHealth.pathLabel(): String {
 @Composable private fun HostDetails(host: RemoteHost, peer: PeerHealth?, model: SiteViewModel, access: DirectoryAccess, idle: Boolean) {
     val context = LocalContext.current
     RemoteCard(host.name, host.details) {
-        var requested by remember(access, host.id, host.capabilities, host.grantRevision) { mutableIntStateOf(ClientContract.view) }
+        var requested by remember(access, host.id, host.capabilities, host.grantRevision) { mutableIntStateOf(ClientContract.all and host.capabilities) }
         Button(enabled = host.ready && idle, modifier = Modifier.fillMaxWidth(),
             onClick = { model.connectHost(context, access, host, requested) }) { Text("连接此电脑") }
         if (host.ready) {

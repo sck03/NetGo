@@ -2,6 +2,7 @@
 //! GPUI can collapse physical keypad and modifier sides into logical keys; do
 //! not guess a keypad origin when that information is absent from the event.
 pub(super) fn keycode(key: &str) -> Option<(u32, bool)> {
+    let key = unshifted(key).unwrap_or(key);
     if let Some(number) = key
         .strip_prefix('f')
         .and_then(|s| s.parse::<u32>().ok())
@@ -26,17 +27,17 @@ pub(super) fn keycode(key: &str) -> Option<(u32, bool)> {
     let code = match key {
         "insert" => 45,
         "capslock" => 20,
-        ";" | ":" => 186,
-        "=" | "+" => 187,
-        "," | "<" => 188,
-        "-" | "_" => 189,
-        "." | ">" => 190,
-        "/" | "?" => 191,
-        "`" | "~" => 192,
-        "[" | "{" => 219,
-        "\\" | "|" => 220,
-        "]" | "}" => 221,
-        "'" | "\"" => 222,
+        ";" => 186,
+        "=" => 187,
+        "," => 188,
+        "-" => 189,
+        "." => 190,
+        "/" => 191,
+        "`" => 192,
+        "[" => 219,
+        "\\" => 220,
+        "]" => 221,
+        "'" => 222,
         "numpadenter" | "kp_enter" => return Some((13, true)),
         "numpadmultiply" | "kp_multiply" => 106,
         "numpadadd" | "kp_add" => 107,
@@ -65,6 +66,35 @@ pub(super) fn keycode(key: &str) -> Option<(u32, bool)> {
     Some((code, matches!(code, 33..=40 | 45 | 46 | 93 | 111 | 144)))
 }
 
+/// GPUI normalizes shifted punctuation into its character and clears Shift.
+/// Restore both pieces when translating that logical key back into a VK event.
+pub(super) fn unshifted(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "!" => "1",
+        "@" => "2",
+        "#" => "3",
+        "$" => "4",
+        "%" => "5",
+        "^" => "6",
+        "&" => "7",
+        "*" => "8",
+        "(" => "9",
+        ")" => "0",
+        ":" => ";",
+        "+" => "=",
+        "<" => ",",
+        "_" => "-",
+        ">" => ".",
+        "?" => "/",
+        "~" => "`",
+        "{" => "[",
+        "|" => "\\",
+        "}" => "]",
+        "\"" => "'",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +121,38 @@ mod tests {
         assert_eq!(keycode("a"), Some((65, false)));
         for key in ["f0", "f25", "numpad10", "kp_x", "unknown", "中"] {
             assert_eq!(keycode(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn normalized_shifted_punctuation_keeps_its_vk_and_shift() {
+        for (shifted, plain) in [
+            ("!", "1"),
+            ("@", "2"),
+            ("#", "3"),
+            ("$", "4"),
+            ("%", "5"),
+            ("^", "6"),
+            ("&", "7"),
+            ("*", "8"),
+            ("(", "9"),
+            (")", "0"),
+            (":", ";"),
+            ("+", "="),
+            ("<", ","),
+            ("_", "-"),
+            (">", "."),
+            ("?", "/"),
+            ("~", "`"),
+            ("{", "["),
+            ("|", "\\"),
+            ("}", "]"),
+            ("\"", "'"),
+        ] {
+            assert_eq!(unshifted(shifted), Some(plain));
+            assert_eq!(keycode(shifted), keycode(plain));
+            assert!(keycode(shifted).is_some(), "{shifted}");
+            assert_eq!(unshifted(plain), None);
         }
     }
 }

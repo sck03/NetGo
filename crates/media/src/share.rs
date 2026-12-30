@@ -1,6 +1,7 @@
 //! A single owner for the display lease, native capture, input and clipboard.
 //! Preparation may show a system picker. No frames leave until open succeeds.
 use super::*;
+use crate::worker::Worker;
 use input::{Input, Keys};
 use netgo_domain::{
     CAP_CLIPBOARD, CAP_INPUT, CAP_VIEW, capabilities_valid,
@@ -27,6 +28,7 @@ pub struct Share {
     failure: Arc<Mutex<Option<String>>>,
     signal: Arc<Notify>,
     caps: u32,
+    _worker: Worker,
 }
 
 struct Session {
@@ -113,76 +115,74 @@ impl Share {
         let running = live.clone();
         let signal = Arc::new(Notify::new());
         let captured = signal.clone();
-        std::thread::Builder::new()
-            .name("netgo-capture".into())
-            .spawn(move || {
-                let _guard = WorkerGuard(running.clone());
-                let (host, actual) =
-                    match platform::Host::prepare(caps, display, active_quality, &allowed) {
-                        Ok(result) => result,
-                        Err(error) => {
-                            let _ = ready.send(Err(error));
-                            return;
-                        }
-                    };
-                let mut state = Session {
-                    host,
-                    keys: Keys::default(),
-                    clipboard: None,
-                    output: None,
-                    pending: None,
-                    caps: 0,
-                    quality,
-                    active_quality,
-                    codec: None,
-                    signal: captured,
+        let worker = Worker::spawn("netgo-capture", move || {
+            let _guard = WorkerGuard(running.clone());
+            let (host, actual) =
+                match platform::Host::prepare(caps, display, active_quality, &allowed) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
                 };
-                if !allowed() {
-                    return;
-                }
-                if let Err(error) = state.host.check_active() {
-                    let _ = ready.send(Err(error));
-                    return;
-                }
-                if ready.send(Ok(actual)).is_err() {
-                    return;
-                }
-                let mut check = Instant::now();
-                let mut poll = check;
-                let mut cadence = PollCadence(check);
-                while running.load(Ordering::Acquire) && allowed() {
-                    let now = Instant::now();
-                    if now >= check {
-                        if let Err(error) = state.host.check_active() {
-                            if !matches!(error, Error::Cancelled)
-                                && let Ok(mut failure) = failed.lock()
-                            {
-                                *failure = Some(error.to_string());
-                            }
-                            break;
+            let mut state = Session {
+                host,
+                keys: Keys::default(),
+                clipboard: None,
+                output: None,
+                pending: None,
+                caps: 0,
+                quality,
+                active_quality,
+                codec: None,
+                signal: captured,
+            };
+            if !allowed() {
+                return;
+            }
+            if let Err(error) = state.host.check_active() {
+                let _ = ready.send(Err(error));
+                return;
+            }
+            if ready.send(Ok(actual)).is_err() {
+                return;
+            }
+            let mut check = Instant::now();
+            let mut poll = check;
+            let mut cadence = PollCadence(check);
+            while running.load(Ordering::Acquire) && allowed() {
+                let now = Instant::now();
+                if now >= check {
+                    if let Err(error) = state.host.check_active() {
+                        if !matches!(error, Error::Cancelled)
+                            && let Ok(mut failure) = failed.lock()
+                        {
+                            *failure = Some(error.to_string());
                         }
-                        check = now + Duration::from_millis(100);
+                        break;
                     }
-                    let deadline = if state.output.is_some() {
-                        if now >= poll {
-                            let active = state.pump();
-                            poll = now + cadence.delay(now, active);
-                        }
-                        poll.min(check)
-                    } else {
-                        check
-                    };
-                    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                        Ok(command) => {
-                            command(&mut state);
-                            poll = Instant::now();
-                            cadence.0 = poll;
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(_) => break,
-                    }
+                    check = now + Duration::from_millis(100);
                 }
-            })?;
+                let deadline = if state.output.is_some() {
+                    if now >= poll {
+                        let active = state.pump();
+                        poll = now + cadence.delay(now, active);
+                    }
+                    poll.min(check)
+                } else {
+                    check
+                };
+                match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(command) => {
+                        command(&mut state);
+                        poll = Instant::now();
+                        cadence.0 = poll;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(_) => break,
+                }
+            }
+        })?;
         let actual = started
             .recv_timeout(Duration::from_secs(120))
             .map_err(|_| capture_error())??;
@@ -196,6 +196,7 @@ impl Share {
             failure,
             signal,
             caps: actual,
+            _worker: worker,
         })
     }
 
