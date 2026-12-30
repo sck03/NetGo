@@ -1,5 +1,6 @@
 package org.netgo.client
 
+import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaCodecInfo
@@ -55,6 +56,8 @@ internal class RemoteVideo(
     // Keep one output owned by MediaCodec while detached. New output replaces
     // it; reattachment presents the final static frame without another packet.
     private var retainedOutput: Int? = null
+    private var onFirstFrame: ((RemoteVideo) -> Unit)? = firstFrame
+    @Volatile private var firstOutputUs: Long? = null
 
     init {
         try {
@@ -81,6 +84,7 @@ internal class RemoteVideo(
                 override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                     if (closed || broken) return
                     try {
+                        if (onFirstFrame != null && firstOutputUs == null) firstOutputUs = info.presentationTimeUs
                         retainedOutput?.let { codec.releaseOutputBuffer(it, false) }
                         retainedOutput = null
                         if (presenting()) codec.releaseOutputBuffer(index, true)
@@ -95,14 +99,24 @@ internal class RemoteVideo(
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
             decoder.configure(format, surface, null, 0)
-            decoder.setOnFrameRenderedListener({ source, _, _ ->
-                if (!closed && !broken) {
-                    source.setOnFrameRenderedListener(null, null)
-                    firstFrame(this)
-                }
-            }, handler)
+            decoder.setOnFrameRenderedListener({ _, _, _ -> confirmFrame() }, handler)
             decoder.start()
         } catch (error: Exception) { close(); throw error }
+    }
+    // Before API 34 MediaCodec may omit a frame notification. TextureView
+    // reports the output PTS in ns. The core's PTS increases across display
+    // changes, so a late update from the previous decoder cannot unlock input.
+    fun surfaceUpdated(texture: SurfaceTexture) {
+        val first = firstOutputUs ?: return
+        if (texture.timestamp / 1000 >= first) handler.post { confirmFrame() }
+    }
+    private fun confirmFrame() {
+        if (closed || broken) return
+        val notify = onFirstFrame ?: return
+        onFirstFrame = null
+        firstOutputUs = null
+        codec?.setOnFrameRenderedListener(null, null)
+        notify(this)
     }
     fun readiness(): Int = lock.withLock {
         if (closed || broken) -1 else if (packets.size >= 2) 1 else 0

@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 
 internal enum class RemotePhase { CONNECTING, CONNECTED, ENDED, FAILED }
 
@@ -37,8 +38,12 @@ internal class RemoteSessionState(
     private var targetDisplay by mutableStateOf<Long?>(null)
     val switching get() = targetDisplay != null
     val inputReady get() = hasFrame && !switching && capabilities and ClientContract.input != 0 && !finished
-    fun releaseInput() {
+    private fun cancelGesture() {
+        currentOwner?.cancelGesture()
         rightClickPending = false
+    }
+    fun releaseInput() {
+        cancelGesture()
         remote?.releaseInput()
     }
     fun toggleSound() {
@@ -73,7 +78,10 @@ internal class RemoteSessionState(
         private set
     var texture: SurfaceTexture? = null
         private set
-    private var presentationOwner: Any? = null
+    // The session can outlive an Activity. Never retain its view across rotation.
+    private var presentationOwner: WeakReference<RemoteInput>? = null
+    private val currentOwner get() = presentationOwner?.get()
+    fun ownsInput(owner: RemoteInput) = currentOwner === owner
     private var foreground = true
     private var started = false
     var phase by mutableStateOf(RemotePhase.CONNECTING)
@@ -88,8 +96,9 @@ internal class RemoteSessionState(
             .put("name", name).put("path", file.absolutePath)) == true
     }
 
-    fun attach(owner: Any, available: SurfaceTexture): SurfaceTexture {
-        presentationOwner = owner
+    fun attach(owner: RemoteInput, available: SurfaceTexture): SurfaceTexture {
+        if (presentationOwner != null && !ownsInput(owner)) releaseInput()
+        presentationOwner = WeakReference(owner)
         val output = texture ?: available.also { texture = it }
         if (!started && !closed && !finished) {
             started = true
@@ -112,7 +121,7 @@ internal class RemoteSessionState(
                 capabilities = it
                 transfers.permissions(it)
                 if (it and ClientContract.download == 0) { files = emptyList(); nextAfter = ""; listing = false }
-                if (it and ClientContract.input == 0) { rightClickPending = false; textInput.interrupt() }
+                if (it and ClientContract.input == 0) { cancelGesture(); textInput.interrupt() }
                 if (it and ClientContract.view == 0) {
                     picture = null; picturePending = false; hasFrame = false; targetDisplay = null
                 }
@@ -139,8 +148,9 @@ internal class RemoteSessionState(
         releaseTextureIfUnused()
     }
 
-    fun detach(owner: Any) {
-        if (presentationOwner !== owner) return
+    fun detach(owner: RemoteInput) {
+        if (!ownsInput(owner)) return
+        releaseInput()
         presentationOwner = null
         remote?.presenting = false
         releaseTextureIfUnused()
@@ -152,7 +162,7 @@ internal class RemoteSessionState(
             releaseInput()
             textInput.interrupt()
         }
-        remote?.presenting = value && presentationOwner != null
+        remote?.presenting = value && currentOwner != null
     }
 
     // Keep the reason and connection target in memory for an explicit retry.
@@ -260,7 +270,7 @@ internal class RemoteSessionState(
     }
 
     private fun releaseTextureIfUnused() {
-        if ((finished || closed) && remote == null && presentationOwner == null) {
+        if ((finished || closed) && remote == null && currentOwner == null) {
             texture?.release()
             texture = null
         }
@@ -269,6 +279,7 @@ internal class RemoteSessionState(
     override fun close() {
         if (closed) return
         closed = true
+        releaseInput()
         transfers.permissions(0)
         scope.cancel()
         textInput.interrupt()

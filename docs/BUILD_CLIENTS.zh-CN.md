@@ -74,7 +74,7 @@ Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good
 
 ## 更新跨端契约
 
-修改 Rust 公共模型、权限常量、连接样本、共享文案或 `assets/i18n/remote-shortcuts.json`后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、桌面的 `ui/session/shortcuts.rs`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。管理台组合视图由 Rust service 生成模型。客户端 ABI 6 需要输入队列句柄，主机 ABI 7 提供忽略结果。直连地址解析需要本机身份。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。修改公开 C 头文件后另运行 `python -B scripts/native_contracts.py`，更新 SDK 内随 Rust 编译执行的函数签名、字段类型、大小、对齐与偏移断言。CI 检查生成物，不会代为更新文件。
+修改 Rust 公共模型、权限常量、连接状态样本 `tests/contracts/connection.json`、共享文案或 `assets/i18n/remote-shortcuts.json` 后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、桌面的 `ui/session/shortcuts.rs`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。管理台组合视图由 Rust service 生成模型。客户端 ABI 6 需要输入队列句柄，主机 ABI 7 提供忽略结果。直连地址解析需要本机身份。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。修改公开 C 头文件后另运行 `python -B scripts/native_contracts.py`，更新 SDK 内随 Rust 编译执行的函数签名、字段类型、大小、对齐与偏移断言。CI 检查生成物，不会代为更新文件。
 
 ## 定向验证与清理
 

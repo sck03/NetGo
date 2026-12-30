@@ -79,7 +79,7 @@ open class ViewerActivity : ComponentActivity(), DocumentPicker {
         }
     override fun openDocument(launch: () -> Unit) {
         documentPickerActive = true
-        NativeRemote.releaseCurrentInput()
+        model.remote?.releaseInput()
         try { launch() } catch (e: Exception) { documentPickerActive = false; throw e }
     }
     override fun onResume() {
@@ -94,7 +94,6 @@ open class ViewerActivity : ComponentActivity(), DocumentPicker {
         super.onPause()
     }
     override fun onStop() {
-        NativeRemote.releaseCurrentInput()
         // We cannot observe Home pressed from the external picker. Bound that
         // exception to two minutes; screen-off still stops it immediately.
         if (documentPickerActive) schedulePickerTimeout()

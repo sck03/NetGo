@@ -1,5 +1,6 @@
 package org.netgo.client
 
+import android.graphics.SurfaceTexture
 import android.view.Surface
 import androidx.annotation.Keep
 import org.json.JSONObject
@@ -70,7 +71,7 @@ class NativeRemote internal constructor(private val site: String, private val ho
         }
     }
     private fun sendInput(value: String, release: Boolean = false): Boolean =
-        active && (release || inputReady) && capabilities and ClientContract.input != 0 &&
+        active && (release || (presenting && inputReady)) && capabilities and ClientContract.input != 0 &&
             handle != 0L && inputNative(handle, value.toByteArray(Charsets.UTF_8))
     fun releaseInput() { sendInput("""{"type":"release"}""", release = true) }
     fun send(value: JSONObject): Boolean = sendInput(value.toString())
@@ -112,6 +113,9 @@ class NativeRemote internal constructor(private val site: String, private val ho
             true
         }
     } catch (_: Exception) { closeVideo(); false }
+    internal fun surfaceUpdated(texture: SurfaceTexture) {
+        decoder?.surfaceUpdated(texture)
+    }
     @Keep fun onVideoReady(): Int = if (active) decoder?.readiness() ?: -1 else -1
     @Keep fun onVideo(bytes: ByteArray, stamp: Long): Int = try {
         if (active) decoder?.write(bytes, stamp) ?: -1 else -1
@@ -173,6 +177,5 @@ class NativeRemote internal constructor(private val site: String, private val ho
         external fun fileNameValidNative(name: ByteArray): Boolean
         private val current = AtomicReference<NativeRemote?>(null)
         fun stopSiteSession() { current.get()?.takeUnless { it.direct }?.stop() }
-        fun releaseCurrentInput() { current.get()?.releaseInput() }
     }
 }

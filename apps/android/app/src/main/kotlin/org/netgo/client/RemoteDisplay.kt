@@ -10,7 +10,6 @@ internal class RemoteDisplay(
     context: Context,
     private val state: RemoteSessionState
 ) : TextureView(context), TextureView.SurfaceTextureListener {
-    private val owner = Any()
     private val viewport = RemoteViewport(this)
     private var viewportRevision = 0
     private val input = RemoteInput(this, viewport, state)
@@ -31,7 +30,8 @@ internal class RemoteDisplay(
         }
     }
     fun setInputEnabled(enabled: Boolean) {
-        if (isEnabled != enabled) { input.release(); isEnabled = enabled }
+        if (isEnabled && !enabled) input.release()
+        isEnabled = enabled
     }
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
@@ -41,17 +41,18 @@ internal class RemoteDisplay(
     override fun dispatchKeyEvent(event: KeyEvent): Boolean = (isEnabled && input.key(event)) || super.dispatchKeyEvent(event)
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) { super.onWindowFocusChanged(hasWindowFocus); if (!hasWindowFocus) input.release() }
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-        val saved = state.attach(owner, texture)
+        val saved = state.attach(input, texture)
         if (saved !== texture) setSurfaceTexture(saved)
     }
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-        input.release()
-        state.detach(owner)
+        state.detach(input)
         // The session releases its texture after both presentation and native
         // decoding have detached. TextureView must never release it itself.
         return false
     }
     override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) { viewport.refresh() }
-    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
-    fun release() { input.release(); state.detach(owner) }
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+        if (state.ownsInput(input)) state.remote?.surfaceUpdated(texture)
+    }
+    fun release() = state.detach(input)
 }

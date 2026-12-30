@@ -29,7 +29,8 @@ struct ClientDevices: View {
     let openNetwork: () -> Void
     private var invitation: Binding<String> {
         Binding(get: { model.directDraft.invite }, set: { text in
-            model.directDraft = .init(invite: String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(129)))
+            let value = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(129))
+            if value != model.directDraft.invite { model.directDraft = .init(invite: value) }
         })
     }
 

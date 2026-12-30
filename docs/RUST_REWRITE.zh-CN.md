@@ -38,4 +38,4 @@ SQLite 3.49.1 内存库构造 50,000 条已关闭且尚未到期的会话。在�
 
 ## 发布与清理
 
-提交对应的原生构建和平台测试以 [GitHub Actions](https://github.com/sck03/NetGo/actions/workflows/rust.yml) 为准。头文件检查、原生编译、模拟器与实机验证分开记录。本机清理审计存放在 `.cache/cleanup/refactor-20261230/`，不随源码发布。
+[主重构构建 #34](https://github.com/sck03/NetGo/actions/runs/52815543315) 的 9 个任务均通过，包含 Windows、Linux 和 Apple Silicon 桌面、Android 双版本、iOS、双架构 Linux 服务及共享检查。后续提交结果以 [GitHub Actions](https://github.com/sck03/NetGo/actions/workflows/rust.yml) 为准。头文件检查、原生编译、模拟器与实机验证分开记录。本机清理审计存放在 `.cache/cleanup/refactor-20261230/`，不随源码发布。

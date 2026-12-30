@@ -34,17 +34,17 @@ import kotlinx.coroutines.launch
     fun connect() {
         if (idle && address != null) onConnect(request)
     }
-    fun edit(value: DirectRequest) {
-        model.editDirect(value)
-    }
     OutlinedTextField(value = invite, enabled = idle, singleLine = true, modifier = Modifier.fillMaxWidth(),
         isError = identityReady && invite.isNotEmpty() && address == null,
-        onValueChange = { edit(DirectRequest(it.trim().take(129))) },
+        onValueChange = {
+            val normalized = it.trim().take(129)
+            if (normalized != invite) model.editDirect(DirectRequest(normalized))
+        },
         label = { Text("粘贴对方的完整邀请") },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
         keyboardActions = KeyboardActions(onGo = { connect() }),
         trailingIcon = if (invite.isNotEmpty() && idle) {
-            { TextButton(onClick = { edit(DirectRequest()) }) { Text("清空") } }
+            { TextButton(onClick = { model.editDirect(DirectRequest()) }) { Text("清空") } }
         } else null)
     if (!identityReady) {
         Text(identityStatus, style = MaterialTheme.typography.bodyMedium)
@@ -74,7 +74,7 @@ import kotlinx.coroutines.launch
         }
         for (recent in model.recentDirect) {
             val host = remember(recent) { NativeRemote.invitationAddressNative(recent.invite) } ?: continue
-            OutlinedButton(onClick = { edit(recent) }, enabled = idle, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { model.editDirect(recent) }, enabled = idle, modifier = Modifier.fillMaxWidth()) {
                 Text("填入邀请  $host")
             }
         }

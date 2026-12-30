@@ -37,7 +37,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private var gesture = Gesture.PENDING
     private enum class Gesture { PENDING, SCROLL, VIEWPORT }
     private val buttonMap = listOf(MotionEvent.BUTTON_PRIMARY to 1, MotionEvent.BUTTON_SECONDARY to 2, MotionEvent.BUTTON_TERTIARY to 3)
-    private fun canInput() = state.inputReady && view.isEnabled
+    private fun canInput() = view.isEnabled && state.ownsInput(this) && state.inputReady && state.remote?.presenting == true
     private fun submit(events: JSONArray): Boolean {
         if (!canInput()) return false
         if (state.remote?.send(events) == true) return true
@@ -61,11 +61,13 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         scrollSensitivity = if (scroll.isFinite()) scroll.coerceIn(0.5f, 2f) else 1f
     }
     fun release() {
+        if (state.ownsInput(this)) state.releaseInput() else cancelGesture()
+    }
+    fun cancelGesture() {
         view.removeCallbacks(hold)
         tracking = false
         buttons = 0; scrolling = false
         wheelInput.reset()
-        state.releaseInput()
     }
     private fun move(event: MotionEvent) {
         position(viewport.x(event.x), viewport.y(event.y))
@@ -100,6 +102,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         if (batch.length() > 1) submit(batch)
     }
     fun touch(event: MotionEvent): Boolean {
+        if (!state.ownsInput(this) || state.remote?.presenting != true) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestFocus()
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) { release(); return true }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {

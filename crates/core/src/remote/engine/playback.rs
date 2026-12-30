@@ -397,6 +397,20 @@ mod tests {
     }
 
     #[test]
+    fn display_change_keeps_the_new_frame_distinct_at_microsecond_precision() {
+        let (tx, _rx) = mpsc::channel(1);
+        let format = VideoFormat::new(640, 360, 30, Codec::H264).unwrap();
+        let mut player = Playback::new(0, format);
+        let idr = vec![0, 0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 1, 0x65];
+        player.push(idr.clone(), &tx, 25).unwrap();
+        let old_us = player.frames[0].timestamp / 10;
+        player.reconfigure(format);
+        player.push(idr, &tx, 25).unwrap();
+        assert_eq!(player.frames.len(), 1);
+        assert!(player.frames[0].timestamp / 10 > old_us);
+    }
+
+    #[test]
     fn eviction_waits_for_idr_and_preserves_stall_deadline() {
         let (tx, mut rx) = mpsc::channel(8);
         let mut player = Playback::new(0, VideoFormat::new(640, 360, 30, Codec::H264).unwrap());
