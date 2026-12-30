@@ -4,6 +4,11 @@ import CoreGraphics
 @main
 struct RemoteViewportTests {
     static func main() {
+        let hd = CGSize(width: 1920, height: 1080)
+        precondition(!RemoteViewport.remaps(hd, CGSize(width: 1280, height: 720)))
+        precondition(!RemoteViewport.remaps(hd, CGSize(width: 854, height: 480)))
+        precondition(RemoteViewport.remaps(hd, CGSize(width: 1080, height: 1920)))
+        precondition(RemoteViewport.remaps(hd, .zero))
         var frame = RemoteViewport(viewport: CGSize(width: 400, height: 400),
                                    picture: CGSize(width: 1600, height: 900), zoom: 1, offset: .zero)
         let middle = CGPoint(x: 0.5, y: 0.5)

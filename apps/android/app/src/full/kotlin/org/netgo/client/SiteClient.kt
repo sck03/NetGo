@@ -27,6 +27,18 @@ internal class SiteViewModel : ClientViewModel() {
     private var access: DirectoryAccess? = null
     private val recent = mutableStateMapOf<String, List<String>>()
     fun history(account: String) = recent[account].orEmpty()
+    // Keep the draft across rotation or list recycling, never in a saved Bundle.
+    private class Draft(val target: DirectoryAccess, val host: RemoteHost, val permissions: Int)
+    private var draft by mutableStateOf<Draft?>(null)
+
+    fun selected(target: DirectoryAccess) = draft?.takeIf { it.target == target }?.host
+    fun permissions(target: DirectoryAccess, host: RemoteHost): Int =
+        draft?.takeIf { it.target == target && it.host == host }?.permissions ?: (ClientContract.all and host.capabilities)
+
+    fun select(target: DirectoryAccess, host: RemoteHost?, mask: Int? = null) {
+        draft = host?.let { Draft(target, it, (mask ?: permissions(target, it)) and it.capabilities) }
+    }
+
 
     fun observe(session: RemoteSessionState?, current: DirectoryAccess?, active: Boolean) {
         if (session == null || session.direct || session !== remote) return
@@ -44,7 +56,7 @@ internal class SiteViewModel : ClientViewModel() {
         val client = NetGoRuntime.client ?: return
         val status = NetGoRuntime.status.value
         val site = target.site
-        if (remote != null || target != status.directoryAccess() ||
+        if (remote != null || pendingDirect != null || target != status.directoryAccess() ||
             site != NetGoRuntime.selectedSite || !status.remoteReadyFor(site)) return
         val inventory = NetGoRuntime.directory.inventory.value
         if (inventory.loading || inventory.error.isNotEmpty() || host !in inventory.hosts ||

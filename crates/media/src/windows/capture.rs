@@ -223,7 +223,7 @@ impl Screen {
             Some(Update::Resized(size)) => {
                 self.reset(*size, true)?;
                 let (w, h, fps) = self.format().dimensions();
-                return Ok(Some(Capture::Format(w, h, fps)));
+                return Ok(Some(Capture::Format(w, h, fps, None)));
             }
             Some(Update::Texture(texture, _lease)) => Some(texture),
             // A delayed codec may need another sample to emit its first

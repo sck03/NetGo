@@ -1,7 +1,7 @@
 //! Safe, synchronous session boundaries. The engine owns timing and authorization.
 //! Implementations can use Rust directly or adapt a caller-owned native ABI.
 use netgo_domain::{
-    Error, Result,
+    Error, InputOutcome, RemoteInput, Result,
     media::{Capture, Codec, PictureConfig, PictureSettings},
 };
 use serde_json::Value;
@@ -36,10 +36,7 @@ pub trait Endpoint: Send + Sync {
 pub trait Controller: Endpoint {
     fn event(&self, value: &Value);
     fn sign(&self, message: &[u8]) -> Result<[u8; 64]>;
-    fn input(&self, scratch: &mut Vec<u8>) -> Result<Option<Value>>;
-    fn input_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
-        None
-    }
+    fn input(&self) -> &super::input::InputQueue;
     fn supports_av1(&self) -> bool;
     fn format(&self, width: u32, height: u32, fps: u32, caps: u32, codec: Codec) -> Result<()>;
     /// Return false for backpressure, leaving the access unit intact for retry.
@@ -79,12 +76,12 @@ pub trait Sharer: Endpoint {
         ))
     }
     fn close(&self);
-    /// Return false if the input must resume in a later time slice.
-    fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool>;
+    /// Reuse the same typed event while an interrupted text slice yields to capture.
+    fn apply(&self, event: &RemoteInput, allowed: Allowed) -> Result<InputOutcome>;
     /// Completed Unicode scalars in the current text, when the injector reports it.
     fn input_progress(&self) -> Option<usize> {
         None
     }
-    fn release(&self);
+    fn release(&self) -> Result<()>;
     fn clipboard(&self, set: Option<&str>, allowed: Allowed) -> Result<String>;
 }

@@ -4,6 +4,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
 import kotlin.math.abs
@@ -11,7 +12,7 @@ import kotlin.math.hypot
 
 // Platform events end here; wire batching and held-key cleanup belong to the
 // shared input queue. View focus keeps local text fields and navigation local.
-internal class RemoteInput(private val view: View, private val viewport: RemoteViewport, private val session: () -> NativeRemote?) {
+internal class RemoteInput(private val view: View, private val viewport: RemoteViewport, private val state: RemoteSessionState) {
     private var pad = false
     private var pointerSensitivity = 1f
     private var scrollSensitivity = 1f
@@ -20,7 +21,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private var pointY = 0.5f
     private var lastX = 0f
     private var lastY = 0f
-    private var distance = 0f
+    private var moved = false
     private var tracking = false
     private var downX = 0f
     private var downY = 0f
@@ -36,12 +37,18 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private var gesture = Gesture.PENDING
     private enum class Gesture { PENDING, SCROLL, VIEWPORT }
     private val buttonMap = listOf(MotionEvent.BUTTON_PRIMARY to 1, MotionEvent.BUTTON_SECONDARY to 2, MotionEvent.BUTTON_TERTIARY to 3)
-    private fun canInput() = session()?.capabilities?.and(ClientContract.input) == ClientContract.input
-    private fun send(event: JSONObject) = canInput() && session()?.send(event) == true
+    private fun canInput() = state.inputReady && view.isEnabled
+    private fun submit(events: JSONArray): Boolean {
+        if (!canInput()) return false
+        if (state.remote?.send(events) == true) return true
+        release()
+        viewerMessage.value = "操作尚未发送，已松开按键，请重试"
+        return false
+    }
     private val hold = Runnable {
-        if (tracking && !scrolling && canInput()) {
+        if (tracking && !moved && !scrolling && canInput() && !state.rightClickPending) {
             if (!pad) position(viewport.x(downX), viewport.y(downY))
-            buttons(MotionEvent.BUTTON_PRIMARY)
+            pointer(MotionEvent.BUTTON_PRIMARY)
         }
     }
     fun setTrackpad(enabled: Boolean) {
@@ -58,7 +65,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         tracking = false
         buttons = 0; scrolling = false
         wheelInput.reset()
-        session()?.send(JSONObject().put("type", "release"))
+        state.releaseInput()
     }
     private fun move(event: MotionEvent) {
         position(viewport.x(event.x), viewport.y(event.y))
@@ -66,20 +73,31 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private fun position(x: Float, y: Float) {
         pointX = x.coerceIn(0f, 1f)
         pointY = y.coerceIn(0f, 1f)
-        send(JSONObject().put("type", "move").put("x", (pointX * 65535).roundToInt()).put("y", (pointY * 65535).roundToInt()))
     }
-    private fun buttons(next: Int) {
+    private fun location() = JSONObject().put("type", "move")
+        .put("x", (pointX * 65535).roundToInt()).put("y", (pointY * 65535).roundToInt())
+    private fun button(code: Int, down: Boolean) =
+        JSONObject().put("type", "button").put("button", code).put("down", down)
+    // Position and transitions are one logical input. Never click at the previous
+    // cursor position if a preceding move was rejected or coalesced.
+    private fun pointer(next: Int = buttons): Boolean {
+        val batch = JSONArray().put(location())
         for ((mask, code) in buttonMap) {
-            if ((buttons xor next) and mask != 0 && !send(JSONObject().put("type", "button").put("button", code).put("down", next and mask != 0))) {
-                release()
-                return
-            }
+            if ((buttons xor next) and mask != 0) batch.put(button(code, next and mask != 0))
         }
+        if (!submit(batch)) return false
         buttons = next
+        return true
     }
-    private fun wheel(delta: Float, horizontal: Boolean = false) {
-        val amount = wheelInput.take(delta * scrollSensitivity, horizontal)
-        if (amount != 0 && session()?.wheel(amount, horizontal) != true) release()
+    private fun scroll(vertical: Float, horizontal: Float) {
+        val batch = JSONArray().put(location())
+        fun axis(delta: Float, side: Boolean) {
+            val amount = wheelInput.take(delta * scrollSensitivity, side)
+            if (amount != 0) batch.put(JSONObject().put("type", "wheel").put("delta", amount).put("horizontal", side))
+        }
+        axis(vertical, false)
+        axis(horizontal, true)
+        if (batch.length() > 1) submit(batch)
     }
     fun touch(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestFocus()
@@ -87,7 +105,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             if (!canInput()) return false
             move(event)
-            buttons(if (event.actionMasked == MotionEvent.ACTION_UP) 0 else event.buttonState)
+            pointer(if (event.actionMasked == MotionEvent.ACTION_UP) 0 else event.buttonState)
             return true
         }
         if (event.pointerCount > 1) {
@@ -108,8 +126,8 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
                     Gesture.VIEWPORT -> { viewport.zoom(nextSpan / span, x, y); viewport.pan(x - scrollX, y - scrollY) }
                     Gesture.SCROLL -> if (canInput()) {
                         val scale = 3f / view.resources.displayMetrics.density
-                        wheel((y - scrollY) * scale)
-                        wheel((x - scrollX) * scale, true)
+                        if (!pad) position(viewport.x(initialX), viewport.y(initialY))
+                        scroll((y - scrollY) * scale, (x - scrollX) * scale)
                     }
                     Gesture.PENDING -> {}
                 }
@@ -118,35 +136,49 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
             return true
         }
         if (scrolling) {
-            if (event.actionMasked == MotionEvent.ACTION_UP) release()
+            if (event.actionMasked == MotionEvent.ACTION_UP) { scrolling = false; wheelInput.reset() }
             return true
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                tracking = true; distance = 0f
+                tracking = canInput(); moved = false
                 downX = event.x; downY = event.y
-                view.postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                if (tracking) view.postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_MOVE -> if (tracking) {
                 val dx = event.x - lastX
                 val dy = event.y - lastY
-                distance += hypot(dx, dy)
-                if (distance > touchSlop) {
+                if (hypot(event.x - downX, event.y - downY) > touchSlop) moved = true
+                if (moved || buttons != 0) {
                     view.removeCallbacks(hold)
-                    if (pad) position(pointX + dx * pointerSensitivity / (view.width.coerceAtLeast(1) * viewport.scale),
-                        pointY + dy * pointerSensitivity / (view.height.coerceAtLeast(1) * viewport.scale))
-                    else {
-                        if (buttons == 0) { position(viewport.x(downX), viewport.y(downY)); buttons(MotionEvent.BUTTON_PRIMARY) }
+                    if (state.rightClickPending) {
+                        state.rightClickPending = false
+                        tracking = false
+                        return true
+                    }
+                    if (pad) {
+                        position(pointX + dx * pointerSensitivity / (view.width.coerceAtLeast(1) * viewport.scale),
+                            pointY + dy * pointerSensitivity / (view.height.coerceAtLeast(1) * viewport.scale))
+                    } else {
+                        if (buttons == 0) {
+                            position(viewport.x(downX), viewport.y(downY))
+                            if (!pointer(MotionEvent.BUTTON_PRIMARY)) return true
+                        }
                         move(event)
                     }
+                    pointer()
                 }
             }
             MotionEvent.ACTION_UP -> {
                 view.removeCallbacks(hold)
                 if (tracking && canInput()) {
                     if (!pad) move(event)
-                    if (buttons != 0) buttons(0)
-                    else if (distance <= touchSlop) { if (pad) position(pointX, pointY); session()?.click(1); view.performClick() }
+                    if (buttons != 0) pointer(0)
+                    else if (!moved && hypot(event.x - downX, event.y - downY) <= touchSlop) {
+                        val code = if (state.rightClickPending) 2 else 1
+                        state.rightClickPending = false
+                        if (submit(JSONArray().put(location()).put(button(code, true)).put(button(code, false)))) view.performClick()
+                    }
                 }
                 tracking = false
             }
@@ -155,34 +187,35 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         return true
     }
     fun motion(event: MotionEvent): Boolean {
-        if (session()?.capabilities?.and(ClientContract.input) != ClientContract.input || !event.isFromSource(InputDevice.SOURCE_MOUSE)) return false
+        if (!canInput() || !event.isFromSource(InputDevice.SOURCE_MOUSE)) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_SCROLL -> {
                 move(event)
-                wheel(event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120)
-                wheel(event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120, true)
+                scroll(event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120, event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120)
             }
-            MotionEvent.ACTION_HOVER_MOVE -> move(event)
-            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> { move(event); buttons(event.buttonState) }
+            MotionEvent.ACTION_HOVER_MOVE -> { move(event); pointer() }
+            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> { move(event); pointer(event.buttonState) }
             else -> return false
         }
         return true
     }
     fun key(event: KeyEvent): Boolean {
-        if (session()?.capabilities?.and(ClientContract.input) != ClientContract.input || (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP)) return false
+        if (!canInput() || (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP)) return false
         val code = remoteKey(event.keyCode) ?: return false
         val extended = remoteKeyExtended(code, event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
-        if (!send(JSONObject().put("type", "key").put("code", code).put("extended", extended).put("down", event.action == KeyEvent.ACTION_DOWN))) {
-            release()
-            viewerMessage.value = "按键尚未发送，请重试"
+        if (event.isCanceled) { release(); return true }
+        if (!state.keyboardPlatform.supports(code)) {
+            viewerMessage.value = remoteAccessMessage("remote_input_unsupported")
+            return true
         }
+        submit(JSONArray().put(JSONObject().put("type", "key").put("code", code)
+            .put("extended", extended).put("down", event.action == KeyEvent.ACTION_DOWN)))
         return true
     }
 }
 
 internal fun remoteKeyExtended(code: Int, keypadEnter: Boolean = false): Boolean =
-    keypadEnter || code in 33..40 || code in 45..46 || code in 91..93 ||
-        code == 111 || code == 144 || code == 163 || code == 165
+    keypadEnter || code in KeyContract.extendedKeys
 
 internal fun remoteKey(code: Int): Int? = when (code) {
     in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 65 + code - KeyEvent.KEYCODE_A

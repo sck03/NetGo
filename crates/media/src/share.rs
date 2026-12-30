@@ -7,7 +7,6 @@ use netgo_domain::{
     CAP_CLIPBOARD, CAP_INPUT, CAP_VIEW, capabilities_valid,
     media::{Capture, PictureConfig, PictureDisplay, PictureSettings},
 };
-use serde::Deserialize;
 use std::{
     sync::{
         Mutex,
@@ -46,7 +45,8 @@ struct Session {
 
 impl Session {
     fn close(&mut self) {
-        self.keys.release(&mut self.host);
+        let _ = self.keys.release(&mut self.host);
+        self.keys = Keys::default();
         self.output = None;
         self.pending = None;
         self.clipboard = None;
@@ -339,7 +339,9 @@ impl Share {
                     .display
                     .is_some_and(|id| id != state.host.display().id)
             {
-                state.keys.release(&mut state.host);
+                if active_quality.is_none() {
+                    state.keys.release(&mut state.host)?;
+                }
                 let format = state.host.configure(
                     active,
                     config.display,
@@ -347,7 +349,12 @@ impl Share {
                     state.codec.ok_or_else(capture_error)?,
                     &allowed,
                 )?;
-                state.pending = Some(Ok(Capture::Format(format.width, format.height, format.fps)));
+                state.pending = Some(Ok(Capture::Format(
+                    format.width,
+                    format.height,
+                    format.fps,
+                    Some(state.host.display().id),
+                )));
             }
             state.quality = quality;
             state.active_quality = active;
@@ -363,8 +370,8 @@ impl Share {
             *rx = None;
         }
     }
-    pub fn apply(&self, event: &serde_json::Value, allowed: Allowed) -> Result<bool> {
-        let event = Input::deserialize(event)?;
+    pub fn apply(&self, event: &Input, allowed: Allowed) -> Result<netgo_domain::InputOutcome> {
+        let event = event.clone();
         self.call(move |s| {
             if s.caps & CAP_INPUT == 0 || !s.host.active() {
                 return Err(Error::Forbidden);
@@ -375,11 +382,8 @@ impl Share {
     pub fn input_progress(&self) -> Option<usize> {
         self.call(|s| Ok(s.keys.progress())).ok()
     }
-    pub fn release(&self) {
-        let _ = self.call(|s| {
-            s.keys.release(&mut s.host);
-            Ok(())
-        });
+    pub fn release(&self) -> Result<()> {
+        self.call(|s| s.keys.release(&mut s.host))
     }
     pub fn clipboard(&self, text: Option<&str>, allowed: Allowed) -> Result<String> {
         let text = text.map(String::from);

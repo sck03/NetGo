@@ -1,12 +1,11 @@
 //! Configuration, credentials and deployment operations. All writes are explicit and atomic.
+#[cfg(feature = "site")]
 use crate::{Service, gateway::HelperClient};
 use ed25519_dalek::SigningKey;
 use netgo_domain::{crypto, *};
-use netgo_store::Sqlite;
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 pub fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -61,7 +60,10 @@ pub fn signing_key(path: &Path) -> Result<SigningKey> {
         .map_err(|_| Error::Invalid("invalid_signing_key"))?;
     Ok(SigningKey::from_bytes(&seed))
 }
+#[cfg(feature = "site")]
 pub fn service(config: ServerConfig) -> Result<Service> {
+    use netgo_store::Sqlite;
+    use std::sync::Arc;
     config.validate()?;
     let repository = Arc::new(Sqlite::open(&config.database)?);
     let key = Arc::new(signing_key(&config.signing_key)?);

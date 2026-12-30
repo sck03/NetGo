@@ -9,6 +9,9 @@ use netgo_media::Frame;
 struct Pending {
     generation: u64,
     frame: Option<Frame>,
+    target: Option<u64>,
+    marker: Option<u64>,
+    display: Option<u64>,
 }
 
 pub struct Frames {
@@ -30,16 +33,37 @@ impl Frames {
         self.changed.subscribe()
     }
 
+    pub fn request_display(&self, target: Option<u64>) {
+        let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        slot.target = target;
+    }
+    pub fn switching(&self) -> bool {
+        self.pending.lock().map_or(true, |s| s.target.is_some())
+    }
+    pub(super) fn mark_display(&self, id: u64) {
+        let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        slot.marker = Some(id);
+    }
     pub fn take(&self) -> Option<Frame> {
-        self.pending.lock().ok()?.frame.take()
+        let mut slot = self.pending.lock().ok()?;
+        if slot.target.is_some() && slot.target != slot.display {
+            slot.frame = None;
+            return None;
+        }
+        let frame = slot.frame.take()?;
+        slot.target = None;
+        Some(frame)
     }
 
-    /// Retire old callbacks and unpainted pixels together. The window retains
-    /// its last rendered image until the new decoder supplies a replacement.
+    /// Retire old pixels and bind the display marker to this decoder only.
+    /// A decoder reset on the same stream keeps its display identity.
     pub(super) fn decoder(self: Arc<Self>) -> impl Fn(Frame) {
         let generation = {
             let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             slot.frame = None;
+            if let Some(id) = slot.marker.take() {
+                slot.display = Some(id);
+            }
             slot.generation = slot.generation.wrapping_add(1);
             slot.generation
         };
@@ -107,5 +131,31 @@ mod tests {
         old(frame(4));
         assert!(changed.has_changed().unwrap());
         assert_eq!(frames.take().unwrap().bytes, [3; 4]);
+    }
+
+    #[test]
+    fn settings_or_old_pixels_cannot_unlock_a_display_switch() {
+        let frames = Arc::new(Frames::default());
+        let frame = || Frame {
+            width: 1,
+            height: 1,
+            bytes: vec![0; 4],
+        };
+        let old = frames.clone().decoder();
+        frames.request_display(Some(3));
+        frames.mark_display(3);
+        old(frame());
+        assert!(frames.take().is_none());
+        let next = frames.clone().decoder();
+        old(frame());
+        assert!(frames.switching());
+        assert!(frames.take().is_none());
+        next(frame());
+        assert!(frames.switching());
+        assert!(frames.take().is_some());
+        assert!(!frames.switching());
+        frames.request_display(Some(5));
+        frames.request_display(None);
+        assert!(!frames.switching());
     }
 }

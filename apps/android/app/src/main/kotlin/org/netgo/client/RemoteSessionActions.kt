@@ -30,19 +30,44 @@ import androidx.compose.ui.unit.dp
 @Composable private fun RemoteActionButtons(state: RemoteSessionState, onKeyboard: () -> Unit, onFit: () -> Unit, onHelp: () -> Unit) {
     val input = state.capabilities and ClientContract.input != 0
     if (input) {
-        TextButton(onClick = onKeyboard) { Text("键盘") }
+        TextButton(enabled = state.inputReady, onClick = onKeyboard) { Text("键盘") }
         TextButton(modifier = Modifier.semantics {
             contentDescription = "切换操控模式"
             stateDescription = if (state.trackpad) "触控板" else "直接触控"
         }, onClick = {
-            NativeRemote.releaseCurrentInput()
+            state.releaseInput()
             state.trackpad = !state.trackpad
         }) { Text(if (state.trackpad) "触控板" else "直接触控") }
-        TextButton(onClick = {
-            NativeRemote.releaseCurrentInput()
-            if (state.remote?.click(2) != true) viewerMessage.value = "操作尚未发送，请重试"
-        }) { Text("右键") }
+        FilterChip(
+            selected = state.rightClickPending, enabled = state.inputReady,
+            onClick = {
+                val arm = !state.trackpad && !state.rightClickPending
+                state.releaseInput()
+                if (state.trackpad) {
+                    if (state.remote?.click(2) != true) viewerMessage.value = "右键尚未发送，请重试"
+                } else state.rightClickPending = arm
+            },
+            label = { Text(if (state.rightClickPending) "取消右键" else "右键") },
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+        )
     }
     TextButton(onClick = onFit) { Text("适应屏幕") }
+    if (state.capabilities and ClientContract.audio != 0) {
+        TextButton(onClick = state::toggleSound) {
+            Text(when {
+                state.audioUnavailable -> "重试声音"
+                state.muted -> "取消静音"
+                else -> "静音"
+            })
+        }
+    }
+    if (input) {
+        for (shortcut in state.keyboardPlatform.quickActions) {
+            TextButton(enabled = state.inputReady, onClick = {
+                state.releaseInput()
+                if (state.remote?.key(*shortcut.codes.toIntArray()) != true) viewerMessage.value = "快捷键尚未发送，请重试"
+            }) { Text(shortcut.label.substringBefore(" · ")) }
+        }
+    }
     TextButton(onClick = onHelp) { Text("操作指南") }
 }

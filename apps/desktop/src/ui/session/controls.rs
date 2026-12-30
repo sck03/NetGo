@@ -1,4 +1,5 @@
 //! Explicit remote actions bypass local window shortcuts without keyboard hooks.
+use super::shortcuts::*;
 use super::*;
 use gpui_kit::assets::IconName as Symbol;
 
@@ -18,44 +19,34 @@ pub(super) enum RemotePlatform {
 
 impl RemotePlatform {
     pub(super) fn from_name(name: &str) -> Self {
-        match name {
-            "macos" | "darwin" => Self::Mac,
+        match name.to_ascii_lowercase().as_str() {
+            "mac" | "macos" | "darwin" => Self::Mac,
             "linux" => Self::Linux,
             _ => Self::Windows,
         }
     }
-    fn shortcuts(self) -> &'static [(&'static str, &'static [u32])] {
+    pub(super) fn supports(self, code: u32) -> bool {
+        self != Self::Mac || !netgo_domain::input::MAC_UNSUPPORTED_KEYS.contains(&code)
+    }
+    pub(super) fn quick_actions(self) -> &'static [Shortcut] {
         match self {
-            Self::Windows => &[
-                ("显示桌面 · Win+D", &[91, 68]),
-                ("窗口视图 · Win+Tab", &[91, 9]),
-                ("切换窗口 · Alt+Tab", &[164, 9]),
-                ("关闭窗口 · Alt+F4", &[164, 115]),
-                ("任务管理器 · Ctrl+Shift+Esc", &[162, 160, 27]),
-                ("恢复标签页 · Ctrl+Shift+T", &[162, 160, 84]),
-                ("全屏 · F11", &[122]),
-                ("切换大小写锁定 · Caps Lock", &[20]),
-            ],
-            Self::Mac => &[
-                ("显示桌面 · ⌘F3", &[91, 114]),
-                ("窗口总览 · Ctrl+↑", &[162, 38]),
-                ("切换应用 · ⌘Tab", &[91, 9]),
-                ("关闭窗口 · ⌘W", &[91, 87]),
-                ("强制退出面板 · ⌥⌘Esc", &[164, 91, 27]),
-                ("恢复标签页 · ⇧⌘T", &[160, 91, 84]),
-                ("全屏 · Ctrl+⌘F", &[162, 91, 70]),
-                ("切换大小写锁定 · Caps Lock", &[20]),
-            ],
-            Self::Linux => &[
-                ("显示桌面 · Super+D", &[91, 68]),
-                ("窗口视图 · Super", &[91]),
-                ("切换窗口 · Alt+Tab", &[164, 9]),
-                ("关闭窗口 · Alt+F4", &[164, 115]),
-                ("恢复标签页 · Ctrl+Shift+T", &[162, 160, 84]),
-                ("全屏 · F11", &[122]),
-                ("切换大小写锁定 · Caps Lock", &[20]),
-            ],
+            Self::Windows => WINDOWS_QUICK,
+            Self::Mac => MAC_QUICK,
+            Self::Linux => LINUX_QUICK,
         }
+    }
+
+    fn shortcuts(self) -> impl Iterator<Item = &'static Shortcut> {
+        let (editing, system) = match self {
+            Self::Windows => (SHARED_EDITING, WINDOWS_SYSTEM),
+            Self::Mac => (SHARED_MAC_EDITING, MAC_SYSTEM),
+            Self::Linux => (SHARED_EDITING, LINUX_SYSTEM),
+        };
+        self.quick_actions()
+            .iter()
+            .chain(system)
+            .chain(editing)
+            .chain(SHARED_SYSTEM)
     }
 
     pub(super) fn input_help(self, error: &str) -> Option<&'static str> {
@@ -70,7 +61,7 @@ impl RemotePlatform {
 fn chord(codes: &[u32]) -> Value {
     let event = |code: u32, down| {
         json!({"type":"key", "code":code, "down":down,
-        "extended":matches!(code, 33..=40 | 45 | 46 | 91..=93 | 111 | 144 | 163 | 165)})
+            "extended":netgo_domain::input::EXTENDED_KEYS.contains(&code)})
     };
     codes
         .iter()
@@ -81,6 +72,14 @@ fn chord(codes: &[u32]) -> Value {
 }
 
 impl SessionWindow {
+    pub(super) fn shortcut(&mut self, codes: &[u32]) {
+        if self.image.is_none() || self.switching() || self.confirming_end {
+            return;
+        }
+        self.release();
+        self.send_input(chord(codes));
+    }
+
     pub(super) fn tool_panel(
         &self,
         id: &'static str,
@@ -183,20 +182,18 @@ impl SessionWindow {
                         "请选择远端系统。快捷键仅发送到远程电脑，实际操作取决于远端系统设置。",
                     ))
                     .child(div().text_xs().child(
-                        "本机 F11 切换观看全屏，Ctrl+Shift+Esc 释放远端按键。下列按钮发送远端快捷键。",
+                        "本机 F11 切换观看全屏，Ctrl+Alt+Shift+Z 释放远端按键。下列按钮发送远端快捷键。",
                     ))
                     .child(div().text_xs().child(
                         "本机 Caps Lock 状态与远端独立，请用下方「切换大小写锁定」操作远端。",
                     ))
                     .child(v_flex().gap_2().children(
-                        self.remote_platform.shortcuts().iter().enumerate().map(
+                        self.remote_platform.shortcuts().enumerate().map(
                             |(index, &(label, codes))| {
                                 Button::new(("remote-shortcut", index))
                                     .label(label)
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.release();
-                                        this.send_input(chord(codes));
-                                    }))
+                                    .disabled(self.switching() || self.image.is_none())
+                                    .on_click(cx.listener(move |this, _, _, _| this.shortcut(codes)))
                             },
                         ),
                     ))
@@ -333,7 +330,7 @@ mod tests {
             RemotePlatform::Mac,
             RemotePlatform::Linux,
         ] {
-            assert!(platform.shortcuts().iter().any(|(_, codes)| *codes == [20]));
+            assert!(platform.shortcuts().any(|(_, codes)| *codes == [20]));
             for &(_, codes) in platform.shortcuts() {
                 let value = chord(codes);
                 assert!(netgo_core::remote::input::valid_batch(&value));

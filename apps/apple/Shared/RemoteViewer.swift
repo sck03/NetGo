@@ -25,6 +25,9 @@ final class RemoteViewer {
     var event: (@MainActor ([String:Any], UInt64, Bool) -> Void)?
     var permissionsChanged: (@MainActor (UInt32) -> Void)?
     var pictureChanged: (@MainActor (CGSize) -> Void)?
+    var firstFrame: (@MainActor (UInt64?) -> Void)?
+    var audioUnavailable: (@MainActor () -> Void)?
+    private var display: UInt64?
     private var site = ""
     private var capabilities: UInt32 = 0
     private var terminalStatus: String?
@@ -46,7 +49,7 @@ final class RemoteViewer {
         let removed = previous & ~effective
         if removed & ClientContract.input != 0 { ng_remote_input_clear(inputs) }
         lock.unlock()
-        if removed & ClientContract.audio != 0 { media.mute() }
+        if removed & ClientContract.audio != 0 { media.disableAudio() }
         if previous != effective || resized {
             DispatchQueue.main.async {
                 guard self.current(epoch) else { return }
@@ -87,6 +90,7 @@ final class RemoteViewer {
             sessionGeneration = requested
             terminalStatus = nil
             endMessage = remoteAccessMessage("remote_disconnected")
+            display = nil
             media.start()
             ng_remote_input_clear(inputs)
             lock.unlock()
@@ -122,13 +126,18 @@ final class RemoteViewer {
                     return 0
                 } catch { return -1 }
             }
-            options.input = { ctx, output, capacity, length in
-                let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
-                return ng_remote_input_read(v.inputs, output, capacity, length)
-            }
+            options.input_queue = inputs
             options.format = { ctx, width, height, fps, caps, codec in
                 let viewer = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
-                guard viewer.media.configure(width: width, height: height, fps: fps, codec: codec) else { return -1 }
+                let epoch = viewer.sessionGeneration, source = viewer.display
+                let configured = viewer.media.configure(width: width, height: height, fps: fps,
+                    codec: codec, display: source) { [weak viewer] in
+                    DispatchQueue.main.async {
+                        guard let viewer, viewer.current(epoch) else { return }
+                        viewer.firstFrame?(source)
+                    }
+                }
+                guard configured else { return -1 }
                 viewer.apply(caps, size: CGSize(width: CGFloat(width), height: CGFloat(height)))
                 return 0
             }
@@ -140,7 +149,10 @@ final class RemoteViewer {
                 let viewer = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
                 switch viewer.media.audio(bytes, count: size) {
                 case .accepted: return 0
-                case .disabled: viewer.report("音频设备不可用，继续显示画面"); return 0
+                case .disabled:
+                    let epoch = viewer.sessionGeneration
+                    DispatchQueue.main.async { if viewer.current(epoch) { viewer.audioUnavailable?() } }
+                    return 0
                 case .failed: return -1
                 }
             }
@@ -150,6 +162,10 @@ final class RemoteViewer {
                       let object = try? JSONSerialization.jsonObject(with: Data(bytes: json, count: strlen(json)))
                         as? [String: Any] else { return }
                 let action = object["action"] as? String
+                if action == "session.display" {
+                    viewer.display = object["display"] as? UInt64
+                    return
+                }
                 if action == "session.permissions" {
                     viewer.apply(object["capabilities"] as? UInt32 ?? ClientContract.view)
                     return
@@ -217,7 +233,10 @@ final class RemoteViewer {
             guard running,let client,let data=try? JSONSerialization.data(withJSONObject:value) else { return false }
             return data.withUnsafeBytes { bytes in ng_remote_client_command(client,bytes.baseAddress?.assumingMemoryBound(to:CChar.self),bytes.count)==0 }
         }()
-        if !accepted { DispatchQueue.main.async { self.changed?("操作尚未提交，连接不可用或任务队列已满") } }
+        if !accepted {
+            let epoch = lock.withLock { generation }
+            DispatchQueue.main.async { if self.current(epoch) { self.changed?("操作尚未提交，连接不可用或任务队列已满") } }
+        }
         return accepted
     }
     func stop() {

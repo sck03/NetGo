@@ -136,15 +136,8 @@ pub unsafe extern "C" fn ng_direct_client_create(
     let create = || -> Result<Arc<Viewer>> {
         let options = unsafe { client_options(options) }?;
         let identity = unsafe { identity.as_ref() }.ok_or(Error::Invalid("invalid_identity"))?;
-        let (endpoint, key) = super::device::parse_invitation(&unsafe { string(invitation) }?)?;
-        Viewer::new(
-            unsafe { options.adapter() }?,
-            ViewerMode::Direct {
-                identity: identity.0.clone(),
-                endpoint,
-                key,
-            },
-        )
+        let mode = ViewerMode::direct(identity.0.clone(), &unsafe { string(invitation) }?)?;
+        Viewer::new(unsafe { options.adapter() }?, mode)
     };
     unsafe { create_handle(out, || create().map(ViewerHandle)) }
 }

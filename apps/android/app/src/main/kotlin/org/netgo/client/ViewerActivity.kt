@@ -1,5 +1,7 @@
 package org.netgo.client
 
+import android.Manifest
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +20,25 @@ import org.netgo.client.ui.theme.NetGoTheme
 
 open class ViewerActivity : ComponentActivity(), DocumentPicker {
     internal open val model by lazy { ViewModelProvider(this)[ClientViewModel::class.java] }
+    // Register independently of the list item. Scrolling, rotation or a change
+    // in the site directory can dispose the invitation card during the prompt.
+    private val directPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        model.finishDirectPermission(this, granted)
+    }
+
+    internal fun connectDirect(request: DirectRequest) {
+        if (model.remote != null || model.pendingDirect != null || request != model.directDraft) return
+        val address = NativeRemote.invitationAddressNative(request.invite) ?: return
+        if (mustAskForLocalNetwork(this, address)) {
+            model.pendingDirect = request
+            try {
+                directPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            } catch (_: IllegalStateException) {
+                model.finishDirectPermission(this, false)
+            }
+        } else model.openDirect(this, request)
+    }
+
     private val lifecycleHandler = Handler(Looper.getMainLooper())
     private var pickerTimeout: Runnable? = null
     private var resumed = false
@@ -34,7 +55,7 @@ open class ViewerActivity : ComponentActivity(), DocumentPicker {
     @Composable internal open fun ObserveSite() {}
     @Composable internal open fun SiteContent() {}
     @Composable internal open fun DeviceContent(openNetwork: () -> Unit) {
-        ClientPage { InvitationCard(model) }
+        ClientPage { InvitationCard(model, ::connectDirect) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

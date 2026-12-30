@@ -33,7 +33,7 @@ impl HostInput {
                     biased;
                     _ = gate.stop.cancelled() => break,
                     _ = release.notified() => {
-                        tokio::task::block_in_place(|| options.release());
+                        if !release_held(options.as_ref(), &gate, &replies) { break; }
                         continue;
                     }
                     batch = incoming.recv() => match batch {
@@ -50,7 +50,9 @@ impl HostInput {
                     tokio::select! {
                         biased;
                         _ = gate.stop.cancelled() => break,
-                        _ = release.notified() => tokio::task::block_in_place(|| options.release()),
+                        _ = release.notified() => {
+                            if !release_held(options.as_ref(), &gate, &replies) { break; }
+                        },
                         permit = replies.reserve() => {
                             if let Ok(permit) = permit { permit.send(message); }
                             else { gate.stop.cancel(); }
@@ -59,7 +61,7 @@ impl HostInput {
                     }
                 }
             }
-            tokio::task::block_in_place(|| options.release());
+            let _ = tokio::task::block_in_place(|| options.release());
         });
         Self {
             queue,
@@ -117,6 +119,20 @@ impl HostInput {
     }
 }
 
+fn release_held(options: &dyn Sharer, gate: &Gate, replies: &mpsc::Sender<Message>) -> bool {
+    if tokio::task::block_in_place(|| options.release()).is_ok() {
+        return true;
+    }
+    // An injector which could not release ownership must not accept a new press.
+    let receipt = input::receipt(&json!({"type":"release"}), Some("remote_input_unavailable"));
+    if let Ok(message) = Message::json(wire::INPUT_RESULT, &json!([receipt])) {
+        let _ = replies.try_send(message);
+    }
+    options.status("remote_input_unavailable");
+    gate.stop.cancel();
+    false
+}
+
 async fn apply(
     options: &dyn Sharer,
     gate: &Arc<Gate>,
@@ -124,24 +140,44 @@ async fn apply(
     generation: Arc<AtomicU64>,
 ) -> Value {
     let expires = batch.value["deadline_ms"].as_u64().unwrap_or(0);
-    let gate = gate.clone();
+    let current_gate = gate.clone();
     let allowed: Allowed = Arc::new(move || {
-        gate.allows(CAP_INPUT)
+        current_gate.allows(CAP_INPUT)
             && generation.load(Ordering::Acquire) == batch.generation
             && crate::clock::millis() < expires
     });
     let events = batch.value["events"].as_array().expect("validated batch");
     let mut receipts = Vec::with_capacity(events.len());
+    let mut failure = None;
     for event in events {
+        if let Some(code) = failure {
+            let mut receipt = input::receipt(event, Some(code));
+            receipt["skipped"] = true.into();
+            if event["type"] == "text" {
+                receipt["processed"] = 0.into();
+            }
+            receipts.push(receipt);
+            continue;
+        }
         let mut started = false;
+        let mut ignored = false;
+        // Parse exactly once. Text is Arc-backed across all time slices.
+        let typed = serde_json::from_value::<RemoteInput>(event.clone());
         let error = loop {
             if !allowed() {
                 break Some("remote_input_interrupted");
             }
+            let Ok(action) = &typed else {
+                break Some("remote_invalid_input");
+            };
             started = true;
-            match tokio::task::block_in_place(|| options.apply(event, allowed.clone())) {
-                Ok(true) => break None,
-                Ok(false) => tokio::time::sleep(Duration::from_millis(2)).await,
+            match tokio::task::block_in_place(|| options.apply(action, allowed.clone())) {
+                Ok(InputOutcome::Applied) => break None,
+                Ok(InputOutcome::Ignored) => {
+                    ignored = true;
+                    break None;
+                }
+                Ok(InputOutcome::Pending) => tokio::time::sleep(Duration::from_millis(2)).await,
                 Err(Error::Unavailable(
                     code @ ("remote_input_unsupported"
                     | "remote_input_denied"
@@ -164,9 +200,18 @@ async fn apply(
             None
         };
         if error.is_some() {
-            tokio::task::block_in_place(|| options.release());
+            // Abort the dependent tail (move + click, shortcut, etc.) and
+            // release every held key even if the skipped tail contained ups.
+            failure = error;
+            if tokio::task::block_in_place(|| options.release()).is_err() {
+                options.status("remote_input_unavailable");
+                gate.stop.cancel();
+            }
         }
         let mut receipt = input::receipt(event, error);
+        if ignored {
+            receipt["ignored"] = true.into();
+        }
         if let Some(processed) = processed {
             receipt["processed"] = processed.into();
         }
@@ -185,6 +230,7 @@ mod tests {
         applied: Mutex<Vec<Value>>,
         released: AtomicU32,
         input_error: Option<&'static str>,
+        attempts: AtomicU32,
     }
     impl Endpoint for SlowInput {
         fn capabilities(&self) -> u32 {
@@ -216,24 +262,61 @@ mod tests {
         }
         fn keyframe(&self) {}
         fn close(&self) {}
-        fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool> {
+        fn apply(
+            &self,
+            event: &netgo_domain::RemoteInput,
+            allowed: Allowed,
+        ) -> Result<netgo_domain::InputOutcome> {
+            self.attempts.fetch_add(1, Ordering::Relaxed);
             if let Some(code) = self.input_error {
                 return Err(Error::Unavailable(code));
             }
-            if event["type"] == "text" {
+            if matches!(event, RemoteInput::Text { .. }) {
                 self.started.notify_one();
-                return Ok(false);
+                return Ok(InputOutcome::Pending);
             }
             if allowed() {
-                self.applied.lock().unwrap().push(event.clone());
+                self.applied
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::to_value(event).unwrap());
             }
-            Ok(true)
+            Ok(InputOutcome::Applied)
         }
-        fn release(&self) {
+        fn release(&self) -> Result<()> {
             self.released.fetch_add(1, Ordering::Relaxed);
+            Ok(())
         }
         fn clipboard(&self, _: Option<&str>, _: Allowed) -> Result<String> {
             Err(Error::Protocol)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_position_or_modifier_cancels_only_its_dependent_tail() {
+        for events in [
+            json!([{"type":"move","x":20,"y":50},{"type":"button","button":1,"down":true},{"type":"button","button":1,"down":false}]),
+            json!([{"type":"key","code":162,"down":true},{"type":"key","code":67,"down":true},{"type":"text","text":"c","id":7}]),
+        ] {
+            let options = SlowInput {
+                input_error: Some("remote_input_denied"),
+                ..Default::default()
+            };
+            let gate = Gate::new(CancellationToken::new());
+            gate.set(CAP_VIEW | CAP_INPUT, u64::MAX);
+            let batch = Batch {
+                value: json!({"events":events,"deadline_ms":u64::MAX}),
+                generation: 0,
+            };
+            let results = apply(&options, &gate, batch, Arc::new(AtomicU64::new(0))).await;
+            assert_eq!(options.attempts.load(Ordering::Relaxed), 1);
+            assert_eq!(options.released.load(Ordering::Relaxed), 1);
+            assert_eq!(results[1]["skipped"], true);
+            assert_eq!(results[2]["error"], "remote_input_denied");
+            if results[2]["type"] == "text" {
+                assert_eq!(results[2]["processed"], 0);
+            }
+            assert!(!gate.stop.is_cancelled());
         }
     }
 

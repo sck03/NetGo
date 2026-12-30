@@ -1,6 +1,6 @@
 //! SQLite adapter and transaction port. Business services never receive SQL handles.
 mod query;
-use netgo_domain::{Error, Result, SCHEMA};
+use netgo_domain::{AuditEntry, Error, Result, SCHEMA};
 pub use query::{REMOTE_CHECK_BATCH, RemoteScope, Selection, select};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -73,7 +73,7 @@ pub trait UnitOfWork {
     fn remove_secret(&mut self, id: &str) -> Result<()>;
     fn consume_nonce(&mut self, digest: &str, expires_ms: i64, now_ms: i64) -> Result<()>;
     fn audit(&mut self, actor: &str, action: &str, object: &str, at: &str) -> Result<()>;
-    fn audit_page(&self, before: i64, limit: usize) -> Result<Vec<Value>>;
+    fn audit_page(&self, before: i64, limit: usize) -> Result<Vec<AuditEntry>>;
     fn revision(&mut self, advance: bool) -> Result<u64>;
     fn counts(&self) -> Result<BTreeMap<String, u64>>;
 }
@@ -194,7 +194,6 @@ impl Sqlite {
                 CREATE UNIQUE INDEX peer_wireguard_key ON peers(json_extract(data,'$.public_key'));
                 CREATE UNIQUE INDEX grant_binding ON remote_grants(owner,host);
                 CREATE UNIQUE INDEX remote_host_active ON remote_sessions(host) WHERE state!='closed';
-                CREATE INDEX remote_history ON remote_sessions(state,json_extract(data,'$.closed_at'),id);
                 PRAGMA application_id=1313296947; PRAGMA user_version={SCHEMA}; COMMIT;")).map_err(sql_error)?;
         }
         connection
@@ -458,9 +457,26 @@ impl UnitOfWork for SqlUnit<'_> {
         self.connection.execute("DELETE FROM audit WHERE sequence<=(SELECT coalesce(max(sequence),0)-10000 FROM audit)", []).map_err(sql_error)?;
         Ok(())
     }
-    fn audit_page(&self, before: i64, limit: usize) -> Result<Vec<Value>> {
-        let mut statement = self.connection.prepare_cached("SELECT sequence,at,actor,action,object FROM audit WHERE (?=0 OR sequence<?) ORDER BY sequence DESC LIMIT ?").map_err(sql_error)?;
-        let rows = statement.query_map(params![before, before, limit as i64], |row| Ok(serde_json::json!({"sequence":row.get::<_,i64>(0)?,"at":row.get::<_,String>(1)?,"actor":row.get::<_,String>(2)?,"action":row.get::<_,String>(3)?,"object":row.get::<_,String>(4)?}))).map_err(sql_error)?;
+    fn audit_page(&self, before: i64, limit: usize) -> Result<Vec<AuditEntry>> {
+        let through = if before == 0 {
+            i64::MAX
+        } else {
+            before.saturating_sub(1)
+        };
+        let mut statement = self.connection.prepare_cached(
+            "SELECT sequence,at,actor,action,object FROM audit WHERE sequence<=? ORDER BY sequence DESC LIMIT ?"
+        ).map_err(sql_error)?;
+        let rows = statement
+            .query_map(params![through, limit as i64], |row| {
+                Ok(AuditEntry {
+                    sequence: row.get(0)?,
+                    at: row.get(1)?,
+                    actor: row.get(2)?,
+                    action: row.get(3)?,
+                    object: row.get(4)?,
+                })
+            })
+            .map_err(sql_error)?;
         rows.map(|row| row.map_err(sql_error)).collect()
     }
     fn revision(&mut self, advance: bool) -> Result<u64> {

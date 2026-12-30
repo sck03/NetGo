@@ -11,7 +11,7 @@ Windows 先将 MSYS2 UCRT64 的 GCC、CMake 和 Ninja 加入当前进程 PATH，
 
 使用 GNU Rust 宿主工具链和 target、官方 Wintun 0.14.1 签名 DLL、Microsoft SDK FXC。仅向 MSVC 宿主安装 GNU target 会导致 GPUI 的资源编译格式不匹配；使用 `1.101.0-x86_64-pc-windows-gnu` 工具链。FXC 可通过 `GPUI_FXC_PATH` 指向项目内 `.tools/windows-sdk/fxc.exe`；其 DLL 从 SDK 同一 bin 目录提取。准备脚本下载 NASM 3.02 与 Wintun，核验归档校验和。外部下载 TLS 验证失败时保留错误，使用已经校验的项目内官方归档，不关闭 TLS 验证。
 
-Linux 站点和 VPS 在对应架构的主机上构建，需要 musl-tools、C/C++ 编译器、CMake、Ninja、Python、Node 和对应 Rust musl target。Linux 桌面使用 glibc、XCB、xkbcommon、Wayland、Vulkan、fontconfig 与 GStreamer 1.24 以上的开发包。Ubuntu 24.04 的软件包清单见 [CI](../.github/workflows/rust.yml)。
+Linux 站点和 VPS 在对应架构的主机上构建，需要 musl-tools、C/C++ 编译器、CMake、Ninja、Python 和对应 Rust musl target。仅站点构建需要 Node 来打包 Web。Linux 桌面使用 glibc、XCB、xkbcommon、Wayland、Vulkan、fontconfig 与 GStreamer 1.24 以上的开发包。Ubuntu 24.04 的软件包清单见 [CI](../.github/workflows/rust.yml)。
 
 ```sh
 python3 -B scripts/build-rust.py --target linux-server --arch amd64
@@ -33,9 +33,11 @@ python3 -B scripts/build-rust.py --target android --arch arm64
 python3 -B scripts/build-rust.py --target ios --arch arm64
 ```
 
+站点与 VPS 的服务端二进制使用 `--profile server`，继承 release 的优化并保留 panic 栈展开。客户端保持 release 构建。站点保留默认 `site` feature。VPS 使用 `--no-default-features --bin netgoctl --bin netgo-relay`，跳过前端构建和站点可执行文件。容器仅构建部署描述中使用的站点进程。
+
 ## 客户端产物
 
-所有缓存、临时文件和下载工具放在 `.cache/toolchain`、`.cache/tests` 和 `.tools`。构建输出在 `dist`。使用 `--plan` 查看目标配置。Windows、Linux 客户端、macOS 可用 `--remote-only` 只打包独立版。桌面两版共用二进制实现，按发行文件名选择功能和数据目录，请保留原文件名。媒体模块编入桌面程序。站点、VPS 和桌面包在独立临时目录内生成清单，压缩成功后才替换对应 ZIP。
+所有缓存、临时文件和下载工具放在 `.cache/toolchain`、`.cache/tests` 和 `.tools`。构建输出在 `dist`。使用 `--plan` 查看目标配置。Windows、Linux 客户端、macOS 可用 `--remote-only` 只打包独立版。桌面两版共用二进制实现，由发行文件名或显式 `--remote-only` 统一选择功能、登录启动和数据目录，请保留原文件名。媒体模块编入桌面程序。站点、VPS 和桌面包在独立临时目录内生成清单，压缩成功后才替换对应 ZIP。
 
 构建差异不得被语言统一或界面复用抹平。主控、被控与网络角色分别见[能力矩阵](ARCHITECTURE.zh-CN.md)：移动端当前只提供主控与文件交换，Web 仅管理；Android remote 不打包系统 VPN，站点 helper 与 VPS relay 分别发布。运行时仍要核对授权与实际能力，编译通过不表示录屏、输入、硬解或系统 VPN 已获系统许可。
 
@@ -72,7 +74,7 @@ Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good
 
 ## 更新跨端契约
 
-修改 Rust 公共模型、权限常量、连接样本或共享文案后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。仅管理台使用的组合视图保留在 `packages/ui/admin-views.ts`。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。修改公开 C 头文件后另运行 `python -B scripts/native_contracts.py`，更新 SDK 内随 Rust 编译执行的函数签名、字段类型、大小、对齐与偏移断言。CI 检查生成物，不会代为更新文件。
+修改 Rust 公共模型、权限常量、连接样本、共享文案或 `assets/i18n/remote-shortcuts.json`后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、桌面的 `ui/session/shortcuts.rs`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。管理台组合视图由 Rust service 生成模型。客户端 ABI 6 需要输入队列句柄，主机 ABI 7 提供忽略结果。直连地址解析需要本机身份。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。修改公开 C 头文件后另运行 `python -B scripts/native_contracts.py`，更新 SDK 内随 Rust 编译执行的函数签名、字段类型、大小、对齐与偏移断言。CI 检查生成物，不会代为更新文件。
 
 ## 定向验证与清理
 
@@ -118,7 +120,7 @@ python -B -m unittest discover -s tests/build
 
 ## 远程键鼠输入探针
 
-[Windows 主机夹具](../tests/remote/input_probe_host.rs)和[无界面控制端](../tests/remote/input_probe_viewer.rs)通过真实直连链路测试左键按下/释放和 F24 按下/释放；控制端由 [core example](../crates/core/examples/remote-input-probe.rs) 启动，主机使用独立的 media 集成测试目标。请在专用、已解锁的 Windows 测试桌面运行，保持探针窗口可见；测试会移动指针并发送输入。每次使用新的项目内运行目录，避免读取旧邀请或旧结果。
+[Windows 主机夹具](../tests/remote/input_probe_host.rs)和[无界面控制端](../tests/remote/input_probe_viewer.rs)通过真实直连链路测试定位、左右键、滚轮、F24、中文输入及 Shift 统一释放；控制端由 [core example](../crates/core/examples/remote-input-probe.rs) 启动，主机使用独立的 media 集成测试目标。请在专用、已解锁的 Windows 测试桌面运行，保持探针窗口可见；测试会移动指针并发送输入。每次使用新的项目内运行目录，避免读取旧邀请或旧结果。
 
 在第一终端加载项目环境，生成控制端测试身份并启动主机。将地址占位符替换为控制端可达的宿主 IPv4；主机只接受这里生成的测试身份，默认等待 180 秒：
 
@@ -141,4 +143,6 @@ $probeRoot = '<第一终端打印的 NETGO_INPUT_PROBE_ROOT>'
 cargo run --locked -p netgo-core --example remote-input-probe -- run (Join-Path $probeRoot 'controller') (Join-Path $probeRoot 'host-ready.json')
 ```
 
-通过需要两个独立判据：`controller/controller-result.json` 中 `success` 为真，且包含无错误的五条输入回执；`native-result.json` 中 `success` 为真，且 Windows 窗口实际收到左键及 F24 的按下和释放。仅有回执或已授权状态不能证明系统收到输入。该探针不经过 GPUI、Android 或 iOS 界面，未覆盖移动真机、UAC/安全桌面、多屏 DPI、旋转和物理键鼠适配；这些仍需单独验证。实际执行结果及环境见[验证记录](RUST_REWRITE.zh-CN.md)。
+两端都应成功。控制端 `controller/controller-result.json` 应含 12 条成功输入回执并收到视频，`native-result.json` 记录的是 Windows 测试窗口的 12 个实际事件。统一释放没有独立回执，窗口在确认 Shift 已松开之后才接受后续 F23。仅有授权或成功回执不足以判断系统已收到输入。
+
+GPUI 观看窗口在独立 Windows 测试桌面另行验证。运行 `cargo test --locked -j 1 -p netgo-desktop --bin netgo-desktop -- --ignored --exact ui::loopback::gpui_loopback --nocapture --test-threads=1`，确认首帧包含有效像素，窗口在 5 秒内取用多帧且测试程序正常退出。该测试不会向真实桌面发送按键。覆盖范围与限制见[验证记录](RUST_REWRITE.zh-CN.md)。

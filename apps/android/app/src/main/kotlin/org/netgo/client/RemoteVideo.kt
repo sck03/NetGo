@@ -15,7 +15,7 @@ import kotlin.concurrent.withLock
 // static desktop's last frame is therefore presented without another packet.
 internal class RemoteVideo(
     surface: Surface, width: Int, height: Int, fps: Int, codecId: Int,
-    private val presenting: () -> Boolean
+    private val presenting: () -> Boolean, firstFrame: (RemoteVideo) -> Unit
 ) : AutoCloseable {
     companion object {
         private val decoders by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS) }
@@ -24,7 +24,7 @@ internal class RemoteVideo(
         // the received configuration is checked again before allocating a decoder.
         val supportsAv1 by lazy {
             runCatching {
-                hardwareAv1Decoder(av1Format(1920, 1080, 60), 1920, 1080, 60) != null
+                hardwareDecoder(av1Format(1920, 1080, 60), 1920, 1080, 60) != null
             }.getOrDefault(false)
         }
 
@@ -33,10 +33,10 @@ internal class RemoteVideo(
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             }
 
-        private fun hardwareAv1Decoder(format: MediaFormat, width: Int, height: Int, fps: Int): MediaCodecInfo? =
+        private fun hardwareDecoder(format: MediaFormat, width: Int, height: Int, fps: Int): MediaCodecInfo? =
             decoders.codecInfos.firstOrNull { info ->
                 !info.isEncoder && info.isHardwareAccelerated && !info.isAlias && runCatching {
-                    val capabilities = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AV1)
+                    val capabilities = info.getCapabilitiesForType(format.getString(MediaFormat.KEY_MIME)!!)
                     capabilities.isFormatSupported(format) &&
                         capabilities.videoCapabilities?.areSizeAndRateSupported(width, height, fps.toDouble()) == true
                 }.getOrDefault(false)
@@ -67,9 +67,9 @@ internal class RemoteVideo(
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, ClientContract.maxPictureBytes)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             }
-            val name = (if (codecId == ClientContract.codecAv1)
-                hardwareAv1Decoder(format, width, height, fps)?.name
-                else decoders.findDecoderForFormat(format)) ?: error("remote_decoder_unavailable")
+            val name = hardwareDecoder(format, width, height, fps)?.name
+                ?: (if (codecId == ClientContract.codecH264) decoders.findDecoderForFormat(format) else null)
+                ?: error("remote_decoder_unavailable")
             val decoder = MediaCodec.createByCodecName(name)
             codec = decoder
             decoder.setCallback(object : MediaCodec.Callback() {
@@ -95,6 +95,12 @@ internal class RemoteVideo(
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
             decoder.configure(format, surface, null, 0)
+            decoder.setOnFrameRenderedListener({ source, _, _ ->
+                if (!closed && !broken) {
+                    source.setOnFrameRenderedListener(null, null)
+                    firstFrame(this)
+                }
+            }, handler)
             decoder.start()
         } catch (error: Exception) { close(); throw error }
     }

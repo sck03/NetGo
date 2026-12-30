@@ -42,6 +42,7 @@ private enum class Destination(val label: String, val icon: Int) {
     }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (session != null) {
+            LaunchedEffect(session, session.phase) { model.recordDirect(session) }
             key(session) { RemoteScreen(session, picker, onReconnect = { model.reconnectRemote() }, onClose = { model.closeRemote() }) }
         } else BoxWithConstraints(Modifier.safeDrawingPadding().imePadding().fillMaxSize()) {
             val wide = maxWidth >= 700.dp
@@ -108,8 +109,4 @@ private enum class Destination(val label: String, val icon: Int) {
 @Composable internal fun ClientPage(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.widthIn(max = 760.dp).fillMaxSize().verticalScroll(rememberScrollState())
         .padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
-}
-
-@Composable internal fun InvitationCard(model: ClientViewModel) {
-    RemoteCard("使用邀请连接", "直连电脑，无需站点账号") { DirectPanel(model) }
 }

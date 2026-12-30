@@ -54,103 +54,174 @@ impl Workspace {
                 }),
         )
     }
-    pub(super) fn devices(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (_, _, _, _, muted) = self.colors();
+    pub(super) fn invitation_target(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<netgo_domain::Result<std::net::SocketAddr>> {
+        let value = self.invitation.read(cx).value();
+        let value = value.trim();
+        (!value.is_empty()).then(|| {
+            self.runtime
+                .device
+                .identity
+                .destination(value)
+                .map(|(address, _)| address)
+        })
+    }
+
+    fn invitation_panel(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = self.colors().4;
+        let target = self.invitation_target(cx);
+        let can_connect = self.viewer.is_none() && target.as_ref().is_some_and(Result::is_ok);
+        let hint = match target {
+            Some(Ok(address)) => format!("连接目标  {address}"),
+            Some(Err(error)) => human(&error.to_string()),
+            None => "请对方在「共享本机」中开启共享并复制邀请。".into(),
+        };
+        self.panel()
+            .when(!compact, |v| v.flex_1())
+            .min_w_0()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Icon::new(Symbol::Link).text_color(rgb(self.accent())))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("连接远程电脑"),
+                    ),
+            )
+            .child(div().text_sm().text_color(rgb(muted)).child(hint))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(Input::new(&self.invitation).large().flex_1())
+                    .child(
+                        Button::new("connect")
+                            .large()
+                            .primary()
+                            .label("连接")
+                            .disabled(!can_connect)
+                            .icon(Symbol::ArrowRight)
+                            .on_click(cx.listener(|this, _, _, cx| this.start_view(None, cx))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().text_color(rgb(muted)).flex_1().child(
+                        if self.requested == CAP_VIEW {
+                            "仅观看画面，不控制对方设备".into()
+                        } else {
+                            access_label(self.requested)
+                        },
+                    ))
+                    .child(
+                        Button::new("extras")
+                            .ghost()
+                            .label(if self.expanded {
+                                "收起权限"
+                            } else {
+                                "调整权限"
+                            })
+                            .icon(if self.expanded {
+                                Symbol::ChevronUp
+                            } else {
+                                Symbol::ChevronDown
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.expanded = !this.expanded;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(self.expanded, |v| v.child(self.permissions(None, cx)))
+    }
+
+    fn local_device(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let sharing = self.sharing.is_some();
+        let detail = if self.sharing_state.capturing {
+            "对方正在接收画面，可随时停止共享。"
+        } else if self.sharing_state.consent.is_some() {
+            "请先核对连接方和请求权限。"
+        } else if self.can_copy_invitation() {
+            "请只把邀请发送给信任的人。"
+        } else if sharing {
+            if self.site_share {
+                "通过站点共享，按站点授权连接。"
+            } else {
+                "共享就绪后可复制邀请。"
+            }
+        } else {
+            "选择要共享的屏幕，让对方连接这台电脑。"
+        };
+        self.panel()
+            .when(!compact, |v| v.w(px(256.)).flex_shrink_0())
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Icon::new(Symbol::MonitorUp).text_color(rgb(self.accent())))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("这台电脑"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(self.colors().4))
+                    .flex_1()
+                    .child(detail),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .when(self.can_copy_invitation(), |v| {
+                        v.child(
+                            Button::new("quick-copy")
+                                .label("复制邀请")
+                                .on_click(cx.listener(|this, _, _, cx| this.copy_invitation(cx))),
+                        )
+                    })
+                    .child(
+                        Button::new("go-share")
+                            .flex_1()
+                            .label(if sharing {
+                                "管理共享"
+                            } else {
+                                "共享本机"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Sharing, window, cx)
+                            })),
+                    ),
+            )
+    }
+
+    pub(super) fn devices(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = self.colors().4;
         v_flex()
             .gap_4()
             .child(
                 h_flex()
+                    .items_stretch()
                     .gap_4()
-                    .items_start()
-                    .child(
-                        self.panel()
-                            .flex_1()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(Icon::new(Symbol::Link).text_color(rgb(self.accent())))
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("使用邀请连接"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_3()
-                                    .child(Input::new(&self.invitation).large().flex_1())
-                                    .child(
-                                        Button::new("connect")
-                                            .large()
-                                            .primary()
-                                            .label("连接")
-                                            .disabled(
-                                                self.viewer.is_some()
-                                                    || self
-                                                        .value(&self.invitation, cx)
-                                                        .trim()
-                                                        .is_empty(),
-                                            )
-                                            .icon(Symbol::ArrowRight)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.start_view(None, cx)
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_3()
-                                    .child(div().text_sm().text_color(rgb(muted)).flex_1().child(
-                                        if self.requested == CAP_VIEW {
-                                            "仅观看画面，不控制对方设备".into()
-                                        } else {
-                                            devices::access_label(self.requested)
-                                        },
-                                    ))
-                                    .child(
-                                        Button::new("extras")
-                                            .ghost()
-                                            .label(if self.expanded {
-                                                "收起权限"
-                                            } else {
-                                                "调整权限"
-                                            })
-                                            .icon(if self.expanded {
-                                                Symbol::ChevronUp
-                                            } else {
-                                                Symbol::ChevronDown
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.expanded = !this.expanded;
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                            .when(self.expanded, |v| v.child(self.permissions(None, cx))),
-                    )
-                    .child(
-                        self.panel()
-                            .w(px(230.))
-                            .gap_3()
-                            .child(Icon::new(Symbol::MonitorUp).text_color(rgb(self.accent())))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("这台电脑"))
-                            .child(div().text_sm().text_color(rgb(muted)).child(
-                                "开启本机共享，把邀请发送给对方。授权、画质与屏幕在共享前设置。",
-                            ))
-                            .child(Button::new("go-share").label("共享本机").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.navigate(Page::Sharing, window, cx)
-                                }),
-                            )),
-                    ),
+                    .when(compact, |v| v.flex_col())
+                    .child(self.invitation_panel(compact, cx))
+                    .child(self.local_device(compact, cx)),
             )
-            .when(self.site_connected() && !self.remote_only, |v| {
-                v.child(self.inventory(cx))
+            .when(self.site_connected() && !self.runtime.remote_only(), |v| {
+                v.child(self.inventory(compact, cx))
             })
             .when(!self.recent.is_empty(), |v| {
                 v.child(
-                    v_flex()
+                    self.panel()
                         .gap_2()
                         .child(
                             h_flex()
@@ -158,7 +229,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("最近连接成功 · 仅本次运行"),
+                                        .child("最近直连 · 仅本次运行"),
                                 )
                                 .child(Button::new("clear").ghost().label("清空").on_click(
                                     cx.listener(|this, _, _, cx| {
@@ -168,13 +239,18 @@ impl Workspace {
                                 )),
                         )
                         .children(self.recent.iter().enumerate().map(|(index, invitation)| {
-                            let address =
-                                invitation.split('@').nth(1).unwrap_or_default().to_owned();
+                            let address = self
+                                .runtime
+                                .device
+                                .identity
+                                .destination(invitation)
+                                .map(|(address, _)| address.to_string())
+                                .unwrap_or_default();
                             let invitation = invitation.clone();
                             h_flex()
                                 .gap_3()
                                 .child(Icon::new(Symbol::Monitor))
-                                .child(div().flex_1().child(address))
+                                .child(div().flex_1().min_w_0().truncate().child(address))
                                 .child(Button::new(("recent", index)).label("填入邀请").on_click(
                                     cx.listener(move |this, _, window, cx| {
                                         this.invitation.update(cx, |input, cx| {
@@ -185,7 +261,7 @@ impl Workspace {
                         })),
                 )
             })
-            .when(!self.remote_only && !self.site_connected(), |v| {
+            .when(!self.runtime.remote_only() && !self.site_connected(), |v| {
                 v.child(
                     self.panel().child(
                         h_flex()
@@ -210,7 +286,7 @@ impl Workspace {
             })
     }
 
-    fn inventory(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn inventory(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, _, _, _, muted) = self.colors();
         let list = &self.inventory;
         let selected = list.selected_row();
@@ -298,9 +374,10 @@ impl Workspace {
                 v.child(
                     h_flex()
                         .gap_3()
-                        .items_start()
-                        .child(self.host_list(count, cx))
-                        .child(self.host_details(host, saved, cx)),
+                        .when(compact, |v| v.flex_col().items_stretch())
+                        .when(!compact, |v| v.items_start())
+                        .child(self.host_list(count, compact, cx))
+                        .child(self.host_details(host, saved, compact, cx)),
                 )
             })
             .when(!list.after.is_empty(), |v| {
@@ -313,7 +390,7 @@ impl Workspace {
             })
     }
 
-    fn host_list(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn host_list(&self, count: usize, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let render = cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
             let account = this.bookmark_account();
             range
@@ -328,7 +405,7 @@ impl Workspace {
         div()
             .id("host-list")
             .min_w_0()
-            .flex_1()
+            .when(!compact, |v| v.flex_1())
             .track_focus(&self.list_focus)
             .tab_index(0)
             .rounded_lg()
@@ -359,7 +436,7 @@ impl Workspace {
             .child(
                 uniform_list("hosts", count, render)
                     .track_scroll(&self.inventory.scroll)
-                    .h(px(count.min(6) as f32 * 68.))
+                    .h(px(count.min(if compact { 3 } else { 6 }) as f32 * 68.))
                     .w_full(),
             )
     }
@@ -423,6 +500,7 @@ impl Workspace {
         &self,
         host: &HostSummary,
         saved: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (_, _, _, _, muted) = self.colors();
@@ -459,7 +537,7 @@ impl Workspace {
             .into()
         });
         self.panel()
-            .flex_1()
+            .when(!compact, |v| v.flex_1())
             .min_w_0()
             .gap_3()
             .child(

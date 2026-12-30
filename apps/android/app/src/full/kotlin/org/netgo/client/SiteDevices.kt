@@ -44,13 +44,13 @@ internal fun PeerHealth.pathLabel(): String {
     }
 }
 
-@Composable internal fun SiteDevices(model: SiteViewModel, openNetwork: () -> Unit) {
+@Composable internal fun SiteDevices(model: SiteViewModel, openNetwork: () -> Unit, onConnect: (DirectRequest) -> Unit) {
     val status by NetGoRuntime.status.collectAsState()
     val site = status.optString("site_id")
     val access = status.directoryAccess()
     if (!status.remoteReadyFor(site) || access == null) {
         ClientPage {
-            InvitationCard(model)
+            InvitationCard(model, onConnect)
             val state = status.optString("state", "disconnected")
             RemoteCard("站点设备", siteStatus(state, status.optString("error"))) {
                 Text(if (status.remoteActiveFor(site)) "正在恢复网关连接，已有会话可继续等待，暂不能新建会话。"
@@ -67,14 +67,15 @@ internal fun PeerHealth.pathLabel(): String {
     val recent = model.history(access.account)
     val visible by NetGoRuntime.visible.collectAsState()
     var filter by rememberSaveable(access) { mutableStateOf(DeviceFilter.ALL) }
-    var selected by remember(access) { mutableStateOf<String?>(null) }
+    val selected = model.selected(access)
+    fun select(host: RemoteHost?) = model.select(access, host)
     var readyOnly by rememberSaveable(access) { mutableStateOf(false) }
     val hosts = remember(inventory.hosts, readyOnly, filter, favorites.ids, recent) {
         filter.rows(inventory.hosts, readyOnly, favorites.ids.orEmpty(), recent)
     }
-    val idle = !inventory.loading && inventory.error.isEmpty()
+    val idle = !inventory.loading && inventory.error.isEmpty() && model.pendingDirect == null
     val readyCount = remember(inventory.hosts) { inventory.hosts.count { it.ready } }
-    val current = remember(hosts, selected) { hosts.firstOrNull { it.id == selected } }
+    val current = remember(hosts, selected) { hosts.firstOrNull { it.id == selected?.id } }
     DisposableEffect(access, visible) {
         if (visible) directory.load() else directory.pause()
         onDispose { directory.pause() }
@@ -84,26 +85,26 @@ internal fun PeerHealth.pathLabel(): String {
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             LazyColumn(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)) {
-                item("direct") { InvitationCard(model) }
+                item("direct") { InvitationCard(model, onConnect) }
                 item("filters") {
                     RemoteCard("我的设备", "已加载 ${inventory.hosts.size} 台 · $readyCount 台可连接") {
-                        OutlinedTextField(inventory.search, { selected = null; directory.load(search = it) },
+                        OutlinedTextField(inventory.search, { select(null); directory.load(search = it) },
                             label = { Text("搜索名称、系统或编号") }, singleLine = true,
                             modifier = Modifier.fillMaxWidth(), isError = inventory.error.isNotEmpty(),
                             trailingIcon = if (inventory.search.isEmpty()) null else ({
-                                TextButton(onClick = { selected = null; directory.load(search = "") }) { Text("清除") }
+                                TextButton(onClick = { select(null); directory.load(search = "") }) { Text("清除") }
                             }))
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             DeviceFilter.entries.forEachIndexed { index, choice ->
                                 SegmentedButton(
                                     selected = filter == choice,
-                                    onClick = { selected = null; filter = choice },
+                                    onClick = { select(null); filter = choice },
                                     shape = SegmentedButtonDefaults.itemShape(index, DeviceFilter.entries.size)
                                 ) { Text(choice.label) }
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            FilterChip(readyOnly, { readyOnly = !readyOnly }, label = { Text("只看可连接") })
+                            FilterChip(readyOnly, { select(null); readyOnly = !readyOnly }, label = { Text("只看可连接") })
                             Spacer(Modifier.weight(1f))
                             TextButton(enabled = !inventory.loading, onClick = { directory.load() }) { Text("刷新") }
                         }
@@ -120,7 +121,7 @@ internal fun PeerHealth.pathLabel(): String {
                 }
                 items(hosts, key = { "host:" + it.id }) { host ->
                     val chosen = current?.id == host.id || (wide && current == null && host == hosts.first())
-                    OutlinedCard(onClick = { selected = if (!wide && chosen) null else host.id },
+                    OutlinedCard(onClick = { select(if (!wide && chosen) null else host) },
                         colors = CardDefaults.outlinedCardColors(containerColor = if (chosen)
                             MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)) {
                         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -160,15 +161,20 @@ internal fun PeerHealth.pathLabel(): String {
 @Composable private fun HostDetails(host: RemoteHost, peer: PeerHealth?, model: SiteViewModel, access: DirectoryAccess, idle: Boolean) {
     val context = LocalContext.current
     RemoteCard(host.name, host.details) {
-        var requested by remember(access, host.id, host.capabilities, host.grantRevision) { mutableIntStateOf(ClientContract.all and host.capabilities) }
-        Button(enabled = host.ready && idle, modifier = Modifier.fillMaxWidth(),
+        val requested = model.permissions(access, host)
+        Button(enabled = host.ready && idle, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             onClick = { model.connectHost(context, access, host, requested) }) { Text("连接此电脑") }
         if (host.ready) {
-            ViewerPermissions(requested, idle, host.capabilities) { requested = it }
+            ViewerPermissions(requested, idle, host.capabilities) { model.select(access, host, it) }
         }
-        HorizontalDivider()
-        Text("桌面授权 · ${host.expiryLabel}", style = MaterialTheme.typography.bodyMedium)
-        Text(peer?.let { it.ip + " · " + it.pathLabel() } ?: "建立连接后可查看传输路径",
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        var details by remember(host.id) { mutableStateOf(false) }
+        TextButton(onClick = { details = !details }) { Text(if (details) "收起设备详情" else "设备与连接详情") }
+        if (details) {
+            HorizontalDivider()
+            Text("设备 ID  ${host.id}", style = MaterialTheme.typography.bodyMedium)
+            Text("桌面授权 · ${host.expiryLabel}", style = MaterialTheme.typography.bodyMedium)
+            Text(peer?.let { it.ip + " · " + it.pathLabel() } ?: "建立连接后可查看传输路径",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

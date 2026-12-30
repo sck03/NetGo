@@ -25,6 +25,7 @@ struct HostItem: Identifiable, Equatable {
     }
     var stateLabel: String {
         if !connectError.isEmpty { return remoteAccessMessage(connectError) }
+        if status == "ready", !ready { return "未获观看权限" }
         return ["ready": "可连接", "busy": "正在使用", "offline": "主机失联",
                 "vpn_disconnected": "VPN 未连接", "disabled": "共享已关闭"][status] ?? "状态未知"
     }

@@ -47,7 +47,7 @@ def fields(source, name):
 
 
 SOURCES = {
-    'domain/src/model.rs': ['LoginUser', 'LoginResponse', 'Resource', 'RemoteGrant', 'RemoteActivation'],
+    'domain/src/model.rs': ['AuditEntry', 'LoginUser', 'LoginResponse', 'Resource', 'RemoteGrant', 'RemoteActivation'],
     'domain/src/inventory.rs': ['HostSummary'],
     'domain/src/media/settings.rs': ['PictureConfig', 'PictureDisplay', 'PictureSettings'],
     'service/src/accounts.rs': ['NewUser', 'UpdateUser'],
@@ -143,7 +143,7 @@ def ts_type(rust):
 
 
 def typescript():
-    lines = ["export type * from './admin-views.ts'"]
+    lines = [f"export const maxTrackedAuthFailures = {const(read('crates/service/src/metrics.rs'), 'MAX_AUTH_FAILURES')}"]
     lines.extend(f'export const {key} = {n}' for key, n in LIMITS.items())
     lines.append('export const RemoteCapability = { ' + ', '.join(f'{k}: {v}' for k, v in CAPS.items()) + ' } as const')
     lines.append('export const controlErrors = {')
@@ -177,6 +177,61 @@ def quoted(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+def key_contract(target):
+    """Native key tables have no runtime JSON parser or dependency on UI ordering."""
+    domain = read('crates/domain/src/input.rs')
+    catalog = json.loads(read('assets/i18n/remote-shortcuts.json'))
+    swift = target == 'swift'
+    rust = target == 'rust'
+    if rust:
+        lines = ["pub(super) type Shortcut = (&'static str, &'static [u32]);"]
+    else:
+        lines = (['enum KeyContract {', '    typealias Shortcut = (title: String, codes: [Int])'] if swift else
+                 ['internal data class RemoteShortcut(val label: String, val codes: List<Int>)', '',
+                  'internal object KeyContract {'])
+    for name in ('EXTENDED_KEYS', 'MAC_UNSUPPORTED_KEYS'):
+        match = re.search(rf'pub const {name}: &\[u32\] =\s*&(\[[\d, \n]+\]);', domain)
+        if not match:
+            raise ValueError(f'Missing key contract {name}')
+        codes = json.loads(re.sub(r',\s*\]$', ']', match[1]))
+        if name == 'MAC_UNSUPPORTED_KEYS':
+            unsupported = set(codes)
+        prop = camel(name.lower())
+        if swift:
+            lines.append(f'    static let {prop}: Set<Int> = {codes}')
+        elif not rust:
+            lines.append(f'    val {prop} = setOf({str(codes)[1:-1]})')
+    for platform, groups in catalog.items():
+        for group, entries in groups.items():
+            if rust and group == 'navigation':
+                continue
+            prop = platform + group[0].upper() + group[1:]
+            if rust:
+                ident = re.sub(r'(?<!^)([A-Z])', r'_\1', prop).upper()
+                lines.append(f'pub(super) const {ident}: &[Shortcut] = &[')
+            elif swift:
+                lines.append(f'    static let {prop}: [Shortcut] = [')
+            else:
+                lines.append(f'    val {prop} = listOf(')
+            for title, codes in entries:
+                if (not title or not codes or len(set(codes)) != len(codes)
+                        or any(type(key) is not int or not 1 <= key <= 255 for key in codes)
+                        or ((platform == 'mac' or group == 'macEditing') and unsupported.intersection(codes))
+                        or (group == 'navigation' and len(codes) != 1)):
+                    raise ValueError(f'Invalid shortcut {platform}.{group}: {title}')
+                if rust or swift:
+                    lines.append(f'    ({quoted(title)}, {"&" if rust else ""}{codes}),')
+                else:
+                    lines.append(f'        RemoteShortcut({quoted(title)}, listOf({str(codes)[1:-1]})),')
+            if rust and len(entries) == 1:
+                lines[-2:] = [lines[-2] + lines[-1].strip().removesuffix(',') + '];']
+            else:
+                lines.append('];' if rust else '    ]' if swift else '    )')
+    if not rust:
+        lines += ['}', '']
+    return lines
+
+
 def mobile(swift):
     lines = ['import Foundation'] if swift else ['package org.netgo.client', '', 'import org.json.JSONObject']
     lines += ['', 'enum ClientContract {' if swift else 'internal object ClientContract {']
@@ -189,6 +244,7 @@ def mobile(swift):
         lines.append(f'    static let {flag}States: Set<String> = [{values}]' if swift
                      else f'    val {flag}States = setOf({values})')
     lines += ['}', '']
+    lines += key_contract('swift' if swift else 'kotlin')
     for model in ('PeerHealth', 'TransferProgress', 'PictureDisplay', 'PictureSettings'):
         lines.append(f'struct {model}: Decodable, Equatable {{' if swift else f'internal data class {model}(')
         ctor, keys = [], []
@@ -233,6 +289,7 @@ def main():
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     targets = {
+        'apps/desktop/src/ui/session/shortcuts.rs': key_contract('rust'),
         'packages/ui/models.generated.ts': typescript(),
         'apps/android/app/src/main/kotlin/org/netgo/client/RemoteMessages.kt': mobile(False),
         'apps/apple/Shared/ClientContract.swift': mobile(True),

@@ -1,35 +1,7 @@
 //! Input state belongs to one authorized connection. Release only keys and
 //! buttons we actually pressed. Text is interruptible between Unicode scalars.
 use super::*;
-use serde::Deserialize;
-
-#[derive(Debug, PartialEq, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub(super) enum Input {
-    Move {
-        x: u16,
-        y: u16,
-    },
-    Wheel {
-        delta: i32,
-        #[serde(default)]
-        horizontal: bool,
-    },
-    Button {
-        button: u8,
-        down: bool,
-    },
-    Key {
-        code: u8,
-        #[serde(default)]
-        extended: bool,
-        down: bool,
-    },
-    Text {
-        text: String,
-    },
-    Release,
-}
+pub(super) use netgo_domain::{InputOutcome, RemoteInput as Input};
 
 pub(super) trait Injector {
     fn send(&mut self, event: &Input) -> Result<()>;
@@ -47,12 +19,21 @@ pub(super) struct Keys {
 }
 
 impl Keys {
-    pub fn release(&mut self, device: &mut impl Injector) {
+    pub fn release(&mut self, device: &mut impl Injector) -> Result<()> {
         self.offset = 0;
         self.progress = 0;
-        for event in self.held.drain(..).rev() {
-            let _ = device.send(&event);
+        // Retry only unconfirmed releases, in reverse press order.
+        for _ in 0..2 {
+            for index in (0..self.held.len()).rev() {
+                if device.send(&self.held[index]).is_ok() {
+                    self.held.remove(index);
+                }
+            }
+            if self.held.is_empty() {
+                return Ok(());
+            }
         }
+        Err(Error::Unavailable("remote_input_unavailable"))
     }
 
     pub fn progress(&self) -> usize {
@@ -64,14 +45,14 @@ impl Keys {
         device: &mut impl Injector,
         event: Input,
         allowed: &dyn Fn() -> bool,
-    ) -> Result<bool> {
+    ) -> Result<InputOutcome> {
         if !allowed() {
             return Err(Error::Cancelled);
         }
         let pair = match &event {
-            Input::Text { text } => {
+            Input::Text { text, .. } => {
                 if self.offset == 0 {
-                    self.release(device);
+                    self.release(device)?;
                     device.prepare_text(text)?;
                 }
                 let rest = text.get(self.offset..).ok_or_else(unsupported)?;
@@ -84,18 +65,18 @@ impl Keys {
                     self.progress += 1;
                 }
                 if self.offset != text.len() {
-                    return Ok(false);
+                    return Ok(InputOutcome::Pending);
                 }
                 self.offset = 0;
                 // Successful receipts count the source text in core. Retain
                 // progress only while partial, so a subsequent rejected event
                 // cannot inherit the previous text's completed count.
                 self.progress = 0;
-                return Ok(true);
+                return Ok(InputOutcome::Applied);
             }
             Input::Release => {
-                self.release(device);
-                return Ok(true);
+                self.release(device)?;
+                return Ok(InputOutcome::Applied);
             }
             Input::Key {
                 code,
@@ -121,7 +102,7 @@ impl Keys {
         if let Some((release, down)) = pair {
             let index = self.held.iter().position(|event| event == &release);
             if !down && index.is_none() {
-                return Ok(true);
+                return Ok(InputOutcome::Ignored);
             }
             device.send(&event)?;
             match (down, index) {
@@ -134,7 +115,7 @@ impl Keys {
         } else {
             device.send(&event)?;
         }
-        Ok(true)
+        Ok(InputOutcome::Applied)
     }
 }
 
@@ -142,9 +123,13 @@ impl Keys {
 mod tests {
     use super::*;
     #[derive(Default)]
-    struct TestDevice(String, Vec<Input>);
+    struct TestDevice(String, Vec<Input>, usize);
     impl Injector for TestDevice {
         fn send(&mut self, event: &Input) -> Result<()> {
+            if self.2 > 0 {
+                self.2 -= 1;
+                return Err(Error::Cancelled);
+            }
             self.1.push(event.clone());
             Ok(())
         }
@@ -153,6 +138,30 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn cleanup_retries_only_unconfirmed_releases_and_preserves_ownership() {
+        let mut device = TestDevice::default();
+        let mut keys = Keys::default();
+        let button = |button, down| Input::Button { button, down };
+        assert_eq!(
+            keys.apply(&mut device, button(1, false), &|| true).unwrap(),
+            InputOutcome::Ignored
+        );
+        for i in 1..=2 {
+            keys.apply(&mut device, button(i, true), &|| true).unwrap();
+        }
+        device.2 = 1;
+        keys.release(&mut device).unwrap();
+        assert_eq!(&device.1[2..], &[button(1, false), button(2, false)]);
+        keys.apply(&mut device, button(1, true), &|| true).unwrap();
+        device.2 = 3;
+        assert!(keys.release(&mut device).is_err());
+        assert_eq!(keys.held, [button(1, false)]);
+        keys.release(&mut device).unwrap();
+        assert!(keys.held.is_empty());
+        assert_eq!(device.1.len(), 6);
+    }
+
     #[test]
     fn cancellation_releases_only_held_keys_and_resets_utf8_offset() {
         let mut device = TestDevice::default();
@@ -166,24 +175,30 @@ mod tests {
             keys.apply(&mut device, key(down), &|| true).unwrap();
         }
         let text = || Input::Text {
-            text: "好".repeat(20),
+            text: "好".repeat(20).into(),
+            id: None,
         };
-        assert!(!keys.apply(&mut device, text(), &|| true).unwrap());
+        assert_eq!(
+            keys.apply(&mut device, text(), &|| true).unwrap(),
+            InputOutcome::Pending
+        );
         assert!(keys.apply(&mut device, text(), &|| false).is_err());
         assert_eq!(keys.progress(), 16);
-        keys.release(&mut device);
+        keys.release(&mut device).unwrap();
         assert_eq!(keys.progress(), 0);
         assert_eq!(device.1, [key(true), key(true), key(false)]);
         assert_eq!(device.0, "好".repeat(16));
-        assert!(
+        assert_eq!(
             keys.apply(
                 &mut device,
                 Input::Text {
-                    text: "😀".into()
+                    text: "😀".into(),
+                    id: None
                 },
                 &|| true
             )
-            .unwrap()
+            .unwrap(),
+            InputOutcome::Applied
         );
         assert!(device.0.ends_with('😀'));
         assert!(keys.apply(&mut device, text(), &|| false).is_err());

@@ -6,6 +6,8 @@ struct ScreenView: UIViewRepresentable {
     let pictureSize: CGSize
     let input: Bool
     let trackpad: Bool
+    let platform: RemotePlatform
+    @Binding var rightClickPending: Bool
     let pointerSensitivity: Double
     let scrollSensitivity: Double
     @Binding var zoom: CGFloat
@@ -18,6 +20,12 @@ struct ScreenView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Screen, context: Context) {
+        view.platform = platform
+        view.takeRightClick = {
+            guard rightClickPending else { return false }
+            rightClickPending = false
+            return true
+        }
         view.zoomChanged = { zoom = $0 }
         view.configure(trackpad: trackpad, zoom: zoom, input: input,
                        pointer: pointerSensitivity, scroll: scrollSensitivity, picture: pictureSize)

@@ -8,6 +8,22 @@ use std::{
 use tokio::sync::Notify;
 pub const TEXT_LIMIT: usize = 8192;
 pub const BATCH_LIMIT: usize = 61440;
+/// Shared UTF-8 limit for typed input and explicit clipboard transfers.
+pub fn valid_text(text: &str) -> bool {
+    !text.is_empty() && text.len() <= TEXT_LIMIT && !text.contains('\0')
+}
+
+pub(super) fn clipboard_text(value: Option<&str>) -> Result<&str> {
+    let text = value.ok_or(Error::Invalid("remote_invalid_command"))?;
+    if text.len() > TEXT_LIMIT {
+        Err(Error::Invalid("remote_clipboard_too_large"))
+    } else if !valid_text(text) {
+        Err(Error::Invalid("remote_clipboard_invalid"))
+    } else {
+        Ok(text)
+    }
+}
+
 pub fn valid(value: &Value) -> bool {
     let Some(object) = value.as_object() else {
         return false;
@@ -33,22 +49,48 @@ pub fn valid(value: &Value) -> bool {
         }
         "text" => {
             object.len() == 2 + usize::from(object.contains_key("id"))
-                && value["text"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty() && s.len() <= TEXT_LIMIT && !s.contains('\0'))
+                && value["text"].as_str().is_some_and(valid_text)
                 && (!object.contains_key("id") || value["id"].as_u64().is_some_and(|id| id > 0))
         }
         _ => false,
     }
 }
-pub fn valid_batch(value: &Value) -> bool {
-    value
-        .as_array()
-        .is_some_and(|values| !values.is_empty() && values.len() <= 128 && values.iter().all(valid))
-        && serde_json::to_vec(value).is_ok_and(|v| v.len() <= BATCH_LIMIT)
+// Count escaped JSON bytes without allocating a temporary buffer per event.
+#[derive(Default)]
+struct Size(usize);
+impl std::io::Write for Size {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
+
+fn batch_size(events: &[Value]) -> Result<usize> {
+    if events.is_empty()
+        || events.len() > 128
+        || !events.iter().all(valid)
+        || (events.len() > 1 && events.iter().any(|e| e["type"] == "release"))
+    {
+        return Err(Error::Invalid("remote_invalid_input"));
+    }
+    let mut bytes = Size::default();
+    serde_json::to_writer(&mut bytes, events)?;
+    if bytes.0 > BATCH_LIMIT {
+        return Err(Error::Invalid("remote_input_too_large"));
+    }
+    Ok(bytes.0)
+}
+pub fn valid_batch(value: &Value) -> bool {
+    value.as_array().is_some_and(|v| batch_size(v).is_ok())
+}
+
+// One submission is one dependency group. A failed move must cancel its
+// click, while the next independent action can still run.
 struct Entry {
-    value: Value,
+    values: Vec<Value>,
     at: u64,
     bytes: usize,
 }
@@ -56,29 +98,28 @@ struct Entry {
 struct State {
     events: VecDeque<Entry>,
     receipts: Vec<Value>,
+    count: usize,
     bytes: usize,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct InputQueue {
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
     signal: Arc<Notify>,
 }
 impl State {
     fn release(&mut self) {
-        for entry in self.events.drain(..) {
-            if entry.value["type"] == "text" {
-                self.receipts
-                    .push(receipt(&entry.value, Some("remote_input_interrupted")));
+        for event in self.events.drain(..).flat_map(|e| e.values) {
+            if event["type"] == "text" {
+                self.receipts.push(interrupted(&event));
             }
         }
-        self.bytes = 0;
-        let value = json!({"type":"release"});
         self.events.push_back(Entry {
-            bytes: 18,
-            value,
+            bytes: 20,
+            values: vec![json!({"type":"release"})],
             at: crate::clock::millis(),
         });
-        self.bytes = 18;
+        self.count = 1;
+        self.bytes = 20;
     }
     fn expire(&mut self) {
         if self
@@ -90,6 +131,18 @@ impl State {
         }
     }
 }
+pub fn interrupted(event: &Value) -> Value {
+    let mut value = receipt(event, Some("remote_input_interrupted"));
+    if event["type"] == "text" {
+        value["processed"] = 0.into();
+    }
+    value
+}
+/// Native UIs have no use for a successful pointer motion acknowledgement.
+pub fn visible_receipt(event: &Value) -> bool {
+    event["action"] != "input" || event["type"] != "move" || !event["error"].is_null()
+}
+
 pub fn receipt(event: &Value, error: Option<&str>) -> Value {
     let mut value = json!({"action":"input","type":event["type"],"done":true});
     if let Some(id) = event["id"].as_u64() {
@@ -110,17 +163,7 @@ impl InputQueue {
             Value::Array(events) => events,
             event => vec![event],
         };
-        if values.is_empty() || values.len() > 128 || !values.iter().all(valid) {
-            return Err(Error::Invalid("remote_invalid_input"));
-        }
-        let sizes: Vec<_> = values
-            .iter()
-            .map(|v| serde_json::to_vec(v).map(|bytes| bytes.len() + 1))
-            .collect::<std::result::Result<_, _>>()?;
-        let bytes: usize = sizes.iter().sum();
-        if bytes + 1 > BATCH_LIMIT {
-            return Err(Error::Invalid("remote_input_too_large"));
-        }
+        let bytes = batch_size(&values)?;
         let mut state = self
             .state
             .lock()
@@ -137,13 +180,14 @@ impl InputQueue {
             && state
                 .events
                 .back()
-                .is_some_and(|e| e.value["type"] == "move")
+                .is_some_and(|e| e.values.len() == 1 && e.values[0]["type"] == "move")
             && let Some(last) = state.events.pop_back()
         {
             state.bytes -= last.bytes;
+            state.count -= 1;
         }
-        if state.events.len() + state.receipts.len() + values.len() > 128
-            || state.bytes + bytes + 1 > BATCH_LIMIT
+        if state.count + state.receipts.len() + values.len() > 128
+            || state.bytes + bytes > BATCH_LIMIT
         {
             // A rejected batch can contain the only key-up for a previous key-down.
             if values
@@ -154,14 +198,13 @@ impl InputQueue {
             }
             return Err(Error::Capacity("remote_input_full"));
         }
-        for (value, bytes) in values.into_iter().zip(sizes) {
-            state.bytes += bytes;
-            state.events.push_back(Entry {
-                value,
-                bytes,
-                at: crate::clock::millis(),
-            });
-        }
+        state.bytes += bytes;
+        state.count += values.len();
+        state.events.push_back(Entry {
+            values,
+            bytes,
+            at: crate::clock::millis(),
+        });
         Ok(())
     }
     pub fn take(&self) -> Result<Option<Value>> {
@@ -176,12 +219,15 @@ impl InputQueue {
             }
             return Ok(Some(std::mem::take(&mut state.receipts).into()));
         }
-        if state.events.is_empty() {
+        let Some(entry) = state.events.pop_front() else {
             return Ok(None);
+        };
+        state.count -= entry.values.len();
+        state.bytes -= entry.bytes;
+        if !state.events.is_empty() {
+            self.signal.notify_one();
         }
-        let values: Vec<_> = state.events.drain(..).map(|e| e.value).collect();
-        state.bytes = 0;
-        Ok(Some(values.into()))
+        Ok(Some(entry.values.into()))
     }
     pub fn clear(&self) {
         if let Ok(mut state) = self.state.lock() {
@@ -225,5 +271,23 @@ mod tests {
         notified(&signal).await;
         assert_eq!(queue.take().unwrap().unwrap()[0]["type"], "release");
         assert!(queue.take().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn groups_survive_move_coalescing_and_a_release_is_always_separate() {
+        let queue = InputQueue::default();
+        let signal = queue.signal();
+        let position = |x| json!({"type":"move","x":x,"y":1});
+        let click = json!([position(1),{"type":"button","button":1,"down":true}]);
+        queue.push(json!({"type":"release"})).unwrap();
+        queue.push(click.clone()).unwrap();
+        queue.push(position(2)).unwrap();
+        queue.push(position(3)).unwrap();
+        for expected in [json!([{"type":"release"}]), click, json!([position(3)])] {
+            notified(&signal).await;
+            assert_eq!(queue.take().unwrap(), Some(expected));
+        }
+        assert!(queue.take().unwrap().is_none());
+        assert!(queue.push(json!([{"type":"release"},position(4)])).is_err());
     }
 }

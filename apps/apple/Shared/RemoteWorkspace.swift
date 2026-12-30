@@ -59,7 +59,7 @@ struct RemoteSessionView: View {
                         header.frame(maxWidth: .infinity, alignment: .top).padding(8)
                     } else {
                         Button {
-                            model.viewer.input(["type": "release"])
+                            model.releaseInput()
                             actionsVisible = true
                         } label: {
                             Label("显示工具", systemImage: "line.3.horizontal")
@@ -73,7 +73,7 @@ struct RemoteSessionView: View {
                     RemoteControlCenter(model: model, trackpad: $trackpad,
                         pointerSensitivity: $pointerSensitivity, scrollSensitivity: $scrollSensitivity, zoom: $zoom,
                         upload: upload, onKeyboard: { open(.keyboard) }, onFit: fit,
-                        onEnd: { model.viewer.input(["type": "release"]); confirmingEnd = true })
+                        onEnd: { model.releaseInput(); confirmingEnd = true })
                         .frame(width: side ? min(360, proxy.size.width * 0.52) : nil)
                         .frame(maxHeight: max(80, side ? proxy.size.height - 80 : proxy.size.height * 0.72))
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
@@ -96,7 +96,7 @@ struct RemoteSessionView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     }
                     RemoteSessionActions(model: model, trackpad: $trackpad, onKeyboard: { open(.keyboard) }, onFit: fit,
-                        onHelp: { model.viewer.input(["type": "release"]); showingGestureHelp = true }, vertical: side)
+                        onHelp: { model.releaseInput(); showingGestureHelp = true }, vertical: side)
                         .frame(maxWidth: side ? 136 : 760, maxHeight: side ? max(48, proxy.size.height - 80) : nil)
                         .background(.regularMaterial, in: Capsule())
                         .padding(8)
@@ -105,12 +105,12 @@ struct RemoteSessionView: View {
             }
         }
         .background(RemotePalette.stage)
-        .onChange(of: trackpad) { _, _ in model.viewer.input(["type": "release"]) }
-        .onChange(of: model.remoteCapabilities) { _, _ in if !input && panel == .keyboard { open(nil) } }
+        .onChange(of: trackpad) { _, _ in model.releaseInput() }
+        .onChange(of: model.inputReady) { _, ready in if !ready && panel == .keyboard { open(nil) } }
         .onChange(of: model.viewerEnded) { _, ended in
             if ended { panel = nil; confirmingEnd = false; showingGestureHelp = false }
         }
-        .onDisappear { model.viewer.input(["type": "release"]) }
+        .onDisappear { model.releaseInput() }
         .alert("操作指南 · " + (trackpad ? "触控板" : "直接触控"), isPresented: $showingGestureHelp) {
             Button("知道了", role: .cancel) {}
         } message: {
@@ -123,8 +123,8 @@ struct RemoteSessionView: View {
         } message: { Text("远程连接和正在进行的文件传输将停止，已下载的文件会保留。") }
     }
 
-    private func open(_ value: Panel?) { model.viewer.input(["type": "release"]); panel = value }
-    private func fit() { model.viewer.input(["type": "release"]); zoom = 1 }
+    private func open(_ value: Panel?) { model.releaseInput(); panel = value }
+    private func fit() { model.releaseInput(); zoom = 1 }
 
     private var header: some View {
         HStack(spacing: 12) {
@@ -133,7 +133,7 @@ struct RemoteSessionView: View {
                 Button("返回设备") { model.stopViewer() }
             } else {
                 Button(actionsVisible ? "隐藏工具" : "显示工具") {
-                    model.viewer.input(["type": "release"])
+                    model.releaseInput()
                     actionsVisible.toggle()
                 }
                 Button(panel == .controls ? "完成" : "控制中心") { open(panel == .controls ? nil : .controls) }
@@ -145,6 +145,9 @@ struct RemoteSessionView: View {
     private var status: String {
         if model.viewerEnded { return "远程会话已停止" }
         if model.remoteCapabilities == 0 { return "连接中" }
+        if model.targetDisplay != nil { return "正在切换屏幕 · 键鼠已暂停" }
+        if !model.hasFrame { return "等待首帧" }
+        if model.rightClickPending { return "轻点画面发送右键" }
         if !input { return "仅观看 · 未授权键鼠" }
         if panel != nil || confirmingEnd || showingGestureHelp { return "键鼠已授权 · 画面输入暂停" }
         return trackpad ? "键鼠已授权 · 触控板" : "键鼠已授权 · 直接触控"
@@ -161,13 +164,14 @@ struct RemoteSessionView: View {
                 }.padding(24).frame(maxWidth: 440).foregroundStyle(.white)
             } else {
                 ScreenView(viewer: model.viewer, pictureSize: model.remotePictureSize,
-                           input: input && panel == nil && !confirmingEnd && !showingGestureHelp, trackpad: trackpad,
+                    input: model.inputReady && panel == nil && !confirmingEnd && !showingGestureHelp, trackpad: trackpad,
+                    platform: model.keyboardPlatform, rightClickPending: $model.rightClickPending,
                            pointerSensitivity: pointerSensitivity, scrollSensitivity: scrollSensitivity, zoom: $zoom)
             }
-            if !model.viewerEnded && model.remoteCapabilities == 0 {
+            if !model.viewerEnded && (!model.hasFrame || model.targetDisplay != nil) {
                 VStack(spacing: 12) {
                     ProgressView().tint(.white)
-                    Text("正在等待远程画面").font(.headline)
+                    Text(model.targetDisplay == nil ? "正在等待远程画面" : "正在切换屏幕").font(.headline)
                 }.foregroundStyle(.white.opacity(0.8)).allowsHitTesting(false)
             }
         }

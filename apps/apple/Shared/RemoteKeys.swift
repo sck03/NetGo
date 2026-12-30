@@ -11,44 +11,38 @@ enum RemotePlatform: String, CaseIterable {
         }
     }
 
-    var shortcuts: [(title: String, codes: [Int])] {
-        let modifier = self == .mac ? 91 : 162
-        let prefix = self == .mac ? "⌘" : "Ctrl+"
-        let editing = [("全选 · \(prefix)A", [modifier, 65]), ("复制 · \(prefix)C", [modifier, 67]),
-                       ("粘贴 · \(prefix)V", [modifier, 86]), ("撤销 · \(prefix)Z", [modifier, 90])]
-        let system: [(String, [Int])]
+    func supports(_ code: Int) -> Bool {
+        self != .mac || !KeyContract.macUnsupportedKeys.contains(code)
+    }
+
+    var quickActions: [KeyContract.Shortcut] {
         switch self {
-        case .windows:
-            system = [("显示桌面 · Win+D", [91, 68]), ("窗口视图 · Win+Tab", [91, 9]),
-                      ("切换窗口 · Alt+Tab", [164, 9]), ("关闭窗口 · Alt+F4", [164, 115]),
-                      ("任务管理器 · Ctrl+Shift+Esc", [162, 160, 27]),
-                      ("恢复标签页 · Ctrl+Shift+T", [162, 160, 84]), ("全屏 · F11", [122])]
-        case .mac:
-            system = [("显示桌面 · ⌘F3", [91, 114]), ("窗口总览 · Ctrl+↑", [162, 38]),
-                      ("切换应用 · ⌘Tab", [91, 9]), ("关闭窗口 · ⌘W", [91, 87]),
-                      ("强制退出面板 · ⌥⌘Esc", [164, 91, 27]),
-                      ("恢复标签页 · ⇧⌘T", [160, 91, 84]), ("全屏 · Ctrl+⌘F", [162, 91, 70])]
-        case .linux:
-            system = [("显示桌面 · Super+D", [91, 68]), ("窗口视图 · Super", [91]),
-                      ("切换窗口 · Alt+Tab", [164, 9]), ("关闭窗口 · Alt+F4", [164, 115]),
-                      ("恢复标签页 · Ctrl+Shift+T", [162, 160, 84]), ("全屏 · F11", [122])]
+        case .windows: KeyContract.windowsQuick
+        case .mac: KeyContract.macQuick
+        case .linux: KeyContract.linuxQuick
         }
-        return editing + system + RemoteKeys.navigation
+    }
+
+    var shortcuts: [KeyContract.Shortcut] {
+        let editing = self == .mac ? KeyContract.sharedMacEditing : KeyContract.sharedEditing
+        let system: [KeyContract.Shortcut]
+        switch self {
+        case .windows: system = KeyContract.windowsSystem
+        case .mac: system = KeyContract.macSystem
+        case .linux: system = KeyContract.linuxSystem
+        }
+        return editing + quickActions + system + KeyContract.sharedSystem
     }
 }
 
 // The wire protocol uses virtual key codes; platform scan codes stay here.
 enum RemoteKeys {
-    static let navigation: [(title: String, codes: [Int])] = [
-        ("退格", [8]), ("回车", [13]), ("Esc", [27]), ("Tab", [9]),
-        ("删除", [46]),
-        ("左", [37]), ("上", [38]), ("右", [39]), ("下", [40])
-    ]
+    static let navigation = KeyContract.sharedNavigation
     static func chord(_ codes: [Int]) -> [[String: Any]] {
         codes.map { event($0, down: true) } + codes.reversed().map { event($0, down: false) }
     }
     static func event(_ code: Int,down: Bool, keypadEnter: Bool = false) -> [String:Any] {
-        ["type":"key","code":code,"down":down,"extended":keypadEnter || [33,34,35,36,37,38,39,40,45,46,91,92,93,111,144,163,165].contains(code)]
+        ["type": "key", "code": code, "down": down, "extended": keypadEnter || KeyContract.extendedKeys.contains(code)]
     }
     static func hid(_ code: Int) -> Int? {
         if (4...29).contains(code) { return code-4+65 }
@@ -67,6 +61,7 @@ enum RemoteKeys {
 func remoteGestureHelp(trackpad: Bool, input: Bool) -> String {
     let viewport = "捏合缩放，放大后双指平移。"
     guard input else { return viewport }
-    let pointer = trackpad ? "单指移动指针，轻点单击，长按后拖动。" : "轻点定位并单击，滑动拖动。"
-    return pointer + "右键请点工具条的“右键”。原始比例下双指滚动，" + viewport
+    let pointer = trackpad ? "单指移动指针，轻点单击，长按后拖动。点“右键”在当前指针位置单击。"
+        : "轻点定位并单击，滑动拖动。先选“右键”，再轻点画面指定位置。"
+    return pointer + "原始比例下双指滚动，" + viewport
 }

@@ -13,7 +13,7 @@ internal class RemoteDisplay(
     private val owner = Any()
     private val viewport = RemoteViewport(this)
     private var viewportRevision = 0
-    private val input = RemoteInput(this, viewport) { state.remote }
+    private val input = RemoteInput(this, viewport, state)
     init {
         surfaceTextureListener = this
         isFocusableInTouchMode = true

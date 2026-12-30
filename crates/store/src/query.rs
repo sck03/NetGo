@@ -16,7 +16,18 @@ CREATE INDEX IF NOT EXISTS live_controller_lease ON remote_sessions(json_extract
 CREATE INDEX IF NOT EXISTS live_host_lease ON remote_sessions(json_extract(data,'$.host_lease')) WHERE state!='closed';
 CREATE INDEX IF NOT EXISTS operation_owner_expiry ON operations(owner,expires_ms);
 CREATE INDEX IF NOT EXISTS grant_host ON remote_grants(host,id);
-CREATE INDEX IF NOT EXISTS history_cursor ON remote_sessions(replace(json_extract(data,'$.created_at'),'Z','+00:00') DESC,id DESC) WHERE state='closed';";
+CREATE INDEX IF NOT EXISTS history_cursor ON remote_sessions(replace(json_extract(data,'$.created_at'),'Z','+00:00') DESC,id DESC) WHERE state='closed';
+CREATE INDEX IF NOT EXISTS history_expiry ON remote_sessions(replace(json_extract(data,'$.closed_at'),'Z','+00:00'),id) WHERE state='closed';
+DROP INDEX IF EXISTS remote_history;";
+
+// Match the UTC normalization in both partial indexes. Unnormalized timestamps
+// sort a whole second ending in Z after its fractional successors.
+const HISTORY: &str = "SELECT data FROM remote_sessions WHERE state='closed'
+    AND replace(json_extract(data,'$.closed_at'),'Z','+00:00')>?1
+    AND (replace(json_extract(data,'$.created_at'),'Z','+00:00'),id)<(?2,?3)
+    ORDER BY replace(json_extract(data,'$.created_at'),'Z','+00:00') DESC,id DESC LIMIT 51";
+const OLD_HISTORY: &str = "SELECT json_quote(id) FROM remote_sessions WHERE state='closed'
+    AND replace(json_extract(data,'$.closed_at'),'Z','+00:00')<=? LIMIT 1024";
 
 pub const REMOTE_CHECK_BATCH: usize = 256;
 
@@ -336,18 +347,9 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
         ),
         Selection::History { before, since } => {
             let (time, id) = before.split_once('|').unwrap_or(("~", ""));
-            rows(
-                "SELECT data FROM remote_sessions WHERE state='closed'
-            AND replace(json_extract(data,'$.closed_at'),'Z','+00:00')>?1
-            AND (replace(json_extract(data,'$.created_at'),'Z','+00:00'),id)<(?2,?3)
-            ORDER BY replace(json_extract(data,'$.created_at'),'Z','+00:00') DESC,id DESC LIMIT 51",
-                params![since, time, id],
-            )
+            rows(HISTORY, params![since, time, id])
         }
-        Selection::OldHistory { before } => rows(
-            "SELECT json_quote(id) FROM remote_sessions WHERE state='closed' AND replace(json_extract(data,'$.closed_at'),'Z','+00:00')<=? LIMIT 1024",
-            params![before],
-        ),
+        Selection::OldHistory { before } => rows(OLD_HISTORY, params![before]),
         Selection::Expired { kind, now_ms } => rows(
             &format!(
                 "SELECT json_quote(id) FROM {} WHERE expires_ms<=? ORDER BY expires_ms LIMIT 1024",
@@ -570,6 +572,34 @@ mod tests {
     }
 
     #[test]
+    fn history_expiry_seeks_by_time_and_paging_avoids_sorting() {
+        let db = Sqlite::open(&crate::tests::path("history-index")).unwrap();
+        let connection = db.connection.lock().unwrap();
+        let plan = |query: &str, args: &[&str]| {
+            connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+                .unwrap()
+                .query_map(rusqlite::params_from_iter(args), |row| {
+                    row.get::<_, String>(3)
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join("\n")
+        };
+        let expiry = plan(OLD_HISTORY, &["2025-02-02T00:00:00+00:00"]);
+        assert!(
+            expiry.contains("SEARCH") && expiry.contains("history_expiry"),
+            "{expiry}"
+        );
+        let page = plan(HISTORY, &["2025-02-01", "~", ""]);
+        assert!(
+            page.contains("history_cursor") && !page.contains("TEMP B-TREE"),
+            "{page}"
+        );
+    }
+
+    #[test]
     fn inventory_paging_permissions_and_history_are_independent() {
         let db = Sqlite::open(&crate::tests::path("inventory")).unwrap();
         transaction(&db,true,|unit|{
@@ -601,7 +631,10 @@ mod tests {
             let history=unit.select(Selection::History{before:"2025-02-01T00:00:00+00:00|d",since:"2025-01-01"})?;
             assert_eq!(history.len(),1);
             assert_eq!(history[0]["id"],"c");
-            assert_eq!(unit.select(Selection::OldHistory{before:"2026-01-01"})?.len(),2);
+            let expired = |before| unit.select(Selection::OldHistory { before });
+            assert!(expired("2025-02-01T23:59:59.999+00:00")?.is_empty());
+            assert_eq!(expired("2025-02-02T00:00:00+00:00")?.len(), 2);
+            assert!(unit.select(Selection::History{before:"",since:"2025-02-02T00:00:00+00:00"})?.is_empty());
             assert_eq!(unit.select(Selection::Expired{kind:Kind::Remote,now_ms:1800000000000})?.len(),0);
             Ok(())
         }).unwrap();

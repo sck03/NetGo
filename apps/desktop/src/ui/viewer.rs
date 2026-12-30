@@ -223,12 +223,17 @@ impl Workspace {
                     }
                 }
                 "clipboard.get" if caps & CAP_CLIPBOARD != 0 && value["done"] == true => {
-                    if let Some(text) = value["text"].as_str() {
+                    if let Some(text) = value["text"]
+                        .as_str()
+                        .filter(|text| netgo_core::remote::input::valid_text(text))
+                    {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
                         self.message = "已复制远程剪贴板内容".into();
+                    } else {
+                        self.message = human("remote_clipboard_invalid");
                     }
                 }
-                "clipboard.set" if caps & CAP_CLIPBOARD != 0 => {
+                "clipboard.set" if caps & CAP_CLIPBOARD != 0 && value["done"] == true => {
                     self.message = "剪贴板已发送".into()
                 }
                 "input" if value["type"] == "text" => self.message = "文字已送达".into(),
@@ -347,14 +352,23 @@ impl Workspace {
             request["quality"] = quality.into();
         }
         if let Some(display) = display {
-            if !settings.can_switch_display {
+            if !settings.can_switch_display
+                || display == settings.display
+                || job.context.frames.switching()
+            {
                 return;
             }
             request["display"] = display.into();
+            job.context.frames.request_display(Some(display));
         }
         match job.command(request) {
             Ok(()) => self.view.picture.pending = true,
-            Err(error) => self.message = human(&error.to_string()),
+            Err(error) => {
+                if display.is_some() {
+                    job.context.frames.request_display(None);
+                }
+                self.message = human(&error.to_string());
+            }
         }
         cx.notify();
     }

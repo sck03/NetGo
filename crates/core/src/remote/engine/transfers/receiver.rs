@@ -26,19 +26,17 @@ pub(crate) fn host_commands(
             }
             if matches!(action, "clipboard.get" | "clipboard.set") {
                 let get = action == "clipboard.get";
-                let text = request["text"].as_str().unwrap_or("");
-                if text.len() > input::TEXT_LIMIT || text.contains('\0') {
-                    return Err(Error::Invalid("remote_clipboard_too_large"));
-                }
-                let value = options.clipboard((!get).then_some(text), gate.check(CAP_CLIPBOARD))?;
+                let text = if get {
+                    None
+                } else {
+                    Some(input::clipboard_text(request["text"].as_str())?)
+                };
+                let value = options.clipboard(text, gate.check(CAP_CLIPBOARD))?;
                 if !gate.allows(CAP_CLIPBOARD) {
                     return Err(Error::Forbidden);
                 }
-                if value.len() > input::TEXT_LIMIT || value.contains('\0') {
-                    return Err(Error::Invalid("remote_clipboard_too_large"));
-                }
                 return Ok(if get {
-                    json!({"text":value})
+                    json!({"text":input::clipboard_text(Some(&value))?})
                 } else {
                     json!({"done": true})
                 });

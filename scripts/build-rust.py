@@ -34,12 +34,18 @@ ENV = environment()
 def run(args, cwd=ROOT, extra=None):
     subprocess.run(list(map(str,args)), cwd=cwd, env={**ENV, **(extra or {})}, check=True)
 
-def cargo(package, target=None, extra=None):
-    command=['cargo','build','--locked','--release']
-    for name in ([package] if isinstance(package,str) else package):command+=['-p',name]
-    if target: command+=['--target',target]
+def cargo(package, target=None, extra=None, *, profile="release", bins=(), default_features=True):
+    command = ['cargo', 'build', '--locked', '--profile', profile]
+    for name in ([package] if isinstance(package, str) else package):
+        command += ['-p', name]
+    if target:
+        command += ['--target', target]
+    if not default_features:
+        command.append('--no-default-features')
+    for binary in bins:
+        command += ['--bin', binary]
     run(command, extra=extra)
-    return TARGET/(target or ENV.get('CARGO_BUILD_TARGET',''))/'release'
+    return TARGET / (target or ENV.get('CARGO_BUILD_TARGET', '')) / profile
 
 def copy(source, target):
     source,target=Path(source),Path(target)
@@ -167,18 +173,21 @@ def build_linux(args):
 
 
 def build_server(args):
-    web()
+    vps = args.target == 'vps'
+    if not vps:
+        web()
+    names = ['netgoctl', 'netgo-relay'] if vps else [
+        'netgoctl', 'netgo-server', 'netgo-helper', 'netgo-ddns', 'netgo-dns-hook',
+    ]
     target = 'x86_64-unknown-linux-musl' if args.arch == 'amd64' else 'aarch64-unknown-linux-musl'
     suffix = target.replace('-', '_')
     binary = cargo('netgo-service', target, {
         f'CC_{suffix}': 'musl-gcc', f'CARGO_TARGET_{suffix.upper()}_LINKER': 'musl-gcc',
-    })
-    vps = args.target == 'vps'
-    names = ['netgo-relay'] if vps else ['netgo-server', 'netgo-helper', 'netgo-ddns', 'netgo-dns-hook']
+    }, profile='server', bins=names, default_features=not vps)
     installer = 'install-vps.sh' if vps else 'install-server.sh'
     output = ROOT / 'dist' / f'NetGo-{args.version}-{args.target}-{args.arch}.zip'
     with package(args, output) as folder:
-        for name in ['netgoctl', *names]:
+        for name in names:
             copy(binary / name, folder / name)
         copy(ROOT / installer, folder / installer)
 
@@ -256,6 +265,10 @@ def main():
     parser.add_argument('--sdk', default='both', choices=['both','iphoneos','iphonesimulator'])
     parser.add_argument('--plan', action='store_true')
     args=parser.parse_args()
+    if args.remote_only and args.target not in ('windows', 'linux-client', 'macos'):
+        parser.error('--remote-only applies only to desktop packages')
+    if args.target != 'ios' and args.sdk != 'both':
+        parser.error('--sdk applies only to iOS packages')
     try:
         vars(args).update(config(args.target, args.version, args.arch))
     except ValueError as error:

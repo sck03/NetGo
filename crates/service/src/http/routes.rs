@@ -1,5 +1,9 @@
 //! Typed deserialization and routing after the HTTP size and origin checks.
 use super::*;
+use crate::views::{
+    AdminDevicePage, AdminSessionPage, DeleteByToken, DeleteUserRequest, ResourceChoices,
+    UserChoices,
+};
 
 type Query = std::collections::HashMap<String, String>;
 pub(super) struct RequestData {
@@ -138,14 +142,16 @@ fn admin_request(
             service.update_user(principal, id, serde_json::from_value::<UpdateUser>(value)?)
         }
         ("DELETE", ["admin", "users", id]) => {
-            service.delete_user(principal, id, number(&value, "edit_revision"))
+            let request: DeleteUserRequest = serde_json::from_value(value)?;
+            service.delete_user(principal, id, request.edit_revision)
         }
         ("DELETE", ["admin", "devices", id]) => service.delete_device(principal, id),
         ("PUT", ["admin", "resources", id]) => {
             service.save_resource(principal, id, serde_json::from_value(value)?)
         }
         ("DELETE", ["admin", "resources", id]) => {
-            service.delete_resource(principal, id, text(&value, "edit_token"))
+            let request: DeleteByToken = serde_json::from_value(value)?;
+            service.delete_resource(principal, id, &request.edit_token)
         }
         ("DELETE", ["admin", "sessions", id]) => service.revoke_lease(principal, id, true),
         ("POST", ["admin", "reconcile"]) => {
@@ -155,39 +161,58 @@ fn admin_request(
             Ok(json!({"reconciled":true}))
         }
         ("GET", ["admin", "summary"]) => service.summary(principal),
-        ("GET", ["admin", "devices"]) => {
-            service.admin_page(principal, "devices", Selection::AdminDevices { after })
-        }
+        ("GET", ["admin", "devices"]) => service.admin_page(
+            principal,
+            Selection::AdminDevices { after },
+            |devices, next_after| AdminDevicePage {
+                devices,
+                next_after,
+            },
+        ),
         ("GET", ["admin", "sessions"]) => service.admin_page(
             principal,
-            "sessions",
             Selection::AdminSessions {
                 after,
                 now_ms: now().timestamp_millis(),
             },
+            |sessions, next_after| AdminSessionPage {
+                sessions,
+                next_after,
+            },
         ),
-        ("GET", ["admin", "audit"]) => transaction(service.repository.as_ref(), false, |unit| {
-            Service::principal(unit, &principal.token_hash, true)?;
-            let rows = unit.audit_page(
-                query
-                    .get("before")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0),
-                51,
-            )?;
-            let next = if rows.len() > 50 {
-                number(&rows[49], "sequence")
-            } else {
-                0
-            };
-            Ok(json!({"events":rows.into_iter().take(50).collect::<Vec<_>>(),"next_before":next}))
-        }),
-        ("GET", ["admin", "users", "choices"]) => {
-            service.choices(principal, Kind::User, after, search)
+        ("GET", ["admin", "audit"]) => {
+            let before = query.get("before").map_or(Ok(0), |value| {
+                value
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| *n >= 0)
+                    .ok_or(Error::Invalid("invalid_request"))
+            })?;
+            service.audit_page(principal, before)
         }
-        ("GET", ["admin", "resources", "choices"]) => {
-            service.choices(principal, Kind::Resource, after, search)
-        }
+        ("GET", ["admin", "users", "choices"]) => service.admin_page(
+            principal,
+            Selection::Catalog {
+                kind: Kind::User,
+                after,
+                search,
+                status: "",
+            },
+            |users, next_after| UserChoices { users, next_after },
+        ),
+        ("GET", ["admin", "resources", "choices"]) => service.admin_page(
+            principal,
+            Selection::Catalog {
+                kind: Kind::Resource,
+                after,
+                search,
+                status: "",
+            },
+            |resources, next_after| ResourceChoices {
+                resources,
+                next_after,
+            },
+        ),
         ("GET", ["admin", "remote", "inventory"]) => {
             service.inventory_search(principal, after, host, true, search)
         }
@@ -210,7 +235,8 @@ fn admin_request(
             service.save_grant(principal, serde_json::from_value::<GrantInput>(value)?)
         }
         ("DELETE", ["admin", "remote", "grants", id]) => {
-            service.delete_grant(principal, id, text(&value, "edit_token"))
+            let request: DeleteByToken = serde_json::from_value(value)?;
+            service.delete_grant(principal, id, &request.edit_token)
         }
         _ => Err(Error::NotFound),
     }
@@ -271,4 +297,50 @@ fn remote_request(
 fn authorization_response(mut auth: Authorization) -> Result<Value> {
     auth.server_unix_ms = now().timestamp_millis();
     Ok(serde_json::to_value(auth)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{login_type, principal, setup};
+    use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn admin_projections_match_pages_and_limit_user_fields() {
+        let service = setup();
+        let auth = login_type(&service, &SigningKey::from_bytes(&[7; 32]), "");
+        let client = principal(&service, &auth);
+        let peer = service.register_peer(&client, vec![]).unwrap();
+        service
+            .acquire_lease(&client, &peer.id, 1, false, &crypto::id())
+            .unwrap();
+        let get = |route: &[&str], query| {
+            admin_request(&service, &client, ("GET", route), &query, Value::Null).unwrap()
+        };
+        let choices = get(&["admin", "users", "choices"], Query::new());
+        let user = &choices["users"][0];
+        assert_eq!(user.as_object().unwrap().len(), 3);
+        assert_eq!(user["alias"], "admin");
+        let devices = get(&["admin", "devices"], Query::new());
+        let sessions = get(&["admin", "sessions"], Query::new());
+        assert_eq!(devices["devices"][0]["id"], client.device.id);
+        assert_eq!(sessions["sessions"][0]["device_id"], client.device.id);
+        assert_eq!(sessions["next_after"], "");
+        transaction(service.repository.as_ref(), true, |unit| {
+            for _ in 0..51 {
+                Service::audit(unit, "admin", "test", "row")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let first = get(&["admin", "audit"], Query::new());
+        let cursor = first["next_before"].as_i64().unwrap();
+        assert_eq!(first["events"].as_array().unwrap().len(), 50);
+        assert_eq!(first["events"][49]["sequence"], cursor);
+        let next = get(
+            &["admin", "audit"],
+            Query::from([("before".into(), cursor.to_string())]),
+        );
+        assert_eq!(next["events"][0]["sequence"], cursor - 1);
+    }
 }

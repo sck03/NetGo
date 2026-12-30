@@ -16,7 +16,7 @@ impl crate::gateway::Gateway for Gate {
         Ok(())
     }
 }
-fn setup() -> Service {
+pub(crate) fn setup() -> Service {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../.cache/tests/rust-rewrite/service")
         .join(crypto::id());
@@ -70,7 +70,7 @@ fn setup() -> Service {
 fn login(service: &Service, key: &SigningKey) -> Value {
     login_type(service, key, "admin")
 }
-fn login_type(service: &Service, key: &SigningKey, client_type: &str) -> Value {
+pub(crate) fn login_type(service: &Service, key: &SigningKey, client_type: &str) -> Value {
     let verifier = crypto::id();
     let auth = service
         .begin(Begin {
@@ -106,7 +106,7 @@ fn login_type(service: &Service, key: &SigningKey, client_type: &str) -> Value {
         )
         .unwrap()
 }
-fn principal(service: &Service, auth: &Value) -> Principal {
+pub(crate) fn principal(service: &Service, auth: &Value) -> Principal {
     transaction(service.repository.as_ref(), false, |unit| {
         Service::principal(unit, &crypto::hash(auth["token"].as_str().unwrap()), true)
     })

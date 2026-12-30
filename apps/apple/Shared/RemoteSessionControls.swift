@@ -20,23 +20,39 @@ struct RemoteSessionActions: View {
 
     @ViewBuilder private var actions: some View {
         if model.remoteCapabilities & ClientContract.input != 0 {
-            Button("键盘", action: onKeyboard).frame(minHeight: 44)
+            Button("键盘", action: onKeyboard).frame(minHeight: 44).disabled(!model.inputReady)
             Button(trackpad ? "触控板" : "直接触控") {
-                model.viewer.input(["type": "release"])
+                model.releaseInput()
                 trackpad.toggle()
             }.frame(minHeight: 44)
                 .accessibilityLabel("切换操控模式")
                 .accessibilityValue(trackpad ? "触控板" : "直接触控")
                 .accessibilityHint(trackpad ? "切换到直接触控" : "切换到触控板")
-            Button("右键") {
-                model.viewer.input(["type": "release"])
-                if !model.viewer.input([["type": "button", "button": 2, "down": true],
-                                        ["type": "button", "button": 2, "down": false]]) {
-                    model.viewerMessage = "操作尚未发送，请重试"
-                }
-            }.frame(minHeight: 44)
+            Button(model.rightClickPending ? "取消右键" : "右键") {
+                let arm = !trackpad && !model.rightClickPending
+                model.releaseInput()
+                if trackpad {
+                    if !model.viewer.input([["type": "button", "button": 2, "down": true],
+                                            ["type": "button", "button": 2, "down": false]]) {
+                        model.viewerMessage = "右键尚未发送，请重试"
+                    }
+                } else { model.rightClickPending = arm }
+            }.frame(minWidth: 44, minHeight: 44).disabled(!model.inputReady)
         }
         Button("适应屏幕", action: onFit).frame(minHeight: 44)
+        if model.remoteCapabilities & ClientContract.audio != 0 {
+            Button(model.audioUnavailable ? "重试声音" : (model.muted ? "取消静音" : "静音"),
+                   action: model.toggleSound).frame(minWidth: 44, minHeight: 44)
+        }
+        if model.remoteCapabilities & ClientContract.input != 0 {
+            ForEach(model.keyboardPlatform.quickActions.indices, id: \.self) { index in
+                let shortcut = model.keyboardPlatform.quickActions[index]
+                Button(shortcut.title.components(separatedBy: " · ")[0]) {
+                    model.releaseInput()
+                    if !model.viewer.key(shortcut.codes) { model.viewerMessage = "快捷键尚未发送，请重试" }
+                }.frame(minHeight: 44).disabled(!model.inputReady)
+            }
+        }
         Button("操作指南", action: onHelp).frame(minHeight: 44)
     }
 }
@@ -44,7 +60,7 @@ struct RemoteSessionActions: View {
 struct RemoteKeyboardPanel: View {
     @ObservedObject var model: ClientModel
     let onDismiss: () -> Void
-    private var input: Bool { model.remoteCapabilities & ClientContract.input != 0 }
+    private var input: Bool { model.inputReady }
 
     var body: some View {
         ScrollView {
@@ -73,7 +89,7 @@ struct RemoteKeyboardPanel: View {
                 RemoteKeyboardTools(model: model).disabled(!input)
             }.padding(12)
         }
-        .onDisappear { model.viewer.input(["type": "release"]) }
+        .onDisappear { model.releaseInput() }
     }
 }
 
@@ -148,14 +164,14 @@ struct RemoteControlCenter: View {
                 }
             }.padding(16)
         }
-        .onChange(of: tool) { _, _ in model.viewer.input(["type": "release"]) }
+        .onChange(of: tool) { _, _ in model.releaseInput() }
     }
 
     @ViewBuilder private var tools: some View {
         switch selectedTool {
         case .keyboard:
-            Button("打开远程键盘", action: onKeyboard).buttonStyle(.borderedProminent)
-            RemoteKeyboardTools(model: model).disabled(!input)
+            Button("打开远程键盘", action: onKeyboard).buttonStyle(.borderedProminent).disabled(!model.inputReady)
+            RemoteKeyboardTools(model: model).disabled(!model.inputReady)
         case .clipboard:
             VStack(alignment: .leading, spacing: 12) {
                 Button("发送本机剪贴板") { model.sendClipboard() }

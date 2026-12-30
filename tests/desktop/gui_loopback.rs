@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 fn gpui_loopback() {
     let root =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cache/tests/gui-05/loopback");
-    let runtime = Runtime::new(root.join("viewer"), true).unwrap();
-    let server = Runtime::new(root.join("host"), true).unwrap();
+    let runtime = Runtime::new(root.join("viewer"), crate::Edition::Remote, true).unwrap();
+    let server = Runtime::new(root.join("host"), crate::Edition::Remote, true).unwrap();
     let invitation =
         netgo_core::remote::device::invitation(&server.device.identity, "127.0.0.1", 29991, "")
             .unwrap();
@@ -54,7 +54,7 @@ fn gpui_loopback() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    let mut frames = viewer.context.frames.subscribe();
+    let frames = viewer.context.frames.subscribe();
     while !frames.has_changed().unwrap() {
         let state = viewer.context.state.borrow().clone();
         assert!(
@@ -75,26 +75,6 @@ fn gpui_loopback() {
             .iter()
             .any(|p| p[0] > 100 && p[3] == 255)
     );
-    let stop = viewer.context.clone();
-    let stats = std::thread::spawn(move || {
-        let mut count = 0;
-        let mut stats = Instant::now();
-        while !stop.stop.load(std::sync::atomic::Ordering::Acquire)
-            && start.elapsed() < Duration::from_secs(360)
-        {
-            if frames.has_changed().unwrap_or(false) {
-                frames.borrow_and_update();
-                count += 1;
-            }
-            if stats.elapsed() > Duration::from_secs(5) {
-                eprintln!("Received {count} frames");
-                stats = Instant::now();
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        host.shutdown();
-        count
-    });
     gpui_kit::application()
         .with_assets(crate::DesktopAssets)
         .run(move |cx| {
@@ -109,12 +89,26 @@ fn gpui_loopback() {
                 cx,
                 move |window, cx| {
                     cx.new(|cx| {
-                        let mut owner = Workspace::new(runtime, true, false, false, window, cx);
+                        let mut owner = Workspace::new(runtime, false, false, window, cx);
                         owner.watch(viewer, true, cx);
                         owner.open_session(cx);
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(Duration::from_secs(5)).await;
-                            let _ = this.update(cx, |owner, cx| owner.quit(cx));
+                            // On Windows the GUI loop can terminate the process when
+                            // the last window quits. Check the viewer before shutdown.
+                            this.update(cx, |owner, cx| {
+                                let view = owner
+                                    .viewer_window
+                                    .as_ref()
+                                    .and_then(|(_, weak)| weak.upgrade())
+                                    .expect("viewer window was not opened");
+                                let count = view.read(cx).rendered_frames;
+                                assert!(count > 2, "viewer only rendered {count} frames");
+                                eprintln!("Viewer consumed {count} frames in 5s");
+                                owner.quit(cx);
+                            })
+                            .expect("workspace closed before measurement");
+                            host.shutdown();
                         })
                         .detach();
                         owner
@@ -124,5 +118,4 @@ fn gpui_loopback() {
             .detach();
             cx.activate(true);
         });
-    assert!(stats.join().unwrap() > 2);
 }

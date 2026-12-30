@@ -63,7 +63,7 @@ pub(super) fn keycode(key: &str) -> Option<(u32, bool)> {
         "menu" => 93,
         _ => return None,
     };
-    Some((code, matches!(code, 33..=40 | 45 | 46 | 93 | 111 | 144)))
+    Some((code, netgo_domain::input::EXTENDED_KEYS.contains(&code)))
 }
 
 /// GPUI normalizes shifted punctuation into its character and clears Shift.

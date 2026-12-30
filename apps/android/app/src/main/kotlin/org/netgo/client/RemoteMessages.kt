@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 internal object ClientContract {
     const val protocolVersion = 4
-    const val remoteWireVersion = 9
+    const val remoteWireVersion = 10
     const val maxHostSearchChars = 64
     const val maxRequestBytes = 65536
     const val maxProfileBytes = 1048576
@@ -26,6 +26,71 @@ internal object ClientContract {
     val knownStates = setOf("connected", "negotiating", "degraded", "configuring", "probing", "recovering", "authenticating", "disconnecting", "disconnected", "failed")
     val activeStates = setOf("connected", "negotiating", "degraded", "configuring", "recovering")
     val readyStates = setOf("connected", "degraded")
+}
+
+internal data class RemoteShortcut(val label: String, val codes: List<Int>)
+
+internal object KeyContract {
+    val extendedKeys = setOf(33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 91, 92, 93, 111, 144, 163, 165)
+    val macUnsupportedKeys = setOf(93, 108, 132, 133, 134, 135)
+    val windowsQuick = listOf(
+        RemoteShortcut("显示桌面 · Win+D", listOf(91, 68)),
+        RemoteShortcut("窗口视图 · Win+Tab", listOf(91, 9)),
+    )
+    val windowsSystem = listOf(
+        RemoteShortcut("切换窗口 · Alt+Tab", listOf(164, 9)),
+        RemoteShortcut("关闭窗口 · Alt+F4", listOf(164, 115)),
+        RemoteShortcut("任务管理器 · Ctrl+Shift+Esc", listOf(162, 160, 27)),
+        RemoteShortcut("恢复标签页 · Ctrl+Shift+T", listOf(162, 160, 84)),
+        RemoteShortcut("全屏 · F11", listOf(122)),
+    )
+    val macQuick = listOf(
+        RemoteShortcut("显示桌面 · ⌘F3", listOf(91, 114)),
+        RemoteShortcut("窗口总览 · Ctrl+↑", listOf(162, 38)),
+    )
+    val macSystem = listOf(
+        RemoteShortcut("切换应用 · ⌘Tab", listOf(91, 9)),
+        RemoteShortcut("关闭窗口 · ⌘W", listOf(91, 87)),
+        RemoteShortcut("强制退出面板 · ⌥⌘Esc", listOf(164, 91, 27)),
+        RemoteShortcut("恢复标签页 · ⇧⌘T", listOf(160, 91, 84)),
+        RemoteShortcut("全屏 · Ctrl+⌘F", listOf(162, 91, 70)),
+    )
+    val linuxQuick = listOf(
+        RemoteShortcut("显示桌面 · Super+D", listOf(91, 68)),
+        RemoteShortcut("窗口视图 · Super", listOf(91)),
+    )
+    val linuxSystem = listOf(
+        RemoteShortcut("切换窗口 · Alt+Tab", listOf(164, 9)),
+        RemoteShortcut("关闭窗口 · Alt+F4", listOf(164, 115)),
+        RemoteShortcut("恢复标签页 · Ctrl+Shift+T", listOf(162, 160, 84)),
+        RemoteShortcut("全屏 · F11", listOf(122)),
+    )
+    val sharedEditing = listOf(
+        RemoteShortcut("全选 · Ctrl+A", listOf(162, 65)),
+        RemoteShortcut("复制 · Ctrl+C", listOf(162, 67)),
+        RemoteShortcut("粘贴 · Ctrl+V", listOf(162, 86)),
+        RemoteShortcut("撤销 · Ctrl+Z", listOf(162, 90)),
+    )
+    val sharedMacEditing = listOf(
+        RemoteShortcut("全选 · ⌘A", listOf(91, 65)),
+        RemoteShortcut("复制 · ⌘C", listOf(91, 67)),
+        RemoteShortcut("粘贴 · ⌘V", listOf(91, 86)),
+        RemoteShortcut("撤销 · ⌘Z", listOf(91, 90)),
+    )
+    val sharedSystem = listOf(
+        RemoteShortcut("切换大小写锁定 · Caps Lock", listOf(20)),
+    )
+    val sharedNavigation = listOf(
+        RemoteShortcut("Esc", listOf(27)),
+        RemoteShortcut("Tab", listOf(9)),
+        RemoteShortcut("退格", listOf(8)),
+        RemoteShortcut("回车", listOf(13)),
+        RemoteShortcut("删除", listOf(46)),
+        RemoteShortcut("左", listOf(37)),
+        RemoteShortcut("上", listOf(38)),
+        RemoteShortcut("下", listOf(40)),
+        RemoteShortcut("右", listOf(39)),
+    )
 }
 
 internal data class PeerHealth(
@@ -157,7 +222,6 @@ fun remoteAccessMessage(code: String): String = when (code) {
     "remote_decoder_backpressure" -> "画面处理持续繁忙，连接已结束，请重试"
     "remote_decoder_failed" -> "无法解码远程画面，连接已结束"
     "remote_decoder_unavailable" -> "当前系统无法解码此远程画面"
-    "remote_input_result_timeout" -> "对方未返回输入结果，连接已结束。请检查远端后再重试"
     "remote_access_disabled" -> "此账号未启用远程桌面，请联系管理员调整远控限额"
     "remote_session_limit" -> "远控连接数已达上限，请先结束已有连接"
     "remote_capacity_exceeded" -> "远控服务暂时繁忙，请稍后重试"
@@ -182,6 +246,7 @@ fun remoteAccessMessage(code: String): String = when (code) {
     "remote_files_unavailable" -> "对方没有设置可用的交换目录"
     "remote_invalid_path" -> "文件位置不可用，请重新选择"
     "remote_clipboard_failed" -> "无法访问远程剪贴板"
+    "remote_clipboard_invalid" -> "剪贴板没有可传输的文字，原内容已保留"
     "remote_clipboard_too_large" -> "剪贴板文本过长，请分段发送"
     "remote_clipboard_unavailable" -> "对方暂不支持剪贴板"
     "remote_input_interrupted" -> "远程输入未送达，请重试"

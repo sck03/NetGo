@@ -1,10 +1,85 @@
 //! Public API projections. Never serialize credentials, host tickets or transport keys here.
 use chrono::{DateTime, Utc};
 use netgo_domain::{
-    HostSummary, RemoteGrant, RemotePhase, RemoteSession, Resource, ServerConfig, User, never, now,
+    AuditEntry, HostSummary, RemoteGrant, RemotePhase, RemoteSession, Resource, ServerConfig, User,
+    never, now,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteUserRequest {
+    pub edit_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteByToken {
+    pub edit_token: String,
+}
+
+#[derive(Serialize)]
+pub struct AuditPage {
+    pub events: Vec<AuditEntry>,
+    pub next_before: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct AdminDeviceRow {
+    pub id: String,
+    pub owner: String,
+    pub ip: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+pub struct AdminDevicePage {
+    pub devices: Vec<AdminDeviceRow>,
+    pub next_after: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct AdminSessionRow {
+    pub id: String,
+    pub device_id: String,
+    pub owner: String,
+    pub ip: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+pub struct AdminSessionPage {
+    pub sessions: Vec<AdminSessionRow>,
+    pub next_after: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct UserChoice {
+    pub id: String,
+    pub alias: String,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+pub struct UserChoices {
+    pub users: Vec<UserChoice>,
+    pub next_after: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ResourceChoice {
+    pub id: String,
+    pub name: String,
+    pub cidr: String,
+    pub enabled: bool,
+}
+
+#[derive(Serialize)]
+pub struct ResourceChoices {
+    pub resources: Vec<ResourceChoice>,
+    pub next_after: String,
+}
 
 #[derive(Serialize)]
 pub struct PolicyImpact {
@@ -143,8 +218,8 @@ pub struct Alert {
 #[derive(Clone, Serialize)]
 pub struct HostResources {
     pub process_cpu_seconds: Option<f64>,
-    pub process_rss_bytes: u64,
-    pub process_max_rss_bytes: u64,
+    pub process_rss_bytes: Option<u64>,
+    pub process_max_rss_bytes: Option<u64>,
     pub database_disk_available_bytes: Option<u64>,
     pub database_disk_total_bytes: Option<u64>,
 }

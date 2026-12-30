@@ -41,8 +41,9 @@ impl Workspace {
     }
 
     pub(super) fn sync_tray(&mut self) {
+        let copy = self.can_copy_invitation();
         if let Some(tray) = &mut self.tray {
-            tray.sync(self.sharing.is_some(), !self.site_share, self.login_startup);
+            tray.sync(self.sharing.is_some(), copy, self.login_startup);
         }
     }
 
@@ -68,26 +69,12 @@ impl Workspace {
                 }
                 self.show_main(cx);
             }
-            Command::CopyInvitation if self.sharing.is_some() && !self.site_share => {
-                match netgo_core::remote::device::invitation(
-                    &self.runtime.device.identity,
-                    &self.shared_address,
-                    29991,
-                    "",
-                ) {
-                    Ok(invitation) => cx.write_to_clipboard(ClipboardItem::new_string(invitation)),
-                    Err(error) => {
-                        self.message = human(&error.to_string());
-                        self.show_main(cx);
-                    }
-                }
-            }
+            Command::CopyInvitation => self.copy_invitation(cx),
             Command::StopSharing => self.stop_sharing(cx),
             Command::ToggleStartup => {
                 self.set_login_startup(!self.login_startup, cx);
             }
             Command::Quit => self.quit(cx),
-            Command::CopyInvitation => {}
         }
         self.sync_tray();
         cx.notify();

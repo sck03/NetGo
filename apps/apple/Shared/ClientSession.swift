@@ -19,19 +19,35 @@ extension ClientModel {
         viewer.drained = { [weak self] session in self?.queue.drain(session) }
         viewer.permissionsChanged = { [weak self] bits in self?.updatePermissions(bits) }
         viewer.pictureChanged = { [weak self] size in self?.remotePictureSize = size }
+        viewer.firstFrame = { [weak self] source in
+            guard let self, targetDisplay == nil || targetDisplay == source else { return }
+            targetDisplay = nil
+            hasFrame = true
+        }
+        viewer.audioUnavailable = { [weak self] in
+            self?.audioUnavailable = true
+            self?.viewerMessage = "音频设备不可用，继续显示画面"
+        }
     }
 
     private func updatePermissions(_ bits: UInt32) {
-        if bits & ClientContract.view != 0, let viewingHost {
-            directory.visited(viewingHost)
-            self.viewingHost = nil
+        if bits & ClientContract.view != 0 {
+            if let viewingHost {
+                directory.visited(viewingHost)
+                self.viewingHost = nil
+            } else if let target = viewerTarget, target.source == .direct, recentDirect.first?.invite != target.host || recentDirect.first?.permissions != target.permissions {
+                let entry = DirectRequest(invite: target.host, permissions: target.permissions)
+                recentDirect = [entry] + recentDirect.filter { $0.invite != entry.invite }.prefix(4)
+            }
         }
         transfers.update(bits)
         if bits & ClientContract.download == 0 { queue.clearFiles() }
         if bits & ClientContract.view == 0 {
             videoStats = ""; picture = nil; picturePending = false; remotePictureSize = .zero
+            targetDisplay = nil; hasFrame = false
+            muted = false; audioUnavailable = false
         }
-        if bits & ClientContract.input == 0 { textInput.interrupt() }
+        if bits & ClientContract.input == 0 { rightClickPending = false; textInput.interrupt() }
     }
     private func beginViewing(_ target: ViewerTarget) {
         updatePermissions(0)
@@ -45,13 +61,14 @@ extension ClientModel {
         queue.begin(viewer.start(site: target.site, host: target.host,
                                  requestedCapabilities: target.permissions, direct: target.direct))
     }
-    func viewDirect(_ invitation: String) {
-        let value = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
+    func viewDirect() {
+        let value = directDraft.invite
         guard !viewing, directDevice.destination(value) != nil else {
             message = "请粘贴完整直连邀请"; return
         }
-        beginViewing(.init(source: .direct, site: "", host: value, permissions: directRequest, control: nil, direct: directDevice))
-        directRequest = ClientContract.all
+        beginViewing(.init(source: .direct, site: "", host: value, permissions: directDraft.permissions,
+                           control: nil, direct: directDevice))
+        directDraft = DirectRequest()
     }
     func stopViewer() {
         guard viewing else { return }
@@ -71,7 +88,7 @@ extension ClientModel {
 
     func suspendViewer() {
         guard viewing, !viewerEnded else { return }
-        viewer.input(["type": "release"])
+        releaseInput()
         textInput.interrupt()
         viewerEnded = true
         viewingHost = nil
@@ -98,7 +115,7 @@ extension ClientModel {
 
     func setRemoteVisible(_ visible: Bool) {
         if !visible {
-            viewer.input(["type": "release"])
+            releaseInput()
             textInput.interrupt()
         }
         viewer.media.setPresenting(visible)
@@ -121,8 +138,14 @@ extension ClientModel {
         }
         guard current else { return }
         if action == "video.stats" { videoStats = value["summary"] as? String ?? ""; return }
-        if action == "input" { textInput.receive(value); return }
-        if action == "session.configure", value["error"] != nil { picturePending = false }
+        if action == "input" {
+            if value["type"] as? String == "text", value["id"] != nil { textInput.receive(value) }
+            else if let error = value["error"] as? String, value["skipped"] as? Bool != true {
+                viewerMessage = remoteAccessMessage(error)
+            }
+            return
+        }
+        if action == "session.configure", value["error"] != nil { picturePending = false; targetDisplay = nil }
         if action == "session.settings", value["error"] == nil {
             if let data = try? JSONSerialization.data(withJSONObject: value),
                let settings = try? JSONDecoder().decode(RemotePicture.self, from: data) {
@@ -135,26 +158,58 @@ extension ClientModel {
             viewerMessage = remoteAccessMessage(error)
         } else if remoteCapabilities & ClientContract.clipboard != 0, action == "clipboard.get",
                   let text = value["text"] as? String {
+            guard !text.isEmpty else { viewerMessage = "远端剪贴板没有文字"; return }
             UIPasteboard.general.string = text
             viewerMessage = "已复制远端剪贴板"
+        } else if action == "clipboard.set" {
+            viewerMessage = "剪贴板已发送"
         } else if remoteCapabilities & ClientContract.download != 0, action == "file.list" {
             queue.page(value)
         }
     }
 
+    func releaseInput() {
+        rightClickPending = false
+        viewer.input(["type": "release"])
+    }
+
+    func toggleSound() {
+        guard remoteCapabilities & ClientContract.audio != 0 else { return }
+        if audioUnavailable {
+            muted = false
+            audioUnavailable = false
+            viewerMessage = "正在重试本机音频输出"
+        } else {
+            muted.toggle()
+        }
+        viewer.media.setMuted(muted)
+    }
+
     func sendClipboard() {
         guard remoteCapabilities & ClientContract.clipboard != 0 else { return }
-        viewer.command(["action": "clipboard.set", "text": UIPasteboard.general.string ?? ""])
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            viewerMessage = "本机剪贴板没有可读取的文字"; return
+        }
+        guard !text.utf8.contains(0) else {
+            viewerMessage = remoteAccessMessage("remote_clipboard_invalid"); return
+        }
+        guard text.utf8.count <= RemoteViewer.textLimit else {
+            viewerMessage = remoteAccessMessage("remote_clipboard_too_large"); return
+        }
+        viewer.command(["action": "clipboard.set", "text": text])
     }
 
     func configurePicture(quality: Int? = nil, display: UInt64? = nil) {
-        guard let picture, !picturePending, remoteCapabilities & ClientContract.view != 0,
-              display == nil || picture.canSwitchDisplay else { return }
-        viewer.input(["type": "release"])
+        guard let picture, !picturePending, targetDisplay == nil, remoteCapabilities & ClientContract.view != 0 else { return }
+        if let display {
+            guard inputReady, picture.canSwitchDisplay, picture.display != display else { return }
+            releaseInput()
+            targetDisplay = display
+        }
         var request: [String: Any] = ["action": "session.configure"]
         if let quality { request["quality"] = quality }
         if let display { request["display"] = display }
         picturePending = viewer.command(request)
-        if !picturePending { viewerMessage = "画面设置尚未发送，请重试" }
+        if !picturePending { targetDisplay = nil; viewerMessage = "画面设置尚未发送，请重试" }
     }
 }

@@ -13,8 +13,9 @@ ENV CARGO_HOME=/src/.cache/cargo CARGO_TARGET_DIR=/src/.cache/target TMPDIR=/src
 RUN mkdir -p .cache/tmp && apt-get update && apt-get install -y --no-install-recommends python3 cmake ninja-build build-essential ca-certificates git && rm -rf /var/lib/apt/lists/*
 COPY . .
 COPY --from=web /src/apps/ui/dist apps/ui/dist
-RUN cargo build --locked --release -p netgo-service
-RUN mkdir /out && cp .cache/target/release/netgo-server .cache/target/release/netgo-helper .cache/target/release/netgoctl .cache/target/release/netgo-ddns .cache/target/release/netgo-dns-hook .cache/target/release/netgo-relay THIRD_PARTY_NOTICES.md /out/
+RUN cargo build --locked --profile server -p netgo-service \
+    --bin netgo-server --bin netgo-helper --bin netgoctl --bin netgo-ddns --bin netgo-dns-hook
+RUN mkdir /out && cp .cache/target/server/netgo-server .cache/target/server/netgo-helper .cache/target/server/netgoctl .cache/target/server/netgo-ddns .cache/target/server/netgo-dns-hook THIRD_PARTY_NOTICES.md /out/
 
 FROM debian:13-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates nftables iproute2 util-linux && groupadd --system --gid 991 netgo && useradd --system --uid 991 --gid 991 --home-dir /var/lib/netgo --shell /usr/sbin/nologin netgo && rm -rf /var/lib/apt/lists/*

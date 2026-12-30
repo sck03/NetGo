@@ -6,8 +6,9 @@ import android.media.AudioTrack
 
 // Optional playback is independent of video and authorization. One bounded PCM
 // buffer absorbs partial writes without allocating a new array for every packet.
-internal class RemoteAudio(private val unavailable: () -> Unit) : AutoCloseable {
+internal class RemoteAudio : AutoCloseable {
     private var track: AudioTrack? = null
+    val available get() = track != null
     private val pending = ByteArray(19200)
     private var size = 0
 
@@ -19,7 +20,7 @@ internal class RemoteAudio(private val unavailable: () -> Unit) : AutoCloseable 
                 .setBufferSizeInBytes(pending.size).setTransferMode(AudioTrack.MODE_STREAM).build()
             check(track?.state == AudioTrack.STATE_INITIALIZED)
             track!!.play()
-        } catch (_: Exception) { disable() }
+        } catch (_: Exception) { close() }
     }
     fun write(bytes: ByteArray): Boolean {
         if (bytes.size !in 4..3840 || bytes.size % 4 != 0) return false
@@ -34,10 +35,9 @@ internal class RemoteAudio(private val unavailable: () -> Unit) : AutoCloseable 
             check(written >= 0 && written <= size && written % 4 == 0)
             pending.copyInto(pending, 0, written, size)
             size -= written
-        } catch (_: Exception) { disable() }
+        } catch (_: Exception) { close() }
         return true
     }
-    private fun disable() { close(); unavailable() }
     override fun close() {
         val output = track; track = null; size = 0
         try { output?.stop() } catch (_: IllegalStateException) { /* Already stopped. */ }

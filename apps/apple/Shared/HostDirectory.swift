@@ -32,6 +32,7 @@ import Observation
     var loading: Bool { waiting || inventory.loading }
     var hasMore: Bool { inventory.hasMore }
     var count: Int { inventory.items.count }
+    var readyCount: Int { inventory.items.lazy.filter(\.ready).count }
 
     var rows: [HostItem] {
         guard let access else { return [] }
@@ -67,6 +68,7 @@ import Observation
     }
 
     func select(_ host: HostItem?) {
+        guard selection != host else { return }
         selection = host
         permissions = host.map { ClientContract.all & UInt32($0.capabilities) } ?? ClientContract.all
     }
@@ -74,7 +76,7 @@ import Observation
     func toggleFavorite(_ host: HostItem) {
         guard let access, inventory.items.contains(host) else { return }
         if favorites.remove(host.id) == nil { favorites.insert(host.id) }
-        else if filter == .favorites { select(nil) }
+        else if filter == .favorites, selection?.id == host.id { select(nil) }
         defaults.set(favorites.sorted(), forKey: access.account)
     }
 
@@ -110,7 +112,6 @@ import Observation
         guard visible, let access, let request, !loading,
               let query = inventory.begin(more: more, text: search) else { return }
         error = ""
-        if !more { select(nil) }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = Result {
                 try RemoteHostPage.load(site: access.site, after: query.after, search: query.search) {

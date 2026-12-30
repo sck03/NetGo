@@ -14,19 +14,19 @@ struct RemotePictureSettings: View {
                 ForEach(labels.indices, id: \.self) { quality in
                     Button(labels[quality]) { model.configurePicture(quality: quality) }
                 }
-            }.disabled(model.picture == nil || model.picturePending)
+            }.disabled(model.picture == nil || model.picturePending || model.targetDisplay != nil)
             if let settings = model.picture {
                 if settings.quality == 0 {
                     Text("自动调节 · 当前\(label(settings.activeQuality))").font(.caption).foregroundStyle(.secondary)
                 }
-                if settings.canSwitchDisplay {
-                    Menu("切换远程屏幕") {
+                if settings.canSwitchDisplay && model.remoteCapabilities & ClientContract.input != 0 {
+                    Menu(model.targetDisplay == nil ? "切换远程屏幕" : "正在切换屏幕…") {
                         ForEach(Array(settings.displays.enumerated()), id: \.element.id) { index, display in
                             Button("\(settings.display == display.id ? "✓ " : "")屏幕 \(index + 1) · \(display.width)×\(display.height)") {
                                 model.configurePicture(display: display.id)
-                            }
+                            }.disabled(display.id == settings.display)
                         }
-                    }.disabled(model.picturePending)
+                    }.disabled(model.picturePending || !model.inputReady)
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)

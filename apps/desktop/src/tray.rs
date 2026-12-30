@@ -100,8 +100,8 @@ impl Tray {
         ))
     }
 
-    pub fn sync(&mut self, sharing: bool, direct: bool, startup: bool) {
-        let state = (sharing, direct, startup);
+    pub fn sync(&mut self, sharing: bool, can_copy: bool, startup: bool) {
+        let state = (sharing, can_copy, startup);
         if self.state == Some(state) {
             // Native check items toggle before dispatch; always reconcile failures.
             self.startup.set_checked(startup);
@@ -114,7 +114,7 @@ impl Tray {
         };
         self.status.set_text(label);
         let _ = self._icon.set_tooltip(Some(format!("NetGo · {label}")));
-        self.copy.set_enabled(sharing && direct);
+        self.copy.set_enabled(can_copy);
         self.stop.set_enabled(sharing);
         self.startup.set_checked(startup);
         self.state = Some(state);

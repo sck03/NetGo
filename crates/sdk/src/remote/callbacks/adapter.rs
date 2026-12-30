@@ -10,7 +10,7 @@ use crate::remote::{
 use netgo_domain::media::{Capture, Codec};
 use std::sync::Arc;
 
-struct Native<T>(T);
+struct Native<T, State = ()>(T, State);
 
 impl ClientOptions {
     /// # Safety
@@ -19,7 +19,12 @@ impl ClientOptions {
         if self.format.is_none() || self.video.is_none() {
             return Err(Error::Invalid("remote_invalid_options"));
         }
-        Ok(Arc::new(Native(self)))
+        // SAFETY: the options owner borrows a live queue for create. Clone
+        // its state and notifier so run never has to dereference the C handle.
+        let queue = unsafe { self.input_queue.as_ref() }
+            .ok_or(Error::Invalid("remote_invalid_options"))?
+            .clone();
+        Ok(Arc::new(Native(self, queue)))
     }
 }
 
@@ -34,13 +39,13 @@ impl HostOptions {
         {
             return Err(Error::Invalid("remote_invalid_options"));
         }
-        Ok(Arc::new(Native(self)))
+        Ok(Arc::new(Native(self, ())))
     }
 }
 
 macro_rules! endpoint {
     ($options:ty) => {
-        impl Endpoint for Native<$options> {
+        impl<State: Send + Sync> Endpoint for Native<$options, State> {
             fn capabilities(&self) -> u32 {
                 self.0.capabilities
             }
@@ -69,8 +74,11 @@ macro_rules! endpoint {
 endpoint!(ClientOptions);
 endpoint!(HostOptions);
 
-impl Controller for Native<ClientOptions> {
+impl Controller for Native<ClientOptions, input::InputQueue> {
     fn event(&self, value: &Value) {
+        if !input::visible_receipt(value) {
+            return;
+        }
         if let Some(f) = self.0.event {
             unsafe { f(self.0.context, cstring(&value.to_string()).as_ptr()) }
         }
@@ -91,30 +99,8 @@ impl Controller for Native<ClientOptions> {
         }
         Ok(signature)
     }
-    fn input(&self, scratch: &mut Vec<u8>) -> Result<Option<Value>> {
-        let Some(f) = self.0.input else {
-            return Ok(None);
-        };
-        scratch.resize(input::BATCH_LIMIT, 0);
-        let mut len = 0;
-        if unsafe {
-            f(
-                self.0.context,
-                scratch.as_mut_ptr().cast(),
-                scratch.len(),
-                &mut len,
-            )
-        } != 0
-            || len > scratch.len()
-        {
-            return Err(Error::Invalid("remote_invalid_input"));
-        }
-        if len == 0 {
-            return Ok(None);
-        }
-        serde_json::from_slice(&scratch[..len])
-            .map(Some)
-            .map_err(|_| Error::Invalid("remote_invalid_input"))
+    fn input(&self) -> &input::InputQueue {
+        &self.1
     }
     fn supports_av1(&self) -> bool {
         self.0.supports_av1 == 1
@@ -220,7 +206,7 @@ impl Sharer for Native<HostOptions> {
             wire::ACCEPTED => {
                 let (w, h, fps) =
                     crate::remote::engine::video_dimensions(&serde_json::from_slice(data)?)?;
-                Capture::Format(w, h, fps)
+                Capture::Format(w, h, fps, None)
             }
             _ => return Err(Error::Invalid("remote_invalid_media")),
         }))
@@ -233,12 +219,16 @@ impl Sharer for Native<HostOptions> {
     fn close(&self) {
         unsafe { self.0.close.expect("validated")(self.0.context) }
     }
-    fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool> {
+    fn apply(
+        &self,
+        event: &netgo_domain::RemoteInput,
+        allowed: Allowed,
+    ) -> Result<netgo_domain::InputOutcome> {
         let f = self
             .0
             .input
             .ok_or(Error::Unavailable("remote_input_unsupported"))?;
-        let text = cstring(&event.to_string());
+        let text = cstring(&serde_json::to_string(event)?);
         match unsafe {
             f(
                 self.0.context,
@@ -248,13 +238,21 @@ impl Sharer for Native<HostOptions> {
                 std::ptr::from_ref(&allowed).cast_mut().cast(),
             )
         } {
-            0 => Ok(true),
-            2 => Ok(false),
+            0 => Ok(netgo_domain::InputOutcome::Applied),
+            2 => Ok(netgo_domain::InputOutcome::Pending),
+            1 => Err(Error::Unavailable("remote_input_unsupported")),
+            4 => Ok(netgo_domain::InputOutcome::Ignored),
             _ => Err(Error::Unavailable("remote_input_interrupted")),
         }
     }
-    fn release(&self) {
-        let _ = self.apply(&serde_json::json!({"type":"release"}), Arc::new(|| true));
+    fn release(&self) -> Result<()> {
+        if self.0.input.is_none() {
+            return Ok(());
+        }
+        match self.apply(&netgo_domain::RemoteInput::Release, Arc::new(|| true))? {
+            netgo_domain::InputOutcome::Applied => Ok(()),
+            _ => Err(Error::Unavailable("remote_input_unavailable")),
+        }
     }
     fn clipboard(&self, set: Option<&str>, allowed: Allowed) -> Result<String> {
         let f = self

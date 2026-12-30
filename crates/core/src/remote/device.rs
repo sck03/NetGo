@@ -20,6 +20,35 @@ impl Identity {
             .expect("encoded public keys have no NUL bytes");
         Arc::new(Self { key, code })
     }
+    /// Validate the target before prompting for LAN access or opening a socket.
+    pub fn destination(&self, value: &str) -> Result<(std::net::SocketAddr, [u8; 32])> {
+        let invalid = || Error::Invalid("invalid_direct_invitation");
+        if value.len() > 128 {
+            return Err(invalid());
+        }
+        let mut fields = value.split('@');
+        if fields.next() != Some("NGD1") {
+            return Err(invalid());
+        }
+        let address = fields
+            .next()
+            .ok_or_else(invalid)?
+            .parse()
+            .map_err(|_| invalid())?;
+        let port = fields
+            .next()
+            .ok_or_else(invalid)?
+            .parse::<u16>()
+            .map_err(|_| invalid())?;
+        let key = crypto::fixed::<32>(fields.next().ok_or_else(invalid)?).map_err(|_| invalid())?;
+        if port == 0 || fields.next().is_some() {
+            return Err(invalid());
+        }
+        if key == self.key.verifying_key().to_bytes() {
+            return Err(Error::Invalid("cannot_connect_this_device"));
+        }
+        Ok((std::net::SocketAddr::new(address, port), key))
+    }
 }
 /// Platform storage owns its resources for as long as the device holds this port.
 /// Methods may be called from session workers and must persist each write atomically.
@@ -222,24 +251,5 @@ pub fn invitation(identity: &Identity, address: &str, port: u16, mapping: &str) 
         endpoint.ip(),
         endpoint.port(),
         identity.code.to_str().unwrap_or("")
-    ))
-}
-pub fn parse_invitation(value: &str) -> Result<(std::net::SocketAddr, [u8; 32])> {
-    let values: Vec<_> = value.split('@').collect();
-    if values.len() != 4 || values[0] != "NGD1" {
-        return Err(Error::Invalid("invalid_direct_invitation"));
-    }
-    let address = values[1]
-        .parse()
-        .map_err(|_| Error::Invalid("numeric_direct_address_required"))?;
-    let port = values[2]
-        .parse::<u16>()
-        .map_err(|_| Error::Invalid("invalid_direct_port"))?;
-    if port == 0 {
-        return Err(Error::Invalid("invalid_direct_port"));
-    }
-    Ok((
-        std::net::SocketAddr::new(address, port),
-        crypto::fixed::<32>(values[3])?,
     ))
 }

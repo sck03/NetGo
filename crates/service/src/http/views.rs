@@ -72,13 +72,13 @@ impl Service {
             runtime,
         })?)
     }
-    pub(super) fn admin_page(
+    pub(super) fn admin_page<T: serde::de::DeserializeOwned, P: serde::Serialize>(
         &self,
         principal: &crate::Principal,
-        key: &str,
         query: Selection<'_>,
+        page: impl FnOnce(Vec<T>, String) -> P,
     ) -> Result<Value> {
-        transaction(self.repository.as_ref(), false, |unit| {
+        let (rows, next) = transaction(self.repository.as_ref(), false, |unit| {
             Self::principal(unit, &principal.token_hash, true)?;
             let mut rows = unit.select(query)?;
             let next = if rows.len() > 50 {
@@ -87,8 +87,32 @@ impl Service {
                 String::new()
             };
             rows.truncate(50);
-            Ok(json!({(key):rows, "next_after":next}))
-        })
+            Ok((rows, next))
+        })?;
+        // Project only public fields, outside the read transaction. A choice
+        // must never expose the source account, even as the model grows.
+        let rows = rows
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        Ok(serde_json::to_value(page(rows, next))?)
+    }
+
+    pub(super) fn audit_page(&self, principal: &crate::Principal, before: i64) -> Result<Value> {
+        let mut events = transaction(self.repository.as_ref(), false, |unit| {
+            Self::principal(unit, &principal.token_hash, true)?;
+            unit.audit_page(before, 51)
+        })?;
+        let next_before = if events.len() > 50 {
+            events.truncate(50);
+            events[49].sequence
+        } else {
+            0
+        };
+        Ok(serde_json::to_value(AuditPage {
+            events,
+            next_before,
+        })?)
     }
     pub(super) fn impact(
         &self,
@@ -121,38 +145,6 @@ impl Service {
                 sessions,
                 at,
             })?)
-        })
-    }
-
-    pub(super) fn choices(
-        &self,
-        principal: &crate::Principal,
-        kind: Kind,
-        after: &str,
-        q: &str,
-    ) -> Result<Value> {
-        transaction(self.repository.as_ref(), false, |unit| {
-            Self::principal(unit, &principal.token_hash, true)?;
-            let rows = unit.select(Selection::Catalog {
-                kind,
-                after,
-                search: q.trim(),
-                status: "",
-            })?;
-            let next = if rows.len() > 50 {
-                text(&rows[49], "id").to_owned()
-            } else {
-                String::new()
-            };
-            let key = if matches!(kind, Kind::User) {
-                "users"
-            } else {
-                "resources"
-            };
-            let values:Vec<_>=rows.into_iter().take(50).map(|v|if matches!(kind,Kind::User) {json!({"id":v["id"],"name":v["name"],"alias":v["alias"]})} else {json!({"id":v["id"],"name":v["name"],"cidr":v["cidr"],"enabled":v["enabled"]})}).collect();
-            let mut output = json!({"next_after":next});
-            output[key] = values.into();
-            Ok(output)
         })
     }
 }

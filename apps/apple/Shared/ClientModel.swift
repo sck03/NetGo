@@ -59,7 +59,12 @@ import NetGoApple
     func retryDirectIdentity() {
         if directDevice.policy == nil { directDevice=DirectDevice() }
     }
-    @Published var directRequest = ClientContract.all
+    struct DirectRequest {
+        var invite = ""
+        var permissions = ClientContract.all
+    }
+    @Published var directDraft = DirectRequest()
+    @Published var recentDirect = [DirectRequest]()
     enum ViewerSource { case direct, site }
     struct ViewerTarget {
         let source: ViewerSource
@@ -81,6 +86,14 @@ import NetGoApple
     @Published var remotePictureSize = CGSize.zero
     @Published var picture: RemotePicture?
     @Published var picturePending = false
+    @Published var targetDisplay: UInt64?
+    @Published var hasFrame = false
+    @Published var rightClickPending = false
+    @Published var muted = false
+    @Published var audioUnavailable = false
+    var inputReady: Bool {
+        hasFrame && targetDisplay == nil && !viewerEnded && remoteCapabilities & ClientContract.input != 0
+    }
 
     init() {
         let defaults = UserDefaults.standard

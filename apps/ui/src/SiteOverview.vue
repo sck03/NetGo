@@ -4,6 +4,7 @@ import type { Destination } from './navigation'
 import type { AdminState } from '../../../packages/ui/contracts'
 import { requestError } from '../../../packages/ui/errors'
 import { policyApplied } from '../../../packages/ui/policy'
+import { authFailures, residentMemory } from '../../../packages/ui/metrics'
 
 const props = defineProps<{ state: AdminState; busy: boolean }>()
 defineEmits<{ navigate: [destination: Destination]; reconcile: []; exportSite: []; refresh: [] }>()
@@ -61,10 +62,10 @@ const applied = computed(() => policyApplied(props.state))
     <section class="card">
       <div class="panel-heading"><h3>运行诊断</h3><small v-if="state.runtime">采样于 {{ new Date(state.runtime.sampled_at).toLocaleTimeString() }}</small></div>
       <dl v-if="state.runtime" class="runtime-stats">
-        <dt>进程驻留内存</dt><dd>{{ Math.round(state.runtime.host_resources.process_rss_bytes / 2 ** 20) }} MiB</dd>
+        <dt>进程驻留内存</dt><dd>{{ residentMemory(state.runtime.host_resources.process_rss_bytes) }}</dd>
         <dt>进行中的请求</dt><dd>{{ state.runtime.active_requests }}</dd>
         <dt>累计请求 / 错误</dt><dd>{{ state.runtime.requests }} / {{ state.runtime.request_errors }}</dd>
-        <dt>近一分钟认证失败</dt><dd>{{ state.runtime.authentication_failures_last_minute }}</dd>
+        <dt>近一分钟认证失败</dt><dd>{{ authFailures(state.runtime.authentication_failures_last_minute) }}</dd>
       </dl>
       <p v-for="alert in state.runtime?.alerts" :key="alert.code" class="alert" :class="{ error: alert.severity === 'critical' }">
         {{ requestError(alert.message) }}

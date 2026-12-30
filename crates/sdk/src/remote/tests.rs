@@ -175,28 +175,6 @@ unsafe extern "C" fn video(pointer: *mut c_void, _: *const u8, _: usize, _: i64)
         .fetch_add(1, Ordering::SeqCst);
     0
 }
-unsafe extern "C" fn input(
-    pointer: *mut c_void,
-    out: *mut c_char,
-    capacity: usize,
-    length: *mut usize,
-) -> i32 {
-    unsafe {
-        *length = 0;
-    }
-    let Some(value) = unsafe { context(pointer) }.input.take().unwrap() else {
-        return 0;
-    };
-    let bytes = value.to_string().into_bytes();
-    if bytes.len() > capacity {
-        return -1;
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast(), bytes.len());
-        *length = bytes.len();
-    }
-    0
-}
 unsafe extern "C" fn event(pointer: *mut c_void, json: *const c_char) {
     let value = serde_json::from_str(unsafe { CStr::from_ptr(json) }.to_str().unwrap()).unwrap();
     unsafe { context(pointer) }
@@ -232,7 +210,7 @@ fn host_options(context: &Context, caps: u32) -> HostOptions {
 fn client_options(context: &Context, caps: u32) -> ClientOptions {
     ClientOptions {
         struct_size: std::mem::size_of::<ClientOptions>() as u32,
-        abi_version: 5,
+        abi_version: super::callbacks::CLIENT_ABI,
         site_id: std::ptr::null(),
         host_id: std::ptr::null(),
         capabilities: caps,
@@ -241,7 +219,7 @@ fn client_options(context: &Context, caps: u32) -> ClientOptions {
         active: Some(active),
         control: None,
         sign: None,
-        input: Some(input),
+        input_queue: std::ptr::from_ref(&context.input).cast_mut(),
         format: Some(format),
         video: Some(video),
         audio: None,

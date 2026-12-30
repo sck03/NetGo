@@ -3,7 +3,9 @@ pub mod config;
 pub mod contracts;
 pub mod crypto;
 pub mod error;
+pub mod input;
 pub mod inventory;
+pub use input::{InputOutcome, RemoteInput};
 pub mod media;
 pub mod model;
 pub mod policy;
@@ -18,7 +20,7 @@ pub use policy::*;
 
 pub const PROTOCOL: u32 = 4;
 pub const SCHEMA: u32 = 13;
-pub const REMOTE_WIRE_VERSION: u32 = 9;
+pub const REMOTE_WIRE_VERSION: u32 = 10;
 pub const VERSION: &str = match option_env!("NETGO_BUILD_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),

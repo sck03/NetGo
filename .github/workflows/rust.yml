@@ -85,10 +85,13 @@ jobs:
           toolchain: '1.101.0'
           targets: ${{ matrix.rust_target }}
       - uses: actions/setup-node@v7.2.0
+        if: github.event_name == 'push' || inputs.target != 'vps'
         with:
           node-version: '26.15.1'
-      - run: python3 -B scripts/build-rust.py --target linux-server --arch '${{ matrix.arch }}'
-      - run: python3 -B scripts/build-rust.py --target vps --arch '${{ matrix.arch }}'
+      - if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'vps'
+        run: python3 -B scripts/build-rust.py --target vps --arch '${{ matrix.arch }}'
+      - if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'linux-server'
+        run: python3 -B scripts/build-rust.py --target linux-server --arch '${{ matrix.arch }}'
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: linux-server-${{ matrix.arch }}
@@ -251,7 +254,9 @@ jobs:
           .cache/tests/ios/state
           swiftc apps/apple/Shared/ClientContract.swift apps/apple/iOS/TunnelLifecycle.swift apps/apple/tests/TunnelLifecycleTests.swift -o .cache/tests/ios/lifecycle
           .cache/tests/ios/lifecycle tests/contracts/connection.json
-          for test in Shared/ControlResponse Shared/RemoteViewport Shared/RemoteKeys iOS/TunnelPackets iOS/TunnelNetworkUpdates iOS/TunnelRequestQueue; do
+          swiftc apps/apple/Shared/{ClientContract,RemoteKeys}.swift apps/apple/tests/RemoteKeysTests.swift -o .cache/tests/ios/keys
+          .cache/tests/ios/keys
+          for test in Shared/ControlResponse Shared/RemoteViewport iOS/TunnelPackets iOS/TunnelNetworkUpdates iOS/TunnelRequestQueue; do
             name=${test##*/}
             swiftc "apps/apple/$test.swift" "apps/apple/tests/${name}Tests.swift" -o ".cache/tests/ios/$name"
             ".cache/tests/ios/$name"

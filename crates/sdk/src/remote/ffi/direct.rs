@@ -61,15 +61,18 @@ pub unsafe extern "C" fn ng_direct_make_invitation(
     }
 }
 /// # Safety
-/// Provide a NUL-terminated invitation and a separate writable `out` of `capacity` bytes.
+/// Provide a live local identity, a NUL-terminated invitation and a separate writable `out` of `capacity` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_direct_invitation_address(
-    _identity: *const IdentityHandle,
+    identity: *const IdentityHandle,
     invitation: *const c_char,
     out: *mut c_char,
     capacity: usize,
 ) -> i32 {
-    match unsafe { string(invitation) }.and_then(|value| device::parse_invitation(&value)) {
+    let Some(identity) = (unsafe { identity.as_ref() }) else {
+        return -1;
+    };
+    match unsafe { string(invitation) }.and_then(|value| identity.0.destination(&value)) {
         Ok((address, _)) => unsafe {
             output(
                 out,

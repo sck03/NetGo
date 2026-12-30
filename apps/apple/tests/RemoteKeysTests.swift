@@ -8,8 +8,12 @@ import Foundation
         precondition(chord.allSatisfy { $0["extended"] as? Bool == false })
 
         for platform in RemotePlatform.allCases {
+            precondition(platform.quickActions.count == 2)
+            precondition(platform.quickActions.first?.title.hasPrefix("显示桌面") == true)
+            precondition(platform.quickActions.last?.title.hasPrefix("窗口") == true)
             for (_, codes) in platform.shortcuts {
                 let events = RemoteKeys.chord(codes)
+                precondition(codes.allSatisfy(platform.supports))
                 precondition(!codes.isEmpty && events.count == codes.count * 2)
                 precondition(events.compactMap { $0["code"] as? Int } == codes + Array(codes.reversed()))
                 precondition(events.prefix(codes.count).allSatisfy { $0["down"] as? Bool == true })

@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const MAX_AUTH_FAILURES: usize = 4096;
+
 type HostSample = (DateTime<Utc>, HostResources);
 
 #[derive(Default)]
@@ -24,10 +26,10 @@ pub struct Metrics {
 impl Metrics {
     pub fn failed_auth(&self) {
         if let Ok(mut failures) = self.failures.lock() {
-            failures.push_back(Instant::now());
-            while failures.len() > 4096 {
+            if failures.len() == MAX_AUTH_FAILURES {
                 failures.pop_front();
             }
+            failures.push_back(Instant::now());
         }
     }
     pub fn auth_failures(&self) -> usize {
@@ -61,8 +63,11 @@ impl Metrics {
             );
             system.process(pid)
         });
-        let rss = process.map(|p| p.memory()).unwrap_or(0);
-        self.peak_rss.fetch_max(rss, Ordering::Relaxed);
+        let rss = process.map(|p| p.memory());
+        if let Some(bytes) = rss {
+            self.peak_rss.fetch_max(bytes, Ordering::Relaxed);
+        }
+        let peak = self.peak_rss.load(Ordering::Relaxed);
         let cpu = process.map(|p| p.accumulated_cpu_time() as f64 / 1000.0);
         let disks = sysinfo::Disks::new_with_refreshed_list().ok();
         let disk = disks.as_ref().and_then(|disks| {
@@ -75,7 +80,7 @@ impl Metrics {
             Utc::now(),
             HostResources {
                 process_cpu_seconds: cpu,
-                process_max_rss_bytes: self.peak_rss.load(Ordering::Relaxed),
+                process_max_rss_bytes: (peak != 0).then_some(peak),
                 process_rss_bytes: rss,
                 database_disk_available_bytes: disk.map(|d| d.available_space()),
                 database_disk_total_bytes: disk.map(|d| d.total_space()),

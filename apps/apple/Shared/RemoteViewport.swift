@@ -9,6 +9,15 @@ struct RemoteViewport {
     var zoom: CGFloat
     var offset: CGPoint
 
+    // A scaler may round each side to an even pixel. Preserve a held drag
+    // when the picture maps to the same aspect within that rounding error.
+    static func remaps(_ before: CGSize, _ after: CGSize) -> Bool {
+        if before == after { return false }
+        guard before.width > 0, before.height > 0, after.width > 0, after.height > 0 else { return true }
+        let delta = abs(before.width * after.height - after.width * before.height)
+        return delta > 2 * max(before.width, before.height, after.width, after.height)
+    }
+
     private var imageSize: CGSize {
         guard viewport.width > 0, viewport.height > 0, picture.width > 0, picture.height > 0 else { return .zero }
         let factor = zoom * min(viewport.width / picture.width, viewport.height / picture.height)
@@ -54,12 +63,13 @@ struct RemotePointer {
 
     mutating func release() { last = nil }
 
-    mutating func send(_ point: CGPoint, button: Int, action: Action, submit: ([[String: Any]]) -> Bool) -> Bool {
+    mutating func send(_ point: CGPoint, button: Int, action: Action, following: [[String: Any]] = [], submit: ([[String: Any]]) -> Bool) -> Bool {
         let location = CGPoint(x: (point.x * 65535).rounded(), y: (point.y * 65535).rounded())
-        if action == .move, last == location { return true }
+        if action == .move, following.isEmpty, last == location { return true }
         var batch: [[String: Any]] = [["type": "move", "x": Int(location.x), "y": Int(location.y)]]
         if action == .down || action == .click { batch.append(["type": "button", "button": button, "down": true]) }
         if action == .up || action == .click { batch.append(["type": "button", "button": button, "down": false]) }
+        batch.append(contentsOf: following)
         guard submit(batch) else { last = nil; return false }
         position = point
         last = location

@@ -1,11 +1,12 @@
 import type { AdminRequest } from './contracts.ts'
 import type { PolicyImpact, AdminPageState, AdminSessionPage, AdminSummary, AuditPage, GrantPage, InventoryPage, RemoteHistory, RemoteLivePage, ResourceChoices, UserChoices } from './models.generated.ts'
-import type { NewUser, AdminCreated, AdminDevicePage, AdminUser, DeleteByToken, DeleteUserRequest, DeleteResult, GrantSummary, GrantInput, Resource } from './models.generated.ts'
+import type { NewUser, AdminCreated, AdminDevicePage, AdminUser, DeleteByToken, DeleteUserRequest, GrantSummary, GrantInput, Resource } from './models.generated.ts'
 import { userUpdate } from './editor.ts'
 
 export type LiveScope = 'all' | 'active' | 'pending'
 export type CatalogFilter = { q: string; status: string }
 export type ImpactKind = 'user' | 'resource' | 'grant'
+type DeleteResult = { deleted: boolean }
 
 // Keep endpoint paths, query encoding and generated response types together.
 export function adminAPI(request: AdminRequest) {
@@ -50,8 +51,8 @@ export function adminAPI(request: AdminRequest) {
     },
     deleteUser: ({ id, edit_revision }: Pick<AdminUser, 'id' | 'edit_revision'>) => request<DeleteResult>(item('users', id), 'DELETE', { edit_revision } satisfies DeleteUserRequest),
     saveResource: (resource: Resource) => request<Resource>(item('resources', resource.id), 'PUT', resource),
-    deleteResource: ({ id, edit_token }: DeleteByToken & { id: string }) => request<{ deleted: boolean }>(item('resources', id), 'DELETE', { edit_token }),
+    deleteResource: ({ id, edit_token }: DeleteByToken & { id: string }) => request<DeleteResult>(item('resources', id), 'DELETE', { edit_token }),
     saveGrant: (grant: GrantInput) => request<GrantSummary>('/netgo/v4/admin/remote/grants', 'PUT', grant),
-    deleteGrant: ({ id, edit_token }: DeleteByToken & { id: string }) => request<{ deleted: boolean }>(item('remote/grants', id), 'DELETE', { edit_token }),
+    deleteGrant: ({ id, edit_token }: DeleteByToken & { id: string }) => request<DeleteResult>(item('remote/grants', id), 'DELETE', { edit_token }),
   }
 }

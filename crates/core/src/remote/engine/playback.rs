@@ -128,7 +128,8 @@ impl Playback {
         self.buffered += bytes.len();
         // Bursts of several frames can arrive in the same millisecond. Native
         // decoders also use this timestamp to identify retries of the same frame.
-        self.last_timestamp = (now as i64 * 10000).max(self.last_timestamp + 1);
+        // Android converts 100 ns ticks to whole microseconds.
+        self.last_timestamp = (now as i64 * 10000).max(self.last_timestamp + 10);
         self.frames.push_back(Frame {
             bytes,
             timestamp: self.last_timestamp,
@@ -304,8 +305,8 @@ mod tests {
         fn sign(&self, _: &[u8]) -> Result<[u8; 64]> {
             unreachable!()
         }
-        fn input(&self, _: &mut Vec<u8>) -> Result<Option<Value>> {
-            Ok(None)
+        fn input(&self) -> &input::InputQueue {
+            unreachable!()
         }
         fn supports_av1(&self) -> bool {
             true
@@ -420,7 +421,7 @@ mod tests {
             .unwrap();
         player.push(vec![0, 0, 1, 0x41], &tx, 2100).unwrap();
         assert_eq!(player.frames.len(), 2);
-        assert!(player.frames[0].timestamp < player.frames[1].timestamp);
+        assert!(player.frames[0].timestamp / 10 < player.frames[1].timestamp / 10);
         assert_eq!(player.blocked_since, Some(5));
     }
 }

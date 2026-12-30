@@ -11,13 +11,13 @@ import androidx.compose.ui.unit.dp
 @Composable internal fun RemotePlatformPicker(state: RemoteSessionState) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { NativeRemote.releaseCurrentInput(); expanded = true }) {
+        OutlinedButton(onClick = { state.releaseInput(); expanded = true }) {
             Text("远端系统 · ${state.keyboardPlatform.label}")
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             RemotePlatform.entries.forEach { platform ->
                 DropdownMenuItem(text = { Text(platform.label) }, onClick = {
-                    NativeRemote.releaseCurrentInput()
+                    state.releaseInput()
                     state.keyboardPlatform = platform
                     expanded = false
                 })
@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 @Composable internal fun RemoteInputBar(state: RemoteSessionState) {
     var keys by remember { mutableStateOf(false) }
     val remote = state.remote
-    val enabled = state.capabilities and ClientContract.input != 0
+    val enabled = state.inputReady
     fun submit(action: (NativeRemote) -> Boolean) {
         if (remote == null || !action(remote)) viewerMessage.value = "操作尚未发送，请重试"
     }

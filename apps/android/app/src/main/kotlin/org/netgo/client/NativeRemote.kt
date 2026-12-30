@@ -16,6 +16,11 @@ class NativeRemote internal constructor(private val site: String, private val ho
 	@Volatile var presenting = true
         set(value) { field = value; if (value) decoder?.resumePresentation() }
     var capabilitiesChanged: ((Int) -> Unit)? = null
+    var firstFrame: ((Long?) -> Unit)? = null
+    private var display: Long? = null
+    @Volatile var inputReady = false
+    @Volatile var muted = false
+    var audioFailed: (() -> Unit)? = null
     var videoSizeChanged: ((Float) -> Unit)? = null
     @Volatile var videoAspectRatio = 16f / 9f; private set
     @Volatile var capabilities = 0; private set
@@ -36,13 +41,16 @@ class NativeRemote internal constructor(private val site: String, private val ho
     @Keep fun onEvent(bytes: ByteArray) {
         try {
             val value = JSONObject(bytes.toString(Charsets.UTF_8))
+            if (value.optString("action") == "session.display") {
+                // Delivered synchronously before the corresponding decoder is opened.
+                display = value.getLong("display")
+                return
+            }
             if (value.optString("action") == "session.permissions") {
                 val narrowed = capabilities and value.getInt("capabilities")
                 capabilities = narrowed
-                if (narrowed and ClientContract.audio == 0) {
-                    sound?.close()
-                    sound = null
-                }
+                if (narrowed and ClientContract.input == 0) inputReady = false
+                if (narrowed and ClientContract.audio == 0) closeAudio()
                 main.post { if (active) capabilitiesChanged?.invoke(narrowed) }
                 return
             }
@@ -61,8 +69,12 @@ class NativeRemote internal constructor(private val site: String, private val ho
             if (!active) { cancelNative(handle); current.compareAndSet(this, null) }
         }
     }
-    private fun sendInput(value: String): Boolean = active && capabilities and ClientContract.input != 0 && handle != 0L && inputNative(handle, value.toByteArray(Charsets.UTF_8))
+    private fun sendInput(value: String, release: Boolean = false): Boolean =
+        active && (release || inputReady) && capabilities and ClientContract.input != 0 &&
+            handle != 0L && inputNative(handle, value.toByteArray(Charsets.UTF_8))
+    fun releaseInput() { sendInput("""{"type":"release"}""", release = true) }
     fun send(value: JSONObject): Boolean = sendInput(value.toString())
+    fun send(batch: JSONArray): Boolean = sendInput(batch.toString())
     fun key(vararg codes: Int): Boolean {
         val batch = JSONArray()
         fun event(code: Int, down: Boolean) = JSONObject().put("type", "key").put("code", code).put("down", down).put("extended", remoteKeyExtended(code))
@@ -88,21 +100,41 @@ class NativeRemote internal constructor(private val site: String, private val ho
     @Keep fun onFormat(width: Int, height: Int, fps: Int, caps: Int, codec: Int): Boolean = try {
         if (!active || width !in 2..ClientContract.maxVideoSide || height !in 2..ClientContract.maxVideoSide ||
             width * height > ClientContract.maxVideoPixels || fps !in 1..ClientContract.maxVideoFps) false else {
-            releaseMedia()
-            audioUnavailable = false
-            decoder = RemoteVideo(surface, width, height, fps, codec) { active && presenting }
-            if (caps and ClientContract.audio != 0) sound = RemoteAudio { audioUnavailable = true; if (active) viewerMessage.value = "音频设备不可用，继续显示画面" }
+            closeVideo()
+            val source = display
+            decoder = RemoteVideo(surface, width, height, fps, codec, { active && presenting }) { rendered ->
+                main.post { if (active && decoder === rendered) firstFrame?.invoke(source) }
+            }
+            if (caps and ClientContract.audio == 0) closeAudio()
             videoAspectRatio = width.toFloat() / height
             capabilities = caps
             main.post { if (active) { videoSizeChanged?.invoke(videoAspectRatio); capabilitiesChanged?.invoke(caps) } }
             true
         }
-    } catch (_: Exception) { releaseMedia(); false }
+    } catch (_: Exception) { closeVideo(); false }
     @Keep fun onVideoReady(): Int = if (active) decoder?.readiness() ?: -1 else -1
     @Keep fun onVideo(bytes: ByteArray, stamp: Long): Int = try {
         if (active) decoder?.write(bytes, stamp) ?: -1 else -1
     } catch (_: Exception) { -1 }
-    @Keep fun onAudio(bytes: ByteArray): Boolean = active && (!presenting || sound?.write(bytes) == true)
+    fun retryAudio() {
+        if (active && capabilities and ClientContract.audio != 0) audioUnavailable = false
+    }
+    @Keep fun onAudio(bytes: ByteArray): Boolean {
+        if (!active) return false
+        if (!presenting || muted || capabilities and ClientContract.audio == 0 || audioUnavailable) {
+            closeAudio()
+            return true
+        }
+        // All device I/O stays on the media worker. Format changes keep a working stream.
+        val output = sound ?: RemoteAudio().also { sound = it }
+        val valid = output.write(bytes)
+        if (!output.available) {
+            closeAudio()
+            audioUnavailable = true
+            main.post { if (active && capabilities and ClientContract.audio != 0) audioFailed?.invoke() }
+        }
+        return valid
+    }
     @Keep fun onStatus(code: String) {
         if (!active) return
         val message = remoteAccessMessage(code)
@@ -113,16 +145,19 @@ class NativeRemote internal constructor(private val site: String, private val ho
         viewerMessage.value = failure ?: (message +
             if (code == "remote_connected" && audioUnavailable) "（声音不可用）" else "")
     }
-    private fun releaseMedia() {
+    private fun closeVideo() {
         val codec = decoder; decoder = null
+        try { codec?.close() } catch (_: Exception) { /* Already stopped. */ }
+    }
+    private fun closeAudio() {
         val audio = sound; sound = null
-        try { codec?.close() } catch (_: Exception) { /* Continue closing remaining devices. */ }
-        try { audio?.close() } catch (_: Exception) { /* Continue closing remaining devices. */ }
+        try { audio?.close() } catch (_: Exception) { /* Already stopped. */ }
     }
     @Keep fun onClosed() {
         if (!closed.compareAndSet(false, true)) return
         active = false; capabilities = 0
-        releaseMedia()
+        closeVideo()
+        closeAudio()
         surface.release()
         main.post {
             capabilitiesChanged?.invoke(0); finished?.invoke(failure)
@@ -138,6 +173,6 @@ class NativeRemote internal constructor(private val site: String, private val ho
         external fun fileNameValidNative(name: ByteArray): Boolean
         private val current = AtomicReference<NativeRemote?>(null)
         fun stopSiteSession() { current.get()?.takeUnless { it.direct }?.stop() }
-        fun releaseCurrentInput() { current.get()?.send(JSONObject().put("type", "release")) }
+        fun releaseCurrentInput() { current.get()?.releaseInput() }
     }
 }

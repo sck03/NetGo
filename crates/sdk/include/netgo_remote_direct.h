@@ -21,7 +21,7 @@ const char *ng_direct_public_code(const ng_direct_identity *identity);
 #define NG_DIRECT_INVITATION_SIZE 129
 int32_t ng_direct_make_invitation(const ng_direct_identity *, const char *bind_ip, uint16_t bind_port,
                                   const char *mapping, char *out, size_t capacity);
-/* Validate before requesting OS network access. Returns the numeric host only;
+/* Use the local identity to reject self-connections before requesting OS network access. Returns the numeric host only;
  * does not open a socket, resolve a name or grant permission to connect. */
 int32_t ng_direct_invitation_address(const ng_direct_identity *, const char *invitation,
                                      char *out, size_t capacity);

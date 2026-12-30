@@ -90,9 +90,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! {_=stopped.changed()=>break,_=ticker.tick()=>{
-                let cleanup=cleanup.clone();if let Ok(Err(error))=tokio::task::spawn_blocking(move||cleanup.sweep()).await {tracing::warn!(%error,"expiry sweep failed");}
-            }}
+            tokio::select! {
+                _ = stopped.changed() => break,
+                _ = ticker.tick() => {}
+            }
+            let cleanup = cleanup.clone();
+            match tokio::task::spawn_blocking(move || cleanup.sweep()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "expiry sweep failed"),
+                Err(error) => tracing::error!(%error, "expiry worker failed"),
+            }
         }
     });
     tracing::info!(address=%config.listen,"NetGo Rust server started");

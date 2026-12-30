@@ -25,6 +25,12 @@ class RemotePlatformTest {
         assertEquals(listOf(91, 9), codes(RemotePlatform.MAC, "切换应用"))
         assertEquals(listOf(162, 91, 70), codes(RemotePlatform.MAC, "全屏"))
         assertEquals(listOf(162, 160, 27), codes(RemotePlatform.WINDOWS, "任务管理器"))
+        for (platform in RemotePlatform.entries) {
+            assertEquals(2, platform.quickActions.size)
+            assertTrue(platform.quickActions.first().label.startsWith("显示桌面"))
+            assertTrue(platform.quickActions.last().label.startsWith("窗口"))
+            assertTrue(platform.shortcuts.all { it.codes.all(platform::supports) })
+        }
     }
 
     @Test fun viewOnlyHelpDescribesLocalViewportGestures() {

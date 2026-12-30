@@ -60,7 +60,7 @@ class MainActivity : ViewerActivity() {
     }
 
     @Composable internal override fun DeviceContent(openNetwork: () -> Unit) {
-        SiteDevices(model, openNetwork)
+        SiteDevices(model, openNetwork, ::connectDirect)
     }
 
     @Composable internal override fun SiteContent() {

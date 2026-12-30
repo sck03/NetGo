@@ -1,10 +1,7 @@
 //! Keep decoding off the session loop, with bounded latency and explicit retry.
 use super::*;
 use crate::worker::Worker;
-use netgo_domain::{
-    CAP_AUDIO,
-    media::{MAX_PCM, MAX_PICTURE},
-};
+use netgo_domain::media::{MAX_PCM, MAX_PICTURE};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, SyncSender, TrySendError},
@@ -15,7 +12,6 @@ struct Video(Vec<u8>, i64);
 
 pub struct Player {
     video: Option<SyncSender<Video>>,
-    audio: Option<Audio>,
     live: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
     worker: Option<Worker>,
@@ -35,12 +31,75 @@ impl Drop for Audio {
     }
 }
 
+/// Session-scoped audio, independent of video decoder replacements.
+/// A dropped or muted output retires its queue and device together.
+#[derive(Default)]
+pub struct AudioOutput(Option<Audio>);
+
+impl AudioOutput {
+    pub fn available(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|audio| audio.live.load(Ordering::Acquire))
+    }
+
+    pub fn push(&mut self, data: Vec<u8>) -> Result<()> {
+        if data.is_empty() || data.len() > MAX_PCM || !data.len().is_multiple_of(4) {
+            return Err(Error::Invalid("remote_invalid_media"));
+        }
+        if self.0.is_none() {
+            self.0 = Some(Audio::start()?);
+        }
+        let tx = self
+            .0
+            .as_ref()
+            .and_then(|audio| audio.sender.as_ref())
+            .ok_or(Error::Unavailable("remote_audio_unavailable"))?;
+        match tx.try_send(data) {
+            Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
+            Err(TrySendError::Disconnected(_)) => {
+                Err(Error::Unavailable("remote_audio_unavailable"))
+            }
+        }
+    }
+
+    pub fn mute(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Audio {
+    fn start() -> Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(3);
+        let live = Arc::new(AtomicBool::new(true));
+        let running = live.clone();
+        let worker = Worker::spawn("netgo-audio-play", move || {
+            let _guard = WorkerGuard(running.clone());
+            if !running.load(Ordering::Acquire) {
+                return;
+            }
+            let Ok(mut player) = platform::AudioPlayer::new() else {
+                return;
+            };
+            while let Ok(packet) = rx.recv() {
+                if !running.load(Ordering::Acquire) || player.play(packet).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self {
+            sender: Some(tx),
+            live,
+            worker: Some(worker),
+        })
+    }
+}
+
 impl Player {
     pub fn new(
         width: u32,
         height: u32,
         fps: u32,
-        caps: u32,
         codec: Codec,
         output: impl Fn(Frame) + Send + Sync + 'static,
     ) -> Result<Self> {
@@ -106,54 +165,12 @@ impl Player {
             live.store(false, Ordering::Release);
             return Err(error);
         }
-        let mut player = Self {
+        Ok(Self {
             video: Some(tx),
-            audio: None,
             live,
             keyframe,
             worker: Some(decoder),
-        };
-        if caps & CAP_AUDIO != 0 {
-            player.start_audio();
-        }
-        Ok(player)
-    }
-
-    fn start_audio(&mut self) {
-        let (tx, rx) = mpsc::sync_channel(3);
-        let live = Arc::new(AtomicBool::new(true));
-        let running = live.clone();
-        let worker = Worker::spawn("netgo-audio-play", move || {
-            // Open the device only when authorized sound actually arrives.
-            let Ok(first) = rx.recv() else { return };
-            if !running.load(Ordering::Acquire) {
-                return;
-            }
-            let Ok(mut player) = platform::AudioPlayer::new() else {
-                return;
-            };
-            let mut packet = first;
-            loop {
-                if !running.load(Ordering::Acquire) || player.play(packet).is_err() {
-                    break;
-                }
-                let Ok(next) = rx.recv() else { break };
-                packet = next;
-            }
-        });
-        // Audio is optional: a missing device or worker must not end video.
-        if let Ok(worker) = worker {
-            self.audio = Some(Audio {
-                sender: Some(tx),
-                live,
-                worker: Some(worker),
-            });
-        }
-    }
-
-    /// Revoke queued sound and release its device without interrupting video.
-    pub fn mute(&mut self) {
-        self.audio = None;
+        })
     }
 
     pub fn video(&self, data: &mut Vec<u8>, time: i64) -> Result<bool> {
@@ -171,17 +188,6 @@ impl Player {
         }
     }
 
-    pub fn audio(&self, data: Vec<u8>) {
-        if self.live.load(Ordering::Acquire)
-            && !data.is_empty()
-            && data.len() <= MAX_PCM
-            && data.len().is_multiple_of(4)
-            && let Some(tx) = self.audio.as_ref().and_then(|audio| audio.sender.as_ref())
-        {
-            let _ = tx.try_send(data);
-        }
-    }
-
     pub fn take_keyframe_request(&self) -> bool {
         self.keyframe.swap(false, Ordering::AcqRel)
     }
@@ -191,7 +197,6 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.live.store(false, Ordering::Release);
         self.video = None;
-        self.mute();
         // Native objects remain on their creating threads. Retiring those
         // owners must not stall permission events or the next session.
         self.worker = None;
@@ -208,7 +213,6 @@ mod tests {
             video: Some(tx),
             live: Arc::new(AtomicBool::new(true)),
             keyframe: Arc::new(AtomicBool::new(false)),
-            audio: None,
             worker: None,
         };
         let mut data = vec![1, 2, 3];
@@ -229,22 +233,24 @@ mod tests {
         let (audio, sound) = mpsc::sync_channel(1);
         let player = Player {
             video: Some(video),
-            audio: Some(Audio {
-                sender: Some(audio),
-                live: Arc::new(AtomicBool::new(true)),
-                worker: None,
-            }),
             live: Arc::new(AtomicBool::new(true)),
             keyframe: Arc::new(AtomicBool::new(false)),
             worker: None,
         };
-        player.audio(vec![0; 4]);
-        player.audio(vec![1; 4]);
+        let mut output = AudioOutput(Some(Audio {
+            sender: Some(audio),
+            live: Arc::new(AtomicBool::new(true)),
+            worker: None,
+        }));
+        output.push(vec![0; 4]).unwrap();
+        output.push(vec![1; 4]).unwrap();
         let mut picture = vec![7];
         assert!(player.video(&mut picture, 1).unwrap());
         assert_eq!(pictures.recv().unwrap().0, [7]);
         assert_eq!(sound.recv().unwrap(), [0; 4]);
         assert!(sound.try_recv().is_err());
+        drop(sound);
+        assert!(output.push(vec![2; 4]).is_err());
     }
 
     #[test]
@@ -264,27 +270,27 @@ mod tests {
             release.send(()).unwrap();
         })
         .unwrap();
-        let mut player = Player {
+        let player = Player {
             video: Some(video),
-            audio: Some(Audio {
-                sender: Some(sender),
-                live,
-                worker: Some(worker),
-            }),
             live: Arc::new(AtomicBool::new(true)),
             keyframe: Arc::new(AtomicBool::new(false)),
             worker: None,
         };
+        let mut output = AudioOutput(Some(Audio {
+            sender: Some(sender),
+            live,
+            worker: Some(worker),
+        }));
         for n in 0..3 {
-            player.audio(vec![n; 4]);
+            output.push(vec![n; 4]).unwrap();
         }
-        player.mute();
+        output.mute();
         released.recv_timeout(Duration::from_secs(2)).unwrap();
-        player.audio(vec![9; 4]);
+        assert!(output.0.is_none());
         let mut picture = vec![7];
         assert!(player.video(&mut picture, 1).unwrap());
         assert_eq!(pictures.recv().unwrap().0, [7]);
-        player.mute();
+        output.mute();
     }
 
     #[test]
@@ -299,20 +305,14 @@ mod tests {
         ready.recv_timeout(Duration::from_secs(2)).unwrap();
         let live = Arc::new(AtomicBool::new(true));
         let running = live.clone();
-        let mut player = Player {
-            video: None,
-            audio: Some(Audio {
-                sender: None,
-                live,
-                worker: Some(worker),
-            }),
-            live: Arc::new(AtomicBool::new(true)),
-            keyframe: Arc::new(AtomicBool::new(false)),
-            worker: None,
-        };
+        let mut output = AudioOutput(Some(Audio {
+            sender: None,
+            live,
+            worker: Some(worker),
+        }));
         let (muted, done) = mpsc::channel();
         let caller = std::thread::spawn(move || {
-            player.mute();
+            output.mute();
             muted.send(()).unwrap();
         });
         let result = done.recv_timeout(Duration::from_secs(2));
@@ -335,7 +335,6 @@ mod tests {
         .unwrap();
         drop(Player {
             video: Some(video),
-            audio: None,
             live: Arc::new(AtomicBool::new(true)),
             keyframe: Arc::new(AtomicBool::new(false)),
             worker: Some(worker),

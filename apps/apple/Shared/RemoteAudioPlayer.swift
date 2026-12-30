@@ -12,6 +12,8 @@ final class RemoteAudioPlayer {
     private var active = false
     private var presenting = true
     private var disabled = true
+    private var deviceFailed = false
+    private var muted = false
     private var interrupted = false
     private var sessionActive = false
     private var engine: AVAudioEngine?
@@ -71,6 +73,8 @@ final class RemoteAudioPlayer {
     func start() {
         active = true
         disabled = false
+        deviceFailed = false
+        muted = false
         interrupted = false
     }
 
@@ -82,7 +86,7 @@ final class RemoteAudioPlayer {
 
     func write(_ bytes: UnsafePointer<UInt8>?, count: Int) -> WriteResult {
         guard active, let bytes, count > 0, count % 4 == 0, count <= 3840 else { return .failed }
-        guard presenting, !disabled, !interrupted else { return .accepted }
+        guard presenting, !muted, !disabled, !deviceFailed, !interrupted else { return .accepted }
         if engine == nil {
             let next = AVAudioEngine(), player = AVAudioPlayerNode()
             next.attach(player)
@@ -100,7 +104,7 @@ final class RemoteAudioPlayer {
             } catch {
                 next.stop()
                 reset()
-                disabled = true
+                deviceFailed = true
                 return .disabled
             }
         }
@@ -126,7 +130,14 @@ final class RemoteAudioPlayer {
         return .accepted
     }
 
-    func mute() { disabled = true; reset() }
+    func setMuted(_ value: Bool) {
+        guard active, !disabled else { return }
+        if !value { deviceFailed = false }
+        guard value != muted else { return }
+        muted = value
+        if value { reset() }
+    }
+    func disable() { disabled = true; reset() }
     func stop() { active = false; disabled = true; reset() }
 
     private func reset(deactivate: Bool = true) {

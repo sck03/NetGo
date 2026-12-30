@@ -28,6 +28,7 @@ use windows::{
 };
 
 const CAPS: u32 = CAP_VIEW | CAP_INPUT;
+const EXPECTED: u32 = (1 << 12) - 1;
 static OBSERVED: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "system" fn target_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -36,6 +37,14 @@ unsafe extern "system" fn target_proc(window: HWND, message: u32, w: WPARAM, l: 
         WM_LBUTTONUP => 2,
         WM_KEYDOWN if w.0 == 135 => 4,
         WM_KEYUP if w.0 == 135 => 8,
+        WM_RBUTTONDOWN => 16,
+        WM_RBUTTONUP => 32,
+        WM_MOUSEWHEEL if (w.0 >> 16) as i16 == 120 => 64,
+        WM_CHAR if w.0 == '远' as usize => 128,
+        WM_KEYDOWN if w.0 == 16 => 256,
+        WM_KEYUP if w.0 == 16 => 512,
+        WM_KEYDOWN if w.0 == 134 && OBSERVED.load(Ordering::Relaxed) & 512 != 0 => 1024,
+        WM_KEYUP if w.0 == 134 && OBSERVED.load(Ordering::Relaxed) & 1024 != 0 => 2048,
         _ => 0,
     };
     if bit != 0 {
@@ -58,7 +67,7 @@ impl Target {
             let window = CreateWindowExW(
                 WS_EX_TOPMOST,
                 w!("STATIC"),
-                w!("NetGo native input probe — F24 / left click"),
+                w!("NetGo native input probe — mouse / F24 / Unicode / release"),
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                 width / 4,
                 height / 4,
@@ -95,6 +104,7 @@ impl Drop for Target {
 }
 
 struct Adapter {
+    target: usize,
     share: Share,
     active: Arc<AtomicBool>,
     peer: String,
@@ -150,11 +160,18 @@ impl Sharer for Adapter {
     fn close(&self) {
         self.share.close();
     }
-    fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool> {
+    fn apply(
+        &self,
+        event: &netgo_domain::RemoteInput,
+        allowed: Allowed,
+    ) -> Result<netgo_domain::InputOutcome> {
+        if unsafe { GetForegroundWindow() }.0 as usize != self.target {
+            return Err(Error::Unavailable("remote_input_unavailable"));
+        }
         self.share.apply(event, allowed)
     }
-    fn release(&self) {
-        self.share.release();
+    fn release(&self) -> Result<()> {
+        self.share.release()
     }
     fn clipboard(&self, _: Option<&str>, _: Allowed) -> Result<String> {
         Err(Error::Forbidden)
@@ -213,6 +230,7 @@ fn remote_native_input_host() -> std::result::Result<(), Box<dyn std::error::Err
         return Err("native input is unavailable on this desktop".into());
     }
     let options = Arc::new(Adapter {
+        target: target.0.0 as usize,
         share,
         active: active.clone(),
         peer: peer.clone(),
@@ -259,7 +277,7 @@ fn remote_native_input_host() -> std::result::Result<(), Box<dyn std::error::Err
     let mut passed_at = None;
     loop {
         target.pump();
-        if OBSERVED.load(Ordering::Relaxed) == 15 {
+        if OBSERVED.load(Ordering::Relaxed) == EXPECTED {
             let at = passed_at.get_or_insert_with(Instant::now);
             if at.elapsed() >= Duration::from_secs(2) {
                 break;
@@ -271,15 +289,24 @@ fn remote_native_input_host() -> std::result::Result<(), Box<dyn std::error::Err
         std::thread::sleep(Duration::from_millis(5));
     }
     let observed = OBSERVED.load(Ordering::Relaxed);
-    let report = json!({ "success":observed == 15, "mouse_down":observed & 1 != 0, "mouse_up":observed & 2 != 0, "f24_down":observed & 4 != 0, "f24_up":observed & 8 != 0, "host_status":*options.status.lock().unwrap() });
+    let report = json!({
+        "success":observed == EXPECTED,
+        "mouse_down":observed & 1 != 0, "mouse_up":observed & 2 != 0,
+        "f24_down":observed & 4 != 0, "f24_up":observed & 8 != 0,
+        "right_down":observed & 16 != 0, "right_up":observed & 32 != 0,
+        "wheel":observed & 64 != 0, "unicode":observed & 128 != 0,
+        "shift_down":observed & 256 != 0, "shift_released":observed & 512 != 0,
+        "post_release_down":observed & 1024 != 0, "post_release_up":observed & 2048 != 0,
+        "host_status":*options.status.lock().unwrap()
+    });
     std::fs::write(
         root.join("native-result.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
     eprintln!("native result: {report}");
     drop(running);
-    if observed != 15 {
-        return Err("native window did not receive all mouse and F24 events".into());
+    if observed != EXPECTED {
+        return Err("native window did not receive all expected mouse and keyboard events".into());
     }
     Ok(())
 }

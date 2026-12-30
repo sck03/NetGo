@@ -1,5 +1,5 @@
 use netgo_core::remote::{
-    device::{Identity, parse_invitation},
+    device::Identity,
     engine::{Viewer, ViewerMode},
     input::InputQueue,
     ports::{Controller, Endpoint},
@@ -54,12 +54,7 @@ impl Controller for Probe {
     fn sign(&self, _: &[u8]) -> Result<[u8; 64]> {
         Err(Error::Forbidden)
     }
-    fn input(&self, _: &mut Vec<u8>) -> Result<Option<Value>> {
-        self.input.take()
-    }
-    fn input_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
-        Some(self.input.signal())
-    }
+    fn input(&self) -> &InputQueue { &self.input }
     fn supports_av1(&self) -> bool {
         false
     }
@@ -116,8 +111,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if ready["peer"].as_str() != Some(identity.code.to_str()?) {
         return Err("host fixture did not authorize this probe identity".into());
     }
-    let (endpoint, key) =
-        parse_invitation(ready["invitation"].as_str().ok_or("missing invitation")?)?;
+    let mode = ViewerMode::direct(identity, ready["invitation"].as_str().ok_or("missing invitation")?)?;
     let coordinate = |name| -> std::result::Result<u32, Box<dyn std::error::Error>> {
         ready[name]
             .as_u64()
@@ -127,20 +121,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let (x, y) = (coordinate("x")?, coordinate("y")?);
     let probe = Arc::new(Probe::default());
-    let viewer = Viewer::new(
-        probe.clone(),
-        ViewerMode::Direct {
-            identity,
-            endpoint,
-            key,
-        },
-    )?;
+    let viewer = Viewer::new(probe.clone(), mode)?;
     let result = netgo_core::runtime().block_on(async {
         let worker = viewer.clone();
         let task = tokio::spawn(async move { worker.run().await });
         let outcome: std::result::Result<(), Box<dyn std::error::Error>> = async {
             let start = Instant::now();
-            while !probe.connected.load(Ordering::Acquire) {
+            while !probe.connected.load(Ordering::Acquire) || probe.frames.load(Ordering::Acquire) == 0 {
                 if task.is_finished() || start.elapsed() > Duration::from_secs(30) {
                     return Err(
                         format!("connection failed: {}", probe.status.lock().unwrap()).into(),
@@ -153,28 +140,45 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 {"type":"button", "button":1, "down":true},
                 {"type":"button", "button":1, "down":false},
                 {"type":"key", "code":135, "down":true, "extended":false},
-                {"type":"key", "code":135, "down":false, "extended":false}
+                {"type":"key", "code":135, "down":false, "extended":false},
+                {"type":"button", "button":2, "down":true},
+                {"type":"button", "button":2, "down":false},
+                {"type":"wheel", "delta":120, "horizontal":false},
+                {"type":"text", "text":"远", "id":1},
+                {"type":"key", "code":160, "down":true, "extended":false}
             ]))?;
             let sent = Instant::now();
+            let mut released = false;
+            let expected = ["move", "button", "button", "key", "key", "button", "button", "wheel", "text", "key", "key", "key"];
             loop {
                 {
                     let receipts = probe.receipts.lock().unwrap();
-                    if let Some(failed) = receipts.iter().find(|r| r["error"].is_string()) {
+                    if let Some(failed) = receipts.iter().find(|r| r["error"].is_string() || r["ignored"] == true) {
                         return Err(format!("input rejected: {failed}").into());
                     }
-                    if receipts.len() >= 5 {
+                    if receipts.len() == expected.len() - 2 && !released {
+                    // Release is an out-of-band interrupt with no success receipt.
+                    // F23 must arrive *after* the synthesized Shift-up, before disconnect.
+                    probe.input.push(json!({"type":"release"}))?;
+                    probe.input.push(json!([
+                        {"type":"key","code":134,"down":true,"extended":false},
+                        {"type":"key","code":134,"down":false,"extended":false}
+                    ]))?;
+                        released = true;
+                    }
+                    if receipts.len() >= expected.len() && probe.frames.load(Ordering::Relaxed) > 0 {
                         let types: Vec<_> = receipts
                             .iter()
                             .map(|r| r["type"].as_str().unwrap_or(""))
                             .collect();
-                        if types != ["move", "button", "button", "key", "key"] {
+                        if types != expected {
                             return Err(format!("unexpected receipts: {types:?}").into());
                         }
                         break;
                     }
                 }
                 if task.is_finished() || sent.elapsed() > Duration::from_secs(10) {
-                    return Err("timed out waiting for five input receipts".into());
+                    return Err("missing input receipts or video before disconnect/timeout".into());
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }

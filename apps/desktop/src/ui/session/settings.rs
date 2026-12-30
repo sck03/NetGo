@@ -8,7 +8,7 @@ impl SessionWindow {
             .map(|owner| owner.read(cx).view.picture.clone())
             .unwrap_or_default();
         let settings = picture.settings.as_ref();
-        let disabled = settings.is_none() || picture.pending;
+        let disabled = settings.is_none() || picture.pending || self.switching();
         v_flex()
             .p_2()
             .gap_2()
@@ -65,7 +65,7 @@ impl SessionWindow {
                                         display.width,
                                         display.height
                                     ))
-                                    .disabled(disabled)
+                                    .disabled(disabled || settings.display == id)
                                     .when(settings.display == id, |b| b.primary())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.release();

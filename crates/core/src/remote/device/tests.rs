@@ -30,6 +30,31 @@ impl DeviceStore for Storage {
 }
 
 #[test]
+fn invitations_reject_self_malformed_and_oversize_before_connecting() {
+    let local = Identity::new([1; 32]);
+    let peer = Identity::new([2; 32]);
+    for ip in ["192.0.2.1", "2001:db8::1"] {
+        let value = invitation(&peer, ip, 29991, "").unwrap();
+        let (endpoint, key) = local.destination(&value).unwrap();
+        assert_eq!(endpoint.ip().to_string(), ip);
+        assert_eq!(endpoint.port(), 29991);
+        assert_eq!(key, peer.key.verifying_key().to_bytes());
+        assert!(matches!(
+            peer.destination(&value),
+            Err(Error::Invalid("cannot_connect_this_device"))
+        ));
+        for invalid in [
+            value.replace("@29991@", "@0@"),
+            value.replace(ip, "hostname"),
+            format!("{value}@"),
+            value.replace("@29991@", &format!("@{}1@", "0".repeat(128))),
+        ] {
+            assert!(local.destination(&invalid).is_err());
+        }
+    }
+}
+
+#[test]
 fn failed_grant_or_resume_updates_restore_memory_storage_and_startup() {
     let storage = Arc::new(Storage::default());
     let device = Device {

@@ -72,8 +72,42 @@ struct Args {
     #[arg(long)]
     background: bool,
 }
-fn default_root(remote: bool) -> PathBuf {
-    let name = if remote { "NetGoRemote" } else { "NetGo" };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edition {
+    Full,
+    Remote,
+}
+
+impl Edition {
+    fn resolve(executable: &std::path::Path, remote_only: bool) -> Self {
+        let name = executable.file_stem().unwrap_or_default();
+        if remote_only
+            || name.eq_ignore_ascii_case("NetGoRemote")
+            || name.eq_ignore_ascii_case("netgo-remote")
+        {
+            Self::Remote
+        } else {
+            Self::Full
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Full => "NetGo",
+            Self::Remote => "NetGoRemote",
+        }
+    }
+
+    fn app_id(self) -> &'static str {
+        match self {
+            Self::Full => "org.netgo.client",
+            Self::Remote => "org.netgo.remote",
+        }
+    }
+}
+
+fn default_root(edition: Edition) -> PathBuf {
+    let name = edition.name();
     #[cfg(windows)]
     {
         PathBuf::from(std::env::var_os("APPDATA").unwrap_or_else(|| ".".into())).join(name)
@@ -96,18 +130,10 @@ fn default_root(remote: bool) -> PathBuf {
     }
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = Args::parse();
-    args.remote_only |= std::env::current_exe()
-        .ok()
-        .and_then(|path| {
-            path.file_stem()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
-        .is_some_and(|name| name == "NetGoRemote" || name == "netgo-remote");
-    let root = args
-        .data_dir
-        .unwrap_or_else(|| default_root(args.remote_only));
-    let runtime = runtime::Runtime::new(root, args.smoke)?;
+    let args = Args::parse();
+    let edition = Edition::resolve(&std::env::current_exe()?, args.remote_only);
+    let root = args.data_dir.unwrap_or_else(|| default_root(edition));
+    let runtime = runtime::Runtime::new(root, edition, args.smoke)?;
     let application = gpui_kit::application().with_assets(DesktopAssets);
     application.on_reopen(|cx| {
         if let Some(owner) = cx.try_global::<ApplicationOwner>() {
@@ -125,12 +151,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             KeyBinding::new("f11", ui::Fullscreen, None),
             KeyBinding::new("ctrl-l", ui::SearchDevices, Some("Workspace")),
             KeyBinding::new("cmd-l", ui::SearchDevices, Some("Workspace")),
-            KeyBinding::new("ctrl-shift-t", ui::ShowTransfers, None),
-            KeyBinding::new("ctrl-shift-escape", ui::ReleaseKeys, Some("Viewer")),
+            KeyBinding::new("ctrl-shift-t", ui::ShowTransfers, Some("Workspace")),
+            KeyBinding::new("ctrl-alt-shift-t", ui::ShowTransfers, Some("Viewer")),
+            KeyBinding::new("ctrl-alt-shift-z", ui::ReleaseKeys, Some("Viewer")),
             KeyBinding::new("cmd-w", ui::CloseViewer, Some("Viewer")),
             KeyBinding::new("alt-f4", ui::CloseViewer, Some("Viewer")),
-            KeyBinding::new("ctrl-q", ui::Quit, None),
-            KeyBinding::new("cmd-q", ui::Quit, None),
+            KeyBinding::new("ctrl-q", ui::Quit, Some("Workspace")),
+            KeyBinding::new("cmd-q", ui::Quit, Some("Workspace")),
         ]);
         let preferred = size(px(1080.), px(720.));
         let initial = cx
@@ -146,14 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let bounds = WindowBounds::centered(None, initial, cx);
         let opened = gpui_kit::open_window(
             WindowOptions {
-                app_id: Some(
-                    if args.remote_only {
-                        "org.netgo.remote"
-                    } else {
-                        "org.netgo.client"
-                    }
-                    .into(),
-                ),
+                app_id: Some(edition.app_id().into()),
                 window_bounds: Some(bounds),
                 window_min_size: Some(size(px(780.), px(520.))),
                 ..ui::window_options()
@@ -161,14 +181,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cx,
             move |window, cx| {
                 cx.new(|cx| {
-                    ui::Workspace::new(
-                        runtime,
-                        args.remote_only,
-                        args.resume_direct,
-                        args.background,
-                        window,
-                        cx,
-                    )
+                    ui::Workspace::new(runtime, args.resume_direct, args.background, window, cx)
                 })
             },
         );

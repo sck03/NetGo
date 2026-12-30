@@ -1,10 +1,21 @@
 use clap::{Parser, Subcommand};
+#[cfg(feature = "site")]
 use netgo_service::operations;
+#[cfg(feature = "site")]
+#[path = "netgoctl/site.rs"]
+mod site;
+
+const VPS: bool = !cfg!(feature = "site");
+const DEFAULT_CONFIG: &str = if VPS {
+    "/etc/netgo-vps/relay.json"
+} else {
+    "/etc/netgo/site.json"
+};
 use std::path::PathBuf;
 #[derive(Parser)]
 #[command(version, about = "NetGo Rust administration and deployment")]
 struct Args {
-    #[arg(long, default_value = "/etc/netgo/site.json")]
+    #[arg(long, default_value = DEFAULT_CONFIG)]
     config: PathBuf,
     #[command(subcommand)]
     command: Option<Command>,
@@ -12,32 +23,9 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     Menu,
-    Init {
-        #[arg(long, default_value = "/etc/netgo")]
-        root: PathBuf,
-        #[arg(long)]
-        host: String,
-        #[arg(long, default_value_t = 10443)]
-        port: u16,
-        #[arg(long, default_value = "NetGo")]
-        name: String,
-        #[arg(long)]
-        lan_interface: String,
-        #[arg(long)]
-        lan_cidr: String,
-    },
-    Admin {
-        #[arg(long, default_value = "admin")]
-        alias: String,
-    },
-    Export {
-        #[arg(long)]
-        output: PathBuf,
-    },
-    Password {
-        #[arg(long)]
-        user_id: String,
-    },
+    #[cfg(feature = "site")]
+    #[command(flatten)]
+    Site(site::Command),
     Doctor,
     Backup {
         #[arg(long)]
@@ -70,130 +58,20 @@ enum Command {
         #[arg(long)]
         vps: bool,
     },
-    Pair {
-        #[arg(long)]
-        host: std::net::IpAddr,
-        #[arg(long)]
-        shared443: bool,
-        #[arg(long)]
-        output: PathBuf,
-    },
     ImportVps {
         #[arg(long)]
         input: PathBuf,
         #[arg(long, default_value = "/etc/netgo-vps")]
         root: PathBuf,
     },
-    Bypass {
-        #[arg(long)]
-        gateway: std::net::Ipv4Addr,
-        #[arg(long,num_args=1..)]
-        dns: Vec<std::net::IpAddr>,
-        #[arg(long)]
-        fake_ip: Option<String>,
-        #[arg(long)]
-        disable: bool,
-    },
-    Candidate {
-        #[arg(long)]
-        id: String,
-        #[arg(long)]
-        address: String,
-        #[arg(long)]
-        remove: bool,
-    },
-    Certificate {
-        #[arg(long)]
-        certificate: PathBuf,
-        #[arg(long)]
-        key: PathBuf,
-    },
-    Acme {
-        #[arg(long)]
-        domain: String,
-        #[arg(long)]
-        email: String,
-        #[arg(long, default_value = "/opt/netgo/netgo-dns-hook")]
-        dns_hook: PathBuf,
-        #[arg(long)]
-        staging: bool,
-        #[arg(long)]
-        agree_terms: bool,
-    },
-    AcmeRenew,
-}
-fn password() -> Result<String, Box<dyn std::error::Error>> {
-    if let Ok(password) = std::env::var("NETGO_PASSWORD") {
-        return Ok(password);
-    }
-    Ok(rpassword::prompt_password("密码（至少 12 个字符）：")?)
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = Args::parse();
-    if is_vps() && args.config == std::path::Path::new("/etc/netgo/site.json") {
-        args.config = PathBuf::from("/etc/netgo-vps/relay.json");
-    }
+    let args = Args::parse();
     match args.command.unwrap_or(Command::Menu) {
-        Command::AcmeRenew => {
-            netgo_platform::runtime().block_on(netgo_service::certificates::renew(&args.config))?;
-        }
+        #[cfg(feature = "site")]
+        Command::Site(command) => site::run(command, &args.config)?,
         Command::Menu => menu(&args.config)?,
-        Command::Acme {
-            domain,
-            email,
-            dns_hook,
-            staging,
-            agree_terms,
-        } => {
-            netgo_platform::runtime().block_on(netgo_service::certificates::provision(
-                &args.config,
-                &domain,
-                &email,
-                &dns_hook,
-                staging,
-                agree_terms,
-            ))?;
-            println!("证书已保存，请重启服务并导出更新后的站点配置");
-        }
-        Command::Init {
-            root,
-            host,
-            port,
-            name,
-            lan_interface,
-            lan_cidr,
-        } => {
-            let path =
-                operations::initialize(&root, &host, port, &name, &lan_interface, &lan_cidr)?;
-            println!("{}", path.display());
-        }
-        Command::Admin { alias } => {
-            let service = operations::service(operations::load(&args.config)?)?;
-            service.initialize_admin(&alias, &password()?)?;
-            println!("管理员已创建");
-        }
-        Command::Export { output } => {
-            let config = operations::load(&args.config)?;
-            operations::private_write(&output, &serde_json::to_vec_pretty(&config.site)?)?;
-            println!("{}", output.display());
-        }
-        Command::Password { user_id } => {
-            let service = operations::service(operations::load(&args.config)?)?;
-            service.reset_password(&user_id, &password()?)?;
-            println!("密码已更新，旧凭据已撤销");
-        }
-        Command::Doctor => {
-            if is_vps() {
-                println!("{}", vps_doctor(&args.config));
-                return Ok(());
-            }
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&operations::doctor(&operations::load(
-                    &args.config
-                )?))?
-            );
-        }
+        Command::Doctor => doctor(&args.config)?,
         Command::Backup { output } => {
             netgo_service::deployment::backup(&args.config, &output)?;
             println!("{}", output.display());
@@ -205,7 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Command::Install { source, vps, plan } => {
-            let vps = vps || is_vps();
+            let vps = vps || VPS;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&netgo_service::deployment::install(
@@ -214,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Command::Uninstall { vps, purge, plan } => {
-            let vps = vps || is_vps();
+            let vps = vps || VPS;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&netgo_service::deployment::uninstall(
@@ -223,73 +101,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Command::Service { action, vps } => {
-            netgo_service::deployment::service(&action, vps || is_vps())?;
-        }
-        Command::Pair {
-            host,
-            shared443,
-            output,
-        } => {
-            netgo_service::deployment::pair(&args.config, host, shared443, &output)?;
-            println!(
-                "已生成 VPS 配对包 {}。请重启站点服务，再重新导出客户端配置。",
-                output.display()
-            );
+            netgo_service::deployment::service(&action, vps || VPS)?;
         }
         Command::ImportVps { input, root } => {
             netgo_service::deployment::import_vps(&input, &root)?;
             println!("VPS 配置已导入，请重启中继服务。");
-        }
-        Command::Bypass {
-            gateway,
-            dns,
-            fake_ip,
-            disable,
-        } => {
-            let mut config = operations::load(&args.config)?;
-            config.bypass = netgo_domain::Bypass {
-                enabled: !disable,
-                gateway: gateway.to_string(),
-                dns: dns.iter().map(ToString::to_string).collect(),
-                fake_ip_cidr: fake_ip,
-            };
-            config.site.internet_dns = if disable {
-                vec![]
-            } else {
-                config.bypass.dns.clone()
-            };
-            config.site.config_revision += 1;
-            netgo_service::deployment::write_config(&args.config, &config)?;
-            println!("旁路由配置已更新，请重启服务并重新导出站点");
-        }
-        Command::Candidate {
-            id,
-            address,
-            remove,
-        } => {
-            let mut config = operations::load(&args.config)?;
-            config
-                .site
-                .candidates
-                .retain(|candidate| candidate.id != id);
-            if !remove {
-                config.site.candidates.push(netgo_domain::Candidate {
-                    id,
-                    address,
-                    kind: "direct".into(),
-                });
-            }
-            config.site.config_revision += 1;
-            netgo_service::deployment::write_config(&args.config, &config)?;
-        }
-        Command::Certificate { certificate, key } => {
-            let mut config = operations::load(&args.config)?;
-            let pem = std::fs::read_to_string(&certificate)?;
-            config.tls_certificate = certificate;
-            config.tls_key = key;
-            config.site.ca = pem;
-            config.site.config_revision += 1;
-            netgo_service::deployment::write_config(&args.config, &config)?;
         }
     }
     Ok(())
@@ -305,17 +121,25 @@ fn line(label: &str) -> Result<String, Box<dyn std::error::Error>> {
     Ok(value.trim().into())
 }
 fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    let vps = is_vps();
+    let vps = VPS;
     loop {
+        if vps {
+            println!("\nNetGo 中继管理\n1) 启动服务\n2) 查看运行状态\n3) 导入节点配置");
+        } else {
+            println!(
+                "\nNetGo 站点管理\n1) 首次配置 / 启动服务\n2) 查看运行状态\n3) 配对 VPS\n4) 导出客户端站点\n5) 网络与证书设置"
+            );
+        }
         println!(
-            "\nNetGo 管理\n1) 首次配置 / 启动服务\n2) 查看运行状态\n3) 配对 VPS / 导入节点配置\n4) 导出客户端站点\n5) 网络与证书设置\n6) 诊断\n7) 备份\n8) 重启服务\n9) 卸载（保留数据）\n10) 更新程序\n11) 从备份恢复到新目录\n0) 退出"
+            "6) 诊断\n7) 备份\n8) 重启服务\n9) 卸载（保留数据）\n10) 更新程序\n11) 从备份恢复到新目录\n0) 退出"
         );
         let choice = line("选择")?;
         let operation = (|| -> Result<(), Box<dyn std::error::Error>> {
             match choice.as_str() {
                 "0" => return Ok(()),
                 "1" => {
-                    if !vps && !config_path.exists() {
+                    #[cfg(feature = "site")]
+                    if !config_path.exists() {
                         let host = line("LAN 服务端 IP")?;
                         let interface = line("LAN 网卡名称")?;
                         let cidr = line("LAN 网段，例如 192.168.1.0/24")?;
@@ -323,49 +147,41 @@ fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
                         let path =
                             operations::initialize(root, &host, 10443, "NetGo", &interface, &cidr)?;
                         let service = operations::service(operations::load(&path)?)?;
-                        service.initialize_admin("admin", &password()?)?;
+                        service.initialize_admin("admin", &site::password()?)?;
                     }
                     netgo_service::deployment::service("start", vps)?;
                 }
                 "2" => netgo_service::deployment::service("status", vps)?,
-                "3" => {
-                    if vps {
-                        netgo_service::deployment::import_vps(
-                            &PathBuf::from(line("配对包路径")?),
-                            &PathBuf::from("/etc/netgo-vps"),
-                        )?;
-                        println!("请重启中继服务以应用新配置。");
-                    } else {
-                        netgo_service::deployment::pair(
-                            config_path,
-                            line("VPS 公网 IP")?.parse()?,
-                            false,
-                            &PathBuf::from(line("输出配对包路径")?),
-                        )?;
-                        println!("请重启站点服务，再重新导出客户端配置。");
-                    }
+                "3" if vps => {
+                    netgo_service::deployment::import_vps(
+                        &PathBuf::from(line("配对包路径")?),
+                        config_path.parent().ok_or("无效配置目录")?,
+                    )?;
+                    println!("请重启中继服务以应用新配置。");
                 }
+                #[cfg(feature = "site")]
+                "3" => {
+                    netgo_service::deployment::pair(
+                        config_path,
+                        line("VPS 公网 IP")?.parse()?,
+                        false,
+                        &PathBuf::from(line("输出配对包路径")?),
+                    )?;
+                    println!("请重启站点服务，再重新导出客户端配置。");
+                }
+                #[cfg(feature = "site")]
                 "4" => {
-                    if vps {
-                        println!("客户端站点由 LAN 服务端导出。");
-                        return Ok(());
-                    }
                     let config = operations::load(config_path)?;
                     operations::private_write(
                         &PathBuf::from(line("输出站点文件路径")?),
                         &serde_json::to_vec_pretty(&config.site)?,
                     )?;
                 }
+                #[cfg(feature = "site")]
                 "5" => println!(
                     "使用 ng bypass、ng candidate 或 ng certificate 设置；详细参数见 --help。"
                 ),
-                "6" if vps => println!("{}", vps_doctor(config_path)),
-                "6" => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&operations::doctor(&operations::load(
-                        config_path
-                    )?))?
-                ),
+                "6" => doctor(config_path)?,
                 "7" => netgo_service::deployment::backup(
                     config_path,
                     &PathBuf::from(line("备份输出路径")?),
@@ -401,13 +217,15 @@ fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
     }
     Ok(())
 }
-fn is_vps() -> bool {
-    std::env::args().next().is_some_and(|name| {
-        std::path::Path::new(&name)
-            .file_name()
-            .is_some_and(|name| name == "ngv")
-    })
+fn doctor(config: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "site")]
+    let report = operations::doctor(&operations::load(config)?);
+    #[cfg(not(feature = "site"))]
+    let report = vps_doctor(config);
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
 }
+#[cfg(not(feature = "site"))]
 fn vps_doctor(config: &std::path::Path) -> serde_json::Value {
     let root = config
         .parent()
@@ -424,4 +242,20 @@ fn vps_doctor(config: &std::path::Path) -> serde_json::Value {
         })
         .collect();
     serde_json::json!({"version":netgo_domain::VERSION,"runtime":"rust-vps","checks":checks})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn administration_matches_package_role() {
+        let parse = |command| Args::try_parse_from(["netgoctl", command]);
+        let doctor = parse("doctor").unwrap();
+        assert_eq!(doctor.config, std::path::Path::new(DEFAULT_CONFIG));
+        assert_eq!(doctor.config.ends_with("relay.json"), VPS);
+        assert_eq!(parse("acme-renew").is_ok(), !VPS);
+        assert!(Args::try_parse_from(["netgoctl", "backup", "--output", "backup.zip"]).is_ok());
+        assert!(Args::try_parse_from(["netgoctl", "import-vps", "--input", "pair.zip"]).is_ok());
+    }
 }

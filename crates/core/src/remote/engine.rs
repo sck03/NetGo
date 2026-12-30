@@ -54,6 +54,16 @@ pub enum ViewerMode {
         host: String,
     },
 }
+impl ViewerMode {
+    pub fn direct(identity: Arc<Identity>, invitation: &str) -> Result<Self> {
+        let (endpoint, key) = identity.destination(invitation)?;
+        Ok(Self::Direct {
+            identity,
+            endpoint,
+            key,
+        })
+    }
+}
 #[derive(Clone)]
 pub enum HostMode {
     Direct {

@@ -17,6 +17,50 @@ impl Workspace {
             .map_err(|_| "无法自动选择地址，请填写本机 IP".into())
     }
 
+    pub(super) fn share_ready(&self) -> bool {
+        self.sharing.is_some() && self.sharing_state.status == "remote_host_ready"
+    }
+
+    pub(super) fn can_copy_invitation(&self) -> bool {
+        self.share_ready()
+            && !self.site_share
+            && !self.sharing_state.capturing
+            && self.sharing_state.consent.is_none()
+    }
+
+    pub(super) fn share_label(&self) -> &'static str {
+        if self.sharing.is_none() {
+            "本机未共享"
+        } else if self.sharing_state.capturing {
+            "正在共享本机画面"
+        } else if self.sharing_state.consent.is_some() {
+            "有连接请求待确认"
+        } else if self.share_ready() {
+            "共享已开启，等待连接"
+        } else {
+            "正在准备共享"
+        }
+    }
+
+    pub(super) fn copy_invitation(&mut self, cx: &mut Context<Self>) {
+        if !self.can_copy_invitation() {
+            return;
+        }
+        self.message = match netgo_core::remote::device::invitation(
+            &self.runtime.device.identity,
+            &self.shared_address,
+            29991,
+            "",
+        ) {
+            Ok(invitation) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(invitation));
+                "已复制连接邀请".into()
+            }
+            Err(error) => human(&error.to_string()),
+        };
+        cx.notify();
+    }
+
     pub(super) fn start_sharing(&mut self, cx: &mut Context<Self>) {
         if self.sharing.is_some() {
             return;
@@ -206,7 +250,6 @@ impl Workspace {
     pub(super) fn sharing_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, _, _, _, muted) = self.colors();
         let active = self.sharing.is_some();
-        let ready = active && self.sharing_state.status == "remote_host_ready";
         v_flex()
             .gap_5()
             .child(
@@ -215,15 +258,13 @@ impl Workspace {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if ready {
-                                "正在共享这台电脑"
-                            } else if active {
-                                "正在准备共享…"
+                            .child(if active {
+                                self.share_label()
                             } else {
                                 "选择共享方式"
                             }),
                     )
-                    .when(!self.remote_only && !active, |v| {
+                    .when(!self.runtime.remote_only() && !active, |v| {
                         v.child(h_flex().gap_2().children(
                             [(false, "直连邀请"), (true, "通过站点")].into_iter().map(
                                 |(site, label)| {
@@ -301,37 +342,20 @@ impl Workspace {
                                         ),
                                 )
                             })
-                            .when(ready && !self.site_share, |v| {
+                            .when(self.can_copy_invitation(), |v| {
                                 v.child(
                                     Button::new("copy-invitation")
                                         .primary()
                                         .label("复制邀请")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            match netgo_core::remote::device::invitation(
-                                                &this.runtime.device.identity,
-                                                &this.shared_address,
-                                                29991,
-                                                "",
-                                            ) {
-                                                Ok(value) => {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(value),
-                                                    );
-                                                    this.message = "已复制连接邀请".into();
-                                                }
-                                                Err(err) => this.message = human(&err.to_string()),
-                                            }
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.copy_invitation(cx)),
+                                        ),
                                 )
                             })
                             .when(active, |v| {
                                 v.child(Button::new("stop").danger().label("停止共享").on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        this.sharing.take();
-                                        this.sharing_state = SessionState::default();
-                                        this.unattended = false;
-                                        cx.notify();
+                                        this.stop_sharing(cx);
                                     }),
                                 ))
                             }),

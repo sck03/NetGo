@@ -24,7 +24,7 @@ use gpui_kit::{
     component::{
         button::*,
         checkbox::Checkbox,
-        input::{Input, InputState},
+        input::{Input, InputEvent, InputState},
         *,
     },
     prelude::*,
@@ -57,7 +57,6 @@ enum Page {
 }
 pub struct Workspace {
     runtime: Arc<Runtime>,
-    remote_only: bool,
     page: Page,
     dark: bool,
     message: String,
@@ -126,12 +125,12 @@ fn input_state(
 impl Workspace {
     pub fn new(
         runtime: Arc<Runtime>,
-        remote_only: bool,
         resume: bool,
         background: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let remote_only = runtime.remote_only();
         set_theme(is_dark(window.appearance()), Some(window), cx);
         window.set_window_title(caption::workspace_title(remote_only));
         let host_filter = input_state(window, cx, "搜索站点内的设备名称、系统或编号", false);
@@ -141,6 +140,16 @@ impl Workspace {
         .detach();
         let invitation = input_state(window, cx, "粘贴远程设备的邀请", false);
         cx.observe(&invitation, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&invitation, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. })
+                && this.page == Page::Devices
+                && this.viewer.is_none()
+                && this.invitation_target(cx).is_some_and(|r| r.is_ok())
+            {
+                this.start_view(None, cx);
+            }
+        })
+        .detach();
         let mut this = Self {
             host_filter,
             reset_filter: false,
@@ -152,7 +161,6 @@ impl Workspace {
             viewer_window: None,
             view: viewer::ViewerPresentation::default(),
             runtime,
-            remote_only,
             page: Page::Devices,
             dark: is_dark(window.appearance()),
             message: String::new(),

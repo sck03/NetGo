@@ -1,7 +1,7 @@
 //! Direct and site viewers use the same authorization, input and playback paths.
 use super::*;
 use netgo_core::remote::{
-    device::{Identity, parse_invitation},
+    device::Identity,
     engine::{Viewer, ViewerMode},
     files,
     input::{self, InputQueue},
@@ -85,6 +85,9 @@ impl Endpoint for Callbacks {
 
 impl Controller for Callbacks {
     fn event(&self, value: &Value) {
+        if !input::visible_receipt(value) {
+            return;
+        }
         let _ = self.java.call(|env, object| {
             let bytes = env.byte_array_from_slice(value.to_string().as_bytes())?;
             env.call_method(
@@ -116,11 +119,8 @@ impl Controller for Callbacks {
             .and_then(|bytes| bytes.try_into().ok())
             .ok_or(Error::Forbidden)
     }
-    fn input(&self, _: &mut Vec<u8>) -> Result<Option<Value>> {
-        self.input.take()
-    }
-    fn input_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
-        Some(self.input.signal())
+    fn input(&self) -> &InputQueue {
+        &self.input
     }
     fn supports_av1(&self) -> bool {
         self.java
@@ -214,14 +214,10 @@ extern "system" fn Java_org_netgo_client_NativeRemote_startNative(
             let Some(identity) = IDENTITY.get().cloned() else {
                 return Ok(0);
             };
-            let Ok((endpoint, key)) = parse_invitation(&host) else {
+            let Ok(mode) = ViewerMode::direct(identity, &host) else {
                 return Ok(0);
             };
-            ViewerMode::Direct {
-                identity,
-                endpoint,
-                key,
-            }
+            mode
         } else {
             ViewerMode::Site { site, host }
         };
@@ -348,9 +344,13 @@ extern "system" fn Java_org_netgo_client_NativeRemote_00024Companion_invitationA
     invitation: JString,
 ) -> JString<'a> {
     env.with_env(|env| -> JniResult<_> {
-        match parse_invitation(&invitation.try_to_string(env)?) {
-            Ok((address, _)) => env.new_string(address.ip().to_string()),
-            Err(_) => Ok(JString::default()),
+        let value = invitation.try_to_string(env)?;
+        match IDENTITY
+            .get()
+            .and_then(|identity| identity.destination(&value).ok())
+        {
+            Some((address, _)) => env.new_string(address.ip().to_string()),
+            None => Ok(JString::default()),
         }
     })
     .resolve::<ThrowRuntimeExAndDefault>()

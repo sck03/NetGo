@@ -46,33 +46,3 @@ pub unsafe extern "C" fn ng_remote_input_push(
     })();
     if result.is_ok() { 0 } else { -1 }
 }
-/// # Safety
-/// Borrow a live queue. Supply `capacity` writable bytes in `out` and a separate
-/// writable `length` slot.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ng_remote_input_read(
-    input: *mut InputQueue,
-    out: *mut c_char,
-    capacity: usize,
-    length: *mut usize,
-) -> i32 {
-    if length.is_null() {
-        return -1;
-    }
-    unsafe { *length = 0 };
-    if out.is_null() || capacity < input::BATCH_LIMIT {
-        return -1;
-    }
-    let result = (|| -> Result<Option<Vec<u8>>> {
-        let input = unsafe { input.as_ref() }.ok_or(Error::Invalid("invalid_input_handle"))?;
-        input
-            .take()?
-            .map(|value| serde_json::to_vec(&value).map_err(Into::into))
-            .transpose()
-    })();
-    match result {
-        Ok(Some(bytes)) => unsafe { output(out, capacity, length, &bytes, false) },
-        Ok(None) => 0,
-        Err(_) => -1,
-    }
-}

@@ -25,6 +25,7 @@ impl netgo_core::remote::device::DeviceStore for DeviceStore {
 }
 impl Runtime {
     pub fn start_network(&self) -> Result<()> {
+        let agent = self.network_agent()?;
         let executable = std::env::current_exe()?
             .parent()
             .ok_or(Error::Invalid("invalid_application_path"))?
@@ -49,8 +50,8 @@ impl Runtime {
             let args: Vec<_> = format!(
                 "--root \"{}\" --endpoint \"{}\" --token-file \"{}\"\0",
                 self.root.join("network").display(),
-                self.agent.endpoint,
-                self.agent.token_file.display()
+                agent.endpoint,
+                agent.token_file.display()
             )
             .encode_utf16()
             .collect();
@@ -79,8 +80,8 @@ impl Runtime {
                 "{} --root {} --endpoint {} --token-file {} --owner-uid {} >/dev/null 2>&1 &",
                 quote(&executable.to_string_lossy()),
                 quote(&root.to_string_lossy()),
-                quote(&self.agent.endpoint),
-                quote(&self.agent.token_file.to_string_lossy()),
+                quote(&agent.endpoint),
+                quote(&agent.token_file.to_string_lossy()),
                 owner
             );
             let script = format!(
@@ -101,9 +102,9 @@ impl Runtime {
                     "--root",
                     &format!("/var/lib/netgo/client/{owner}"),
                     "--endpoint",
-                    &self.agent.endpoint,
+                    &agent.endpoint,
                     "--token-file",
-                    &self.agent.token_file.to_string_lossy(),
+                    &agent.token_file.to_string_lossy(),
                     "--owner-uid",
                     &owner.to_string(),
                 ])

@@ -333,11 +333,34 @@ pub fn command_valid(command: &Value) -> bool {
         }
         "clipboard.set" => command["text"]
             .as_str()
-            .is_some_and(|v| v.len() <= 8192 && !v.contains('\0')),
+            .is_some_and(super::input::valid_text),
         "file.list" => command
             .get("after")
             .is_none_or(|v| v.as_str().is_some_and(|s| s.is_empty() || valid_name(s))),
         "clipboard.get" | "cancel" => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_requires_nonempty_bounded_utf8() {
+        for text in [
+            "".to_owned(),
+            "a\0b".into(),
+            "é".repeat(super::super::input::TEXT_LIMIT / 2 + 1),
+        ] {
+            assert!(!command_valid(
+                &json!({"action":"clipboard.set","text":text})
+            ));
+        }
+        assert!(!command_valid(&json!({"action":"clipboard.set"})));
+        assert!(command_valid(
+            &json!({"action":"clipboard.set","text":"é".repeat(super::super::input::TEXT_LIMIT / 2)})
+        ));
+        assert!(command_valid(&json!({"action":"clipboard.get"})));
     }
 }

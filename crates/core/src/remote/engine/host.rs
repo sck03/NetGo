@@ -183,7 +183,9 @@ impl Host {
         gate.set(0, 0);
         gate.stop.cancel();
         tokio::task::block_in_place(|| {
-            self.options.release();
+            if self.options.release().is_err() {
+                self.options.status("remote_input_unavailable");
+            }
             self.options.close();
         });
         result
@@ -197,7 +199,11 @@ impl Host {
         mut format: VideoFormat,
         boot: &str,
     ) -> Result<()> {
-        wire::send(&mut connection.stream, &format_message(format, &gate)?).await?;
+        wire::send(
+            &mut connection.stream,
+            &format_message(format, &gate, None)?,
+        )
+        .await?;
         if format.codec == Codec::Av1 {
             // Successful discovery is not a guarantee of decoder startup.
             // Negotiate the single fallback before any media is queued.
@@ -222,7 +228,11 @@ impl Host {
                     if !gate.allows(CAP_VIEW) {
                         return Err(Error::Cancelled);
                     }
-                    wire::send(&mut connection.stream, &format_message(format, &gate)?).await?;
+                    wire::send(
+                        &mut connection.stream,
+                        &format_message(format, &gate, None)?,
+                    )
+                    .await?;
                 }
                 _ => return Err(Error::Protocol),
             }
@@ -329,10 +339,10 @@ impl Host {
                             }
                             wire::INPUT => {
                                 let value = message.value()?;
-                                if configuration.is_some() {
+                                if configuration.is_some() && !automatic {
                                     if !input::valid_batch(&value["events"]) { return Err(Error::Protocol); }
                                     let receipts: Vec<_> = value["events"].as_array().expect("validated batch").iter()
-                                        .map(|event| input::receipt(event, Some("remote_input_interrupted"))).collect();
+                                        .map(input::interrupted).collect();
                                     channels.send_control(Message::json(wire::INPUT_RESULT, &json!(receipts))?).await?;
                                 } else if let Some(receipts) = inputs.enqueue(value)? {
                                     channels.send_control(Message::json(wire::INPUT_RESULT, &receipts)?).await?;
@@ -359,7 +369,8 @@ impl Host {
                                 requested_at = None;
                                 // Use the picture FIFO so no new format can overtake
                                 // fragments belonging to an already queued AV1 frame.
-                                channels.video.send_timeout(format_message(format, &gate)?, Duration::from_secs(3)).await
+                                let display = tokio::task::block_in_place(|| self.options.picture_settings())?.map(|s| s.display);
+                                channels.video.send_timeout(format_message(format, &gate, display)?, Duration::from_secs(3)).await
                                     .map_err(|_| Error::Unavailable("remote_transport_timeout"))?;
                                 settings = picture::send(self.options.as_ref(), &gate, &channels).await?;
                                 adaptive = picture::Adaptive::new(crate::clock::millis());
@@ -406,7 +417,7 @@ impl Host {
                         }
                         if configuration.is_none() && let Some(settings) = settings.as_ref().filter(|s| s.quality == 0)
                             && let Some(quality) = adaptive.next(crate::clock::millis(), settings.active_quality) {
-                            inputs.release();
+                        // Normalized coordinates still refer to the same display.
                             automatic = true;
                             configuration = Some(picture::start(self.options.clone(), gate.clone(), PictureConfig::default(), Some(quality)));
                         }
@@ -442,10 +453,10 @@ impl Host {
                                     permit.send(Message {kind: wire::AUDIO, body});
                                 }
                             }
-                            Capture::Format(w, h, fps) => {
+                            Capture::Format(w, h, fps, display) => {
                                 format = VideoFormat::new(w,h,fps,format.codec)?;
                                 needs_keyframe = true;
-                                channels.video.send_timeout(format_message(format, &gate)?, Duration::from_secs(3)).await
+                                channels.video.send_timeout(format_message(format, &gate, display)?, Duration::from_secs(3)).await
                                     .map_err(|_| Error::Unavailable("remote_transport_timeout"))?;
                             }
                             _ => break Err(Error::Invalid("remote_invalid_media")),
@@ -509,11 +520,12 @@ fn format_message(
         codec,
     }: VideoFormat,
     gate: &Gate,
+    display: Option<u64>,
 ) -> Result<Message> {
     Message::json(
         wire::ACCEPTED,
         &json!({
-            "width":width, "height":height, "fps":fps,"codec":codec,
+            "width":width, "height":height, "fps":fps,"codec":codec, "display":display,
             "capabilities":gate.caps.load(Ordering::Acquire), "input_clock_ms":crate::clock::millis()
         }),
     )
@@ -597,10 +609,16 @@ mod tests {
         }
         fn keyframe(&self) {}
         fn close(&self) {}
-        fn apply(&self, _: &Value, _: Allowed) -> Result<bool> {
+        fn apply(
+            &self,
+            _: &netgo_domain::RemoteInput,
+            _: Allowed,
+        ) -> Result<netgo_domain::InputOutcome> {
             unreachable!()
         }
-        fn release(&self) {}
+        fn release(&self) -> Result<()> {
+            Ok(())
+        }
         fn clipboard(&self, _: Option<&str>, _: Allowed) -> Result<String> {
             unreachable!()
         }

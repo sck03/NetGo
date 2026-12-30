@@ -1,4 +1,5 @@
 //! UI-independent session ownership. Sessions publish state through a watch channel.
+use crate::Edition;
 use netgo_core::{
     client::ClientRequest,
     remote::{
@@ -10,7 +11,7 @@ use netgo_core::{
     rpc::AgentClient,
     vault::{NativeVault, Vault},
 };
-use netgo_domain::{CAP_VIEW, Error, Result, crypto};
+use netgo_domain::{CAP_AUDIO, CAP_VIEW, Error, Result, crypto};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -24,10 +25,20 @@ use tokio::sync::watch;
 
 mod frames;
 use frames::Frames;
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum SoundState {
+    #[default]
+    On,
+    Muted,
+    Unavailable,
+}
+
 #[derive(Clone, Default)]
 pub struct SessionState {
     pub status: String,
     pub capabilities: u32,
+    pub capturing: bool,
+    pub sound: SoundState,
     pub input_error: String,
     pub finished: bool,
     pub consent: Option<(u64, String, u32, u64)>,
@@ -40,7 +51,12 @@ impl SessionState {
         let error = match value["error"].as_str().filter(|error| !error.is_empty()) {
             Some(error) => error,
             // Releasing held input does not prove that the failed action worked.
-            None if value["done"] == true && value["type"] != "release" => "",
+            None if value["done"] == true
+                && value["type"] != "release"
+                && value["ignored"] != true =>
+            {
+                ""
+            }
             None => return false,
         };
         if self.input_error == error {
@@ -67,12 +83,12 @@ pub struct ShareSettings {
 use platform::{DeviceStore, MemoryVault, hostname};
 pub struct Runtime {
     pub root: PathBuf,
-    pub agent: AgentClient,
+    agent: Option<AgentClient>,
     pub device: Arc<Device>,
     _store: Arc<DeviceStore>,
 }
 impl Runtime {
-    pub fn new(root: PathBuf, smoke: bool) -> Result<Arc<Self>> {
+    pub fn new(root: PathBuf, edition: Edition, smoke: bool) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&root)?;
         let vault: Arc<dyn Vault> = if smoke {
             Arc::new(MemoryVault::default())
@@ -81,22 +97,32 @@ impl Runtime {
         };
         let store = Arc::new(DeviceStore {
             vault,
-            startup: startup::LoginStartup::new(&root, smoke)?,
+            startup: startup::LoginStartup::new(&root, edition, smoke)?,
             smoke,
         });
         let device = Arc::new(Device::new(store.clone())?);
         Ok(Arc::new(Self {
-            agent: AgentClient {
+            agent: (edition == Edition::Full).then(|| AgentClient {
                 endpoint: netgo_core::rpc::endpoint(&root),
                 token_file: root.join("agent.token"),
-            },
+            }),
             root,
             device,
             _store: store,
         }))
     }
+    pub fn remote_only(&self) -> bool {
+        self.agent.is_none()
+    }
+
+    fn network_agent(&self) -> Result<&AgentClient> {
+        self.agent
+            .as_ref()
+            .ok_or(Error::Unavailable("network_service_unavailable"))
+    }
+
     pub async fn execute_request(&self, request: ClientRequest) -> Result<Value> {
-        self.agent.execute_request(request).await
+        self.network_agent()?.execute_request(request).await
     }
     pub fn device_code(&self) -> String {
         self.device.identity.code.to_str().unwrap_or("").into()
@@ -122,6 +148,7 @@ impl Runtime {
             stop: AtomicBool::new(false),
             state,
             frames: Arc::new(Frames::default()),
+            audio: Mutex::default(),
             input: InputQueue::default(),
             events: Mutex::default(),
             access: Mutex::default(),
@@ -139,15 +166,7 @@ impl Runtime {
         let mode = if let Some((site, host)) = site {
             ViewerMode::Site { site, host }
         } else {
-            let (endpoint, key) = netgo_core::remote::device::parse_invitation(invitation)?;
-            if key == self.device.identity.key.verifying_key().to_bytes() {
-                return Err(Error::Invalid("cannot_connect_this_device"));
-            }
-            ViewerMode::Direct {
-                identity: self.device.identity.clone(),
-                endpoint,
-                key,
-            }
+            ViewerMode::direct(self.device.identity.clone(), invitation)?
         };
         let viewer = Viewer::new(options, mode)?;
         let worker = viewer.clone();
@@ -243,12 +262,58 @@ pub struct Context {
     pub stop: AtomicBool,
     pub state: watch::Sender<SessionState>,
     pub frames: Arc<Frames>,
+    audio: Mutex<netgo_media::AudioOutput>,
     pub input: InputQueue,
     events: Mutex<VecDeque<Value>>,
     access: Mutex<AccessRequest>,
     decision: std::sync::Condvar,
 }
 impl Context {
+    pub fn toggle_audio(&self) {
+        if let Ok(mut output) = self.audio.lock() {
+            self.state.send_if_modified(|state| {
+                if state.capabilities & CAP_AUDIO == 0 || self.stop.load(Ordering::Acquire) {
+                    return false;
+                }
+                output.mute();
+                state.sound = if state.sound == SoundState::On {
+                    SoundState::Muted
+                } else {
+                    SoundState::On
+                };
+                true
+            });
+        }
+    }
+
+    fn stop_audio(&self) {
+        if let Ok(mut output) = self.audio.lock() {
+            output.mute();
+        }
+    }
+
+    // Packet arrival and the session tick both observe asynchronous device failures.
+    // Retry only after the user explicitly asks, avoiding an open loop on a missing device.
+    fn play_audio(&self, packet: Option<Vec<u8>>) {
+        let Ok(mut output) = self.audio.lock() else {
+            return;
+        };
+        {
+            let state = self.state.borrow();
+            if self.stop.load(Ordering::Acquire)
+                || state.capabilities & CAP_AUDIO == 0
+                || state.sound != SoundState::On
+            {
+                return;
+            }
+        }
+        if !output.available() || packet.is_some_and(|bytes| output.push(bytes).is_err()) {
+            output.mute();
+            self.state
+                .send_modify(|state| state.sound = SoundState::Unavailable);
+        }
+    }
+
     pub fn decide(&self, id: u64, caps: u32, days: u32) {
         if let Ok(mut access) = self.access.lock()
             && access.id == id
@@ -277,6 +342,7 @@ impl Context {
     }
     fn finish(&self, result: Result<()>) {
         self.stop.store(true, Ordering::Release);
+        self.stop_audio();
         self.state.send_modify(|state| {
             state.finished = true;
             state.consent = None;
@@ -322,6 +388,7 @@ impl RemoteJob {
             self.context.stop.store(true, Ordering::Release);
             self.context.decision.notify_all();
         }
+        self.context.stop_audio();
         match &self.owner {
             Owner::Viewer(viewer) => viewer.stop.cancel(),
             Owner::Host(host) => {
@@ -359,6 +426,9 @@ mod lifecycle_tests {
         })));
         assert_eq!(state.input_error, "remote_input_denied");
         assert!(!state.input_result(&json!({"action":"input", "type":"release", "done":true})));
+        assert!(!state.input_result(
+            &json!({"action":"input", "type":"button", "done":true, "ignored":true})
+        ));
         assert!(!state.input_result(&json!({"action":"video.stats", "done":true})));
         assert_eq!(state.input_error, "remote_input_denied");
         assert!(state.input_result(&json!({"action":"input", "type":"button", "done":true})));
@@ -370,7 +440,7 @@ mod lifecycle_tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.cache/tests/desktop-lifecycle")
             .join(std::process::id().to_string());
-        let runtime = Runtime::new(root.clone(), true).unwrap();
+        let runtime = Runtime::new(root.clone(), Edition::Full, true).unwrap();
         let context = runtime.context(None);
         let worker = context.clone();
         let (completed, received) = std::sync::mpsc::channel();

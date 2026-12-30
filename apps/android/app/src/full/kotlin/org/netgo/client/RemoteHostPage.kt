@@ -30,7 +30,7 @@ data class RemoteHost(
     private val consent get() = when (requireConsent) { true -> "需本机确认"; false -> "授权免确认"; null -> "确认方式未知" }
     val ready get() = status == "ready" && capabilities and ClientContract.view != 0 && connectError.isEmpty()
     val availability get() = if (connectError.isNotEmpty()) remoteAccessMessage(connectError) else when (status) {
-        "ready" -> "可连接"; "busy" -> "正在使用"; "offline" -> "主机失联"; "vpn_disconnected" -> "VPN 未连接"; "disabled" -> "共享已关闭"; else -> "状态未知"
+        "ready" -> if (ready) "可连接" else "未获观看权限"; "busy" -> "正在使用"; "offline" -> "主机失联"; "vpn_disconnected" -> "VPN 未连接"; "disabled" -> "共享已关闭"; else -> "状态未知"
     }
     val details get() = "$availability · $consent · " + if (desktopScope == "logged_in_user") "已登录用户桌面" else "桌面范围未知"
     val label get() = "$name · $details"

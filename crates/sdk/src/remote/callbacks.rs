@@ -5,7 +5,7 @@ pub use device::DeviceOptions;
 use netgo_domain::{Error, Result};
 use serde_json::Value;
 use std::ffi::{CStr, CString, c_char, c_void};
-pub const CLIENT_ABI: u32 = 5;
+pub const CLIENT_ABI: u32 = 6;
 pub const HOST_ABI: u32 = 7;
 pub const DEVICE_ABI: u32 = 1;
 pub type Active = unsafe extern "C" fn(*mut c_void) -> i32;
@@ -52,7 +52,7 @@ pub struct ClientOptions {
     pub active: Option<Active>,
     pub control: Option<Control>,
     pub sign: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut u8) -> i32>,
-    pub input: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, usize, *mut usize) -> i32>,
+    pub input_queue: *mut crate::remote::input::InputQueue,
     pub format: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32) -> i32>,
     pub video: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, i64) -> i32>,
     pub audio: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32>,

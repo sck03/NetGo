@@ -108,9 +108,8 @@ impl Viewer {
                 Ok(Some((old.capabilities, until, fresh.ticket, old.sequence)))
             }));
         }
-        let input_signal = self.options.input_signal();
-        let period = if input_signal.is_some() { 100 } else { 20 };
-        let mut ticker = tokio::time::interval(Duration::from_millis(period));
+        let input_signal = self.options.input().signal();
+        let mut ticker = tokio::time::interval(Duration::from_millis(100));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_rx = crate::clock::millis();
         let mut playback = playback::Playback::new(last_rx, format);
@@ -122,12 +121,7 @@ impl Viewer {
                     _ = self.commands.notified() => {
                         self.dispatch_commands(&commands_tx, &channels).await?;
                     },
-                    _ = async {
-                        match &input_signal {
-                            Some(signal) => signal.notified().await,
-                            None => std::future::pending().await,
-                        }
-                    } => {
+                    _ = input_signal.notified() => {
                         if self.gate.allows(CAP_INPUT) {
                             input.send(self, &channels, crate::clock::millis()).await?;
                         }
@@ -271,6 +265,9 @@ impl Viewer {
         }
         if self.gate.renew(caps, until)? {
             let effective = self.gate.caps.load(Ordering::Acquire);
+            if effective & CAP_INPUT == 0 {
+                self.options.input().clear();
+            }
             self.jobs.restrict(effective)?;
             self.options
                 .event(&json!({"action":"session.permissions","capabilities":effective}));
@@ -288,6 +285,12 @@ impl Viewer {
             self.gate.deadline.load(Ordering::Acquire),
         )?;
         let caps = self.gate.caps.load(Ordering::Acquire);
+        // Only this ordered marker identifies the decoder which can publish
+        // the requested display. SETTINGS can overtake old video fragments.
+        if let Some(id) = value["display"].as_u64() {
+            self.options
+                .event(&json!({"action":"session.display","display":id}));
+        }
         tokio::task::block_in_place(|| {
             self.options
                 .format(format.width, format.height, format.fps, caps, codec)
@@ -326,7 +329,6 @@ impl InputClock {
 struct ControllerInput {
     clock: InputClock,
     sequence: u64,
-    buffer: Vec<u8>,
     ping: u8,
     sent: BTreeMap<u8, u64>,
     heartbeat: u64,
@@ -338,7 +340,6 @@ impl ControllerInput {
         Self {
             clock,
             sequence: 0,
-            buffer: vec![],
             ping: 0,
             sent: BTreeMap::new(),
             heartbeat: now,
@@ -378,10 +379,11 @@ impl ControllerInput {
     }
 
     async fn send(&mut self, viewer: &Viewer, channels: &Channels, now: u64) -> Result<()> {
-        let Some(events) = viewer.options.input(&mut self.buffer)? else {
+        let Some(events) = viewer.options.input().take()? else {
             return Ok(());
         };
-        if !input::valid_batch(&events) {
+        // InputQueue validates events and size before admission.
+        if events[0]["action"] == "input" {
             return viewer.receipts(&events);
         }
         if events

@@ -14,6 +14,15 @@ pub fn never(value: DateTime<Utc>) -> bool {
     value == zero_time()
 }
 
+#[derive(Debug, Serialize)]
+pub struct AuditEntry {
+    pub sequence: i64,
+    pub at: String,
+    pub actor: String,
+    pub action: String,
+    pub object: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct User {
     pub id: String,

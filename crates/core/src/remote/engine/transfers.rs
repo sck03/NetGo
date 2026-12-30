@@ -168,7 +168,11 @@ impl Progress<'_> {
             return Err(Error::Forbidden);
         }
         if !matches!(action, "upload" | "download") {
-            return rpc.call(command.clone(), &self.job.stop);
+            let response = rpc.call(command.clone(), &self.job.stop)?;
+            if action == "clipboard.get" {
+                input::clipboard_text(response["text"].as_str())?;
+            }
+            return Ok(response);
         }
         let token = crypto::id();
         let result = self.transfer(rpc, action == "upload", &token);

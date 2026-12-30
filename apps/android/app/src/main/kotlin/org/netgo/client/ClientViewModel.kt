@@ -6,13 +6,39 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 
-internal data class DirectRequest(val invite: String, val capabilities: Int)
+internal data class DirectRequest(val invite: String = "", val capabilities: Int = ClientContract.all)
 
 // Activity recreation retains only in-memory operations. Credentials are never
 // written into a Bundle/SavedStateHandle; process death requires a fresh login.
 internal open class ClientViewModel : ViewModel() {
     var pendingDirect by mutableStateOf<DirectRequest?>(null)
-    var directInvitation by mutableStateOf("")
+    var directPermissionDenied by mutableStateOf(false)
+        private set
+    var directDraft by mutableStateOf(DirectRequest())
+        private set
+    fun editDirect(request: DirectRequest) {
+        if (pendingDirect != null || remote != null) return
+        directDraft = request
+        directPermissionDenied = false
+    }
+
+    fun finishDirectPermission(context: Context, granted: Boolean) {
+        val request = pendingDirect ?: return
+        pendingDirect = null
+        if (request != directDraft || remote != null) return
+        directPermissionDenied = !granted
+        if (granted) openDirect(context, request)
+    }
+
+    var recentDirect by mutableStateOf(emptyList<DirectRequest>())
+        private set
+    fun clearRecentDirect() { recentDirect = emptyList() }
+
+    fun recordDirect(session: RemoteSessionState) {
+        if (session !== remote || !session.direct || session.phase != RemotePhase.CONNECTED) return
+        val entry = DirectRequest(session.host, session.requested)
+        recentDirect = listOf(entry) + recentDirect.filterNot { it.invite == entry.invite }.take(4)
+    }
     var lastTransfers by mutableStateOf<TransferQueue?>(null)
         private set
     var documentPickerActive = false
@@ -21,13 +47,13 @@ internal open class ClientViewModel : ViewModel() {
         private set
 
     protected fun openRemote(context: Context, site: String, host: String, capabilities: Int, control: SiteControl, platform: String) {
-        if (remote != null) return
-        pendingDirect = null
+        if (remote != null || pendingDirect != null) return
         remote = RemoteSessionState(context.applicationContext, site, host, capabilities, control, platform)
     }
 
     fun openDirect(context: Context, request: DirectRequest) {
-        if (remote != null || request.invite != directInvitation) return
+        if (remote != null || pendingDirect != null || request != directDraft) return
+        editDirect(DirectRequest())
         remote = RemoteSessionState(context.applicationContext, "", request.invite, request.capabilities)
     }
 

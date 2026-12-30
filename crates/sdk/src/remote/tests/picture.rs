@@ -65,11 +65,15 @@ impl Sharer for CaptureAdapter {
     fn close(&self) {
         self.inner.close();
     }
-    fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool> {
+    fn apply(
+        &self,
+        event: &netgo_domain::RemoteInput,
+        allowed: Allowed,
+    ) -> Result<netgo_domain::InputOutcome> {
         self.inner.apply(event, allowed)
     }
-    fn release(&self) {
-        self.inner.release();
+    fn release(&self) -> Result<()> {
+        self.inner.release()
     }
     fn clipboard(&self, text: Option<&str>, allowed: Allowed) -> Result<String> {
         self.inner.clipboard(text, allowed)

@@ -5,7 +5,7 @@ extension ClientModel {
         timer?.invalidate()
         timer = nil
         guard value else {
-            viewer.input(["type": "release"])
+            releaseInput()
             textInput.interrupt()
             return
         }

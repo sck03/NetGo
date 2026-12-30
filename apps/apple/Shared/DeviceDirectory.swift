@@ -9,7 +9,7 @@ struct DeviceDirectory: View {
     var body: some View {
         RemoteCard("我的设备") {
             HStack {
-                TextField("搜索本站设备名称或 ID", text: Binding(get: { directory.search }, set: directory.searchFor))
+                TextField("搜索名称、系统或编号", text: Binding(get: { directory.search }, set: directory.searchFor))
                     .textFieldStyle(.roundedBorder)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 if !directory.search.isEmpty {
@@ -21,7 +21,12 @@ struct DeviceDirectory: View {
             Picker("设备范围", selection: $directory.filter) {
                 ForEach(HostDirectory.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
-            Toggle("只看可连接", isOn: $directory.readyOnly)
+            HStack {
+                Text("已加载 \(directory.count) 台 · \(directory.readyCount) 台可连接")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                Toggle("只看可连接", isOn: $directory.readyOnly).fixedSize()
+            }
             let rows = directory.rows
             if !directory.error.isEmpty {
                 Label(directory.error, systemImage: "exclamationmark.triangle")
@@ -44,12 +49,8 @@ struct DeviceDirectory: View {
                 }
             }
             if directory.loading { ProgressView("正在加载设备…") }
-            HStack {
-                Text("显示 \(rows.count) / 已加载 \(directory.count)").font(.footnote).foregroundStyle(.secondary)
-                Spacer()
-                if directory.hasMore {
-                    Button("加载更多") { directory.load(more: true) }.disabled(directory.loading)
-                }
+            if directory.hasMore {
+                Button("加载更多设备") { directory.load(more: true) }.disabled(directory.loading)
             }
         }
         .onChange(of: wide && directory.selection == nil ? directory.rows.first : nil, initial: true) { _, host in
@@ -62,18 +63,23 @@ struct DeviceDirectory: View {
             Button {
                 directory.select(!wide && directory.selection == host ? nil : host)
             } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Image(systemName: "desktopcomputer").foregroundStyle(host.ready ? RemotePalette.accent : Color.secondary)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(host.name).font(.headline).foregroundStyle(.primary)
                         Text(host.stateLabel + " · " + host.policyLabel).font(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Image(systemName: directory.selection == host ? "chevron.up" : "chevron.down")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if wide {
+                        if directory.selection == host { Image(systemName: "checkmark.circle.fill").foregroundStyle(RemotePalette.accent) }
+                    } else {
+                        Image(systemName: directory.selection == host ? "chevron.up" : "chevron.down")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
+                .accessibilityAddTraits(directory.selection == host ? .isSelected : [])
             let favorite = directory.favorites.contains(host.id)
             Button {
                 directory.toggleFavorite(host)

@@ -3,7 +3,7 @@ import Foundation
 
 enum ClientContract {
     static let protocolVersion = 4
-    static let remoteWireVersion = 9
+    static let remoteWireVersion = 10
     static let maxHostSearchChars = 64
     static let maxRequestBytes = 65536
     static let maxProfileBytes = 1048576
@@ -24,6 +24,70 @@ enum ClientContract {
     static let knownStates: Set<String> = ["connected", "negotiating", "degraded", "configuring", "probing", "recovering", "authenticating", "disconnecting", "disconnected", "failed"]
     static let activeStates: Set<String> = ["connected", "negotiating", "degraded", "configuring", "recovering"]
     static let readyStates: Set<String> = ["connected", "degraded"]
+}
+
+enum KeyContract {
+    typealias Shortcut = (title: String, codes: [Int])
+    static let extendedKeys: Set<Int> = [33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 91, 92, 93, 111, 144, 163, 165]
+    static let macUnsupportedKeys: Set<Int> = [93, 108, 132, 133, 134, 135]
+    static let windowsQuick: [Shortcut] = [
+    ("显示桌面 · Win+D", [91, 68]),
+    ("窗口视图 · Win+Tab", [91, 9]),
+    ]
+    static let windowsSystem: [Shortcut] = [
+    ("切换窗口 · Alt+Tab", [164, 9]),
+    ("关闭窗口 · Alt+F4", [164, 115]),
+    ("任务管理器 · Ctrl+Shift+Esc", [162, 160, 27]),
+    ("恢复标签页 · Ctrl+Shift+T", [162, 160, 84]),
+    ("全屏 · F11", [122]),
+    ]
+    static let macQuick: [Shortcut] = [
+    ("显示桌面 · ⌘F3", [91, 114]),
+    ("窗口总览 · Ctrl+↑", [162, 38]),
+    ]
+    static let macSystem: [Shortcut] = [
+    ("切换应用 · ⌘Tab", [91, 9]),
+    ("关闭窗口 · ⌘W", [91, 87]),
+    ("强制退出面板 · ⌥⌘Esc", [164, 91, 27]),
+    ("恢复标签页 · ⇧⌘T", [160, 91, 84]),
+    ("全屏 · Ctrl+⌘F", [162, 91, 70]),
+    ]
+    static let linuxQuick: [Shortcut] = [
+    ("显示桌面 · Super+D", [91, 68]),
+    ("窗口视图 · Super", [91]),
+    ]
+    static let linuxSystem: [Shortcut] = [
+    ("切换窗口 · Alt+Tab", [164, 9]),
+    ("关闭窗口 · Alt+F4", [164, 115]),
+    ("恢复标签页 · Ctrl+Shift+T", [162, 160, 84]),
+    ("全屏 · F11", [122]),
+    ]
+    static let sharedEditing: [Shortcut] = [
+    ("全选 · Ctrl+A", [162, 65]),
+    ("复制 · Ctrl+C", [162, 67]),
+    ("粘贴 · Ctrl+V", [162, 86]),
+    ("撤销 · Ctrl+Z", [162, 90]),
+    ]
+    static let sharedMacEditing: [Shortcut] = [
+    ("全选 · ⌘A", [91, 65]),
+    ("复制 · ⌘C", [91, 67]),
+    ("粘贴 · ⌘V", [91, 86]),
+    ("撤销 · ⌘Z", [91, 90]),
+    ]
+    static let sharedSystem: [Shortcut] = [
+    ("切换大小写锁定 · Caps Lock", [20]),
+    ]
+    static let sharedNavigation: [Shortcut] = [
+    ("Esc", [27]),
+    ("Tab", [9]),
+    ("退格", [8]),
+    ("回车", [13]),
+    ("删除", [46]),
+    ("左", [37]),
+    ("上", [38]),
+    ("下", [40]),
+    ("右", [39]),
+    ]
 }
 
 struct PeerHealth: Decodable, Equatable {
@@ -144,7 +208,6 @@ func remoteAccessMessage(_ code: String) -> String {
     case "remote_decoder_backpressure": return "画面处理持续繁忙，连接已结束，请重试"
     case "remote_decoder_failed": return "无法解码远程画面，连接已结束"
     case "remote_decoder_unavailable": return "当前系统无法解码此远程画面"
-    case "remote_input_result_timeout": return "对方未返回输入结果，连接已结束。请检查远端后再重试"
     case "remote_access_disabled": return "此账号未启用远程桌面，请联系管理员调整远控限额"
     case "remote_session_limit": return "远控连接数已达上限，请先结束已有连接"
     case "remote_capacity_exceeded": return "远控服务暂时繁忙，请稍后重试"
@@ -169,6 +232,7 @@ func remoteAccessMessage(_ code: String) -> String {
     case "remote_files_unavailable": return "对方没有设置可用的交换目录"
     case "remote_invalid_path": return "文件位置不可用，请重新选择"
     case "remote_clipboard_failed": return "无法访问远程剪贴板"
+    case "remote_clipboard_invalid": return "剪贴板没有可传输的文字，原内容已保留"
     case "remote_clipboard_too_large": return "剪贴板文本过长，请分段发送"
     case "remote_clipboard_unavailable": return "对方暂不支持剪贴板"
     case "remote_input_interrupted": return "远程输入未送达，请重试"

@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_CLIENT_ABI 5u
+#define NG_REMOTE_CLIENT_ABI 6u
 enum { NG_REMOTE_H264 = 1, NG_REMOTE_AV1 = 2 };
 /* A request must include VIEW. Every additional capability is independent. */
 int32_t ng_remote_capabilities_valid(uint32_t capabilities);
@@ -32,14 +32,12 @@ size_t ng_remote_input_batch_limit(void);
 /* One event or an atomic bounded array (e.g. key down/up). Rejected input
  * remains the caller's responsibility; success means queued, not delivered. */
 int32_t ng_remote_input_push(ng_remote_input *input, const char *json, size_t size);
-/* capacity >= ng_remote_input_batch_limit(); zero length when idle, otherwise a JSON array without a trailing NUL. */
-int32_t ng_remote_input_read(ng_remote_input *input, char *output, size_t capacity, size_t *length);
 /* Control and active may run on the monitoring thread. Control calls are
  * serialized. Other callbacks run on the thread calling run; borrowed data
  * expires when the callback returns. Callbacks must not throw across this ABI.
  * control("CONTEXT", "", ...) returns the authenticated site/device snapshot.
  * sign signs the exact possession message using the existing device identity.
- * input writes a JSON array of events, or sets length to zero when idle.
+ * input_queue is required. A successful create shares the queue with the producer.
  * event with action "session.permissions" narrows capabilities without resetting video.
  * All IO callbacks must honor cancellation and a bounded deadline. DELETE is
  * final session cleanup: allow it after viewer cancellation with a separate
@@ -55,15 +53,18 @@ typedef struct ng_remote_client_options {
     int32_t (*control)(void *context, const char *method, const char *path, const char *body,
                        const char *idempotency, char *output, size_t capacity, size_t *length);
     int32_t (*sign)(void *context, const uint8_t *message, size_t size, uint8_t signature[64]);
-    int32_t (*input)(void *context, char *output, size_t capacity, size_t *length);
+    ng_remote_input *input_queue;
     int32_t (*format)(void *context, uint32_t width, uint32_t height, uint32_t fps, uint32_t capabilities, uint32_t codec);
     int32_t (*video)(void *context, const uint8_t *picture, size_t size, int64_t time_100ns);
     int32_t (*audio)(void *context, const uint8_t *pcm, size_t size);
     void (*status)(void *context, const char *code);
     /* Clipboard/list/progress/completion and input results, on the viewer worker.
-     * video.stats: fps (decoder accepts), kbps (received), rtt_ms (-1 unknown),
+     * video.stats: submitted_fps (decoder accepts), kbps (received), rtt_ms (-1 unknown),
      * recoveries (session total), summary (display text). Never transfer progress.
      * input: {action:"input",type:"text"|...,id?:uint,done:true,error?:code}.
+     * Successful move receipts are omitted. ignored denotes an unmatched up.
+     * skipped denotes a dependent event after an earlier failure in its group.
+     * session.display carries the ID bound to the next ordered format callback.
      * Text may supply a positive id; clear UI text only after its success result.
      * Interrupted input can be partial and must never be automatically replayed. */
     void (*event)(void *context, const char *json);

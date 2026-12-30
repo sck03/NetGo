@@ -9,13 +9,17 @@ struct ViewerPermissions: View {
         }
     }
     var body: some View {
-        DisclosureGroup(mask == ClientContract.view ? "本次权限 · 仅观看" : "本次权限 · 观看及 \(mask.nonzeroBitCount - 1) 项") {
-            option("键鼠与触控", ClientContract.input)
-            option("播放对方声音", ClientContract.audio)
-            option("文本剪贴板", ClientContract.clipboard)
-            option("上传文件", ClientContract.upload)
-            option("下载文件", ClientContract.download)
-            Button("恢复仅观看") { mask = ClientContract.view }.disabled(mask == ClientContract.view)
+        if available & ~ClientContract.view == 0 {
+            Text("此电脑仅允许观看").font(.footnote).foregroundStyle(.secondary)
+        } else {
+            DisclosureGroup(mask == ClientContract.view ? "本次权限 · 仅观看" : "本次权限 · 观看及 \(mask.nonzeroBitCount - 1) 项") {
+                option("键鼠与触控", ClientContract.input)
+                option("播放对方声音", ClientContract.audio)
+                option("文本剪贴板", ClientContract.clipboard)
+                option("上传文件", ClientContract.upload)
+                option("下载文件", ClientContract.download)
+                Button("恢复仅观看") { mask = ClientContract.view }.disabled(mask == ClientContract.view)
+            }
         }
     }
 }
@@ -23,8 +27,11 @@ struct ViewerPermissions: View {
 struct ClientDevices: View {
     @ObservedObject var model: ClientModel
     let openNetwork: () -> Void
-    @State private var invitation = ""
-    @State private var destination: String?
+    private var invitation: Binding<String> {
+        Binding(get: { model.directDraft.invite }, set: { text in
+            model.directDraft = .init(invite: String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(129)))
+        })
+    }
 
     var body: some View {
         GeometryReader { size in
@@ -47,13 +54,6 @@ struct ClientDevices: View {
             .contentMargins(.vertical, 12)
             .background(RemotePalette.canvas)
         }
-        .onChange(of: model.directDevice.code) { _, _ in validateInvitation() }
-        .onDisappear { model.directRequest = ClientContract.all }
-    }
-
-    private func validateInvitation() {
-        model.directRequest = ClientContract.all
-        destination = model.directDevice.destination(invitation.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     @ViewBuilder private var identityError: some View {
@@ -62,27 +62,54 @@ struct ClientDevices: View {
     }
 
     private var directPanel: some View {
-        RemoteCard("独立直连", subtitle: "输入对方提供的邀请，无需站点账号") {
+        let value = model.directDraft.invite
+        let destination = value.isEmpty ? nil : model.directDevice.destination(value)
+        return RemoteCard("连接远程电脑") {
             HStack {
-                TextField("粘贴直连邀请", text: $invitation)
+                TextField("粘贴对方的完整邀请", text: invitation)
                     .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .onChange(of: invitation) { _, _ in validateInvitation() }
                     .submitLabel(.go)
-                    .onSubmit { if destination != nil { model.viewDirect(invitation) } }
-                if !invitation.isEmpty { Button("清空") { invitation = "" } }
+                    .onSubmit { if destination != nil { model.viewDirect() } }
+                if !value.isEmpty {
+                    Button("清空", systemImage: "xmark.circle.fill") { model.directDraft = .init() }
+                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                }
             }
             if !model.directDevice.error.isEmpty { identityError }
             else if let destination {
-                Label(destination, systemImage: "link").textSelection(.enabled).font(.footnote)
-            } else if !invitation.isEmpty {
+                Label("连接目标  \(destination)", systemImage: "link").textSelection(.enabled)
+                ViewerPermissions(mask: $model.directDraft.permissions)
+                Button(action: model.viewDirect) {
+                    Label("连接远程桌面", systemImage: "arrow.right").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+            } else if !value.isEmpty {
                 Text("邀请无效，请粘贴另一台设备的完整邀请。").font(.footnote).foregroundStyle(.red)
+            } else {
+                Text("请对方在「共享本机」中开启共享并复制邀请，无需站点账号。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                recentDirect
             }
-            ViewerPermissions(mask: $model.directRequest).disabled(destination == nil)
-            Button { model.viewDirect(invitation) } label: {
-                Label("连接远程桌面", systemImage: "arrow.right").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent).controlSize(.large).disabled(destination == nil)
             if !model.viewerMessage.isEmpty { Text(model.viewerMessage).font(.footnote).textSelection(.enabled) }
+        }
+    }
+
+    @ViewBuilder private var recentDirect: some View {
+        if !model.recentDirect.isEmpty {
+            Divider()
+            HStack {
+                Text("最近直连 · 仅本次运行").font(.subheadline)
+                Spacer()
+                Button("清空记录") { model.recentDirect.removeAll() }.frame(minHeight: 44)
+            }
+            ForEach(model.recentDirect, id: \.invite) { item in
+                if let host = model.directDevice.destination(item.invite) {
+                    Button { model.directDraft = item } label: {
+                        Label("填入邀请  \(host)", systemImage: "desktopcomputer")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.bordered)
+                }
+            }
         }
     }
 

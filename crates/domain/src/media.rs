@@ -42,7 +42,9 @@ pub use settings::{PictureConfig, PictureDisplay, PictureSettings};
 pub enum Capture {
     Video(Vec<u8>),
     Audio(Vec<u8>),
-    Format(u32, u32, u32),
+    /// Display identity travels in the same FIFO as its video, separately
+    /// from the settings acknowledgement on the control channel.
+    Format(u32, u32, u32, Option<u64>),
 }
 
 /// Skip leading zeros, start codes and padding. Avoid allocating a table of offsets.

@@ -5,6 +5,26 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["site"]
+site = ["dep:argon2", "dep:rpassword", "dep:rust-embed", "dep:sysinfo"]
+
+[[bin]]
+name = "netgo-server"
+required-features = ["site"]
+
+[[bin]]
+name = "netgo-helper"
+required-features = ["site"]
+
+[[bin]]
+name = "netgo-ddns"
+required-features = ["site"]
+
+[[bin]]
+name = "netgo-dns-hook"
+required-features = ["site"]
+
 [dependencies]
 netgo-domain.workspace = true
 netgo-store.workspace = true
@@ -15,7 +35,7 @@ axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
-argon2.workspace = true
+argon2 = { workspace = true, optional = true }
 ed25519-dalek.workspace = true
 clap.workspace = true
 tracing.workspace = true
@@ -27,9 +47,9 @@ rcgen.workspace = true
 zeroize.workspace = true
 url.workspace = true
 libc.workspace = true
-rust-embed.workspace = true
-sysinfo.workspace = true
-rpassword.workspace = true
+rust-embed = { workspace = true, optional = true }
+sysinfo = { workspace = true, optional = true }
+rpassword = { workspace = true, optional = true }
 zip.workspace = true
 reqwest.workspace = true
 hyper = { workspace = true, features = ["server", "http2"] }

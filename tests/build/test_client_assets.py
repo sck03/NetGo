@@ -1,4 +1,5 @@
 """Check launchers and generated Xcode metadata without requiring a platform SDK."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -56,6 +57,31 @@ class ClientAssets(unittest.TestCase):
         with patch('urllib.request.urlopen', return_value=io.BytesIO(b'complete')):
             prepare['download']('https://example.invalid/native.zip', target)
         self.assertEqual(target.read_bytes(), b'complete')
+
+    def test_server_packages_build_only_their_role(self):
+        server = build['build_server']
+        for role, names, installer in (
+            ('vps', ['netgoctl', 'netgo-relay'], 'install-vps.sh'),
+            ('linux-server', ['netgoctl', 'netgo-server', 'netgo-helper', 'netgo-ddns', 'netgo-dns-hook'],
+             'install-server.sh'),
+        ):
+            commands, web_builds, copies = [], [], []
+            args = SimpleNamespace(target=role, arch='arm64', version='0.5.0')
+            with self.subTest(role=role), patch.dict(server.__globals__,
+                    run=lambda command, **_: commands.append(command),
+                    web=lambda: web_builds.append(role),
+                    package=lambda *_: nullcontext(self.output),
+                    copy=lambda src, dest: copies.append((src, dest))):
+                server(args)
+                self.assertEqual(web_builds, [] if role == 'vps' else [role])
+                self.assertEqual(len(commands), 1)
+                command = commands[0]
+                self.assertEqual(command[command.index('--profile') + 1], 'server')
+                self.assertEqual('--no-default-features' in command, role == 'vps')
+                self.assertEqual([command[i+1] for i, arg in enumerate(command) if arg == '--bin'], names)
+                self.assertEqual([dest.name for _, dest in copies], names + [installer])
+                for src, _ in copies[:-1]:
+                    self.assertEqual(src.parent.parts[-2:], ('aarch64-unknown-linux-musl', 'server'))
 
     def test_linux_launcher(self):
         for remote, app_id, binary in [(True, 'org.netgo.remote', 'netgo-remote'),

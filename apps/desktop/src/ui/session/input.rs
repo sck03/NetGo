@@ -17,7 +17,9 @@ impl ScrollAccumulator {
             *remainder = 0.;
             return 0;
         }
-        let distance = (*remainder - pixels * 3.).clamp(-1200., 1200.);
+        // The protocol is positive up/right. GPUI is positive up/left.
+        let signed = if horizontal { -pixels } else { pixels };
+        let distance = (*remainder + signed * 3.).clamp(-1200., 1200.);
         let amount = distance.trunc() as i32;
         *remainder = distance - amount as f32;
         amount
@@ -28,49 +30,80 @@ impl SessionWindow {
     pub(super) fn release(&mut self) {
         self.send_input(json!({"type":"release"}));
         self.modifiers = 0;
+        self.pressed.clear();
         self.buttons = 0;
         self.pointer = None;
         self.scroll = ScrollAccumulator::default();
     }
-    pub(super) fn send_input(&self, event: Value) {
-        if let Some(job) = self.session.upgrade()
-            && {
-                let caps = job.state.borrow().capabilities;
-                caps & CAP_INPUT != 0
-            }
-            && let Err(err) = job.input.push(event)
+    pub(super) fn send_input(&self, event: Value) -> bool {
+        let Some(job) = self.session.upgrade() else {
+            return false;
+        };
+        if job.state.borrow().capabilities & CAP_INPUT == 0
+            || (event["type"] != "release" && (job.frames.switching() || self.image.is_none()))
         {
-            job.report_input_error(err);
+            return false;
         }
+        if let Err(err) = job.input.push(event) {
+            job.report_input_error(err);
+            return false;
+        }
+        true
     }
-    pub(super) fn modifiers(&mut self, keys: &Modifiers) {
+    pub(super) fn modifier_events(&self, keys: &Modifiers) -> (u32, Vec<Value>) {
         let mut current = 0u32;
+        let mut events = Vec::new();
         // GPUI exposes aggregate modifiers. Use explicit left-side VKs and
         // mark the platform key extended, as mobile viewers do.
-        for (bit, pressed, code, extended) in [
-            (1, keys.control, 162, false),
-            (2, keys.alt, 164, false),
-            (4, keys.shift, 160, false),
-            (8, keys.platform, 91, true),
+        for (bit, pressed, code) in [
+            (1, keys.control, 162),
+            (2, keys.alt, 164),
+            (4, keys.shift, 160),
+            (8, keys.platform, 91),
         ] {
             if pressed {
                 current |= bit;
             }
             if (self.modifiers & bit != 0) != pressed {
-                self.send_input(
-                    json!({"type":"key","code":code,"down":pressed,"extended":extended}),
+                events.push(
+                    json!({"type":"key","code":code,"down":pressed,"extended":netgo_domain::input::EXTENDED_KEYS.contains(&code)}),
                 );
             }
         }
-        self.modifiers = current;
+        (current, events)
     }
-    pub(super) fn key(&mut self, event: &Keystroke, down: bool) {
-        let mut modifiers = event.modifiers;
-        modifiers.shift |= keys::unshifted(&event.key).is_some();
-        self.modifiers(&modifiers);
-        if let Some((code, extended)) = keys::keycode(&event.key) {
-            self.send_input(json!({"type":"key","code":code,"down":down,"extended":extended}));
+    pub(super) fn modifiers(&mut self, keys: &Modifiers) {
+        let (current, events) = self.modifier_events(keys);
+        if !events.is_empty() && self.send_input(events.into()) {
+            self.modifiers = current;
         }
+    }
+    pub(super) fn key(&mut self, event: &Keystroke, down: bool) -> bool {
+        let Some((code, extended)) = keys::keycode(&event.key) else {
+            return false;
+        };
+        if !down && !self.pressed.remove(&(code, extended)) {
+            return false;
+        }
+        if down && !self.remote_platform.supports(code) {
+            return false;
+        }
+        let mut modifiers = event.modifiers;
+        modifiers.shift |= down && keys::unshifted(&event.key).is_some();
+        let (current, mut events) = self.modifier_events(&modifiers);
+        let key = json!({"type":"key","code":code,"down":down,"extended":extended});
+        if down {
+            events.push(key);
+        } else {
+            events.insert(0, key);
+        }
+        if self.send_input(events.into()) {
+            self.modifiers = current;
+            if down {
+                self.pressed.insert((code, extended));
+            }
+        }
+        true
     }
     pub(super) fn coordinates(&self, position: Point<Pixels>) -> Option<(u32, u32)> {
         let (w, h) = self.frame_size;
@@ -85,11 +118,15 @@ impl SessionWindow {
         let scale = (width / w as f32).min(height / h as f32);
         let shown = (w as f32 * scale, h as f32 * scale);
         let offset = ((width - shown.0) / 2., (height - shown.1) / 2.);
-        if scale <= 0.
-            || x < offset.0
-            || y < offset.1
-            || x > offset.0 + shown.0
-            || y > offset.1 + shown.1
+        if !scale.is_finite()
+            || scale <= 0.
+            || !x.is_finite()
+            || !y.is_finite()
+            || (self.buttons == 0
+                && (x < offset.0
+                    || y < offset.1
+                    || x > offset.0 + shown.0
+                    || y > offset.1 + shown.1))
         {
             return None;
         }
@@ -103,7 +140,7 @@ impl SessionWindow {
     }
 
     fn send_text(&mut self, cx: &mut Context<Self>) {
-        if self.pending_text.is_some() {
+        if self.pending_text.is_some() || self.switching() || self.image.is_none() {
             return;
         }
         let Some(job) = self.session.upgrade() else {
@@ -193,7 +230,7 @@ impl SessionWindow {
                         } else {
                             "发送文字"
                         })
-                        .disabled(pending)
+                        .disabled(pending || self.switching() || self.image.is_none())
                         .on_click(cx.listener(|this, _, _, cx| this.send_text(cx))),
                 )
             })
@@ -202,13 +239,19 @@ impl SessionWindow {
                     Button::new("clipboard-send")
                         .label("发送剪贴板")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(text) =
-                                cx.read_from_clipboard().and_then(|item| item.text())
-                            {
-                                this.with_owner(cx, |owner, cx| {
-                                    owner.command(json!({"action":"clipboard.set","text":text}), cx)
-                                });
-                            }
+                            let text = cx.read_from_clipboard().and_then(|item| item.text());
+                            this.with_owner(cx, |owner, cx| {
+                                use netgo_core::remote::input::{TEXT_LIMIT, valid_text};
+                                match text {
+                                    Some(text) if valid_text(&text) => owner
+                                        .command(json!({"action":"clipboard.set","text":text}), cx),
+                                    Some(text) if text.len() > TEXT_LIMIT => {
+                                        owner.message = human("remote_clipboard_too_large")
+                                    }
+                                    _ => owner.message = "本机剪贴板没有可发送的文字".into(),
+                                }
+                                cx.notify();
+                            });
                         })),
                 )
                 .child(
@@ -229,12 +272,21 @@ mod scroll_tests {
     use super::ScrollAccumulator;
 
     #[test]
+    fn wheel_direction_and_default_line_step_match_the_host() {
+        let mut scroll = ScrollAccumulator::default();
+        assert_eq!(scroll.take(40., false), 120);
+        assert_eq!(scroll.take(-40., false), -120);
+        assert_eq!(scroll.take(-40., true), 120);
+        assert_eq!(scroll.take(40., true), -120);
+    }
+
+    #[test]
     fn small_scrolls_accumulate_independently_and_overshoot_is_discarded() {
         let mut scroll = ScrollAccumulator::default();
         assert_eq!(scroll.take(0.125, false), 0);
         assert_eq!(scroll.take(-0.125, true), 0);
         assert_eq!(scroll.take(0.125, false), 0);
-        assert_eq!(scroll.take(0.125, false), -1);
+        assert_eq!(scroll.take(0.125, false), 1);
         assert_eq!(scroll.take(-0.25, true), 1);
         assert_eq!(scroll.take(-10000., true), 1200);
         assert_eq!(scroll.take(0., true), 0);

@@ -4,6 +4,7 @@ mod controls;
 mod input;
 mod keys;
 mod settings;
+mod shortcuts;
 use super::*;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ pub(super) struct SessionWindow {
     pending_text: Option<input::PendingText>,
     focus: FocusHandle,
     modifiers: u32,
+    pressed: std::collections::BTreeSet<(u32, bool)>,
     buttons: u8,
     pointer: Option<(u32, u32)>,
     scroll: input::ScrollAccumulator,
@@ -30,6 +32,8 @@ pub(super) struct SessionWindow {
     image: Option<Arc<RenderImage>>,
     frame_size: (u32, u32),
     frame_task: Option<Task<()>>,
+    #[cfg(all(test, windows))]
+    pub(super) rendered_frames: u64,
 }
 
 impl Workspace {
@@ -173,6 +177,7 @@ impl SessionWindow {
             pending_text: None,
             focus,
             modifiers: 0,
+            pressed: Default::default(),
             drawer: false,
             controls: false,
             control_tab: controls::ControlTab::Picture,
@@ -187,6 +192,8 @@ impl SessionWindow {
             image: None,
             frame_size: (0, 0),
             frame_task: None,
+            #[cfg(all(test, windows))]
+            rendered_frames: 0,
         };
         this.bind(session, platform, window, cx);
         this
@@ -321,10 +328,23 @@ impl SessionWindow {
         window.focus(&self.focus, cx);
         cx.notify();
     }
-    fn button_up(&mut self, code: u8) {
-        if self.buttons & (1 << code) != 0 {
-            self.buttons &= !(1 << code);
-            self.send_input(json!({"type":"button","button":code,"down":false}));
+    fn switching(&self) -> bool {
+        self.session
+            .upgrade()
+            .is_some_and(|job| job.frames.switching())
+    }
+    fn button_up(&mut self, code: u8, position: Point<Pixels>) {
+        if self.buttons & (1 << code) == 0 {
+            return;
+        }
+        let target = self.coordinates(position);
+        self.buttons &= !(1 << code);
+        let up = json!({"type":"button","button":code,"down":false});
+        if let Some((x, y)) = target {
+            self.pointer = target;
+            self.send_input(json!([{"type":"move","x":x,"y":y},up]));
+        } else {
+            self.send_input(up);
         }
     }
     fn fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -336,7 +356,9 @@ impl SessionWindow {
         cx.notify();
     }
     fn screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let interactive = !self.controls
+        let interactive = self.image.is_some()
+            && !self.switching()
+            && !self.controls
             && !self.drawer
             && !self.confirming_end
             && self.session.upgrade().is_some_and(|job| {
@@ -380,10 +402,14 @@ impl SessionWindow {
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         if interactive && let Some((x, y)) = this.coordinates(event.position) {
                             window.focus(&this.focus, cx);
-                            this.pointer = Some((x, y));
-                            this.buttons |= 1 << code;
-                            this.send_input(json!([{"type":"move","x":x,"y":y},
-                                {"type":"button","button":code,"down":true}]));
+                            let (modifiers, mut group) = this.modifier_events(&event.modifiers);
+                            group.push(json!({"type":"move","x":x,"y":y}));
+                            group.push(json!({"type":"button","button":code,"down":true}));
+                            if this.send_input(group.into()) {
+                                this.modifiers = modifiers;
+                                this.pointer = Some((x, y));
+                                this.buttons |= 1 << code;
+                            }
                             cx.notify();
                             cx.stop_propagation();
                         }
@@ -391,11 +417,15 @@ impl SessionWindow {
                 )
                 .on_mouse_up(
                     button,
-                    cx.listener(move |this, _, _, _| this.button_up(code)),
+                    cx.listener(move |this, event: &MouseUpEvent, _, _| {
+                        this.button_up(code, event.position)
+                    }),
                 )
                 .on_mouse_up_out(
                     button,
-                    cx.listener(move |this, _, _, _| this.button_up(code)),
+                    cx.listener(move |this, event: &MouseUpEvent, _, _| {
+                        this.button_up(code, event.position)
+                    }),
                 );
         }
         screen
@@ -416,18 +446,25 @@ impl SessionWindow {
                 if !interactive {
                     return;
                 }
-                if this.coordinates(event.position).is_none() {
+                let Some((x, y)) = this.coordinates(event.position) else {
                     return;
-                }
-                let delta = event.delta.pixel_delta(px(40.));
+                };
+                // GPUI reports system lines, not wheel notches. Three lines are
+                // one ordinary notch; touchpads already report logical pixels.
+                let delta = event.delta.pixel_delta(px(40. / 3.));
+                let (modifiers, mut group) = this.modifier_events(&event.modifiers);
+                group.push(json!({"type":"move","x":x,"y":y}));
+                let before_axes = group.len();
                 for (distance, horizontal) in [(delta.y, false), (delta.x, true)] {
                     let amount: f32 = distance.into();
                     let delta = this.scroll.take(amount, horizontal);
                     if delta != 0 {
-                        this.send_input(
-                            json!({"type":"wheel","delta":delta,"horizontal":horizontal}),
-                        );
+                        group.push(json!({"type":"wheel","delta":delta,"horizontal":horizontal}));
                     }
+                }
+                if group.len() > before_axes && this.send_input(group.into()) {
+                    this.modifiers = modifiers;
+                    this.pointer = Some((x, y));
                 }
                 cx.stop_propagation();
             }))
@@ -439,14 +476,13 @@ impl SessionWindow {
                 }),
             )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if interactive && !local_key(&event.keystroke) {
-                    this.key(&event.keystroke, true);
+                if interactive && !local_key(&event.keystroke) && this.key(&event.keystroke, true) {
                     cx.stop_propagation();
                 }
             }))
             .on_key_up(cx.listener(move |this, event: &KeyUpEvent, _, cx| {
-                if interactive && !local_key(&event.keystroke) {
-                    this.key(&event.keystroke, false);
+                // Modifiers may differ from key-down. Only ownership decides where the up goes.
+                if this.key(&event.keystroke, false) {
                     cx.stop_propagation();
                 }
             }))
@@ -454,16 +490,23 @@ impl SessionWindow {
 }
 
 fn local_key(event: &Keystroke) -> bool {
-    event.key == "f11"
-        || event.key == "f4" && event.modifiers.alt
-        || event.key == "w" && event.modifiers.platform
-        || event.modifiers.control
-            && event.modifiers.shift
-            && matches!(event.key.as_str(), "escape" | "t")
+    let m = event.modifiers;
+    let plain = !m.control && !m.alt && !m.platform && !m.shift;
+    let close = !m.control
+        && !m.shift
+        && match event.key.as_str() {
+            "f4" => m.alt && !m.platform,
+            "w" => m.platform && !m.alt,
+            _ => false,
+        };
+    plain && event.key == "f11"
+        || close
+        || m.control && m.alt && m.shift && !m.platform && matches!(event.key.as_str(), "z" | "t")
 }
 
 impl Render for SessionWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::runtime::SoundState;
         let Some(entity) = self
             .owner
             .upgrade()
@@ -495,8 +538,17 @@ impl Render for SessionWindow {
                 let _ = window.drop_image(old);
             }
             self.frame_size = (frame.width, frame.height);
+            #[cfg(all(test, windows))]
+            {
+                self.rendered_frames += 1;
+            }
         }
         let caps = state.capabilities;
+        if caps & CAP_INPUT == 0
+            && (self.modifiers != 0 || !self.pressed.is_empty() || self.buttons != 0)
+        {
+            self.release();
+        }
         let (bg, surface, _, fg, muted) = owner.colors();
         let input_error = if caps & CAP_INPUT != 0 {
             state.input_error.clone()
@@ -505,6 +557,8 @@ impl Render for SessionWindow {
         };
         let input_status = if caps & CAP_INPUT == 0 {
             "仅观看"
+        } else if self.switching() {
+            "正在切换屏幕 · 收到新画面后恢复操控"
         } else if self.confirming_end {
             "操控已暂停 · 等待结束确认"
         } else if self.controls || self.drawer {
@@ -527,8 +581,17 @@ impl Render for SessionWindow {
         } else {
             human(&state.status)
         };
-        let stats = owner.view.stats.clone();
+        let sound = state.sound;
+        let sound_failed = caps & CAP_AUDIO != 0 && sound == SoundState::Unavailable;
+        let stats = if sound_failed {
+            "本机音频设备不可用，请检查输出设备".to_owned()
+        } else {
+            owner.view.stats.clone()
+        };
         let message = owner.message.clone();
+        let wide = window.viewport_size().width >= px(1060.);
+        let compact = window.viewport_size().width < px(870.);
+        let input_ready = self.image.is_some() && !self.switching() && !self.confirming_end;
         let reason = owner.view.reason.clone();
         let can_reconnect = owner.can_reconnect_view();
         if self.drawer && caps & (CAP_UPLOAD | CAP_DOWNLOAD) == 0
@@ -539,8 +602,10 @@ impl Render for SessionWindow {
             self.controls &= caps & CAP_VIEW != 0;
             window.focus(&self.focus, cx);
         }
+        let fullscreen = window.is_fullscreen();
         let visible = self.toolbar
-            || !window.is_fullscreen()
+            || !fullscreen
+            || sound_failed
             || self.drawer
             || self.controls
             || !input_error.is_empty()
@@ -548,9 +613,9 @@ impl Render for SessionWindow {
             || self.image.is_none();
         let drawer = (self.drawer && caps & (CAP_UPLOAD | CAP_DOWNLOAD) != 0)
             .then(|| entity.update(cx, |owner, cx| owner.transfers(cx).into_any_element()));
-        // Session controls are painted over the picture, never inserted
-        // into its layout. Revealing them must not rescale the live frame or
-        // move the remote pointer underneath a stationary local mouse.
+        // Reserve the fixed toolbar height in a window. Transient notices and
+        // fullscreen tools must never move the picture under the pointer.
+        let toolbar_height = px(58.);
         let top =
             (!ended && (visible || !message.is_empty() || !input_error.is_empty())).then(|| {
                 v_flex()
@@ -563,6 +628,7 @@ impl Render for SessionWindow {
                     .when(visible, |v| {
                         v.child(
                             h_flex()
+                                .h(toolbar_height)
                                 .p_2()
                                 .gap_2()
                                 .bg(rgb(surface))
@@ -579,13 +645,54 @@ impl Render for SessionWindow {
                                                 .child(stats),
                                         ),
                                 )
+                                .when(
+                                    wide && caps & CAP_INPUT != 0 && !self.controls && !self.drawer,
+                                    |bar| {
+                                        bar.children(
+                                            self.remote_platform
+                                                .quick_actions()
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(index, &(label, codes))| {
+                                                    Button::new(("quick", index))
+                                                        .label(
+                                                            label
+                                                                .split_once(" · ")
+                                                                .map_or(label, |(short, _)| short),
+                                                        )
+                                                        .disabled(!input_ready)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.shortcut(codes);
+                                                                window.focus(&this.focus, cx);
+                                                            },
+                                                        ))
+                                                }),
+                                        )
+                                    },
+                                )
                                 .when(caps & CAP_VIEW != 0, |bar| {
                                     bar.child(
                                         Button::new("control-center")
-                                            .label("控制中心")
+                                            .label(if compact { "控制" } else { "控制中心" })
                                             .when(self.controls, |button| button.primary())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.toggle_controls(this.control_tab, window, cx)
+                                            })),
+                                    )
+                                })
+                                .when(caps & CAP_AUDIO != 0, |bar| {
+                                    bar.child(
+                                        Button::new("sound")
+                                            .label(match sound {
+                                                SoundState::On => "静音",
+                                                SoundState::Muted => "开启声音",
+                                                SoundState::Unavailable => "重试声音",
+                                            })
+                                            .on_click(cx.listener(|this, _, _, _| {
+                                                if let Some(session) = this.session.upgrade() {
+                                                    session.toggle_audio();
+                                                }
                                             })),
                                     )
                                 })
@@ -598,7 +705,11 @@ impl Render for SessionWindow {
                                         bar.child(
                                             Button::new("resume-input")
                                                 .primary()
-                                                .label("恢复操控")
+                                                .label(if compact {
+                                                    "继续"
+                                                } else {
+                                                    "恢复操控"
+                                                })
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.close_tools(window, cx)
                                                 })),
@@ -609,7 +720,9 @@ impl Render for SessionWindow {
                                     bar.child(
                                         Button::new("drawer")
                                             .when(self.drawer, |button| button.primary())
-                                            .label(if self.drawer {
+                                            .label(if compact {
+                                                if self.drawer { "收起" } else { "文件" }
+                                            } else if self.drawer {
                                                 "收起传输"
                                             } else {
                                                 "文件传输"
@@ -631,17 +744,22 @@ impl Render for SessionWindow {
                                         })),
                                 )
                                 .when(caps & CAP_INPUT != 0, |bar| {
-                                    bar.child(Button::new("release").label("释放按键").on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.release();
-                                            window.focus(&this.focus, cx);
-                                        }),
-                                    ))
+                                    bar.child(
+                                        Button::new("release")
+                                            .label(if compact { "松键" } else { "释放按键" })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.release();
+                                                window.focus(&this.focus, cx);
+                                            })),
+                                    )
                                 })
                                 .child(
-                                    Button::new("end").danger().label("结束会话").on_click(
-                                        cx.listener(|this, _, _, cx| this.confirm_end(cx)),
-                                    ),
+                                    Button::new("end")
+                                        .danger()
+                                        .label(if compact { "结束" } else { "结束会话" })
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.confirm_end(cx)),
+                                        ),
                                 ),
                         )
                     })
@@ -692,8 +810,14 @@ impl Render for SessionWindow {
             .on_action(
                 cx.listener(|this, _: &ShowTransfers, window, cx| this.toggle_drawer(window, cx)),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if this.toolbar || event.position.y < px(24.) {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if !window.is_fullscreen() || this.buttons != 0 {
+                    return;
+                }
+                let center = window.viewport_size().width / 2.;
+                let reveal =
+                    event.position.y <= px(6.) && (event.position.x - center).abs() <= px(64.);
+                if reveal || this.toolbar && event.position.y <= px(64.) {
                     this.activity = Instant::now();
                     if !this.toolbar {
                         this.toolbar = true;
@@ -702,11 +826,12 @@ impl Render for SessionWindow {
                 }
             }))
             .child(
-                div()
+                v_flex()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
+                    .when(!fullscreen && !ended, |stage| stage.pt(toolbar_height))
                     .child(self.screen(cx))
                     .children(top)
                     .when_some(drawer, |row, body| {

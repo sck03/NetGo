@@ -4,7 +4,7 @@
 // crates/sdk/include/netgo_remote.h
 
 // crates/sdk/include/netgo_remote_client.h
-const _: () = assert!(crate::remote::callbacks::CLIENT_ABI == 5);
+const _: () = assert!(crate::remote::callbacks::CLIENT_ABI == 6);
 #[repr(C)]
 struct Expected_ng_remote_client_options {
     struct_size: u32,
@@ -17,7 +17,7 @@ struct Expected_ng_remote_client_options {
     active: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
     control: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32>,
     sign: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *mut u8) -> i32>,
-    input: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_char, usize, *mut usize) -> i32>,
+    input_queue: *mut netgo_core::remote::input::InputQueue,
     format: Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32, u32, u32, u32) -> i32>,
     video: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, i64) -> i32>,
     audio: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize) -> i32>,
@@ -38,7 +38,7 @@ const _: () = {
     assert!(std::mem::offset_of!(crate::remote::callbacks::ClientOptions, active) == std::mem::offset_of!(Expected_ng_remote_client_options, active));
     assert!(std::mem::offset_of!(crate::remote::callbacks::ClientOptions, control) == std::mem::offset_of!(Expected_ng_remote_client_options, control));
     assert!(std::mem::offset_of!(crate::remote::callbacks::ClientOptions, sign) == std::mem::offset_of!(Expected_ng_remote_client_options, sign));
-    assert!(std::mem::offset_of!(crate::remote::callbacks::ClientOptions, input) == std::mem::offset_of!(Expected_ng_remote_client_options, input));
+    assert!(std::mem::offset_of!(crate::remote::callbacks::ClientOptions, input_queue) == std::mem::offset_of!(Expected_ng_remote_client_options, input_queue));
     assert!(std::mem::offset_of!(crate::remote::callbacks::ClientOptions, format) == std::mem::offset_of!(Expected_ng_remote_client_options, format));
     assert!(std::mem::offset_of!(crate::remote::callbacks::ClientOptions, video) == std::mem::offset_of!(Expected_ng_remote_client_options, video));
     assert!(std::mem::offset_of!(crate::remote::callbacks::ClientOptions, audio) == std::mem::offset_of!(Expected_ng_remote_client_options, audio));
@@ -57,7 +57,7 @@ fn fields_ng_remote_client_options(value: &crate::remote::callbacks::ClientOptio
     let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32> = &value.active;
     let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32> = &value.control;
     let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *mut u8) -> i32> = &value.sign;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_char, usize, *mut usize) -> i32> = &value.input;
+    let _: &*mut netgo_core::remote::input::InputQueue = &value.input_queue;
     let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32, u32, u32, u32) -> i32> = &value.format;
     let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, i64) -> i32> = &value.video;
     let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize) -> i32> = &value.audio;
@@ -75,7 +75,6 @@ const _: unsafe extern "C" fn(*mut netgo_core::remote::input::InputQueue) -> () 
 const _: unsafe extern "C" fn() -> usize = crate::ng_remote_input_text_limit;
 const _: unsafe extern "C" fn() -> usize = crate::ng_remote_input_batch_limit;
 const _: unsafe extern "C" fn(*mut netgo_core::remote::input::InputQueue, *const std::ffi::c_char, usize) -> i32 = crate::ng_remote_input_push;
-const _: unsafe extern "C" fn(*mut netgo_core::remote::input::InputQueue, *mut std::ffi::c_char, usize, *mut usize) -> i32 = crate::ng_remote_input_read;
 const _: unsafe extern "C" fn(*const crate::remote::callbacks::ClientOptions, *mut *mut crate::ViewerHandle) -> i32 = crate::ng_remote_client_create;
 const _: unsafe extern "C" fn(*mut crate::ViewerHandle) -> i32 = crate::ng_remote_client_run;
 const _: unsafe extern "C" fn(*mut crate::ViewerHandle, *const std::ffi::c_char, usize) -> i32 = crate::ng_remote_client_command;

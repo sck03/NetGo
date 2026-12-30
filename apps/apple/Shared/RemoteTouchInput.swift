@@ -4,6 +4,8 @@ import UIKit
 /// scrolling without a spurious click. Physical mouse buttons stay immediate.
 class RemoteTouchInput: UIView {
     weak var viewer: RemoteViewer?
+    var platform = RemotePlatform.windows
+    var takeRightClick: (() -> Bool)?
     private var primary: UITouch?
     private var start = CGPoint.zero
     private var last = CGPoint.zero
@@ -30,9 +32,10 @@ class RemoteTouchInput: UIView {
     func configure(trackpad: Bool, zoom: CGFloat, input: Bool, pointer: Double, scroll: Double, picture: CGSize) {
         let pointer = CGFloat(pointer.isFinite ? min(2, max(0.5, pointer)) : 1)
         let scroll = CGFloat(scroll.isFinite ? min(2, max(0.5, scroll)) : 1)
-        guard self.trackpad != trackpad || self.zoom != zoom || inputEnabled != input ||
-              pointerSensitivity != pointer || scrollSensitivity != scroll || pictureSize != picture else { return }
-        releaseInput()
+        let changed = self.trackpad != trackpad || self.zoom != zoom || inputEnabled != input ||
+            pointerSensitivity != pointer || scrollSensitivity != scroll
+        guard changed || pictureSize != picture else { return }
+        if changed { releaseInput() }
         if !input { resignFirstResponder() }
         self.trackpad = trackpad
         pointerSensitivity = pointer
@@ -69,7 +72,7 @@ class RemoteTouchInput: UIView {
         if bounds.size != layoutSize || picture != pictureSize {
             // Rotation, split view and a remote display switch invalidate any
             // held pointer coordinates without requiring a new media session.
-            releaseInput()
+            if bounds.size != layoutSize || RemoteViewport.remaps(pictureSize, picture) { releaseInput() }
             layoutSize = bounds.size
             pictureSize = picture
             offset = viewport.translation
@@ -104,9 +107,14 @@ class RemoteTouchInput: UIView {
         scrollRemainder = .zero
     }
 
+    private func failed(_ message: String = "操作尚未发送，已松开按键，请重试") {
+        releaseInput()
+        viewer?.changed?(message)
+    }
+
     private func send(_ point: CGPoint, _ action: RemotePointer.Action) {
         guard let viewer, inputEnabled else { return }
-        if !cursor.send(point, button: button, action: action, submit: { viewer.input($0) }) { releaseInput() }
+        if !cursor.send(point, button: button, action: action, submit: { viewer.input($0) }) { failed() }
     }
 
     private func absolute(_ point: CGPoint, _ action: RemotePointer.Action) {
@@ -141,6 +149,7 @@ class RemoteTouchInput: UIView {
         let mask = event?.buttonMask.rawValue ?? 0
         button = mask & 2 != 0 ? 2 : (mask & 4 != 0 ? 3 : 1)
         if touch.type == .indirectPointer { press() }
+        else if !trackpad && takeRightClick?() == true { button = 2 }
         else {
             let delay = trackpad ? 450 : 130
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, weak touch] in
@@ -165,12 +174,20 @@ class RemoteTouchInput: UIView {
                 offset.y += delta.y
                 offset = viewport.translation
                 setNeedsLayout()
-            } else { wheel(delta) }
+            } else {
+                let first = active[0].location(in: self), second = active[1].location(in: self)
+                let center = CGPoint(x: (first.x + second.x) / 2, y: (first.y + second.y) / 2)
+                let location: CGPoint? = trackpad ? cursor.position : viewport.normalized(center, clamp: false)
+                if let location {
+                    wheel(delta, at: location)
+                }
+            }
             return
         }
         guard let touch = primary, touches.contains(touch) else { return }
         let point = touch.location(in: self)
         if !moved && hypot(point.x - start.x, point.y - start.y) >= 5 { moved = true }
+        if moved && button == 2 && touch.type != .indirectPointer { releaseInput(); return }
         if trackpad, touch.type != .indirectPointer {
             guard moved else { return }
             let delta = CGPoint(x: (point.x - last.x) * pointerSensitivity, y: (point.y - last.y) * pointerSensitivity)
@@ -188,6 +205,8 @@ class RemoteTouchInput: UIView {
             return
         }
         guard let touch = primary, touches.contains(touch) else { return }
+        let end = touch.location(in: self)
+        moved = moved || hypot(end.x - start.x, end.y - start.y) >= 5
         if pressed {
             if trackpad && touch.type != .indirectPointer { send(cursor.position, .up) }
             else { absolute(touch.location(in: self), .up) }
@@ -211,22 +230,26 @@ class RemoteTouchInput: UIView {
 
     @objc private func scroll(_ gesture: UIPanGestureRecognizer) {
         if gesture.state == .began || gesture.state == .changed {
-            absolute(gesture.location(in: self), .move)
-            wheel(gesture.translation(in: self))
+            if let location = viewport.normalized(gesture.location(in: self), clamp: false) {
+                wheel(gesture.translation(in: self), at: location)
+            }
             gesture.setTranslation(.zero, in: self)
         }
         if gesture.state == .ended || gesture.state == .cancelled { scrollRemainder = .zero }
     }
 
-    private func wheel(_ delta: CGPoint) {
+    private func wheel(_ delta: CGPoint, at point: CGPoint) {
         guard inputEnabled, delta.x.isFinite, delta.y.isFinite else { return }
+        var axes: [[String: Any]] = []
         func step(_ distance: CGFloat, horizontal: Bool) -> CGFloat {
             let amount = Int(max(-1200, min(1200, distance)))
-            if amount != 0 { viewer?.input(["type": "wheel", "delta": amount, "horizontal": horizontal]) }
+            if amount != 0 { axes.append(["type": "wheel", "delta": amount, "horizontal": horizontal]) }
             return distance - CGFloat(amount)
         }
         scrollRemainder.x = step(max(-1200, min(1200, scrollRemainder.x + delta.x * 6 * scrollSensitivity)), horizontal: true)
         scrollRemainder.y = step(max(-1200, min(1200, scrollRemainder.y + delta.y * 6 * scrollSensitivity)), horizontal: false)
+        guard !axes.isEmpty, let viewer else { return }
+        if !cursor.send(point, button: button, action: .move, following: axes, submit: { viewer.input($0) }) { failed() }
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) { keys(presses, down: true) }
@@ -234,11 +257,21 @@ class RemoteTouchInput: UIView {
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { releaseInput() }
     private func keys(_ presses: Set<UIPress>, down: Bool) {
         guard inputEnabled else { return }
-        for press in presses {
-            guard let key = press.key else { continue }
-            let hid = Int(key.keyCode.rawValue)
-            if let code = RemoteKeys.hid(hid) { viewer?.input(RemoteKeys.event(code, down: down, keypadEnter: hid == 88)) }
-            else if down && !key.characters.isEmpty { viewer?.input(["type": "text", "text": key.characters]) }
+        var events: [[String: Any]] = []
+        // UIPress arrives as a set. Send modifiers first on press and last on release.
+        let keys = presses.compactMap(\.key).sorted {
+            let a = $0.keyCode.rawValue, b = $1.keyCode.rawValue
+            return down ? a > b : a < b
         }
+        for key in keys {
+            let hid = Int(key.keyCode.rawValue)
+            if let code = RemoteKeys.hid(hid) {
+                guard platform.supports(code) else { failed(remoteAccessMessage("remote_input_unsupported")); return }
+                events.append(RemoteKeys.event(code, down: down, keypadEnter: hid == 88))
+            } else if down && !key.characters.isEmpty {
+                events.append(["type": "text", "text": key.characters])
+            }
+        }
+        if !events.isEmpty && viewer?.input(events) != true { failed() }
     }
 }

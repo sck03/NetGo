@@ -11,7 +11,7 @@ struct RemoteKeyboardTools: View {
             }.pickerStyle(.segmented)
             ScrollView(.horizontal) {
                 HStack {
-                    Button("松键") { submit(model.viewer.input(["type": "release"])) }
+                Button("松键") { model.releaseInput() }
                     Menu("按键与快捷键") {
                         ForEach(shortcuts.indices, id: \.self) { index in
                             let shortcut = shortcuts[index]
@@ -27,7 +27,7 @@ struct RemoteKeyboardTools: View {
                 }
             }
         }
-        .onChange(of: model.keyboardPlatform) { _, _ in model.viewer.input(["type": "release"]) }
+        .onChange(of: model.keyboardPlatform) { _, _ in model.releaseInput() }
     }
 
     private func click(_ button: Int) {

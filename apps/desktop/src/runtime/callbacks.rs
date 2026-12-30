@@ -121,11 +121,8 @@ impl Controller for Adapter {
         })?;
         crypto::fixed::<64>(value["signature"].as_str().unwrap_or(""))
     }
-    fn input(&self, _: &mut Vec<u8>) -> Result<Option<Value>> {
-        self.context.input.take()
-    }
-    fn input_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
-        Some(self.context.input.signal())
+    fn input(&self) -> &InputQueue {
+        &self.context.input
     }
     fn supports_av1(&self) -> bool {
         netgo_media::supports_av1()
@@ -137,7 +134,6 @@ impl Controller for Adapter {
             width,
             height,
             fps,
-            caps,
             codec,
             self.context.frames.clone().decoder(),
         )?);
@@ -162,14 +158,22 @@ impl Controller for Adapter {
             .unwrap_or(false)
     }
     fn audio(&self, bytes: Vec<u8>) {
-        if let Ok(slot) = self.player.lock()
-            && let Some(player) = slot.as_ref()
-        {
-            player.audio(bytes);
-        }
+        self.context.play_audio(Some(bytes));
+    }
+    fn tick(&self) {
+        self.context.play_audio(None);
     }
     fn event(&self, value: &Value) {
         let context = &self.context;
+        if value["action"] == "session.display" {
+            if let Some(id) = value["display"].as_u64() {
+                context.frames.mark_display(id);
+            }
+            return;
+        }
+        if value["action"] == "session.configure" && value["error"].is_string() {
+            context.frames.request_display(None);
+        }
         if value["action"] == "input" {
             context
                 .state
@@ -180,14 +184,8 @@ impl Controller for Adapter {
                 context
                     .state
                     .send_modify(|state| state.capabilities &= caps as u32);
-                if caps as u32 & netgo_domain::CAP_INPUT == 0 {
-                    context.input.clear();
-                }
-                if caps as u32 & netgo_domain::CAP_AUDIO == 0
-                    && let Ok(mut slot) = self.player.lock()
-                    && let Some(player) = slot.as_mut()
-                {
-                    player.mute();
+                if caps as u32 & CAP_AUDIO == 0 {
+                    context.stop_audio();
                 }
             }
             return;
@@ -238,7 +236,11 @@ impl Sharer for Adapter {
         self.prefer_av1
     }
     fn open(&self, caps: u32, codec: Codec) -> Result<(u32, u32, u32)> {
-        self.share()?.open(caps, codec)
+        let format = self.share()?.open(caps, codec)?;
+        self.context
+            .state
+            .send_modify(|state| state.capturing = true);
+        Ok(format)
     }
     fn poll(&self, _: &mut Vec<u8>) -> Result<Option<Capture>> {
         self.share()?.poll()
@@ -267,17 +269,22 @@ impl Sharer for Adapter {
         }
         self.share()?.configure(config, active_quality, allowed)
     }
-    fn release(&self) {
-        if let Some(s) = &self.share {
-            s.release();
-        }
+    fn release(&self) -> Result<()> {
+        self.share()?.release()
     }
     fn close(&self) {
         if let Some(s) = &self.share {
             s.close();
+            self.context
+                .state
+                .send_if_modified(|state| std::mem::take(&mut state.capturing));
         }
     }
-    fn apply(&self, event: &Value, allowed: Allowed) -> Result<bool> {
+    fn apply(
+        &self,
+        event: &netgo_domain::RemoteInput,
+        allowed: Allowed,
+    ) -> Result<netgo_domain::InputOutcome> {
         self.share()?.apply(event, allowed)
     }
     fn clipboard(&self, set: Option<&str>, allowed: Allowed) -> Result<String> {

@@ -74,7 +74,7 @@ impl Workspace {
                         v_flex()
                             .child(div().text_xl().font_weight(FontWeight::BOLD).child("NetGo"))
                             .child(div().text_xs().text_color(rgb(muted)).child(
-                                if self.remote_only {
+                                if self.runtime.remote_only() {
                                     "远程版"
                                 } else {
                                     "桌面版"
@@ -92,12 +92,12 @@ impl Workspace {
                 )
             })
             .child(nav(Page::Sharing, Symbol::MonitorUp, "共享本机"))
-            .when(!self.remote_only, |v| {
+            .when(!self.runtime.remote_only(), |v| {
                 v.child(nav(Page::Site, Symbol::Network, "站点网络"))
             })
             .child(nav(Page::Transfers, Symbol::ArrowRightLeft, "文件传输"))
             .child(div().flex_1())
-            .when(!self.remote_only, |v| {
+            .when(!self.runtime.remote_only(), |v| {
                 let active = self.site_status.remote_active;
                 let name = self
                     .profiles
@@ -179,13 +179,16 @@ impl Render for Workspace {
         }
         let (bg, _, border, fg, muted) = self.colors();
         let (title, body) = match self.page {
-            Page::Devices => ("设备与连接", self.devices(cx).into_any_element()),
+            Page::Devices => (
+                "设备与连接",
+                self.devices(window.viewport_size().width < px(944.), cx)
+                    .into_any_element(),
+            ),
             Page::Sharing => ("共享本机", self.sharing_page(cx).into_any_element()),
             Page::Site => ("站点网络", self.site(cx).into_any_element()),
             Page::Transfers => ("文件传输", self.transfers(cx).into_any_element()),
             Page::Settings => ("偏好设置", self.settings(cx).into_any_element()),
         };
-        let ready = self.sharing_state.status == "remote_host_ready" && self.sharing.is_some();
         let saves = self.persistence.status();
         v_flex()
             .size_full()
@@ -194,7 +197,7 @@ impl Render for Workspace {
             .text_base()
             .children(caption::bar(
                 window,
-                caption::workspace_title(self.remote_only),
+                caption::workspace_title(self.runtime.remote_only()),
                 self.colors().1,
                 cx.listener(|this, _, window, cx| this.close_to_tray(window, cx)),
             ))
@@ -241,20 +244,14 @@ impl Render for Workspace {
                                             .gap_2()
                                             .text_sm()
                                             .text_color(rgb(muted))
-                                            .child(
-                                                div().size_2().rounded_full().bg(rgb(if ready {
+                                            .child(div().size_2().rounded_full().bg(rgb(
+                                                if self.sharing.is_some() {
                                                     self.accent()
                                                 } else {
                                                     muted
-                                                })),
-                                            )
-                                            .child(if ready {
-                                                "本机正在共享"
-                                            } else if self.sharing.is_some() {
-                                                "正在准备共享"
-                                            } else {
-                                                "本机未共享"
-                                            }),
+                                                },
+                                            )))
+                                            .child(self.share_label()),
                                     ),
                             )
                             .when(!self.message.is_empty(), |v| {
@@ -315,40 +312,43 @@ impl Render for Workspace {
                                     .overflow_y_scroll()
                                     .child(body),
                             )
-                            .when(!self.remote_only && self.site_status.remote_active, |v| {
-                                let data = &self.site_status.data;
-                                let degraded = self.site_status.state == "degraded";
-                                let ready = self.site_connected();
-                                v.child(
-                                    h_flex()
-                                        .gap_3()
-                                        .flex_wrap()
-                                        .text_sm()
-                                        .text_color(rgb(muted))
-                                        .child(
-                                            div()
-                                                .text_color(rgb(if degraded || !ready {
-                                                    if self.dark { 0xf2c66d } else { 0x986500 }
-                                                } else {
-                                                    self.accent()
-                                                }))
-                                                .child(if degraded {
-                                                    "连接降级，部分网络能力受限".into()
-                                                } else {
-                                                    human(&self.site_status.state)
-                                                }),
-                                        )
-                                        .child(data.ip.clone())
-                                        .child(connection::path_label(&self.site_status.path))
-                                        .when(ready && !data.stats_stale, |bar| {
-                                            bar.child(format!(
-                                                "↓ {}    ↑ {}",
-                                                connection::rate(data.rx),
-                                                connection::rate(data.tx)
-                                            ))
-                                        }),
-                                )
-                            }),
+                            .when(
+                                !self.runtime.remote_only() && self.site_status.remote_active,
+                                |v| {
+                                    let data = &self.site_status.data;
+                                    let degraded = self.site_status.state == "degraded";
+                                    let ready = self.site_connected();
+                                    v.child(
+                                        h_flex()
+                                            .gap_3()
+                                            .flex_wrap()
+                                            .text_sm()
+                                            .text_color(rgb(muted))
+                                            .child(
+                                                div()
+                                                    .text_color(rgb(if degraded || !ready {
+                                                        if self.dark { 0xf2c66d } else { 0x986500 }
+                                                    } else {
+                                                        self.accent()
+                                                    }))
+                                                    .child(if degraded {
+                                                        "连接降级，部分网络能力受限".into()
+                                                    } else {
+                                                        human(&self.site_status.state)
+                                                    }),
+                                            )
+                                            .child(data.ip.clone())
+                                            .child(connection::path_label(&self.site_status.path))
+                                            .when(ready && !data.stats_stale, |bar| {
+                                                bar.child(format!(
+                                                    "↓ {}    ↑ {}",
+                                                    connection::rate(data.rx),
+                                                    connection::rate(data.tx)
+                                                ))
+                                            }),
+                                    )
+                                },
+                            ),
                     ),
             )
             .into_any_element()

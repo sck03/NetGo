@@ -21,12 +21,12 @@ import androidx.compose.ui.unit.dp
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
     val message by viewerMessage.collectAsState()
-    val enabled = state.capabilities and ClientContract.input != 0
+    val enabled = state.inputReady
     var value by state.textInput::value
     val limit = remember { NativeRemote.textLimitNative() }
     val tooLong = remember(value.text) { value.text.toByteArray(Charsets.UTF_8).size > limit }
     LaunchedEffect(Unit) { focus.requestFocus(); keyboard?.show() }
-    DisposableEffect(Unit) { onDispose { keyboard?.hide(); NativeRemote.releaseCurrentInput() } }
+    DisposableEffect(Unit) { onDispose { keyboard?.hide(); state.releaseInput() } }
     Surface(modifier.widthIn(max = 760.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp), tonalElevation = 8.dp) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -47,8 +47,8 @@ import androidx.compose.ui.unit.dp
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((label, code) in listOf("Esc" to 27, "Tab" to 9, "退格" to 8, "回车" to 13,
-                    "←" to 37, "↑" to 38, "↓" to 40, "→" to 39)) {
+                for ((label, codes) in KeyContract.sharedNavigation) {
+                    val code = codes.single()
                     OutlinedButton(enabled = enabled, modifier = Modifier.semantics {
                         contentDescription = when (code) {
                             37 -> "方向键 向左"
@@ -59,9 +59,9 @@ import androidx.compose.ui.unit.dp
                         }
                     }, onClick = {
                         if (state.remote?.key(code) != true) viewerMessage.value = "操作尚未发送，请重试"
-                    }) { Text(label) }
+                    }) { Text(when (code) { 37 -> "←"; 38 -> "↑"; 39 -> "→"; 40 -> "↓"; else -> label }) }
                 }
-                TextButton(onClick = { NativeRemote.releaseCurrentInput() }) { Text("松键") }
+                TextButton(onClick = { state.releaseInput() }) { Text("松键") }
             }
             RemotePlatformPicker(state)
             RemoteInputBar(state)

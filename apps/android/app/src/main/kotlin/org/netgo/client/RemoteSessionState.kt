@@ -18,7 +18,7 @@ internal enum class RemotePhase { CONNECTING, CONNECTED, ENDED, FAILED }
 // downloads belong to the application store, independently of the viewer.
 internal class RemoteSessionState(
     val context: Context, val site: String, val host: String,
-    private val requested: Int, private val control: SiteControl? = null, platform: String = ""
+    val requested: Int, private val control: SiteControl? = null, platform: String = ""
 ) : AutoCloseable {
     val direct get() = control == null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -27,6 +27,30 @@ internal class RemoteSessionState(
     var remote by mutableStateOf<NativeRemote?>(null)
         private set
     val inputPreferences = RemoteInputPreferences(context)
+    var rightClickPending by mutableStateOf(false)
+    var muted by mutableStateOf(false)
+        private set
+    var audioUnavailable by mutableStateOf(false)
+        private set
+    var hasFrame by mutableStateOf(false)
+        private set
+    private var targetDisplay by mutableStateOf<Long?>(null)
+    val switching get() = targetDisplay != null
+    val inputReady get() = hasFrame && !switching && capabilities and ClientContract.input != 0 && !finished
+    fun releaseInput() {
+        rightClickPending = false
+        remote?.releaseInput()
+    }
+    fun toggleSound() {
+        if (capabilities and ClientContract.audio == 0) return
+        if (audioUnavailable) {
+            audioUnavailable = false
+            muted = false
+            remote?.retryAudio()
+            viewerMessage.value = "正在重试本机音频输出"
+        } else muted = !muted
+        remote?.muted = muted
+    }
     var trackpad: Boolean
         get() = inputPreferences.trackpad
         set(value) { inputPreferences.trackpad = value; inputPreferences.save() }
@@ -72,13 +96,27 @@ internal class RemoteSessionState(
             val session = NativeRemote(site, host, Surface(output), control, requested)
             remote = session
             session.videoSizeChanged = { videoRatio = it }
+            session.firstFrame = { source ->
+                if (targetDisplay == null || targetDisplay == source) {
+                    targetDisplay = null
+                    hasFrame = true
+                    session.inputReady = inputReady
+                }
+            }
+            session.audioFailed = {
+                audioUnavailable = true
+                viewerMessage.value = "音频设备不可用，继续显示画面"
+            }
             session.capabilitiesChanged = {
                 if (it != 0) phase = RemotePhase.CONNECTED
                 capabilities = it
                 transfers.permissions(it)
                 if (it and ClientContract.download == 0) { files = emptyList(); nextAfter = ""; listing = false }
-                if (it and ClientContract.input == 0) textInput.interrupt()
-                if (it and ClientContract.view == 0) { picture = null; picturePending = false }
+                if (it and ClientContract.input == 0) { rightClickPending = false; textInput.interrupt() }
+                if (it and ClientContract.view == 0) {
+                    picture = null; picturePending = false; hasFrame = false; targetDisplay = null
+                }
+                session.inputReady = inputReady
             }
             session.event = ::receive
             session.finished = ::finish
@@ -111,7 +149,7 @@ internal class RemoteSessionState(
     fun setForeground(value: Boolean) {
         foreground = value
         if (!value) {
-            NativeRemote.releaseCurrentInput()
+            releaseInput()
             textInput.interrupt()
         }
         remote?.presenting = value && presentationOwner != null
@@ -137,8 +175,17 @@ internal class RemoteSessionState(
         if (closed || finished) return
         if (value.optString("action") == "file.list") listing = false
         if (value.optString("action") == "video.stats") { videoStats = value.optString("summary"); return }
-        if (value.optString("action") == "input") { textInput.receive(value); return }
-        if (value.optString("action") == "session.configure" && value.has("error")) picturePending = false
+        if (value.optString("action") == "input") {
+            if (value.optString("type") == "text") textInput.receive(value)
+            else if (value.has("error") && !value.optBoolean("skipped"))
+                viewerMessage.value = remoteAccessMessage(value.getString("error"))
+            return
+        }
+        if (value.optString("action") == "session.configure" && value.has("error")) {
+            picturePending = false
+            targetDisplay = null
+            remote?.inputReady = inputReady
+        }
         if (value.optString("action") == "session.settings" && !value.has("error")) {
             picture = RemotePicture.parse(value)
             picturePending = false
@@ -146,16 +193,38 @@ internal class RemoteSessionState(
         }
         when {
             value.has("error") -> viewerMessage.value = remoteAccessMessage(value.optString("error"))
+            value.optString("action") == "clipboard.set" -> viewerMessage.value = "剪贴板已发送"
             value.optString("action") == "clipboard.get" && capabilities and ClientContract.clipboard != 0 -> {
-                context.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("NetGo", value.optString("text")))
-                viewerMessage.value = "已复制远端剪贴板"
+                val text = value.optString("text")
+                viewerMessage.value = if (text.isEmpty()) "远端剪贴板没有文字"
+                else runCatching {
+                    context.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("NetGo", text))
+                    "已复制远端剪贴板"
+                }.getOrDefault("无法写入本机剪贴板")
             }
             value.has("files") && capabilities and ClientContract.download != 0 -> {
                 val list = value.getJSONArray("files")
                 files = (0 until list.length()).map { list.getJSONObject(it).getString("name") }
                 nextAfter = value.optString("next_after")
             }
+        }
+    }
+
+    fun sendClipboard() {
+        if (capabilities and ClientContract.clipboard == 0) return
+        val text = try {
+            context.getSystemService(ClipboardManager::class.java).primaryClip
+                ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+        } catch (_: SecurityException) {
+            viewerMessage.value = "无法读取本机剪贴板"
+            return
+        }
+        when {
+            text.isNullOrEmpty() -> viewerMessage.value = "本机剪贴板没有文字"
+            '\u0000' in text || text.toByteArray().size > NativeRemote.textLimitNative() ->
+                viewerMessage.value = remoteAccessMessage("remote_clipboard_too_large")
+            else -> remote?.command(JSONObject().put("action", "clipboard.set").put("text", text))
         }
     }
 
@@ -167,14 +236,22 @@ internal class RemoteSessionState(
 
     fun configurePicture(quality: Int? = null, display: Long? = null) {
         val current = picture ?: return
-        if (picturePending || capabilities and ClientContract.view == 0 ||
-            (display != null && !current.canSwitchDisplay)) return
-        NativeRemote.releaseCurrentInput()
+        if (picturePending || switching || capabilities and ClientContract.view == 0 ||
+            (display != null && (!inputReady || !current.canSwitchDisplay || display == current.display))) return
+        if (display != null) {
+            releaseInput()
+            targetDisplay = display
+            remote?.inputReady = false
+        }
         val request = JSONObject().put("action", "session.configure")
         quality?.let { request.put("quality", it) }
         display?.let { request.put("display", it) }
         picturePending = remote?.command(request) == true
-        if (!picturePending) viewerMessage.value = "画面设置尚未发送，请重试"
+        if (!picturePending) {
+            targetDisplay = null
+            remote?.inputReady = inputReady
+            viewerMessage.value = "画面设置尚未发送，请重试"
+        }
     }
 
     fun cancelTransfer(id: Long? = null) {

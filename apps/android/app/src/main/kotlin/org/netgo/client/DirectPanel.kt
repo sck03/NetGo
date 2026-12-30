@@ -1,38 +1,24 @@
 package org.netgo.client
 
-import android.Manifest
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.InetAddresses
-import android.net.NetworkCapabilities
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
-private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
-    if (!requiresLocalNetworkPermission(context)) return false
-    val address = InetAddresses.parseNumericAddress(literal)
-    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
-    val network = manager.activeNetwork ?: return address.isLocalDirectTarget(false)
-    val caps = manager.getNetworkCapabilities(network)
-    if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true ||
-        caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) return false
-    val onLink = manager.getLinkProperties(network)?.routes?.any {
-        !it.isDefaultRoute && !it.hasGateway() && it.matches(address)
-    } == true
-    return address.isLocalDirectTarget(onLink)
+@Composable internal fun InvitationCard(model: ClientViewModel, onConnect: (DirectRequest) -> Unit) {
+    RemoteCard("连接远程电脑") { DirectPanel(model, onConnect) }
 }
 
-@Composable internal fun DirectPanel(model: ClientViewModel) {
+@Composable private fun DirectPanel(model: ClientViewModel, onConnect: (DirectRequest) -> Unit) {
     val context = LocalContext.current
     val identityReady by DirectIdentityStore.ready.collectAsState()
     val identityLoading by DirectIdentityStore.loading.collectAsState()
@@ -41,25 +27,24 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
     LaunchedEffect(context.applicationContext) {
         withContext(Dispatchers.IO) { DirectIdentityStore.initialize(context.applicationContext) }
     }
-    val invite = model.directInvitation
+    val request = model.directDraft
+    val invite = request.invite
     val idle = model.remote == null && model.pendingDirect == null
-    var requested by remember(invite) { mutableIntStateOf(ClientContract.all) }
-    var denied by rememberSaveable { mutableStateOf(false) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val request = model.pendingDirect
-        model.pendingDirect = null
-        if (request != null) {
-            denied = !granted
-            if (granted) model.openDirect(context, request)
-        }
-    }
     val address = remember(invite, identityReady) { if (!identityReady || invite.isEmpty()) null else NativeRemote.invitationAddressNative(invite) }
+    fun connect() {
+        if (idle && address != null) onConnect(request)
+    }
+    fun edit(value: DirectRequest) {
+        model.editDirect(value)
+    }
     OutlinedTextField(value = invite, enabled = idle, singleLine = true, modifier = Modifier.fillMaxWidth(),
         isError = identityReady && invite.isNotEmpty() && address == null,
-        onValueChange = { model.directInvitation = it.trim().take(129); denied = false },
+        onValueChange = { edit(DirectRequest(it.trim().take(129))) },
         label = { Text("粘贴对方的完整邀请") },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+        keyboardActions = KeyboardActions(onGo = { connect() }),
         trailingIcon = if (invite.isNotEmpty() && idle) {
-            { TextButton(onClick = { model.directInvitation = ""; denied = false }) { Text("清空") } }
+            { TextButton(onClick = { edit(DirectRequest()) }) { Text("清空") } }
         } else null)
     if (!identityReady) {
         Text(identityStatus, style = MaterialTheme.typography.bodyMedium)
@@ -68,28 +53,30 @@ private fun mustAskForLocalNetwork(context: Context, literal: String): Boolean {
         }}) { Text("重试设备身份") }
         return
     }
-    val code = remember(identityReady) { NativeRemote.deviceCodeNative() }
-    if (invite.isEmpty()) {
-        Text("请在对方电脑打开「共享本机」，开启共享后复制邀请。", style = MaterialTheme.typography.bodySmall)
-        return
+    when {
+        invite.isEmpty() -> Text("请对方在「共享本机」中开启共享并复制邀请，无需站点账号。",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        address == null -> Text("邀请无效，请粘贴另一台设备的完整邀请。", color = MaterialTheme.colorScheme.error)
+        else -> {
+            Text("连接目标  $address", style = MaterialTheme.typography.titleMedium)
+            ViewerPermissions(request.capabilities, idle) { model.editDirect(request.copy(capabilities = it)) }
+            if (model.directPermissionDenied) Text(localNetworkPermissionDenied, color = MaterialTheme.colorScheme.error)
+            Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = idle, onClick = { connect() }) {
+                Text(if (idle) "连接远程桌面" else "等待授权")
+            }
+        }
     }
-    if (address == null) {
-        Text("邀请无效，请粘贴另一台设备的完整邀请。", color = MaterialTheme.colorScheme.error)
-        return
+    if (invite.isEmpty() && model.recentDirect.isNotEmpty()) {
+        HorizontalDivider()
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("最近直连 · 仅本次运行", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            TextButton(onClick = model::clearRecentDirect) { Text("清空记录") }
+        }
+        for (recent in model.recentDirect) {
+            val host = remember(recent) { NativeRemote.invitationAddressNative(recent.invite) } ?: continue
+            OutlinedButton(onClick = { edit(recent) }, enabled = idle, modifier = Modifier.fillMaxWidth()) {
+                Text("填入邀请  $host")
+            }
+        }
     }
-    Text("连接目标", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-    Text(address, style = MaterialTheme.typography.titleMedium)
-    HorizontalDivider()
-    ViewerPermissions(requested, idle) { requested = it }
-    if (denied) Text(localNetworkPermissionDenied, color = MaterialTheme.colorScheme.error)
-    Button(modifier = Modifier.fillMaxWidth(), enabled = idle && code.isNotEmpty(),
-        onClick = {
-            denied = false
-            val request = DirectRequest(invite, requested)
-            requested = ClientContract.all
-            if (Build.VERSION.SDK_INT >= 37 && mustAskForLocalNetwork(context, address)) {
-                model.pendingDirect = request
-                permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-            } else model.openDirect(context, request)
-        }) { Text("连接远程桌面") }
 }

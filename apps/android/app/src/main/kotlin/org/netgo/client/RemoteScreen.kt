@@ -33,10 +33,10 @@ import org.json.JSONObject
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     fun closeKeyboard() { keyboardOpen = false; focus.clearFocus(); keyboard?.hide() }
-    fun openKeyboard() { NativeRemote.releaseCurrentInput(); toolsOpen = false; keyboardOpen = true }
-    fun fit() { NativeRemote.releaseCurrentInput(); viewportRevision++ }
-    LaunchedEffect(state.capabilities) {
-        if (state.capabilities and ClientContract.input == 0) closeKeyboard()
+    fun openKeyboard() { state.releaseInput(); toolsOpen = false; keyboardOpen = true }
+    fun fit() { state.releaseInput(); viewportRevision++ }
+    LaunchedEffect(state.inputReady) {
+        if (!state.inputReady) closeKeyboard()
     }
     LaunchedEffect(state.finished) {
         if (state.finished) { toolsOpen = false; closeKeyboard(); confirmingEnd = false; helpOpen = false }
@@ -47,7 +47,7 @@ import org.json.JSONObject
         onDispose { view.keepScreenOn = previous }
     }
     BackHandler {
-        NativeRemote.releaseCurrentInput()
+        state.releaseInput()
         when {
             helpOpen -> helpOpen = false
             keyboardOpen -> closeKeyboard()
@@ -71,6 +71,9 @@ import org.json.JSONObject
                 val label = when (state.phase) {
                     RemotePhase.CONNECTING -> if (state.direct) "正在连接 · 独立直连" else "正在连接 · 站点连接"
                     RemotePhase.CONNECTED -> when {
+                        state.switching -> "正在切换屏幕 · 键鼠已暂停"
+                        !state.hasFrame -> "等待首帧"
+                        state.rightClickPending -> "轻点画面发送右键"
                         state.capabilities and ClientContract.input == 0 -> "仅观看 · 未授权键鼠"
                         toolsOpen || confirmingEnd || helpOpen -> "键鼠已授权 · 画面输入暂停"
                         state.trackpad -> "键鼠已授权 · 触控板"
@@ -82,8 +85,8 @@ import org.json.JSONObject
                 Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!state.finished) {
-                TextButton(onClick = { NativeRemote.releaseCurrentInput(); actionsVisible = !actionsVisible }) { Text(if (actionsVisible) "隐藏工具" else "显示工具") }
-                TextButton(onClick = { NativeRemote.releaseCurrentInput(); toolsOpen = !toolsOpen }) { Text(if (toolsOpen) "完成" else "控制中心") }
+                TextButton(onClick = { state.releaseInput(); actionsVisible = !actionsVisible }) { Text(if (actionsVisible) "隐藏工具" else "显示工具") }
+                TextButton(onClick = { state.releaseInput(); toolsOpen = !toolsOpen }) { Text(if (toolsOpen) "完成" else "控制中心") }
             }
             if (state.finished) Button(onClick = onClose) { Text("返回") }
         }
@@ -91,7 +94,7 @@ import org.json.JSONObject
         if (!keyboardOpen && !actionsVisible && !toolsOpen && !state.finished && state.phase != RemotePhase.CONNECTING) {
             Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = RoundedCornerShape(24.dp),
                 tonalElevation = 6.dp, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
-                TextButton(onClick = { NativeRemote.releaseCurrentInput(); actionsVisible = true },
+                TextButton(onClick = { state.releaseInput(); actionsVisible = true },
                     modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) { Text("显示工具") }
             }
         }
@@ -104,7 +107,7 @@ import org.json.JSONObject
             }
         } else if (toolsOpen) {
             RemoteTools(state, picker, onFit = ::fit, onKeyboard = ::openKeyboard,
-                onClose = { NativeRemote.releaseCurrentInput(); confirmingEnd = true }, modifier = Modifier
+                onClose = { state.releaseInput(); confirmingEnd = true }, modifier = Modifier
                 .align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
                 .padding(top = 64.dp, bottom = 8.dp, start = 10.dp, end = 10.dp)
                 .width(if (wide) minOf(360.dp, maxWidth * 0.52f) else maxWidth)
@@ -123,7 +126,7 @@ import org.json.JSONObject
                     .heightIn(max = (maxHeight - 80.dp).coerceAtLeast(48.dp)),
                     shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
-                    RemoteSessionActions(state, ::openKeyboard, ::fit, wide) { NativeRemote.releaseCurrentInput(); helpOpen = true }
+                    RemoteSessionActions(state, ::openKeyboard, ::fit, wide) { state.releaseInput(); helpOpen = true }
                 }
         }
         if (!state.finished && keyboardOpen) BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
@@ -152,14 +155,18 @@ import org.json.JSONObject
                 update = {
                     it.setTrackpad(state.trackpad)
                     it.setSensitivity(state.inputPreferences.pointerSensitivity, state.inputPreferences.scrollSensitivity)
-                    it.setInputEnabled(interactive)
+                it.setInputEnabled(interactive && !state.switching && state.hasFrame)
                     it.resetViewport(viewportRevision)
                 })
         }
-        if (state.phase == RemotePhase.CONNECTING) Column(Modifier.align(Alignment.Center).padding(24.dp),
+        if (state.phase == RemotePhase.CONNECTING || state.switching || !state.hasFrame) Column(Modifier.align(Alignment.Center).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             CircularProgressIndicator()
-            Text("正在连接，请等待远端确认", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+            Text(when {
+                state.switching -> "正在切换屏幕"
+                state.phase == RemotePhase.CONNECTING -> "正在连接，请等待远端确认"
+                else -> "正在加载画面"
+            }, color = Color.White, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -199,29 +206,25 @@ import org.json.JSONObject
         if (capabilities and ClientContract.input != 0) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (trackpad) "操控模式 · 触控板" else "操控模式 · 直接触控", Modifier.weight(1f))
-                Switch(checked = trackpad, onCheckedChange = { NativeRemote.releaseCurrentInput(); trackpad = it })
+                Switch(checked = trackpad, onCheckedChange = { state.releaseInput(); trackpad = it })
             }
-            TextButton(onClick = { NativeRemote.releaseCurrentInput() }) { Text("释放所有按键") }
+            TextButton(onClick = { state.releaseInput() }) { Text("释放所有按键") }
             RemoteInputSettings(inputPreferences)
         }
         Text(remoteGestureHelp(trackpad, capabilities and ClientContract.input != 0), style = MaterialTheme.typography.bodySmall)
         if (tabs.isNotEmpty()) PrimaryTabRow(selectedTabIndex = selectedTab) {
             tabs.forEachIndexed { index, (id, title) ->
-                Tab(selected = selectedTab == index, onClick = { NativeRemote.releaseCurrentInput(); tab = id }, text = { Text(title) })
+                Tab(selected = selectedTab == index, onClick = { state.releaseInput(); tab = id }, text = { Text(title) })
             }
         }
         when (tabs.getOrNull(selectedTab)?.first) {
             0 -> {
-                Button(onClick = onKeyboard) { Text("打开远程键盘") }
+                Button(enabled = state.inputReady, onClick = onKeyboard) { Text("打开远程键盘") }
                 RemotePlatformPicker(state)
                 RemoteInputBar(state)
             }
             1 -> {
-                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and ClientContract.clipboard != 0, onClick = {
-                    val manager = context.getSystemService(android.content.ClipboardManager::class.java)
-                    val text = manager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
-                    remote?.command(JSONObject().put("action", "clipboard.set").put("text", text))
-                }) { Text("发送本机剪贴板") }
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = state::sendClipboard) { Text("发送本机剪贴板") }
                 OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = capabilities and ClientContract.clipboard != 0,
                     onClick = { remote?.command(JSONObject().put("action", "clipboard.get")) }) { Text("获取远端剪贴板") }
             }
