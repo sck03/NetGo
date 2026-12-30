@@ -18,6 +18,7 @@ pub(super) struct SessionWindow {
     modifiers: u32,
     buttons: u8,
     pointer: Option<(u32, u32)>,
+    scroll: input::ScrollAccumulator,
     drawer: bool,
     controls: bool,
     control_tab: controls::ControlTab,
@@ -175,6 +176,7 @@ impl SessionWindow {
             confirming_end: false,
             buttons: 0,
             pointer: None,
+            scroll: input::ScrollAccumulator::default(),
             toolbar: true,
             activity: Instant::now(),
             viewport: Arc::new(Mutex::default()),
@@ -274,12 +276,45 @@ impl SessionWindow {
         })
         .detach();
     }
-    fn toggle_drawer(&mut self, cx: &mut Context<Self>) {
+    fn toggle_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release();
-        self.drawer = !self.drawer;
+        let permitted = self.session.upgrade().is_some_and(|job| {
+            let state = job.state.borrow();
+            !state.finished && state.capabilities & (CAP_UPLOAD | CAP_DOWNLOAD) != 0
+        });
+        self.drawer = permitted && !self.drawer;
         self.controls = false;
         self.activity = Instant::now();
         self.toolbar = true;
+        if !self.drawer {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+    fn toggle_controls(
+        &mut self,
+        tab: controls::ControlTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.release();
+        self.controls = !self.controls || self.control_tab != tab;
+        self.control_tab = tab;
+        self.drawer = false;
+        self.toolbar = true;
+        self.activity = Instant::now();
+        if !self.controls {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+    fn close_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release();
+        self.controls = false;
+        self.drawer = false;
+        self.toolbar = true;
+        self.activity = Instant::now();
+        window.focus(&self.focus, cx);
         cx.notify();
     }
     fn button_up(&mut self, code: u8) {
@@ -382,7 +417,7 @@ impl SessionWindow {
                 let delta = event.delta.pixel_delta(px(40.));
                 for (distance, horizontal) in [(delta.y, false), (delta.x, true)] {
                     let amount: f32 = distance.into();
-                    let delta = (-amount * 3.).round().clamp(-1200., 1200.) as i32;
+                    let delta = this.scroll.take(amount, horizontal);
                     if delta != 0 {
                         this.send_input(
                             json!({"type":"wheel","delta":delta,"horizontal":horizontal}),
@@ -459,7 +494,15 @@ impl Render for SessionWindow {
         let caps = state.capabilities;
         let (bg, surface, _, fg, muted) = owner.colors();
         let status = if caps & CAP_VIEW != 0 {
-            format!("{} · {}", human(&state.status), devices::access_label(caps))
+            format!(
+                "{} · {}",
+                human(&state.status),
+                if caps & CAP_INPUT != 0 {
+                    "可操控"
+                } else {
+                    "仅观看"
+                }
+            )
         } else if state.status.is_empty() {
             "发起连接…".into()
         } else {
@@ -469,6 +512,14 @@ impl Render for SessionWindow {
         let message = owner.message.clone();
         let reason = owner.view.reason.clone();
         let can_reconnect = owner.can_reconnect_view();
+        if self.drawer && caps & (CAP_UPLOAD | CAP_DOWNLOAD) == 0
+            || self.controls && caps & CAP_VIEW == 0
+        {
+            self.release();
+            self.drawer &= caps & (CAP_UPLOAD | CAP_DOWNLOAD) != 0;
+            self.controls &= caps & CAP_VIEW != 0;
+            window.focus(&self.focus, cx);
+        }
         let visible = self.toolbar
             || !window.is_fullscreen()
             || self.drawer
@@ -494,42 +545,51 @@ impl Render for SessionWindow {
                             .p_2()
                             .gap_2()
                             .bg(rgb(surface))
-                            .flex_wrap()
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
                                     .child(div().truncate().child(status))
-                                    .child(div().text_xs().text_color(rgb(muted)).child(stats)),
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgb(muted))
+                                            .child(stats),
+                                    ),
                             )
-                            .when(caps & CAP_VIEW != 0, |bar| {
-                                bar.child(
-                                    Button::new("controls")
-                                        .label(if self.controls {
-                                            "收起控制中心"
-                                        } else {
-                                            "控制中心"
+                            .children(
+                                [
+                                    (controls::ControlTab::Picture, "画面", CAP_VIEW),
+                                    (controls::ControlTab::Keyboard, "键盘", CAP_INPUT),
+                                    (controls::ControlTab::Clipboard, "剪贴板", CAP_CLIPBOARD),
+                                ]
+                                .into_iter()
+                                .filter(|(_, _, bit)| caps & bit != 0)
+                                .enumerate()
+                                .map(|(index, (tab, label, _))| {
+                                    Button::new(("quick-control", index))
+                                        .label(label)
+                                        .when(self.controls && self.control_tab == tab, |button| {
+                                            button.primary()
                                         })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.release();
-                                            this.controls = !this.controls;
-                                            this.drawer = false;
-                                            this.activity = Instant::now();
-                                            cx.notify();
-                                        })),
-                                )
-                            })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.toggle_controls(tab, window, cx)
+                                        }))
+                                }),
+                            )
                             .when(caps & (CAP_UPLOAD | CAP_DOWNLOAD) != 0, |bar| {
                                 bar.child(
                                     Button::new("drawer")
+                                        .when(self.drawer, |button| button.primary())
                                         .label(if self.drawer {
                                             "收起传输"
                                         } else {
                                             "文件传输"
                                         })
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.toggle_drawer(cx)),
-                                        ),
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_drawer(window, cx)
+                                        })),
                                 )
                             })
                             .child(
@@ -590,7 +650,9 @@ impl Render for SessionWindow {
             .on_action(cx.listener(|this, _: &Fullscreen, window, cx| this.fullscreen(window, cx)))
             .on_action(cx.listener(|this, _: &CloseViewer, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &ReleaseKeys, _, _| this.release()))
-            .on_action(cx.listener(|this, _: &ShowTransfers, _, cx| this.toggle_drawer(cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowTransfers, window, cx| this.toggle_drawer(window, cx)),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.toolbar || event.position.y < px(24.) {
                     this.activity = Instant::now();
@@ -609,38 +671,20 @@ impl Render for SessionWindow {
                     .child(self.screen(cx))
                     .children(top)
                     .when_some(drawer, |row, body| {
-                        row.child(
-                            div()
-                                .id("transfer-drawer")
-                                .absolute()
-                                .top(px(64.))
-                                .right(px(12.))
-                                .bottom(px(12.))
-                                .w(px(400.))
-                                .p_3()
-                                .rounded_lg()
-                                .bg(rgb(surface))
-                                .occlude()
-                                .overflow_y_scroll()
-                                .child(body),
-                        )
+                        row.child(self.tool_panel("transfer-drawer", "文件传输", surface, body, cx))
                     })
                     .when(self.controls && caps & CAP_VIEW != 0, |v| {
-                        v.child(
-                            div()
-                                .id("control-center")
-                                .absolute()
-                                .top(px(64.))
-                                .right(px(12.))
-                                .bottom(px(12.))
-                                .w(px(400.))
-                                .p_3()
-                                .rounded_lg()
-                                .bg(rgb(surface))
-                                .occlude()
-                                .overflow_y_scroll()
-                                .child(self.control_center(caps, cx)),
-                        )
+                        let body = v_flex()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(muted))
+                                    .child("工具展开时已暂停画面操控，收起后继续。"),
+                            )
+                            .child(self.control_center(caps, cx))
+                            .into_any_element();
+                        v.child(self.tool_panel("control-center", "控制中心", surface, body, cx))
                     })
                     .when(ended, |stage| {
                         stage.child(self.finished_overlay(

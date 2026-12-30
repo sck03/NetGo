@@ -4,16 +4,17 @@ struct RemoteKeyboardTools: View {
     @ObservedObject var model: ClientModel
 
     var body: some View {
+        let shortcuts = model.keyboardPlatform.shortcuts
         VStack(alignment: .leading, spacing: 12) {
-            RemoteTextField(input: model.textInput, viewer: model.viewer, enabled: true)
-            Text("每次最多 \(RemoteViewer.textLimit) UTF-8 字节，超限请分段发送")
-                .font(.caption).foregroundStyle(.secondary)
+            Picker("远端系统", selection: $model.keyboardPlatform) {
+                ForEach(RemotePlatform.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
             ScrollView(.horizontal) {
                 HStack {
                     Button("松键") { submit(model.viewer.input(["type": "release"])) }
                     Menu("按键与快捷键") {
-                        ForEach(RemoteKeys.shortcuts.indices, id: \.self) { index in
-                            let shortcut = RemoteKeys.shortcuts[index]
+                        ForEach(shortcuts.indices, id: \.self) { index in
+                            let shortcut = shortcuts[index]
                             Button(shortcut.title) { submit(model.viewer.key(shortcut.codes)) }
                         }
                     }
@@ -26,6 +27,7 @@ struct RemoteKeyboardTools: View {
                 }
             }
         }
+        .onChange(of: model.keyboardPlatform) { _, _ in model.viewer.input(["type": "release"]) }
     }
 
     private func click(_ button: Int) {

@@ -1,0 +1,152 @@
+import SwiftUI
+
+struct RemoteSessionActions: View {
+    @ObservedObject var model: ClientModel
+    @Binding var trackpad: Bool
+    let onKeyboard: () -> Void
+    let onFit: () -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 16) {
+                if model.remoteCapabilities & ClientContract.input != 0 {
+                    Button("键盘", action: onKeyboard).frame(minHeight: 44)
+                    Button(trackpad ? "触控板" : "直接触控") {
+                        model.viewer.input(["type": "release"])
+                        trackpad.toggle()
+                    }.frame(minHeight: 44)
+                    Button("右键") {
+                        model.viewer.input(["type": "release"])
+                        if !model.viewer.input([["type": "button", "button": 2, "down": true],
+                                                ["type": "button", "button": 2, "down": false]]) {
+                            model.viewerMessage = "操作尚未发送，请重试"
+                        }
+                    }.frame(minHeight: 44)
+                }
+                Button("适应屏幕", action: onFit).frame(minHeight: 44)
+            }.padding(.horizontal, 16)
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct RemoteKeyboardPanel: View {
+    @ObservedObject var model: ClientModel
+    let onDismiss: () -> Void
+    private var input: Bool { model.remoteCapabilities & ClientContract.input != 0 }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("远程键盘").font(.headline)
+                    Spacer()
+                    Button("完成", action: onDismiss).frame(minHeight: 44)
+                }
+                if !model.viewerMessage.isEmpty {
+                    Text(model.viewerMessage).font(.caption).foregroundStyle(.secondary)
+                }
+                RemoteTextField(input: model.textInput, viewer: model.viewer, enabled: input)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(RemoteKeys.navigation.prefix(4).indices, id: \.self) { index in
+                            let shortcut = RemoteKeys.navigation[index]
+                            Button(shortcut.title) {
+                                if !model.viewer.key(shortcut.codes) { model.viewerMessage = "操作尚未发送，请重试" }
+                            }.frame(minHeight: 44).disabled(!input)
+                        }
+                    }
+                }
+                RemoteKeyboardTools(model: model).disabled(!input)
+            }.padding(12)
+        }
+        .onDisappear { model.viewer.input(["type": "release"]) }
+    }
+}
+
+struct RemoteControlCenter: View {
+    @ObservedObject var model: ClientModel
+    @Binding var trackpad: Bool
+    @Binding var pointerSensitivity: Double
+    @Binding var scrollSensitivity: Double
+    @Binding var zoom: CGFloat
+    let upload: () -> Void
+    let onKeyboard: () -> Void
+    let onFit: () -> Void
+    let onEnd: () -> Void
+    private enum Tool: String, CaseIterable { case keyboard = "键鼠", clipboard = "剪贴板", files = "文件" }
+    @State private var tool = Tool.keyboard
+    private var input: Bool { model.remoteCapabilities & ClientContract.input != 0 }
+    private var availableTools: [Tool] {
+        Tool.allCases.filter { candidate in
+            switch candidate {
+            case .keyboard: return input
+            case .clipboard: return model.remoteCapabilities & ClientContract.clipboard != 0
+            case .files: return model.remoteCapabilities & (ClientContract.upload | ClientContract.download) != 0
+            }
+        }
+    }
+    private var selectedTool: Tool { availableTools.contains(tool) ? tool : availableTools.first ?? .keyboard }
+    private func speed(_ value: Double) -> Double { value.isFinite ? min(2, max(0.5, value)) : 1 }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("控制中心").font(.headline)
+                    Spacer()
+                    Button(model.remoteCapabilities == 0 ? "取消连接" : "结束观看", role: .destructive, action: onEnd)
+                }
+                if !model.viewerMessage.isEmpty {
+                    Text(model.viewerMessage).font(.caption).foregroundStyle(.secondary)
+                }
+                RemotePictureSettings(model: model)
+                if !model.videoStats.isEmpty { Text(model.videoStats).font(.caption).monospacedDigit() }
+                HStack {
+                    Text("画面比例 \(Int(zoom * 100))%")
+                    Spacer()
+                    Button("适应屏幕", action: onFit)
+                }
+                Slider(value: $zoom, in: 1...4)
+                if input {
+                    Picker("操控模式", selection: $trackpad) {
+                        Text("直接触控").tag(false)
+                        Text("触控板").tag(true)
+                    }.pickerStyle(.segmented)
+                    DisclosureGroup("操控设置") {
+                        Text("触控板指针速度 \(Int(speed(pointerSensitivity) * 100))%").font(.caption)
+                        Slider(value: Binding(get: { speed(pointerSensitivity) }, set: { pointerSensitivity = $0 }), in: 0.5...2)
+                        Text("滚轮速度 \(Int(speed(scrollSensitivity) * 100))%").font(.caption)
+                        Slider(value: Binding(get: { speed(scrollSensitivity) }, set: { scrollSensitivity = $0 }), in: 0.5...2)
+                        Button("恢复默认速度") { pointerSensitivity = 1; scrollSensitivity = 1 }
+                    }
+                }
+                Text(remoteGestureHelp(trackpad: trackpad, input: input)).font(.caption).foregroundStyle(.secondary)
+                if !availableTools.isEmpty {
+                    Picker("会话工具", selection: Binding(get: { selectedTool }, set: { tool = $0 })) {
+                        ForEach(availableTools, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                    tools
+                } else {
+                    Text(model.remoteCapabilities == 0 ? "连接建立后可使用已授权工具" : "本次仅观看，可调整本地画面比例。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(16)
+        }
+        .onChange(of: tool) { _, _ in model.viewer.input(["type": "release"]) }
+    }
+
+    @ViewBuilder private var tools: some View {
+        switch selectedTool {
+        case .keyboard:
+            Button("打开远程键盘", action: onKeyboard).buttonStyle(.borderedProminent)
+            RemoteKeyboardTools(model: model).disabled(!input)
+        case .clipboard:
+            VStack(alignment: .leading, spacing: 12) {
+                Button("发送本机剪贴板") { model.sendClipboard() }
+                Button("获取远端剪贴板") { model.viewer.command(["action": "clipboard.get"]) }
+            }
+        case .files:
+            TransferTools(model: model, queue: model.queue, upload: upload)
+        }
+    }
+}

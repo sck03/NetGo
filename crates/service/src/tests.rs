@@ -486,6 +486,106 @@ fn signed_authentication_replay_and_refresh_response_recovery() {
     let recovered = service.authenticate(request, false).unwrap();
     assert_eq!(service.refresh(&recovered, refresh).unwrap(), fresh);
 }
+
+#[test]
+fn concurrent_signed_requests_consume_a_nonce_only_once() {
+    let service = setup();
+    let key = SigningKey::from_bytes(&[31; 32]);
+    let auth = login(&service, &key);
+    let token = auth["token"].as_str().unwrap();
+    let stamp = now().timestamp().to_string();
+    let nonce = crypto::id();
+    let message =
+        crypto::request_message("GET", "/netgo/v4/admin/summary", &stamp, &nonce, &[], token);
+    let signature = crypto::sign(&key, message.as_bytes());
+    let request = crate::auth::SignedRequest {
+        method: "GET",
+        uri: "/netgo/v4/admin/summary",
+        token,
+        stamp: &stamp,
+        nonce: &nonce,
+        signature: &signature,
+        bytes: &[],
+    };
+    // An invalid signature must not consume the legitimate request's nonce.
+    let invalid = crypto::sign(&SigningKey::from_bytes(&[32; 32]), message.as_bytes());
+    assert!(matches!(
+        service.authenticate(
+            crate::auth::SignedRequest {
+                signature: &invalid,
+                ..request
+            },
+            true
+        ),
+        Err(Error::Unauthorized)
+    ));
+    let successes = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| service.authenticate(request, true)))
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap().is_ok())
+            .filter(|ok| *ok)
+            .count()
+    });
+    assert_eq!(successes, 1);
+}
+
+#[test]
+fn signed_authentication_revalidates_revoked_credentials_before_writing() {
+    struct RevokeBeforeWrite {
+        inner: Arc<dyn netgo_store::Repository>,
+        hash: String,
+        pending: std::sync::atomic::AtomicBool,
+    }
+    impl netgo_store::Repository for RevokeBeforeWrite {
+        fn run(
+            &self,
+            write: bool,
+            action: &mut dyn FnMut(&mut dyn netgo_store::UnitOfWork) -> Result<()>,
+        ) -> Result<()> {
+            if write
+                && self
+                    .pending
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                transaction(self.inner.as_ref(), true, |unit| {
+                    unit.delete(Kind::Credential, &self.hash)
+                })?;
+            }
+            self.inner.run(write, action)
+        }
+    }
+    let mut service = setup();
+    let key = SigningKey::from_bytes(&[33; 32]);
+    let auth = login(&service, &key);
+    let token = auth["token"].as_str().unwrap();
+    let stamp = now().timestamp().to_string();
+    let nonce = crypto::id();
+    let message =
+        crypto::request_message("GET", "/netgo/v4/admin/summary", &stamp, &nonce, &[], token);
+    service.repository = Arc::new(RevokeBeforeWrite {
+        inner: service.repository.clone(),
+        hash: crypto::hash(token),
+        pending: std::sync::atomic::AtomicBool::new(true),
+    });
+    assert!(matches!(
+        service.authenticate(
+            crate::auth::SignedRequest {
+                method: "GET",
+                uri: "/netgo/v4/admin/summary",
+                token,
+                stamp: &stamp,
+                nonce: &nonce,
+                signature: &crypto::sign(&key, message.as_bytes()),
+                bytes: &[],
+            },
+            true
+        ),
+        Err(Error::Unauthorized)
+    ));
+}
 #[test]
 fn local_account_creation_is_atomic_and_retry_recovers_initial_password() {
     let service = setup();

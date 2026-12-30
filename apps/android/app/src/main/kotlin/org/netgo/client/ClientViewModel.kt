@@ -20,10 +20,10 @@ internal open class ClientViewModel : ViewModel() {
     var remote by mutableStateOf<RemoteSessionState?>(null)
         private set
 
-    protected fun openRemote(context: Context, site: String, host: String, capabilities: Int, control: SiteControl) {
+    protected fun openRemote(context: Context, site: String, host: String, capabilities: Int, control: SiteControl, platform: String) {
         if (remote != null) return
         pendingDirect = null
-        remote = RemoteSessionState(context.applicationContext, site, host, capabilities, control)
+        remote = RemoteSessionState(context.applicationContext, site, host, capabilities, control, platform)
     }
 
     fun openDirect(context: Context, request: DirectRequest) {

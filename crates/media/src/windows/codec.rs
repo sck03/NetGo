@@ -336,21 +336,23 @@ impl Decoder {
         });
         Ok(())
     }
-    pub fn submit(&mut self, data: &[u8], time: i64) -> WinResult<()> {
+    /// Return true once when switching decoders invalidates reference pictures.
+    pub fn submit(&mut self, data: &[u8], time: i64) -> WinResult<bool> {
         if self.needs_keyframe && !netgo_domain::media::random_access(data) {
-            return Ok(());
+            return Ok(false);
         }
         self.needs_keyframe = false;
         match self.decode(data, time) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(false),
             Err(_) if self.hardware => {
                 let mut fallback = Self::create(self.codec.format, self.sink.clone(), false)?;
                 fallback.needs_keyframe = !netgo_domain::media::random_access(data);
                 if !fallback.needs_keyframe {
                     fallback.decode(data, time)?;
                 }
+                let request_keyframe = fallback.needs_keyframe;
                 *self = fallback;
-                Ok(())
+                Ok(request_keyframe)
             }
             Err(error) => Err(error),
         }

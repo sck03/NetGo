@@ -63,9 +63,19 @@ struct RemoteTextField: View {
     @ObservedObject var input: RemoteTextInput
     let viewer: RemoteViewer
     let enabled: Bool
+    @FocusState private var focused: Bool
     var body: some View {
-        TextField("发送文字", text: $input.text).textFieldStyle(.roundedBorder).disabled(!enabled)
-        Button(input.pending ? "等待输入结果…" : "发送") { input.send(viewer) }
-            .disabled(!enabled || input.pending || input.text.isEmpty || input.text.utf8.count > RemoteViewer.textLimit)
+        HStack(alignment: .top) {
+            TextField("输入文字", text: $input.text, axis: .vertical)
+                .lineLimit(1...3).textFieldStyle(.roundedBorder).disabled(!enabled).focused($focused)
+            Button(input.pending ? "等待…" : "发送") { input.send(viewer) }
+                .buttonStyle(.borderedProminent)
+                .disabled(!enabled || input.pending || input.text.isEmpty || input.text.utf8.count > RemoteViewer.textLimit)
+        }
+        .task { if enabled { focused = true } }
+        .onDisappear { focused = false }
+        if input.text.utf8.count > RemoteViewer.textLimit {
+            Text("每次最多 \(RemoteViewer.textLimit) UTF-8 字节，请分段发送").font(.caption).foregroundStyle(.red)
+        }
     }
 }

@@ -74,7 +74,7 @@ Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good
 
 GitHub Actions 先用 GCC 和 G++ 独立编译各个公开的 C11 和 C++20 头文件，并检查 SDK 导出名称与管理台路由。随后检查格式、核心库、生成契约和构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test`，覆盖 JNI 签名和主机清单，检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行主机清单、连接状态、隧道生命周期和下载任务测试。
 
-Apple 下载存储的独立测试注入文件名校验接口，无需链接 SDK；正式应用由 `ClientModel` 注入 Rust ABI 校验器。文件名规则本身由 core 的 ABI 边界测试验证。Android 的纯逻辑滚轮测试包含小数余量、双轴隔离、非有限值和单次裁剪。按改动范围选择这些定向测试即可，不要求每次重新构建全部发行包。
+Apple 下载存储的独立测试注入文件名校验接口，无需链接 SDK；正式应用由 `ClientModel` 注入 Rust ABI 校验器。文件名规则本身由 core 的 ABI 边界测试验证。Android 的纯逻辑滚轮测试包含小数余量、双轴隔离、非有限值和单次裁剪；Android / Swift 快捷键测试覆盖远端系统识别、组合键差异与反序释放。按改动范围选择定向测试即可，不要求每次重新构建全部发行包。
 
 向 main 提交拉取请求时运行共享检查任务；推送 main 或手动触发时执行对应的原生产物构建。
 
@@ -95,12 +95,18 @@ npm.cmd ci --ignore-scripts
 npm.cmd run build
 npm.cmd test
 cargo fmt --all --check
-cargo check --workspace --locked --all-targets
-cargo test --locked -p netgo-desktop -- native_buttons latest_frame retired_decoder
-cargo test --locked -p netgo-domain -p netgo-core -p netgo-media --lib -- av1 retry_preserves
+cargo check --locked -p netgo-desktop
+cargo test --locked -p netgo-service --lib ddns::tests
+cargo test --locked -p netgo-service --lib signed_
+cargo test --locked -p netgo-store --lib
+cargo test --locked -p netgo-core --lib remote::
+cargo test --locked -p netgo-media --lib
+cargo test --locked -p netgo-desktop --bin netgo-desktop
 python -B scripts/check-rust.py --native-headers
 python -B scripts/generate-contracts.py --check
 python -B -m unittest discover -s tests/build
 ```
+
+桌面普通测试跳过标记为 ignored 的 GPUI 回环；涉及真实输入或采集的回归应在独立测试桌面运行。以上命令是可选的验证入口，本次实际执行范围与环境限制以[验证记录](RUST_REWRITE.zh-CN.md)为准。
 
 停止客户端和构建任务后，先运行 `./scripts/clean-workspace.ps1 -AuditName local-build -IncludeTestData -IncludeToolchains` 查看范围。核对 `.cache/cleanup/local-build/cleanup-plan.json`，确认目录内仅有可重建文件，使用相同参数加 `-Apply` 执行。`-ReviewedPaths` 可显式选择已核对的生成目录或安装包，包含旧的解压目录、移动构建产物和版本化 ZIP。只有确认不再使用时才选择这些路径。删除依赖缓存后首次构建需要重新下载并编译。

@@ -68,11 +68,13 @@ import NetGoApple
         let permissions: UInt32
         let control: RemoteRequest?
         let direct: DirectDevice?
+        var platform = RemotePlatform.windows
     }
     var viewerTarget: ViewerTarget?
     @Published var viewerSource: ViewerSource?
     @Published var viewerEnded = false
     @Published var viewerMessage = ""
+    @Published var keyboardPlatform = RemotePlatform.windows
     var viewing: Bool { viewerSource != nil }
     var viewingHost: String?
     @Published var videoStats = ""

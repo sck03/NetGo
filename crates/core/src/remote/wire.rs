@@ -1,4 +1,4 @@
-//! Pinned TLS 1.3 and bounded NGR7 framing. Only complete pictures reach a decoder.
+//! Pinned TLS 1.3 and bounded NGR8 framing. Only complete pictures reach a decoder.
 use ed25519_dalek::{SigningKey, pkcs8::EncodePrivateKey};
 use netgo_domain::{Error, Result};
 use rustls::{
@@ -21,7 +21,7 @@ pub const PROOF: u32 = 3;
 pub const ACCEPTED: u32 = 4;
 /// Local capture callback tag. Never valid as an on-wire message.
 pub const CAPTURE_VIDEO: u32 = 5;
-const MAGIC: &[u8; 4] = b"NGR7";
+const MAGIC: &[u8; 4] = b"NGR8";
 pub const INPUT: u32 = 6;
 pub const RENEW: u32 = 7;
 pub const CLOSE: u32 = 8;
@@ -41,7 +41,8 @@ pub const PERMISSIONS: u32 = 20;
 pub const SETTINGS: u32 = 21;
 pub const CONFIGURE: u32 = 22;
 pub use netgo_domain::media::MAX_PICTURE;
-pub const FRAGMENT_BYTES: usize = 32768;
+// Bound the non-preemptible part of a picture before rechecking control traffic.
+pub const FRAGMENT_BYTES: usize = 16 * 1024;
 #[derive(Clone, Debug)]
 pub struct Message {
     pub kind: u32,
@@ -607,8 +608,8 @@ mod tests {
     async fn fragments_reuse_storage_and_keep_format_between_complete_pictures() {
         let (tx, queue) = mpsc::channel(3);
         let frames = [
-            vec![1; FRAGMENT_BYTES * 2 + 17],
-            vec![2; FRAGMENT_BYTES * 3 + 1],
+            vec![1; FRAGMENT_BYTES * 5 + 17],
+            vec![2; FRAGMENT_BYTES * 6 + 1],
         ];
         tx.try_send(Message {
             kind: CAPTURE_VIDEO,
@@ -635,7 +636,9 @@ mod tests {
         let mut output = Vec::new();
         let mut storage = None;
         let mut format_seen = false;
+        let mut encoded = Vec::new();
         while let Some(message) = pictures.next().await {
+            send(&mut encoded, &message).await.unwrap();
             if message.kind == ACCEPTED {
                 assert_eq!(output.len(), 1, "format cannot overtake fragments");
                 format_seen = true;
@@ -657,17 +660,35 @@ mod tests {
         }
         assert!(pictures.is_empty());
         assert_eq!(output, frames);
+        assert!(frames.iter().all(|frame| frame.len() > 65536));
+        let mut reader = encoded.as_slice();
+        let mut picture = Picture::default();
+        let mut decoded = Vec::new();
+        while !reader.is_empty() {
+            let message = receive(&mut reader).await.unwrap();
+            if message.kind == FRAGMENT
+                && let Some(frame) = picture.accept(&message.body).unwrap()
+            {
+                decoded.push(frame);
+            }
+        }
+        assert_eq!(decoded, frames);
     }
 
     #[tokio::test]
     async fn oversized_fragment_is_rejected_before_reading_its_body() {
-        let mut header = Vec::from(MAGIC.as_slice());
-        header.extend_from_slice(&FRAGMENT.to_be_bytes());
-        header.extend_from_slice(&((FRAGMENT_BYTES + 9) as u32).to_be_bytes());
-        assert!(matches!(
-            receive(&mut header.as_slice()).await,
-            Err(Error::Invalid("remote_invalid_message"))
-        ));
+        for (kind, length) in [
+            (FRAGMENT, FRAGMENT_BYTES + 9),
+            (FILE_DATA, 3 + FILE_METADATA + super::super::files::CHUNK),
+        ] {
+            let mut header = Vec::from(MAGIC.as_slice());
+            header.extend_from_slice(&kind.to_be_bytes());
+            header.extend_from_slice(&(length as u32).to_be_bytes());
+            assert!(matches!(
+                receive(&mut header.as_slice()).await,
+                Err(Error::Invalid("remote_invalid_message"))
+            ));
+        }
         let mut fragment = vec![0; 9];
         fragment[..4].copy_from_slice(&((MAX_PICTURE + 1) as u32).to_be_bytes());
         assert!(Picture::default().accept(&fragment).is_err());

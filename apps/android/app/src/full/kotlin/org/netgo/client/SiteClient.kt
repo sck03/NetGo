@@ -53,7 +53,7 @@ internal class SiteViewModel : ClientViewModel() {
             return
         }
         access = target
-        openRemote(context, site, host.id, permissions, SiteClient(site, client))
+        openRemote(context, site, host.id, permissions, SiteClient(site, client), host.platform)
     }
 
     fun closeSiteRemote() { if (remote?.direct == false) closeRemote() }

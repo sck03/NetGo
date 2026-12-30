@@ -17,7 +17,12 @@ impl Viewer {
     pub(super) async fn establish(
         &self,
         reservation: &mut Reservation<'_>,
-    ) -> Result<(wire::Connection, Option<Authorization>, u64, VideoFormat)> {
+    ) -> Result<(
+        wire::Connection,
+        Option<Authorization>,
+        viewer::InputClock,
+        VideoFormat,
+    )> {
         self.options.status("remote_waiting_consent");
         let mut authorization = None;
         let mut until = u64::MAX;
@@ -105,7 +110,12 @@ impl Viewer {
             if accepted.kind != wire::ACCEPTED {
                 return Err(Error::Forbidden);
             }
+            let received_at = crate::clock::millis();
             let accepted = accepted.value()?;
+            let input_clock = viewer::InputClock::new(
+                accepted["input_clock_ms"].as_u64().ok_or(Error::Protocol)?,
+                received_at,
+            );
             let caps = capabilities(&accepted)?;
             let format = VideoFormat::from_message(&accepted)?;
             let VideoFormat {
@@ -150,12 +160,7 @@ impl Viewer {
             remaining(until, 30)?;
             self.gate.set(caps, until);
             reservation.reason = "controller_closed";
-            return Ok((
-                connection,
-                authorization,
-                accepted["input_clock_ms"].as_u64().unwrap_or(0),
-                format,
-            ));
+            return Ok((connection, authorization, input_clock, format));
         }
     }
 }

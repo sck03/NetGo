@@ -41,6 +41,38 @@ struct Authentication {
     user_id: String,
     auth_revision: u64,
 }
+
+#[derive(Serialize, Deserialize)]
+struct RefreshReceipt {
+    user_id: String,
+    new_hash: String,
+    receipt: crypto::Sealed,
+    expires_at: DateTime<Utc>,
+}
+
+fn signed_principal(
+    unit: &dyn UnitOfWork,
+    hash: &str,
+    refresh: bool,
+    admin: bool,
+) -> Result<Principal> {
+    match Service::principal(unit, hash, admin) {
+        Ok(principal) => Ok(principal),
+        Err(error) if refresh => {
+            let recovery: RefreshReceipt = serde_json::from_value(
+                unit.get(Kind::Operation, &format!("refresh:{hash}"))?
+                    .ok_or(error)?,
+            )?;
+            if recovery.expires_at <= now() {
+                return Err(Error::Unauthorized);
+            }
+            let mut principal = Service::principal(unit, &recovery.new_hash, admin)?;
+            principal.token_hash = hash.into();
+            Ok(principal)
+        }
+        Err(error) => Err(error),
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct Complete {
@@ -364,38 +396,32 @@ impl Service {
         if now().timestamp().abs_diff(ts) > 30 || !(32..=128).contains(&nonce.len()) {
             return Err(Error::Unauthorized);
         }
+        let hash = crypto::hash(token);
+        let refresh = method == "POST" && uri == "/netgo/v4/auth/refresh";
+        let verified = transaction(self.repository.as_ref(), false, |unit| {
+            signed_principal(unit, &hash, refresh, admin)
+        })?;
+        // Signature work must not serialize unrelated requests behind SQLite's
+        // writer. Revalidate identity and authorization inside the replay fence.
+        crypto::verify(
+            &verified.device.public_key,
+            crypto::request_message(method, uri, stamp, nonce, bytes, token).as_bytes(),
+            signature,
+        )?;
         transaction(self.repository.as_ref(), true, |unit| {
-            let hash = crypto::hash(token);
-            let principal = match Self::principal(unit, &hash, admin) {
-                Ok(principal) => principal,
-                Err(error) if method == "POST" && uri == "/netgo/v4/auth/refresh" => {
-                    let recovery = unit
-                        .get(Kind::Operation, &format!("refresh:{hash}"))?
-                        .ok_or(error)?;
-                    let expires: DateTime<Utc> =
-                        serde_json::from_value(recovery["expires_at"].clone())?;
-                    if expires <= now() {
-                        return Err(Error::Unauthorized);
-                    }
-                    let mut principal = Self::principal(
-                        unit,
-                        recovery["new_hash"].as_str().ok_or(Error::Unauthorized)?,
-                        false,
-                    )?;
-                    principal.token_hash = hash;
-                    principal
-                }
-                Err(error) => return Err(error),
-            };
-            crypto::verify(
-                &principal.device.public_key,
-                crypto::request_message(method, uri, stamp, nonce, bytes, token).as_bytes(),
-                signature,
-            )?;
+            let principal = signed_principal(unit, &hash, refresh, admin)?;
+            if principal.device.id != verified.device.id
+                || principal.device.public_key != verified.device.public_key
+                || principal.user.id != verified.user.id
+                || now().timestamp().abs_diff(ts) > 30
+            {
+                return Err(Error::Unauthorized);
+            }
+            let now_ms = now().timestamp_millis();
             unit.consume_nonce(
                 &crypto::hash(format!("api:{}:{nonce}", principal.device.id)),
-                now().timestamp_millis() + 61_000,
-                now().timestamp_millis(),
+                now_ms + 61_000,
+                now_ms,
             )?;
             Ok(principal)
         })
@@ -406,20 +432,14 @@ impl Service {
                 Kind::Operation,
                 &format!("refresh:{}", principal.token_hash),
             )? {
-                let expires: DateTime<Utc> =
-                    serde_json::from_value(recovery["expires_at"].clone())?;
-                if expires <= now() {
+                let recovery: RefreshReceipt = serde_json::from_value(recovery)?;
+                if recovery.expires_at <= now() {
                     return Err(Error::Unauthorized);
                 }
-                Self::principal(
-                    unit,
-                    recovery["new_hash"].as_str().ok_or(Error::Unauthorized)?,
-                    false,
-                )?;
-                let sealed: crypto::Sealed = serde_json::from_value(recovery["receipt"].clone())?;
+                Self::principal(unit, &recovery.new_hash, false)?;
                 return Ok(serde_json::from_slice(&crypto::unseal(
                     refresh_token.as_bytes(),
-                    &sealed,
+                    &recovery.receipt,
                 )?)?);
             }
             let current = Self::principal(unit, &principal.token_hash, false)?;
@@ -464,7 +484,18 @@ impl Service {
             let response =
                 login_response(&current.user, &current.device, &token, &refresh, expires)?;
             let receipt = crypto::seal(refresh_token.as_bytes(), &serde_json::to_vec(&response)?)?;
-            unit.put(Kind::Operation,&format!("refresh:{}",principal.token_hash),&json!({"user_id":current.user.id,"new_hash":crypto::hash(&token),"receipt":receipt,"expires_at":(now()+Duration::seconds(60)).min(principal.credential.expires_at)}))?;
+            put(
+                unit,
+                Kind::Operation,
+                &format!("refresh:{}", principal.token_hash),
+                &RefreshReceipt {
+                    user_id: current.user.id,
+                    new_hash: crypto::hash(&token),
+                    receipt,
+                    expires_at: (now() + Duration::seconds(60))
+                        .min(principal.credential.expires_at),
+                },
+            )?;
             Ok(response)
         })
     }

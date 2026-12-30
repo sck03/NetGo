@@ -31,128 +31,92 @@ struct RemoteCard<Content: View>: View {
     }
 }
 
-// Presentation owns its selected tool only. Session, input and transfer lifetimes stay in ClientModel.
+// Overlay selection is local presentation state. Session/media lifetimes remain
+// in ClientModel, including while a keyboard or a system file picker is shown.
 struct RemoteSessionView: View {
     @ObservedObject var model: ClientModel
     let upload: () -> Void
-    private enum Tool: String, CaseIterable { case keyboard = "键鼠", clipboard = "剪贴板", files = "文件" }
-    @State private var tool = Tool.keyboard
-    @State private var expanded = false
+    private enum Panel { case controls, keyboard }
+    @State private var panel: Panel?
+    @State private var actionsVisible = true
     @State private var confirmingEnd = false
     @AppStorage("remote.trackpad") private var trackpad = false
     @AppStorage("remote.pointerSensitivity") private var pointerSensitivity = 1.0
     @AppStorage("remote.scrollSensitivity") private var scrollSensitivity = 1.0
-    private func speed(_ value: Double) -> Double { value.isFinite ? min(2, max(0.5, value)) : 1 }
     @State private var zoom: CGFloat = 1
     private var input: Bool { model.remoteCapabilities & ClientContract.input != 0 }
-    private var availableTools: [Tool] {
-        Tool.allCases.filter { candidate in
-            switch candidate {
-            case .keyboard: return input
-            case .clipboard: return model.remoteCapabilities & ClientContract.clipboard != 0
-            case .files: return model.remoteCapabilities & (ClientContract.upload | ClientContract.download) != 0
-            }
-        }
-    }
-    private var selectedTool: Tool { availableTools.contains(tool) ? tool : availableTools.first ?? .keyboard }
 
     var body: some View {
-        GeometryReader { proxy in
-            let side = proxy.size.width >= 700 && proxy.size.width > proxy.size.height
-            ZStack(alignment: .top) {
-                stage
-                HStack(spacing: 16) {
-                    Label(status, systemImage: "display").font(.subheadline).lineLimit(1)
-                    if model.viewerEnded {
-                        Button("返回设备") { model.stopViewer() }
-                    } else {
-                        Button {
-                            model.viewer.input(["type": "release"])
-                            expanded.toggle()
-                        } label: {
-                            Label(expanded ? "收起控制中心" : "控制中心", systemImage: "slider.horizontal.3")
-                        }
-                    }
+        ZStack {
+            // Only the video ignores the keyboard safe area; panels remain
+            // above it and inside the device's notch/home-indicator insets.
+            stage.ignoresSafeArea(.keyboard)
+            GeometryReader { proxy in
+                let side = proxy.size.width >= 700 || proxy.size.width > proxy.size.height * 1.3
+                if panel != .keyboard {
+                    header.frame(maxWidth: .infinity, alignment: .top).padding(8)
                 }
-                .padding(.horizontal, 16).frame(minHeight: 44)
-                .background(.regularMaterial, in: Capsule()).padding(8)
-                if expanded && !model.viewerEnded {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            HStack {
-                                Text("控制中心").font(.headline)
-                                Spacer()
-                                Button(model.remoteCapabilities == 0 ? "取消连接" : "结束观看", role: .destructive) {
-                                    model.viewer.input(["type": "release"])
-                                    confirmingEnd = true
-                                }
-                            }
-                            RemotePictureSettings(model: model)
-                            HStack {
-                                Text("画面比例 \(Int(zoom * 100))%")
-                                Spacer()
-                                Button("适应屏幕") { model.viewer.input(["type": "release"]); zoom = 1 }
-                            }
-                            Slider(value: $zoom, in: 1...4)
-                            if input {
-                                Picker("操控模式", selection: $trackpad) {
-                                    Text("直接触控").tag(false)
-                                    Text("触控板").tag(true)
-                                }.pickerStyle(.segmented)
-                                Text(trackpad ? "单指移动，轻点单击，长按拖动。双指滚动，捏合缩放，放大后双指平移。" : "轻点定位，滑动拖动。双指滚动，捏合缩放，放大后双指平移。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                DisclosureGroup("操控设置") {
-                                    Text("触控板指针速度 \(Int(speed(pointerSensitivity) * 100))%").font(.caption)
-                                    Slider(value: Binding(get: { speed(pointerSensitivity) }, set: { pointerSensitivity = $0 }), in: 0.5...2)
-                                    Text("滚轮速度 \(Int(speed(scrollSensitivity) * 100))%").font(.caption)
-                                    Slider(value: Binding(get: { speed(scrollSensitivity) }, set: { scrollSensitivity = $0 }), in: 0.5...2)
-                                    Button("恢复默认速度") { pointerSensitivity = 1; scrollSensitivity = 1 }
-                                }
-                            }
-                            if !availableTools.isEmpty {
-                                Picker("会话工具", selection: Binding(get: { selectedTool }, set: { tool = $0 })) {
-                                    ForEach(availableTools, id: \.self) { Text($0.rawValue).tag($0) }
-                                }.pickerStyle(.segmented)
-                                tools
-                            } else {
-                                Text(model.remoteCapabilities == 0 ? "连接建立后可使用已授权工具" : "本次仅观看，可调整本地画面比例。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }.padding(16)
-                    }
-                    .frame(width: side ? min(340, proxy.size.width * 0.48) : nil,
-                           height: max(80, proxy.size.height - 120))
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-                    .padding(.top, 64).padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side ? .trailing : .bottom)
-                    .padding(.bottom, 44)
+                if !model.viewerEnded, panel == .controls {
+                    RemoteControlCenter(model: model, trackpad: $trackpad,
+                        pointerSensitivity: $pointerSensitivity, scrollSensitivity: $scrollSensitivity, zoom: $zoom,
+                        upload: upload, onKeyboard: { open(.keyboard) }, onFit: fit,
+                        onEnd: { model.viewer.input(["type": "release"]); confirmingEnd = true })
+                        .frame(width: side ? min(360, proxy.size.width * 0.52) : nil)
+                        .frame(maxHeight: max(80, side ? proxy.size.height - 80 : proxy.size.height * 0.72))
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                        .padding(.top, 64).padding(.horizontal, 8).padding(.bottom, 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side ? .trailing : .bottom)
                 }
-                if !model.viewerEnded {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if zoom > 1 { Text("双指平移画面 · 捏合缩放") }
-                        else if input && !expanded {
-                            Text(trackpad ? "触控板 · 单指移动，轻点单击，双指滚动" : "直接触控 · 轻点定位，滑动拖动")
+                if !model.viewerEnded, panel == .keyboard {
+                    RemoteKeyboardPanel(model: model) { open(nil) }
+                        .frame(maxWidth: 760, maxHeight: max(80, proxy.size.height - 16))
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                        .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+                if !model.viewerEnded, panel == nil, actionsVisible {
+                    VStack(spacing: 4) {
+                        if !model.viewerMessage.isEmpty {
+                            Text(model.viewerMessage).font(.caption).lineLimit(2).foregroundStyle(.white)
+                                .padding(8).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+                                .allowsHitTesting(false)
                         }
-                        if !model.videoStats.isEmpty { Text(model.videoStats).monospacedDigit() }
-                        if !model.viewerMessage.isEmpty { Text(model.viewerMessage).textSelection(.enabled) }
-                    }.font(.caption).lineLimit(2).foregroundStyle(.white)
-                        .padding(8).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8)
-                        .allowsHitTesting(false)
+                        RemoteSessionActions(model: model, trackpad: $trackpad, onKeyboard: { open(.keyboard) }, onFit: fit)
+                            .background(.regularMaterial, in: Capsule())
+                    }.frame(maxWidth: 760).padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
             }
         }
         .background(RemotePalette.stage)
-        .onChange(of: tool) { _, _ in model.viewer.input(["type": "release"]) }
         .onChange(of: trackpad) { _, _ in model.viewer.input(["type": "release"]) }
+        .onChange(of: model.remoteCapabilities) { _, _ in if !input && panel == .keyboard { open(nil) } }
         .onChange(of: model.viewerEnded) { _, ended in
-            if ended { expanded = false; confirmingEnd = false }
+            if ended { panel = nil; confirmingEnd = false }
         }
         .onDisappear { model.viewer.input(["type": "release"]) }
         .confirmationDialog("结束观看？", isPresented: $confirmingEnd, titleVisibility: .visible) {
             Button("结束观看", role: .destructive) { model.stopViewer() }
             Button("继续观看", role: .cancel) {}
         } message: { Text("远程连接和正在进行的文件传输将停止，已下载的文件会保留。") }
+    }
+
+    private func open(_ value: Panel?) { model.viewer.input(["type": "release"]); panel = value }
+    private func fit() { model.viewer.input(["type": "release"]); zoom = 1 }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Label(status, systemImage: "display").font(.subheadline).lineLimit(1)
+            if model.viewerEnded {
+                Button("返回设备") { model.stopViewer() }
+            } else {
+                Button(actionsVisible ? "隐藏工具" : "显示工具") {
+                    model.viewer.input(["type": "release"])
+                    actionsVisible.toggle()
+                }
+                Button(panel == .controls ? "完成" : "控制中心") { open(panel == .controls ? nil : .controls) }
+            }
+        }.padding(.horizontal, 12).frame(minHeight: 44)
+            .background(.regularMaterial, in: Capsule())
     }
 
     private var status: String {
@@ -171,7 +135,7 @@ struct RemoteSessionView: View {
                     Button("返回设备列表") { model.stopViewer() }.buttonStyle(.bordered)
                 }.padding(24).frame(maxWidth: 440).foregroundStyle(.white)
             } else {
-                ScreenView(viewer: model.viewer, input: input && !expanded, trackpad: trackpad,
+                ScreenView(viewer: model.viewer, input: input && panel == nil && !confirmingEnd, trackpad: trackpad,
                            pointerSensitivity: pointerSensitivity, scrollSensitivity: scrollSensitivity, zoom: $zoom)
             }
             if !model.viewerEnded && model.remoteCapabilities == 0 {
@@ -185,17 +149,4 @@ struct RemoteSessionView: View {
         .background(RemotePalette.stage)
     }
 
-    @ViewBuilder private var tools: some View {
-        switch selectedTool {
-        case .keyboard:
-            RemoteKeyboardTools(model: model).disabled(!input)
-        case .clipboard:
-            VStack(alignment: .leading, spacing: 12) {
-                Button("发送本机剪贴板") { model.sendClipboard() }.disabled(model.remoteCapabilities & ClientContract.clipboard == 0)
-                Button("获取远端剪贴板") { model.viewer.command(["action": "clipboard.get"]) }.disabled(model.remoteCapabilities & ClientContract.clipboard == 0)
-            }
-        case .files:
-            TransferTools(model: model, queue: model.queue, upload: upload)
-        }
-    }
 }

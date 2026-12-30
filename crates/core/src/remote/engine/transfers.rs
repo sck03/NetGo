@@ -1,7 +1,9 @@
 //! File I/O is serialized on each side. A window bounds both memory and outstanding work.
 use super::*;
 
-pub(super) const WINDOW: usize = 8;
+// Keep at most 256 KiB of file payload in flight while allowing control traffic
+// to preempt between 16 KiB chunks.
+pub(super) const WINDOW: usize = 16;
 type Replies = mpsc::Sender<TransferPacket>;
 
 pub(super) struct Rpc {
@@ -227,7 +229,7 @@ impl Progress<'_> {
         let mut digest = None;
         let mut exchange = rpc.exchange(&job.stop)?;
         let mut sent = 0;
-        let mut window = 4;
+        let mut window = WINDOW / 2;
         let mut outstanding = 0;
         // The sender reads ahead by at most WINDOW blocks. Every second write
         // carries a cumulative ACK, so the next pair can start immediately.

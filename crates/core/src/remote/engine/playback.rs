@@ -56,6 +56,11 @@ impl Playback {
         // restart the deadline, even when the next keyframe never arrives.
     }
 
+    fn recover_decoder(&mut self, control: &mpsc::Sender<Message>, now: u64) {
+        self.reset();
+        self.request_keyframe(control, now);
+    }
+
     fn request_keyframe(&mut self, control: &mpsc::Sender<Message>, now: u64) {
         if self
             .keyframe_at
@@ -131,6 +136,9 @@ impl Playback {
     pub(super) fn decode(&mut self, options: &dyn Controller, channels: &Channels) -> Result<()> {
         let now = crate::clock::millis();
         self.check_deadline(now)?;
+        if options.take_keyframe_request() {
+            self.recover_decoder(&channels.urgent, now);
+        }
         let Some(Frame { bytes, timestamp }) = self.frames.front_mut() else {
             return Ok(());
         };
@@ -163,6 +171,9 @@ impl Playback {
         rtt: i64,
     ) -> Result<()> {
         self.check_deadline(now)?;
+        if options.take_keyframe_request() {
+            self.recover_decoder(&channels.urgent, now);
+        }
         if self.needs_keyframe {
             self.request_keyframe(&channels.urgent, now);
         }
@@ -192,6 +203,34 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_recovery_discards_dependent_frames_and_requests_a_keyframe() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut player = Playback::new(0, VideoFormat::new(640, 360, 30, Codec::H264).unwrap());
+        player.needs_keyframe = false;
+        player.push(vec![0, 0, 1, 0x41], &tx, 10).unwrap();
+        player.blocked_since = Some(5);
+        player.retry_at = Some(tokio::time::Instant::now());
+        player.recover_decoder(&tx, 20);
+        assert!(player.frames.is_empty());
+        assert_eq!(player.buffered, 0);
+        assert!(player.retry_at.is_none());
+        assert!(player.needs_keyframe);
+        assert_eq!(player.blocked_since, Some(5));
+        assert_eq!(rx.try_recv().unwrap().kind, wire::KEYFRAME);
+        player.push(vec![0, 0, 1, 0x41], &tx, 30).unwrap();
+        assert!(player.frames.is_empty());
+        assert!(
+            rx.try_recv().is_err(),
+            "recovery requests must remain rate limited"
+        );
+        player
+            .push(vec![0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 1, 0x65], &tx, 40)
+            .unwrap();
+        assert_eq!(player.frames.len(), 1);
+        assert!(!player.needs_keyframe);
+    }
 
     #[test]
     fn eviction_waits_for_idr_and_preserves_stall_deadline() {

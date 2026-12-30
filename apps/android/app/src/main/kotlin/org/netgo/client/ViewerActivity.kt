@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.ViewModelProvider
 import androidx.core.content.ContextCompat
@@ -38,6 +39,7 @@ open class ViewerActivity : ComponentActivity(), DocumentPicker {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
         // A picker can outlive Activity recreation; inherit its original budget.
         if (model.documentPickerActive && model.documentPickerDeadline != 0L) schedulePickerTimeout()

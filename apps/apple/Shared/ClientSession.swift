@@ -33,6 +33,7 @@ extension ClientModel {
     private func beginViewing(_ target: ViewerTarget) {
         updatePermissions(0)
         viewerTarget = target
+        keyboardPlatform = target.platform
         viewerSource = target.source
         viewerEnded = false
         viewingHost = target.source == .site ? target.host : nil
@@ -84,9 +85,11 @@ extension ClientModel {
                 return
             }
             beginViewing(.init(source: .site, site: target.site, host: target.host,
-                               permissions: target.permissions, control: request, direct: nil))
+                               permissions: target.permissions, control: request, direct: nil, platform: keyboardPlatform))
         } else {
-            beginViewing(target)
+            var retry = target
+            retry.platform = keyboardPlatform
+            beginViewing(retry)
         }
     }
 
@@ -103,7 +106,8 @@ extension ClientModel {
               !directory.loading, directory.error.isEmpty, let request = remoteRequest else { return }
         let permissions = directory.permissions & UInt32(host.capabilities)
         directory.select(nil)
-        beginViewing(.init(source: .site, site: selected, host: host.id, permissions: permissions, control: request, direct: nil))
+        beginViewing(.init(source: .site, site: selected, host: host.id, permissions: permissions, control: request,
+                           direct: nil, platform: RemotePlatform(name: host.platform)))
     }
 
     private func exchangeEvent(_ value: [String: Any], session: UInt64, current: Bool) {

@@ -141,6 +141,13 @@ impl Controller for Adapter {
             .ok_or(Error::Cancelled)?
             .video(bytes, time)
     }
+    fn take_keyframe_request(&self) -> bool {
+        self.player
+            .lock()
+            .ok()
+            .and_then(|player| player.as_ref().map(Player::take_keyframe_request))
+            .unwrap_or(false)
+    }
     fn audio(&self, bytes: Vec<u8>) {
         if let Ok(slot) = self.player.lock()
             && let Some(player) = slot.as_ref()

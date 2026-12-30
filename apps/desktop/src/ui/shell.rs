@@ -14,6 +14,9 @@ impl Workspace {
     }
     pub(super) fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.select_page(page, cx);
+    }
+    fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
             self.message.clear();
@@ -24,13 +27,17 @@ impl Workspace {
         let (bg, surface, border, fg, muted) = self.colors();
         let nav = |page: Page, icon: Symbol, title: &'static str| {
             let selected = page == self.page;
-            h_flex()
-                .id(title)
+            gpui_kit::base::Button::new(title)
+                .selected(selected)
                 .w_full()
+                .justify_start()
                 .px_3()
                 .h(px(42.))
                 .gap_3()
                 .rounded_lg()
+                .border_1()
+                .border_color(rgb(surface))
+                .focus_visible(|style| style.border_color(rgb(self.accent())))
                 .cursor_pointer()
                 .text_color(rgb(if selected { self.accent() } else { fg }))
                 .when(selected, |v| {
@@ -43,7 +50,7 @@ impl Workspace {
                 .when(page == Page::Sharing && self.sharing.is_some(), |v| {
                     v.child(div().size_2().rounded_full().bg(rgb(self.accent())))
                 })
-                .on_click(cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.select_page(page, cx)))
         };
         v_flex()
             .w(px(186.))
@@ -131,13 +138,16 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.close_to_tray(window, cx))),
             )
             .child(
-                h_flex()
-                    .id("quit")
+                gpui_kit::base::Button::new("quit")
+                    .justify_start()
                     .cursor_pointer()
                     .px_3()
                     .h(px(42.))
                     .gap_3()
                     .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(surface))
+                    .focus_visible(|style| style.border_color(rgb(self.accent())))
                     .text_color(rgb(muted))
                     .hover(|style| style.bg(rgb(bg)))
                     .child(Icon::new(Symbol::Power).size_4())

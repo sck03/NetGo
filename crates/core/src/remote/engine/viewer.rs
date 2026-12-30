@@ -291,8 +291,23 @@ impl Viewer {
 }
 
 /// Translate deadlines into the host's monotonic clock, without using wall time.
+pub(super) struct InputClock {
+    host: u64,
+    local: u64,
+}
+
+impl InputClock {
+    pub(super) fn new(host: u64, local: u64) -> Self {
+        Self { host, local }
+    }
+
+    fn host_now(&self, now: u64) -> u64 {
+        self.host.saturating_add(now.saturating_sub(self.local))
+    }
+}
+
 struct ControllerInput {
-    clock: (u64, u64),
+    clock: InputClock,
     sequence: u64,
     buffer: Vec<u8>,
     ping: u8,
@@ -302,9 +317,9 @@ struct ControllerInput {
 }
 
 impl ControllerInput {
-    fn new(host: u64, now: u64) -> Self {
+    fn new(clock: InputClock, now: u64) -> Self {
         Self {
-            clock: (host, now),
+            clock,
             sequence: 0,
             buffer: vec![],
             ping: 0,
@@ -321,7 +336,7 @@ impl ControllerInput {
         let host = u64::from_be_bytes(timestamp.try_into().map_err(|_| Error::Protocol)?);
         if let Some(at) = self.sent.remove(id) {
             self.rtt = now.saturating_sub(at) as i64;
-            self.clock = (host, now);
+            self.clock = InputClock::new(host, now);
         }
         Ok(())
     }
@@ -364,10 +379,7 @@ impl ControllerInput {
                 .await;
         }
         self.sequence += 1;
-        let host_now = self
-            .clock
-            .0
-            .saturating_add(now.saturating_sub(self.clock.1));
+        let host_now = self.clock.host_now(now);
         let message = Message::json(
             wire::INPUT,
             &json!({

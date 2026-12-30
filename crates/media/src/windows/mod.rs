@@ -175,6 +175,7 @@ enum Decoder {
 
 pub(super) struct Viewer {
     decoder: Decoder,
+    keyframe: bool,
     _runtime: Runtime,
 }
 
@@ -189,14 +190,21 @@ impl Viewer {
         };
         Ok(Self {
             decoder,
+            keyframe: false,
             _runtime: runtime,
         })
     }
     pub fn video(&mut self, data: Vec<u8>, time: i64) -> Result<()> {
         match &mut self.decoder {
-            Decoder::H264(decoder) => decoder.submit(&data, time).map_err(|_| decode_error()),
+            Decoder::H264(decoder) => {
+                self.keyframe |= decoder.submit(&data, time).map_err(|_| decode_error())?;
+                Ok(())
+            }
             Decoder::Av1(decoder) => decoder.submit(&data),
         }
+    }
+    pub fn take_keyframe_request(&mut self) -> bool {
+        std::mem::take(&mut self.keyframe)
     }
 }
 

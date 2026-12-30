@@ -26,6 +26,7 @@ struct Context {
     codec: AtomicU32,
     formats: Mutex<Vec<u32>>,
     reject_av1: bool,
+    format_delay_ms: u64,
     last_frame: std::sync::atomic::AtomicU64,
     input: InputQueue,
     applied: Mutex<Vec<Value>>,
@@ -42,6 +43,7 @@ impl Context {
             codec: AtomicU32::new(0),
             formats: Mutex::default(),
             reject_av1: false,
+            format_delay_ms: 0,
             last_frame: std::sync::atomic::AtomicU64::new(0),
             input: InputQueue::default(),
             applied: Mutex::new(vec![]),
@@ -154,6 +156,13 @@ unsafe extern "C" fn format(
     codec: u32,
 ) -> i32 {
     let context = unsafe { context(pointer) };
+    if context.format_delay_ms != 0 {
+        std::thread::sleep(Duration::from_millis(context.format_delay_ms));
+        context
+            .input
+            .push(json!({"type":"text","text":"startup","id":41}))
+            .unwrap();
+    }
     if let Ok(mut formats) = context.formats.lock() {
         formats.push(codec);
     }
@@ -289,7 +298,7 @@ async fn removing_input_keeps_the_picture_without_restoring_access() {
     let peer = async {
         let mut stream = listener.accept().await.unwrap().stream;
         assert_eq!(receive(&mut stream).await.unwrap().kind, HELLO);
-        let format = json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":3});
+        let format = json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":3,"input_clock_ms":crate::clock::millis()});
         send(&mut stream, &Message::json(ACCEPTED, &format).unwrap())
             .await
             .unwrap();
@@ -370,7 +379,7 @@ async fn host_terminal_reason_reaches_the_viewer_over_tls() {
             &mut stream,
             &Message::json(
                 ACCEPTED,
-                &json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":1}),
+                &json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":1,"input_clock_ms":crate::clock::millis()}),
             )
             .unwrap(),
         )
@@ -395,6 +404,10 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
     let mut viewer_context = Context::new();
     server_context.reject_av1 = encoder_fails;
     viewer_context.reject_av1 = decoder_fails;
+    if exchange {
+        // The initial clock sample must precede native decoder initialization.
+        viewer_context.format_delay_ms = 1_200;
+    }
     let mut host_opts = host_options(&server_context, 51);
     host_opts.prefer_av1 = u32::from(!exchange);
     let mut client_opts = client_options(&viewer_context, 51);
@@ -433,6 +446,21 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
     let worker = viewer.clone();
     let viewer_task = crate::runtime().spawn(async move { worker.run().await });
     wait(|| viewer_context.frames.load(Ordering::SeqCst) >= 3).await;
+    if exchange {
+        tokio::time::timeout(
+            Duration::from_millis(750),
+            wait(|| {
+                server_context
+                    .applied
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["text"] == "startup")
+            }),
+        )
+        .await
+        .expect("the first input must arrive before heartbeat clock resynchronization");
+    }
     let expected = match (supports, encoder_fails, decoder_fails) {
         (true, false, false) => vec![Codec::Av1 as u32],
         (true, false, true) => vec![Codec::Av1 as u32, Codec::H264 as u32],
@@ -566,12 +594,12 @@ fn input_validation_and_focus_release() {
 async fn frame_limits_apply_per_message_and_precede_allocation() {
     use super::wire::*;
     let mut stream = Vec::new();
-    for byte in 1..=3 {
+    for byte in 1..=5 {
         send(
             &mut stream,
             &Message {
                 kind: FILE_DATA,
-                body: vec![byte; 32768],
+                body: vec![byte; super::files::CHUNK],
             },
         )
         .await
@@ -590,7 +618,7 @@ async fn frame_limits_apply_per_message_and_precede_allocation() {
             .is_err()
         );
     }
-    stream.extend_from_slice(b"NGR7");
+    stream.extend_from_slice(b"NGR8");
     stream.extend_from_slice(&FILE_DATA.to_be_bytes());
     stream.extend_from_slice(&u32::MAX.to_be_bytes());
     assert!(
@@ -605,8 +633,11 @@ async fn frame_limits_apply_per_message_and_precede_allocation() {
         .is_err()
     );
     let mut reader = stream.as_slice();
-    for byte in 1..=3 {
-        assert_eq!(receive(&mut reader).await.unwrap().body, vec![byte; 32768]);
+    for byte in 1..=5 {
+        assert_eq!(
+            receive(&mut reader).await.unwrap().body,
+            vec![byte; super::files::CHUNK]
+        );
     }
     assert!(matches!(
         receive(&mut reader).await,

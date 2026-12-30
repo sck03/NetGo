@@ -17,6 +17,7 @@ pub struct Player {
     video: Option<SyncSender<Video>>,
     audio: Option<SyncSender<Vec<u8>>>,
     live: Arc<AtomicBool>,
+    keyframe: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -53,6 +54,9 @@ impl Player {
         let (tx, rx) = mpsc::sync_channel::<Video>(3);
         let (ready, started) = mpsc::sync_channel(1);
         let running = live.clone();
+        let keyframe = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        let recovery = keyframe.clone();
         let decoder = std::thread::Builder::new()
             .name("netgo-decode".into())
             .spawn(move || {
@@ -74,6 +78,10 @@ impl Player {
                     if player.video(data, time).is_err() {
                         break;
                     }
+                    #[cfg(windows)]
+                    if player.take_keyframe_request() {
+                        recovery.store(true, Ordering::Release);
+                    }
                 }
             })?;
         if let Err(error) = started
@@ -90,6 +98,7 @@ impl Player {
             video: Some(tx),
             audio: None,
             live,
+            keyframe,
             workers: vec![decoder],
         };
         if caps & CAP_AUDIO != 0 {
@@ -153,6 +162,10 @@ impl Player {
             let _ = tx.try_send(data);
         }
     }
+
+    pub fn take_keyframe_request(&self) -> bool {
+        self.keyframe.swap(false, Ordering::AcqRel)
+    }
 }
 
 impl Drop for Player {
@@ -179,6 +192,7 @@ mod tests {
         let player = Player {
             video: Some(tx),
             live: Arc::new(AtomicBool::new(true)),
+            keyframe: Arc::new(AtomicBool::new(false)),
             audio: None,
             workers: Vec::new(),
         };
@@ -202,6 +216,7 @@ mod tests {
             video: Some(video),
             audio: Some(audio),
             live: Arc::new(AtomicBool::new(true)),
+            keyframe: Arc::new(AtomicBool::new(false)),
             workers: Vec::new(),
         };
         player.audio(vec![0; 4]);
@@ -226,6 +241,7 @@ mod tests {
             video: Some(video),
             audio: None,
             live: Arc::new(AtomicBool::new(true)),
+            keyframe: Arc::new(AtomicBool::new(false)),
             workers: vec![worker],
         });
         assert!(finished.load(Ordering::Acquire));

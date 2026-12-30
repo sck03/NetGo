@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 internal object ClientContract {
     const val protocolVersion = 4
-    const val remoteWireVersion = 7
+    const val remoteWireVersion = 8
     const val maxHostSearchChars = 64
     const val maxRequestBytes = 65536
     const val maxProfileBytes = 1048576

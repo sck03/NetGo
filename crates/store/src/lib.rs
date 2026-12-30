@@ -346,11 +346,9 @@ impl UnitOfWork for SqlUnit<'_> {
     fn get(&self, kind: Kind, id: &str) -> Result<Option<Value>> {
         let data: Option<String> = self
             .connection
-            .query_row(
-                &format!("SELECT data FROM {} WHERE id=?", kind.table()),
-                [id],
-                |row| row.get(0),
-            )
+            .prepare_cached(&format!("SELECT data FROM {} WHERE id=?", kind.table()))
+            .map_err(sql_error)?
+            .query_row([id], |row| row.get(0))
             .optional()
             .map_err(sql_error)?;
         data.map(|data| serde_json::from_str(&data).map_err(Into::into))
@@ -405,9 +403,9 @@ impl UnitOfWork for SqlUnit<'_> {
     }
     fn secret(&self, id: &str) -> Result<Option<Vec<u8>>> {
         self.connection
-            .query_row("SELECT value FROM secrets WHERE id=?", [id], |row| {
-                row.get(0)
-            })
+            .prepare_cached("SELECT value FROM secrets WHERE id=?")
+            .map_err(sql_error)?
+            .query_row([id], |row| row.get(0))
             .optional()
             .map_err(sql_error)
     }
@@ -422,25 +420,28 @@ impl UnitOfWork for SqlUnit<'_> {
         Ok(())
     }
     fn consume_nonce(&mut self, digest: &str, expires_ms: i64, now_ms: i64) -> Result<()> {
+        if !(1..=120_000).contains(&expires_ms.saturating_sub(now_ms)) {
+            return Err(Error::Unauthorized);
+        }
         self.connection
-            .execute("DELETE FROM nonces WHERE expires_ms<=?", [now_ms])
+            .prepare_cached("DELETE FROM nonces WHERE expires_ms<=?")
+            .map_err(sql_error)?
+            .execute([now_ms])
             .map_err(sql_error)?;
         let count: i64 = self
             .connection
-            .query_row("SELECT count(*) FROM nonces", [], |row| row.get(0))
+            .prepare_cached("SELECT count(*) FROM nonces")
+            .map_err(sql_error)?
+            .query_row([], |row| row.get(0))
             .map_err(sql_error)?;
         if count >= 65_536 {
             return Err(Error::Capacity("control_capacity_exceeded"));
         }
-        if expires_ms <= now_ms || expires_ms - now_ms > 120_000 {
-            return Err(Error::Unauthorized);
-        }
         let inserted = self
             .connection
-            .execute(
-                "INSERT INTO nonces VALUES(?,?) ON CONFLICT(id) DO NOTHING",
-                params![digest, expires_ms],
-            )
+            .prepare_cached("INSERT INTO nonces VALUES(?,?) ON CONFLICT(id) DO NOTHING")
+            .map_err(sql_error)?
+            .execute(params![digest, expires_ms])
             .map_err(sql_error)?;
         if inserted == 0 {
             return Err(Error::Unauthorized);

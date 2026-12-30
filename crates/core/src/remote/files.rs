@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 pub const MAX_FILE: u64 = 1024 * 1024 * 1024;
-pub const CHUNK: usize = 32768;
+pub const CHUNK: usize = 16 * 1024;
 pub fn valid_name(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 240

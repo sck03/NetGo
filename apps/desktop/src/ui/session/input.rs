@@ -7,12 +7,30 @@ pub(super) struct PendingText {
     queued: Instant,
 }
 
+#[derive(Default)]
+pub(super) struct ScrollAccumulator([f32; 2]);
+
+impl ScrollAccumulator {
+    pub(super) fn take(&mut self, pixels: f32, horizontal: bool) -> i32 {
+        let remainder = &mut self.0[usize::from(horizontal)];
+        if !pixels.is_finite() {
+            *remainder = 0.;
+            return 0;
+        }
+        let distance = (*remainder - pixels * 3.).clamp(-1200., 1200.);
+        let amount = distance.trunc() as i32;
+        *remainder = distance - amount as f32;
+        amount
+    }
+}
+
 impl SessionWindow {
     pub(super) fn release(&mut self) {
         self.send_input(json!({"type":"release"}));
         self.modifiers = 0;
         self.buttons = 0;
         self.pointer = None;
+        self.scroll = ScrollAccumulator::default();
     }
     pub(super) fn send_input(&self, event: Value) {
         if let Some(job) = self.session.upgrade()
@@ -201,6 +219,25 @@ impl SessionWindow {
                         })),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::ScrollAccumulator;
+
+    #[test]
+    fn small_scrolls_accumulate_independently_and_overshoot_is_discarded() {
+        let mut scroll = ScrollAccumulator::default();
+        assert_eq!(scroll.take(0.125, false), 0);
+        assert_eq!(scroll.take(-0.125, true), 0);
+        assert_eq!(scroll.take(0.125, false), 0);
+        assert_eq!(scroll.take(0.125, false), -1);
+        assert_eq!(scroll.take(-0.25, true), 1);
+        assert_eq!(scroll.take(-10000., true), 1200);
+        assert_eq!(scroll.take(0., true), 0);
+        assert_eq!(scroll.take(f32::NAN, false), 0);
+        assert_eq!(scroll.take(0., false), 0);
     }
 }
 

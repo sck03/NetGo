@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct ViewerPresentation {
     pub context: std::sync::Weak<crate::runtime::Context>,
     target: Option<ViewTarget>,
+    recorded: bool,
     pub reason: String,
     pub stats: String,
     pub picture: PictureSettings,
@@ -21,6 +22,7 @@ struct ViewTarget {
     site: Option<(String, String)>,
     caps: u32,
     platform: String,
+    account: String,
 }
 
 impl ViewerPresentation {
@@ -112,6 +114,7 @@ impl Workspace {
         let mut state = job.context.state.subscribe();
         if viewer {
             self.view.context = expected.clone();
+            self.view.recorded = false;
             self.view.reason.clear();
             self.viewer = Some(job);
             self.view.next_file.clear();
@@ -163,6 +166,9 @@ impl Workspace {
                             this.show_main(cx);
                         }
                         if viewer {
+                            if next.status == "remote_connected" && !next.finished {
+                                this.record_view();
+                            }
                             if next.capabilities & CAP_VIEW == 0 {
                                 this.view.picture = PictureSettings::default();
                             }
@@ -283,25 +289,17 @@ impl Workspace {
                 site,
                 caps,
                 platform,
+                account: self.bookmark_account(),
             },
             cx,
         );
     }
     fn connect_view(&mut self, target: ViewTarget, cx: &mut Context<Self>) {
-        let host_id = target.site.as_ref().map(|(_, id)| id.clone());
         match self
             .runtime
             .view(&target.invitation, target.site.clone(), target.caps)
         {
             Ok(job) => {
-                if let Some(id) = host_id {
-                    self.bookmarks.visited(self.bookmark_account(), id);
-                    self.update_rows();
-                } else {
-                    self.recent.retain(|v| v != &target.invitation);
-                    self.recent.insert(0, target.invitation.clone());
-                    self.recent.truncate(5);
-                }
                 self.view.target = Some(target);
                 self.watch(job, true, cx);
                 self.open_session(cx);
@@ -315,6 +313,23 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+    fn record_view(&mut self) {
+        if self.view.recorded {
+            return;
+        }
+        let Some(target) = &self.view.target else {
+            return;
+        };
+        if let Some((_, id)) = &target.site {
+            self.bookmarks.visited(target.account.clone(), id.clone());
+            self.update_rows();
+        } else {
+            self.recent.retain(|v| v != &target.invitation);
+            self.recent.insert(0, target.invitation.clone());
+            self.recent.truncate(5);
+        }
+        self.view.recorded = true;
     }
     pub(super) fn command(&mut self, request: Value, cx: &mut Context<Self>) {
         if let Some(job) = &self.viewer
@@ -369,6 +384,7 @@ mod tests {
                 site: None,
                 caps: CAP_VIEW,
                 platform: "windows".into(),
+                account: String::new(),
             }),
             picture: PictureSettings {
                 ready: true,

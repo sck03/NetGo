@@ -1,5 +1,6 @@
 //! Explicit remote actions bypass local window shortcuts without keyboard hooks.
 use super::*;
+use gpui_kit::assets::IconName as Symbol;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ControlTab {
@@ -69,6 +70,47 @@ fn chord(codes: &[u32]) -> Value {
 }
 
 impl SessionWindow {
+    pub(super) fn tool_panel(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        surface: u32,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .absolute()
+            .top(px(64.))
+            .right(px(12.))
+            .bottom(px(12.))
+            .w(px(400.))
+            .p_3()
+            .rounded_lg()
+            .bg(rgb(surface))
+            .occlude()
+            .overflow_y_scroll()
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(
+                                Button::new((id, 0usize))
+                                    .ghost()
+                                    .icon(Symbol::X)
+                                    .label("收起")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_tools(window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(body),
+            )
+    }
+
     pub(super) fn control_center(&self, caps: u32, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = [
             (ControlTab::Picture, "画面", CAP_VIEW),

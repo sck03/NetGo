@@ -44,6 +44,10 @@ pub trait Controller: Endpoint {
     fn format(&self, width: u32, height: u32, fps: u32, caps: u32, codec: Codec) -> Result<()>;
     /// Return false for backpressure, leaving the access unit intact for retry.
     fn video(&self, bytes: &mut Vec<u8>, time: i64) -> Result<bool>;
+    /// Consume a native decoder recovery request once, after losing reference pictures.
+    fn take_keyframe_request(&self) -> bool {
+        false
+    }
     fn audio(&self, bytes: Vec<u8>);
     fn tick(&self) {}
 }

@@ -1,14 +1,47 @@
 import Foundation
 
+enum RemotePlatform: String, CaseIterable {
+    case windows = "Windows", mac = "macOS", linux = "Linux"
+
+    init(name: String) {
+        switch name.lowercased() {
+        case "mac", "macos", "darwin": self = .mac
+        case "linux": self = .linux
+        default: self = .windows
+        }
+    }
+
+    var shortcuts: [(title: String, codes: [Int])] {
+        let modifier = self == .mac ? 91 : 162
+        let prefix = self == .mac ? "⌘" : "Ctrl+"
+        let editing = [("全选 · \(prefix)A", [modifier, 65]), ("复制 · \(prefix)C", [modifier, 67]),
+                       ("粘贴 · \(prefix)V", [modifier, 86]), ("撤销 · \(prefix)Z", [modifier, 90])]
+        let system: [(String, [Int])]
+        switch self {
+        case .windows:
+            system = [("显示桌面 · Win+D", [91, 68]), ("窗口视图 · Win+Tab", [91, 9]),
+                      ("切换窗口 · Alt+Tab", [164, 9]), ("关闭窗口 · Alt+F4", [164, 115]),
+                      ("任务管理器 · Ctrl+Shift+Esc", [162, 160, 27]),
+                      ("恢复标签页 · Ctrl+Shift+T", [162, 160, 84]), ("全屏 · F11", [122])]
+        case .mac:
+            system = [("显示桌面 · ⌘F3", [91, 114]), ("窗口总览 · Ctrl+↑", [162, 38]),
+                      ("切换应用 · ⌘Tab", [91, 9]), ("关闭窗口 · ⌘W", [91, 87]),
+                      ("强制退出面板 · ⌥⌘Esc", [164, 91, 27]),
+                      ("恢复标签页 · ⇧⌘T", [160, 91, 84]), ("全屏 · Ctrl+⌘F", [162, 91, 70])]
+        case .linux:
+            system = [("显示桌面 · Super+D", [91, 68]), ("窗口视图 · Super", [91]),
+                      ("切换窗口 · Alt+Tab", [164, 9]), ("关闭窗口 · Alt+F4", [164, 115]),
+                      ("恢复标签页 · Ctrl+Shift+T", [162, 160, 84]), ("全屏 · F11", [122])]
+        }
+        return editing + system + RemoteKeys.navigation
+    }
+}
+
 // The wire protocol uses virtual key codes; platform scan codes stay here.
 enum RemoteKeys {
-    static let shortcuts: [(title: String, codes: [Int])] = [
+    static let navigation: [(title: String, codes: [Int])] = [
         ("退格", [8]), ("回车", [13]), ("Esc", [27]), ("Tab", [9]),
-        ("删除", [46]), ("全选", [17, 65]), ("复制", [17, 67]), ("粘贴", [17, 86]),
-        ("切换窗口 (Alt+Tab)", [18, 9]), ("系统键", [91]),
-        ("显示桌面 (Win+D)", [91, 68]), ("窗口视图 (Win+Tab)", [91, 9]),
-        ("关闭窗口 (Alt+F4)", [18, 115]), ("任务管理器 (Ctrl+Shift+Esc)", [17, 16, 27]),
-        ("全屏 (F11)", [122]),
+        ("删除", [46]),
         ("左", [37]), ("上", [38]), ("右", [39]), ("下", [40])
     ]
     static func chord(_ codes: [Int]) -> [[String: Any]] {
@@ -29,4 +62,11 @@ enum RemoteKeys {
                 83:144,84:111,85:106,86:109,87:107,88:13,98:96,99:110,101:93,
                 228:163,229:161,230:165,231:92][code]
     }
+}
+
+func remoteGestureHelp(trackpad: Bool, input: Bool) -> String {
+    let viewport = "捏合缩放，放大后双指平移。"
+    guard input else { return viewport }
+    let pointer = trackpad ? "单指移动指针，轻点单击，长按拖动。" : "轻点定位并单击，滑动拖动。"
+    return pointer + "双指滚动，" + viewport
 }

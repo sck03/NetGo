@@ -158,7 +158,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("最近使用 · 仅本次运行"),
+                                        .child("最近连接成功 · 仅本次运行"),
                                 )
                                 .child(Button::new("clear").ghost().label("清空").on_click(
                                     cx.listener(|this, _, _, cx| {
@@ -330,9 +330,18 @@ impl Workspace {
             .min_w_0()
             .flex_1()
             .track_focus(&self.list_focus)
+            .tab_index(0)
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(self.colors().2))
+            .focus_visible(|style| style.border_color(rgb(self.accent())))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 match event.keystroke.key.as_str() {
                     "up" | "down" => this.inventory.move_selection(event.keystroke.key == "down"),
+                    "home" => this.inventory.select(0),
+                    "end" => this
+                        .inventory
+                        .select(this.inventory.rows.len().saturating_sub(1)),
                     "enter" => {
                         if let Some(host) = this.inventory.selected_row().filter(|h| available(h))
                             && this.site_connected()
@@ -419,7 +428,9 @@ impl Workspace {
         let (_, _, _, _, muted) = self.colors();
         let id = host.id.clone();
         let bookmark = id.clone();
+        let copy_id = id.clone();
         let caps = (CAP_VIEW | self.inventory.extras) & host.capabilities;
+        let connectable = available(host) && self.site_connected() && self.viewer.is_none();
         let expiry = match host.expires_at {
             Some(at) if netgo_domain::never(at) => "长期有效".to_owned(),
             Some(at) => format!(
@@ -432,27 +443,99 @@ impl Workspace {
             .connect_error
             .as_deref()
             .filter(|code| !code.is_empty());
+        let guidance = reason.map(human).unwrap_or_else(|| {
+            match host.status {
+                HostStatus::Ready if host.capabilities & CAP_VIEW == 0 => {
+                    "尚未获得观看权限，请联系管理员授权。"
+                }
+                HostStatus::Ready if self.viewer.is_some() => {
+                    "已有观看会话，可从侧栏返回远程桌面。"
+                }
+                HostStatus::Ready if host.require_consent => "设备已就绪，连接后等待对方确认。",
+                HostStatus::Ready => "设备已就绪，可使用现有授权连接。",
+                HostStatus::Busy => "设备正在使用，请稍后刷新重试。",
+                HostStatus::Offline => "主机已失联，请确认对方客户端仍在运行。",
+                HostStatus::Disabled => "对方已关闭共享，请先在远程电脑开启共享。",
+                HostStatus::VpnDisconnected => "远程设备的站点网络未连接。",
+            }
+            .into()
+        });
         self.panel()
             .flex_1()
             .min_w_0()
             .gap_3()
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(host.name.clone()),
+                h_flex()
+                    .gap_3()
+                    .child(
+                        Icon::new(Symbol::Monitor)
+                            .size_6()
+                            .text_color(rgb(self.accent())),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(host.name.clone()),
+                            )
+                            .child(div().text_sm().text_color(rgb(muted)).child(format!(
+                                "{} · {}",
+                                host.platform,
+                                host_state(host.status)
+                            ))),
+                    ),
             )
-            .child(div().text_sm().text_color(rgb(muted)).child(format!(
-                "{} · {}",
-                host.platform,
-                host_state(host.status)
-            )))
-            .child(self.peer_label(&id))
-            .child(div().text_sm().child(format!("桌面授权    {expiry}")))
+            .child(div().text_sm().child(guidance))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("connect-host")
+                            .primary()
+                            .label("连接远程桌面")
+                            .disabled(!connectable)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start_view(Some((id.clone(), caps)), cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("favorite")
+                            .label(if saved { "取消收藏" } else { "收藏" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_favorite(&bookmark, cx)
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(rgb(muted))
+                    .child(format!("网络路径    {}", self.peer_label(&host.id)))
+                    .child(format!(
+                        "最近在线    {}",
+                        host.last_seen
+                            .with_timezone(&chrono::Local)
+                            .format("%m-%d %H:%M")
+                    ))
+                    .child(format!("桌面授权    {expiry}")),
+            )
             .child(
                 div()
                     .text_sm()
-                    .child(format!("本次请求    {}", access_label(caps))),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("本次连接权限"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("已选择    {}", access_label(caps))),
             )
             .when(host.capabilities & !CAP_VIEW != 0, |v| {
                 v.child(self.permissions(Some(host.capabilities), cx))
@@ -467,29 +550,13 @@ impl Workspace {
                         "允许免确认连接"
                     }),
             )
-            .when_some(reason, |v, code| v.child(human(code)))
             .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        Button::new("connect-host")
-                            .primary()
-                            .label("连接远程桌面")
-                            .disabled(
-                                !available(host) || !self.site_connected() || self.viewer.is_some(),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.start_view(Some((id.clone(), caps)), cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("favorite")
-                            .label(if saved { "取消收藏" } else { "收藏" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_favorite(&bookmark, cx)
-                            })),
-                    ),
+                Button::new("copy-host-id")
+                    .ghost()
+                    .label("复制设备编号")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_id.clone()))
+                    })),
             )
     }
 }

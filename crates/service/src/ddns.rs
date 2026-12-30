@@ -49,20 +49,26 @@ impl Config {
 fn public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(ip) => {
+            let [a, b, c, d] = ip.octets();
             !ip.is_private()
                 && !ip.is_loopback()
                 && !ip.is_link_local()
-                && !ip.is_multicast()
-                && !ip.is_unspecified()
-                && !ip.is_broadcast()
-                && ip.octets()[0] != 0
+                && !ip.is_documentation()
+                && a != 0
+                && a < 224 // Multicast, reserved space and the limited broadcast.
+                && !(a == 100 && (64..=127).contains(&b)) // Shared CGNAT space.
+                && !(a == 198 && matches!(b, 18 | 19)) // Benchmarking.
+                && !(a == 192 && b == 0 && c == 0 && !matches!(d, 9 | 10))
+                && !(a == 192 && b == 88 && c == 99) // Deprecated 6to4 relays.
         }
         IpAddr::V6(ip) => {
-            !ip.is_loopback()
-                && !ip.is_multicast()
-                && !ip.is_unspecified()
-                && (ip.segments()[0] & 0xfe00) != 0xfc00
-                && (ip.segments()[0] & 0xffc0) != 0xfe80
+            let [a, b, ..] = ip.segments();
+            // Publish ordinary global-unicast WAN addresses only. Special-purpose
+            // protocol/transition ranges and IPv4-mapped addresses are not WANs.
+            (a & 0xe000) == 0x2000
+                && !(a == 0x2001 && (b < 0x0200 || b == 0x0db8))
+                && !matches!(a, 0x2002 | 0x3ffe)
+                && !(a == 0x3fff && b < 0x1000)
         }
     }
 }

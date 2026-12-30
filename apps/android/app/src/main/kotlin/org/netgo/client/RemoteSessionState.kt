@@ -18,11 +18,12 @@ internal enum class RemotePhase { CONNECTING, CONNECTED, ENDED, FAILED }
 // downloads belong to the application store, independently of the viewer.
 internal class RemoteSessionState(
     val context: Context, val site: String, val host: String,
-    private val requested: Int, private val control: SiteControl? = null
+    private val requested: Int, private val control: SiteControl? = null, platform: String = ""
 ) : AutoCloseable {
     val direct get() = control == null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val textInput = RemoteTextInput(scope)
+    var keyboardPlatform by mutableStateOf(RemotePlatform.fromName(platform))
     var remote by mutableStateOf<NativeRemote?>(null)
         private set
     val inputPreferences = RemoteInputPreferences(context)
@@ -126,7 +127,7 @@ internal class RemoteSessionState(
         close()
     }
 
-    fun reconnect() = RemoteSessionState(context, site, host, requested, control)
+    fun reconnect() = RemoteSessionState(context, site, host, requested, control, keyboardPlatform.name)
 
     private fun receive(value: JSONObject) {
         if (value.optBoolean("done") && value.has("path")) {

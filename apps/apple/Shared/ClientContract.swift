@@ -3,7 +3,7 @@ import Foundation
 
 enum ClientContract {
     static let protocolVersion = 4
-    static let remoteWireVersion = 7
+    static let remoteWireVersion = 8
     static let maxHostSearchChars = 64
     static let maxRequestBytes = 65536
     static let maxProfileBytes = 1048576
