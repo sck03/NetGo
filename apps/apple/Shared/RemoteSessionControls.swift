@@ -32,7 +32,7 @@ struct RemoteSessionActions: View {
                 let arm = !trackpad && !model.rightClickPending
                 model.releaseInput()
                 if trackpad {
-                    if !model.viewer.input([["type": "button", "button": 2, "down": true],
+                    if !model.viewer.input.send([["type": "button", "button": 2, "down": true],
                                             ["type": "button", "button": 2, "down": false]]) {
                         model.viewerMessage = "右键尚未发送，请重试"
                     }

@@ -15,8 +15,14 @@ struct ScreenView: UIViewRepresentable {
     func makeUIView(context: Context) -> Screen {
         let screen = Screen()
         screen.viewer = viewer
+        viewer.input.attach(screen)
         screen.layer.addSublayer(viewer.media.layer)
         return screen
+    }
+
+    static func dismantleUIView(_ view: Screen, coordinator: ()) {
+        view.viewer?.input.detach(view)
+        view.viewer = nil
     }
 
     func updateUIView(_ view: Screen, context: Context) {
@@ -34,7 +40,7 @@ struct ScreenView: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             let frame = viewport.layerFrame
-            guard let layer = viewer?.media.layer, layer.frame != frame else { return }
+            guard let layer = viewer?.media.layer, layer.superlayer === self.layer, layer.frame != frame else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.frame = frame

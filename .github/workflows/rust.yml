@@ -256,7 +256,7 @@ jobs:
           .cache/tests/ios/lifecycle tests/contracts/connection.json
           swiftc apps/apple/Shared/{ClientContract,RemoteKeys}.swift apps/apple/tests/RemoteKeysTests.swift -o .cache/tests/ios/keys
           .cache/tests/ios/keys
-          for test in Shared/ControlResponse Shared/RemoteViewport iOS/TunnelPackets iOS/TunnelNetworkUpdates iOS/TunnelRequestQueue; do
+          for test in Shared/ControlResponse Shared/RemoteViewport Shared/RemoteInputFocus iOS/TunnelPackets iOS/TunnelNetworkUpdates iOS/TunnelRequestQueue; do
             name=${test##*/}
             swiftc "apps/apple/$test.swift" "apps/apple/tests/${name}Tests.swift" -o ".cache/tests/ios/$name"
             ".cache/tests/ios/$name"

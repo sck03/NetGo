@@ -3,6 +3,7 @@ import UIKit
 
 extension ClientModel {
     func bindViewer() {
+        viewer.input.ready = { [weak self] in self?.inputReady == true }
         viewer.ended = { [weak self] reason in
             guard let self, self.viewing else { return }
             self.viewerEnded = true
@@ -47,7 +48,11 @@ extension ClientModel {
             targetDisplay = nil; hasFrame = false
             muted = false; audioUnavailable = false
         }
-        if bits & ClientContract.input == 0 { rightClickPending = false; textInput.interrupt() }
+        if bits & ClientContract.input == 0 {
+            viewer.input.cancelGesture()
+            rightClickPending = false
+            textInput.interrupt()
+        }
     }
     private func beginViewing(_ target: ViewerTarget) {
         updatePermissions(0)
@@ -114,6 +119,8 @@ extension ClientModel {
     }
 
     func setRemoteVisible(_ visible: Bool) {
+        guard remoteVisible != visible else { return }
+        remoteVisible = visible
         if !visible {
             releaseInput()
             textInput.interrupt()
@@ -170,7 +177,7 @@ extension ClientModel {
 
     func releaseInput() {
         rightClickPending = false
-        viewer.input(["type": "release"])
+        viewer.input.release()
     }
 
     func toggleSound() {

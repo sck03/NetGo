@@ -217,15 +217,16 @@ final class RemoteViewer {
         return try control(["operation": "remote_command", "site": site, "method": method, "path": path,
                             "body": body, "idempotency": key], active)
     }
-    @discardableResult func input(_ event: Any) -> Bool {
+    @MainActor lazy var input = RemoteInputFocus { [weak self] in self?.enqueueInput($0) ?? false }
+    private func enqueueInput(_ event: Any) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard running, capabilities & ClientContract.input != 0, let data = try? JSONSerialization.data(withJSONObject:event) else { return false }
         return data.withUnsafeBytes { bytes in
             ng_remote_input_push(inputs, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), bytes.count) == 0
         }
     }
-    func key(_ codes: [Int]) -> Bool {
-        input(RemoteKeys.chord(codes))
+    @MainActor func key(_ codes: [Int]) -> Bool {
+        input.send(RemoteKeys.chord(codes))
     }
     @discardableResult func command(_ value:[String:Any]) -> Bool {
         let accepted: Bool = {

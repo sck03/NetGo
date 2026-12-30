@@ -2,8 +2,9 @@ import UIKit
 
 /// Finger taps are committed on lift or drag so a second finger can begin
 /// scrolling without a spurious click. Physical mouse buttons stay immediate.
-class RemoteTouchInput: UIView {
+class RemoteTouchInput: UIView, RemoteGestureOwner {
     weak var viewer: RemoteViewer?
+    private var acceptsInput: Bool { inputEnabled && viewer?.input.owns(self) == true }
     var platform = RemotePlatform.windows
     var takeRightClick: (() -> Bool)?
     private var primary: UITouch?
@@ -36,11 +37,11 @@ class RemoteTouchInput: UIView {
             pointerSensitivity != pointer || scrollSensitivity != scroll
         guard changed || pictureSize != picture else { return }
         if changed { releaseInput() }
-        if !input { resignFirstResponder() }
         self.trackpad = trackpad
         pointerSensitivity = pointer
         scrollSensitivity = scroll
         inputEnabled = input
+        if !input && isFirstResponder { resignFirstResponder() }
         if pictureSize != picture { setNeedsLayout() }
         if self.zoom != zoom {
             self.zoom = zoom
@@ -64,7 +65,7 @@ class RemoteTouchInput: UIView {
                                                name: UIApplication.willResignActiveNotification, object: nil)
     }
     required init?(coder: NSCoder) { return nil }
-    override var canBecomeFirstResponder: Bool { inputEnabled }
+    override var canBecomeFirstResponder: Bool { acceptsInput }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -98,7 +99,10 @@ class RemoteTouchInput: UIView {
     }
 
     @objc private func releaseInput() {
-        if inputEnabled { viewer?.input(["type": "release"]) }
+        if acceptsInput { viewer?.input.release() } else { cancelGesture() }
+    }
+
+    func cancelGesture() {
         primary = nil
         cursor.release()
         scrolling = false
@@ -113,8 +117,8 @@ class RemoteTouchInput: UIView {
     }
 
     private func send(_ point: CGPoint, _ action: RemotePointer.Action) {
-        guard let viewer, inputEnabled else { return }
-        if !cursor.send(point, button: button, action: action, submit: { viewer.input($0) }) { failed() }
+        guard let viewer, acceptsInput else { return }
+        if !cursor.send(point, button: button, action: action, submit: { viewer.input.send($0) }) { failed() }
     }
 
     private func absolute(_ point: CGPoint, _ action: RemotePointer.Action) {
@@ -140,7 +144,7 @@ class RemoteTouchInput: UIView {
             scrolling = true
             return
         }
-        guard inputEnabled, !scrolling, primary == nil, let touch = touches.first else { return }
+        guard acceptsInput, !scrolling, primary == nil, let touch = touches.first else { return }
         becomeFirstResponder()
         primary = touch
         start = touch.location(in: self)
@@ -153,7 +157,7 @@ class RemoteTouchInput: UIView {
         else {
             let delay = trackpad ? 450 : 130
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, weak touch] in
-                guard let self, let touch, self.primary === touch, !self.moved else { return }
+                guard let self, let touch, self.acceptsInput, self.primary === touch, !self.moved else { return }
                 self.press()
             }
         }
@@ -239,7 +243,7 @@ class RemoteTouchInput: UIView {
     }
 
     private func wheel(_ delta: CGPoint, at point: CGPoint) {
-        guard inputEnabled, delta.x.isFinite, delta.y.isFinite else { return }
+        guard acceptsInput, delta.x.isFinite, delta.y.isFinite else { return }
         var axes: [[String: Any]] = []
         func step(_ distance: CGFloat, horizontal: Bool) -> CGFloat {
             let amount = Int(max(-1200, min(1200, distance)))
@@ -249,14 +253,14 @@ class RemoteTouchInput: UIView {
         scrollRemainder.x = step(max(-1200, min(1200, scrollRemainder.x + delta.x * 6 * scrollSensitivity)), horizontal: true)
         scrollRemainder.y = step(max(-1200, min(1200, scrollRemainder.y + delta.y * 6 * scrollSensitivity)), horizontal: false)
         guard !axes.isEmpty, let viewer else { return }
-        if !cursor.send(point, button: button, action: .move, following: axes, submit: { viewer.input($0) }) { failed() }
+        if !cursor.send(point, button: button, action: .move, following: axes, submit: { viewer.input.send($0) }) { failed() }
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) { keys(presses, down: true) }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) { keys(presses, down: false) }
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { releaseInput() }
     private func keys(_ presses: Set<UIPress>, down: Bool) {
-        guard inputEnabled else { return }
+        guard acceptsInput else { return }
         var events: [[String: Any]] = []
         // UIPress arrives as a set. Send modifiers first on press and last on release.
         let keys = presses.compactMap(\.key).sorted {
@@ -272,6 +276,6 @@ class RemoteTouchInput: UIView {
                 events.append(["type": "text", "text": key.characters])
             }
         }
-        if !events.isEmpty && viewer?.input(events) != true { failed() }
+        if !events.isEmpty && viewer?.input.send(events) != true { failed() }
     }
 }

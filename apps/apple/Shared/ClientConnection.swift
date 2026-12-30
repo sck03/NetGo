@@ -4,11 +4,7 @@ extension ClientModel {
     func setVisible(_ value: Bool) {
         timer?.invalidate()
         timer = nil
-        guard value else {
-            releaseInput()
-            textInput.interrupt()
-            return
-        }
+        guard value else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }

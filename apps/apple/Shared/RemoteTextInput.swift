@@ -12,7 +12,7 @@ import SwiftUI
     func send(_ viewer: RemoteViewer) {
         guard !pending, !text.isEmpty else { return }
         sequence &+= 1
-        guard viewer.input(["type":"text", "text":text, "id":sequence]) else {
+        guard viewer.input.send(["type":"text", "text":text, "id":sequence]) else {
             changed?("文字尚未发送，连接或输入队列繁忙，请重试")
             return
         }

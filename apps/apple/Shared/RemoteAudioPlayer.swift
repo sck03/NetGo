@@ -10,7 +10,7 @@ final class RemoteAudioPlayer {
                                       channels: 2, interleaved: false)!
     private var observers = [NSObjectProtocol]()
     private var active = false
-    private var presenting = true
+    private var presenting = false
     private var disabled = true
     private var deviceFailed = false
     private var muted = false

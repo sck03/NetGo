@@ -21,8 +21,8 @@ struct RemoteKeyboardTools: View {
                     Menu("鼠标") {
                         Button("右键") { click(2) }
                         Button("中键") { click(3) }
-                        Button("向上滚动") { submit(model.viewer.input(["type": "wheel", "delta": 120])) }
-                        Button("向下滚动") { submit(model.viewer.input(["type": "wheel", "delta": -120])) }
+                        Button("向上滚动") { submit(model.viewer.input.send(["type": "wheel", "delta": 120])) }
+                        Button("向下滚动") { submit(model.viewer.input.send(["type": "wheel", "delta": -120])) }
                     }
                 }
             }
@@ -31,7 +31,7 @@ struct RemoteKeyboardTools: View {
     }
 
     private func click(_ button: Int) {
-        submit(model.viewer.input([["type": "button", "button": button, "down": true],
+        submit(model.viewer.input.send([["type": "button", "button": button, "down": true],
                                    ["type": "button", "button": button, "down": false]]))
     }
 

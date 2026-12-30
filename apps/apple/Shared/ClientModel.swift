@@ -88,11 +88,12 @@ import NetGoApple
     @Published var picturePending = false
     @Published var targetDisplay: UInt64?
     @Published var hasFrame = false
+    @Published var remoteVisible = false
     @Published var rightClickPending = false
     @Published var muted = false
     @Published var audioUnavailable = false
     var inputReady: Bool {
-        hasFrame && targetDisplay == nil && !viewerEnded && remoteCapabilities & ClientContract.input != 0
+        remoteVisible && hasFrame && targetDisplay == nil && !viewerEnded && remoteCapabilities & ClientContract.input != 0
     }
 
     init() {
