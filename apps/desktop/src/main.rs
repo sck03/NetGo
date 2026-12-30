@@ -1,4 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+compile_error!("NetGo macOS desktop supports only Apple Silicon (arm64)");
+
 extern crate gpui_kit as gpui;
 mod runtime;
 mod tray;

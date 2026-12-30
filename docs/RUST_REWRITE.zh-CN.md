@@ -1,5 +1,17 @@
 # NetGo 0.5.0 重构与验证记录
 
+## macOS arm64 构建调整
+
+本次后续增量基于 [d9eb7f4](https://github.com/sck03/NetGo/commit/d9eb7f4eccc987743b3f920c0d94818e013b8ba9)。macOS 桌面完整版和独立版仅支持 Apple Silicon（arm64），最低系统版本仍为 macOS 14。架构约束集中在共享构建配置；打包固定使用 `aarch64-apple-darwin`，桌面和网络代理的二进制入口也明确拒绝其他 macOS 架构。共享领域、网络和系统适配模块不增加处理器分支。
+
+CI 移除 Intel 构建矩阵和架构选择输入，改用原生 arm64 `macos-26`，产物名称固定为 `macos-arm64`。arm64 构建不再安装 x86 汇编器 NASM。iOS 的独立交叉构建宿主、Android NDK 的宿主目录名称和旧发行包清理规则保留各自职责，不代表仍发布 Intel macOS 客户端。支持矩阵、构建说明、README 和 `AGENTS.md` 已同步。
+
+必要验证：构建资源测试 **9 项通过**（包含显式参数和环境变量拒绝 Intel / Universal 架构），完整与独立版 arm64 构建计划、Intel 命令行拒绝、工作流 YAML 与 arm64 配置、Rust 格式及源码契约检查通过。本次不运行完整测试；Windows 本机没有 Xcode / macOS SDK，实际 arm64 编译和打包以对应提交的 GitHub CI 结果为准。
+
+本次清理已删除测试临时目录；没有重新生成大体积编译或依赖缓存，也没有发现废弃数据库或 macOS Intel 安装包。检查期间发现正在运行的 Windows 远控客户端及配套发行文件，予以保留；其他构建进程活动期间也保留共享临时工具目录。审计位于本机 `.cache/cleanup/macos-arm64/`。下文的 6.21 GiB 为上一轮清理量，不重复计入本次。
+
+## Rust 与远控重构记录
+
 本轮增量基于 [aa0cebe](https://github.com/sck03/NetGo/commit/aa0cebe05d920b3a094a39e2efd2af3600dbee71)，保持站点 API **4**、SQLite schema **13**，远控协议升级为 **9**。服务端与共享业务逻辑采用 Rust，继续保留系统 UI、VPN、媒体、输入和文件提供器的原生适配。不保留旧远控协议兼容路径，服务、helper、中继和客户端应从同一提交构建。首次部署使用全新数据目录，见[运维说明](OPERATIONS.zh-CN.md)。
 
 ## 模块边界

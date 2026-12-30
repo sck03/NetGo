@@ -50,12 +50,14 @@ flowchart LR
 | 目标 | 构建 | 网络职责 |
 | --- | --- | --- |
 | Windows / Linux 桌面 | full / remote-only | full 使用后台网络代理；remote-only 仅远控 |
-| macOS 桌面 | arm64 / x86_64，full / remote-only | 同桌面网络职责，媒体和系统权限仍由原生适配器提供 |
+| macOS 桌面 | 仅 Apple Silicon arm64，full / remote-only | 同桌面网络职责，媒体和系统权限仍由原生适配器提供 |
 | Android | full / remote | full 包含系统 VPN 服务；remote 不包含该服务 |
 | iOS / iPadOS | App + PacketTunnel 扩展 | 系统授权与隧道生命周期由扩展适配 |
 | Web | Vue 管理台 | HTTPS 管理接口，不配置本机系统路由 |
 | Linux 站点 | amd64 / arm64 | 控制服务与特权 helper；按策略管理网关 |
 | Linux VPS | amd64 / arm64 | 独立中继角色，不自动成为站点网关或互联网出口 |
+
+macOS 桌面构建统一使用 `aarch64-apple-darwin`，不生成 Intel 或 Universal 产物。架构选择由共享构建配置校验，CI 和打包使用同一支持范围；媒体、输入、权限等平台接口保持独立。
 
 平台支持不代替能力检测。操作入口取会话授权、远端能力与本机实际能力的交集；桌面托盘、登录启动、免确认共享不照搬到移动端。增加新平台角色时同步此表、生成契约和原生编译门禁。
 

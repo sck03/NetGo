@@ -184,7 +184,7 @@ def build_server(args):
 
 
 def build_macos(args):
-    target = 'aarch64-apple-darwin' if args.arch == 'arm64' else 'x86_64-apple-darwin'
+    target = 'aarch64-apple-darwin'
     for binary, remote, name, output in desktop_packages(args, target, {'MACOSX_DEPLOYMENT_TARGET': '14.0'}):
         with package(args, ROOT / 'dist/macos-client' / output, bundle=f'{name}.app') as app:
             contents = app / 'Contents'

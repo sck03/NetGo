@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ARCHITECTURES = {
     'windows': ('amd64',), 'linux-client': ('amd64',),
     'linux-server': ('amd64', 'arm64'), 'vps': ('amd64', 'arm64'),
-    'android': ('arm64',), 'macos': ('arm64', 'x86_64'), 'ios': ('arm64',),
+    'android': ('arm64',), 'macos': ('arm64',), 'ios': ('arm64',),
 }
 VERSION_PATTERN = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?\Z')
 

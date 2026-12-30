@@ -1,12 +1,12 @@
 # NetGo
 
-NetGo 是自托管的局域网接入与远程桌面项目。服务端、网络引擎、客户端业务逻辑和远程传输全部使用 Rust。Windows、Linux、macOS 桌面共用 GPUI。Android 使用 Kotlin / Jetpack Compose，iOS 使用 SwiftUI / NetworkExtension，站点管理台使用 Vue。
+NetGo 是自托管的局域网接入与远程桌面项目。服务端、网络引擎、客户端业务逻辑和远程传输全部使用 Rust。Windows、Linux、macOS 桌面共用 GPUI；macOS 仅支持 Apple Silicon（arm64），最低 macOS 14。Android 使用 Kotlin / Jetpack Compose，iOS 使用 SwiftUI / NetworkExtension，站点管理台使用 Vue。
 
 **0.5.0** 使用站点 API **4**、数据库 schema **13** 和远控协议 **9**。请用同一提交构建站点、VPS 和客户端，在空目录初始化站点。旧协议、旧配对包和旧数据库不支持直接升级。
 
 ## 直接连接两台设备
 
-**NetGo Remote 可以单独使用**。两台设备需要能直接访问对方的网络地址。独立版无需部署站点、登录账号或安装 VPN 后台服务。Windows 解压 `NetGoRemote-0.5.0-windows-amd64.zip`，双击 `NetGoRemote.exe`。Linux 使用 `netgo-remote`，macOS 打开 `NetGoRemote.app`。Android 提供 remote 变体，iOS 在同一应用中提供直连入口。
+**NetGo Remote 可以单独使用**。两台设备需要能直接访问对方的网络地址。独立版无需部署站点、登录账号或安装 VPN 后台服务。Windows 解压 `NetGoRemote-0.5.0-windows-amd64.zip`，双击 `NetGoRemote.exe`。Linux 使用 `netgo-remote`，macOS 解压 `NetGoRemote-0.5.0-macos-arm64.zip` 后打开 `NetGoRemote.app`。Android 提供 remote 变体，iOS 在同一应用中提供直连入口。
 
 1. 在被共享的电脑打开「共享本机」，按平台提示选择共享屏幕，选择「开启共享」。地址留空时自动选择本机 IPv4。多网卡环境请核对显示的地址，必要时改为对方可达的本机 IP。
 2. 点击「复制邀请」，通过可信渠道私下发给对方。连接方在桌面「设备与连接」或手机「设备」中粘贴完整邀请。默认仅观看，键鼠、声音、剪贴板、上传和下载可以单独申请。

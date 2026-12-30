@@ -1,4 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+compile_error!("NetGo macOS agent supports only Apple Silicon (arm64)");
+
 use clap::Parser;
 use netgo_core::{Client, network::NativeTun, rpc, vault::NativeVault};
 use std::{path::PathBuf, sync::Arc};

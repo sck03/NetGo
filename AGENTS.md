@@ -73,7 +73,7 @@ architecture/build documentation. The current baseline is:
 | Target | Product/build baseline | Platform boundary |
 | --- | --- | --- |
 | Windows desktop | Rust GPUI, full and remote-only | Controller and host; input, capture and elevated desktops depend on runtime permissions |
-| macOS desktop | Rust GPUI, arm64/x86_64, full and remote-only | Controller and host; screen recording and accessibility permissions are independent |
+| macOS desktop | Rust GPUI, Apple Silicon arm64 only, full and remote-only | Controller and host; screen recording and accessibility permissions are independent |
 | Linux desktop | Rust GPUI, full and remote-only | Controller and host; X11 and Wayland/portal capabilities differ |
 | Android | API 31+, arm64-v8a, full/remote flavors | Controller and file exchange; full flavor owns the system VPN adapter; no phone-host implementation today |
 | iOS/iPadOS | iOS 17+, app plus PacketTunnel extension | Controller and file exchange; native VPN/lifecycle constraints; no phone-host implementation today |
@@ -84,6 +84,10 @@ architecture/build documentation. The current baseline is:
   Mobile is not required to mirror desktop tray, autostart, unattended hosting or
   system route administration. Android hosting would require a separate feature
   design and explicit system authorization; do not imply general iOS input injection.
+- macOS desktop builds target `aarch64-apple-darwin` only. Do not restore Intel
+  macOS or Universal builds through scripts, CI matrices or packaging defaults.
+  Keep architecture validation at the shared build boundary; platform adapters
+  retain their existing responsibilities.
 - Preserve these product differences when refactoring or following UU Remote:
   desktop clients own local sharing, trusted-device approval, tray and login-start
   integration where available; mobile clients own viewing, touch/keyboard control

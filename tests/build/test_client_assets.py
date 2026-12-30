@@ -1,5 +1,6 @@
 """Check launchers and generated Xcode metadata without requiring a platform SDK."""
 import json
+import os
 from pathlib import Path
 import runpy
 import struct
@@ -13,7 +14,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from apple_project import check_ios_dependencies, create
-from build_config import marketing_version, model_contract
+from build_config import config, marketing_version, model_contract
 
 build = runpy.run_path(str(ROOT / 'scripts/build-rust.py'))
 linux_launcher = build['linux_launcher']
@@ -110,6 +111,17 @@ class ClientAssets(unittest.TestCase):
             self.assertIn('"MARKETING_VERSION" = "0.5.0"', pbx)
             info = plistlib.loads((self.output / 'NetGo-Info.plist').read_bytes())
             self.assertEqual(info['NetGoBuildVersion'], selected)
+
+    def test_macos_rejects_intel_architectures_from_arguments_and_environment(self):
+        with patch('build_config.os.environ', {**os.environ, 'NETGO_ARCH': ''}):
+            self.assertEqual(config('macos')['arch'], 'arm64')
+            self.assertEqual(config('macos', arch='arm64')['arch'], 'arm64')
+        for arch in ('x86_64', 'amd64', 'universal'):
+            with self.subTest(arch=arch), self.assertRaisesRegex(ValueError, 'arm64'):
+                config('macos', arch=arch)
+            with patch('build_config.os.environ', {**os.environ, 'NETGO_ARCH': arch}):
+                with self.assertRaisesRegex(ValueError, 'arm64'):
+                    config('macos')
 
     def test_apple_icons(self):
         project = create(self.output, self.output/'sdk.a')
