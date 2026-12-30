@@ -120,9 +120,9 @@ final class RemoteViewer {
                 let v = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
                 return ng_remote_input_read(v.inputs, output, capacity, length)
             }
-            options.format = { ctx, width, height, _, caps, codec in
+            options.format = { ctx, width, height, fps, caps, codec in
                 let viewer = Unmanaged<RemoteViewer>.fromOpaque(ctx!).takeUnretainedValue()
-                guard viewer.media.configure(width: width, height: height, codec: codec) else { return -1 }
+                guard viewer.media.configure(width: width, height: height, fps: fps, codec: codec) else { return -1 }
                 viewer.apply(caps, size: CGSize(width: CGFloat(width), height: CGFloat(height)))
                 return 0
             }

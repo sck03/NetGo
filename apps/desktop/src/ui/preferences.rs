@@ -35,6 +35,7 @@ impl Preferences {
         settings
     }
 
+    #[cfg(test)]
     fn save(&self, root: &Path) -> netgo_domain::Result<()> {
         netgo_core::vault::atomic_write(&root.join("preferences.json"), &serde_json::to_vec(self)?)
     }
@@ -60,8 +61,9 @@ impl Workspace {
             prefer_av1: self.share_settings.prefer_av1,
             close_to_tray: self.minimize_on_close,
         };
-        if settings.save(&self.runtime.root).is_err() {
-            self.message = "无法保存偏好设置，请检查数据目录".into();
+        match serde_json::to_vec(&settings) {
+            Ok(bytes) => self.persistence.save(persistence::File::Preferences, bytes),
+            Err(_) => self.message = "无法保存偏好设置，请检查数据目录".into(),
         }
     }
 }

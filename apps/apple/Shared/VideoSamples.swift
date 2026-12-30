@@ -1,5 +1,21 @@
 import AVFoundation
 import NetGoApple
+import VideoToolbox
+
+private final class DecoderProbe {
+    private let lock = NSLock()
+    private var decoded = false
+    func complete(status: OSStatus, image: CVImageBuffer?) {
+        lock.lock()
+        decoded = status == noErr && image != nil
+        lock.unlock()
+    }
+    var succeeded: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return decoded
+    }
+}
 
 /// Lives on the media queue. Rust owns reusable framing storage, Core Media
 /// receives one independent compressed copy before the network callback returns.
@@ -7,17 +23,20 @@ final class VideoSamples {
     let width: UInt32
     let height: UInt32
     let codec: UInt32
+    private let fps: UInt32
     private let converter: OpaquePointer
     private var description: CMVideoFormatDescription?
     private var config = Data()
     private var pps = Data()
+    private var needsProbe = false
 
-    init?(codec: UInt32, width: UInt32, height: UInt32) {
+    init?(codec: UInt32, width: UInt32, height: UInt32, fps: UInt32) {
         guard let converter = ng_apple_video_create(codec, width, height) else { return nil }
         self.converter = converter
         self.width = width
         self.height = height
         self.codec = codec
+        self.fps = fps
     }
 
     deinit { ng_apple_video_destroy(converter) }
@@ -51,7 +70,37 @@ final class VideoSamples {
         description = format
         config = next
         pps = second
+        needsProbe = true
         return true
+    }
+
+    private func probe(_ sample: CMSampleBuffer, format: CMVideoFormatDescription) -> Bool {
+        // Discovery alone says nothing about this profile, dimensions or stream.
+        // Probe the first real access unit, then leave presentation to the renderer.
+        let specification = [
+            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String: true,
+            kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder as String:
+                codec == ClientContract.codecAv1
+        ]
+        let result = DecoderProbe()
+        var callback = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: { context, _, status, _, image, _, _ in
+                guard let context else { return }
+                Unmanaged<DecoderProbe>.fromOpaque(context).takeUnretainedValue()
+                    .complete(status: status, image: image)
+            }, decompressionOutputRefCon: Unmanaged.passUnretained(result).toOpaque())
+        var decoder: VTDecompressionSession?
+        guard VTDecompressionSessionCreate(
+            allocator: nil, formatDescription: format, decoderSpecification: specification as CFDictionary,
+            imageBufferAttributes: nil, outputCallback: &callback, decompressionSessionOut: &decoder) == noErr,
+              let decoder else { return false }
+        defer { VTDecompressionSessionInvalidate(decoder) }
+        guard VTSessionSetProperty(decoder, key: kVTDecompressionPropertyKey_RealTime,
+                                   value: kCFBooleanTrue) == noErr else { return false }
+        guard VTDecompressionSessionDecodeFrame(decoder, sampleBuffer: sample, flags: [],
+                                                frameRefcon: nil, infoFlagsOut: nil) == noErr,
+              VTDecompressionSessionWaitForAsynchronousFrames(decoder) == noErr else { return false }
+        return result.succeeded
     }
 
     func make(_ bytes: UnsafePointer<UInt8>?, count: Int, time: Int64) -> CMSampleBuffer? {
@@ -67,7 +116,7 @@ final class VideoSamples {
             CMBlockBufferReplaceDataBytes(with: picture, blockBuffer: block, offsetIntoDestination: 0,
                                           dataLength: length) == noErr else { return nil }
 
-        var timing = CMSampleTimingInfo(duration: .invalid,
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
                                         presentationTimeStamp: CMTime(value: time, timescale: 10_000_000),
                                         decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
@@ -81,6 +130,10 @@ final class VideoSamples {
         let dictionary = Unmanaged<CFMutableDictionary>.fromOpaque(entry).takeUnretainedValue()
         CFDictionarySetValue(dictionary, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
                              Unmanaged<CFBoolean>.passUnretained(kCFBooleanTrue).toOpaque())
+        if needsProbe {
+            guard probe(sample, format: description) else { return nil }
+            needsProbe = false
+        }
         return sample
     }
 }

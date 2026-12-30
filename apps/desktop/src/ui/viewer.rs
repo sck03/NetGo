@@ -58,7 +58,7 @@ impl Workspace {
         });
         self.view.reason = "站点连接已断开或切换，请先重新连接原站点。".into();
     }
-    fn finish_view(&mut self, mut state: SessionState) {
+    pub(super) fn finish_view(&mut self, mut state: SessionState) {
         self.viewer.take();
         state.capabilities = 0;
         self.view.finish(&state.status);
@@ -136,19 +136,18 @@ impl Workspace {
                         let changed = next.status != previous.status
                             || next.capabilities != previous.capabilities
                             || !events.is_empty();
-                        if !viewer
+                        let refresh_device = !viewer
                             && (next.status != previous.status
                                 || next.consent.as_ref().map(|v| v.0)
-                                    != previous.consent.as_ref().map(|v| v.0))
-                        {
-                            this.login_startup =
-                                this.runtime.login_startup_enabled().unwrap_or(false);
-                        }
-                        if !viewer
+                                    != previous.consent.as_ref().map(|v| v.0));
+                        let consent_requested = !viewer
                             && next.consent.as_ref().map(|v| v.0)
                                 != previous.consent.as_ref().map(|v| v.0)
-                            && next.consent.is_some()
-                        {
+                            && next.consent.is_some();
+                        if refresh_device {
+                            this.refresh_device_settings(cx);
+                        }
+                        if consent_requested {
                             this.page = Page::Sharing;
                             this.show_main(cx);
                         }

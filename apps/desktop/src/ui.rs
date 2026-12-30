@@ -8,6 +8,7 @@ mod inventory;
 #[cfg(all(test, windows))]
 #[path = "../../../tests/desktop/gui_loopback.rs"]
 mod loopback;
+mod persistence;
 mod preferences;
 mod session;
 mod settings;
@@ -72,6 +73,7 @@ pub struct Workspace {
     expanded: bool,
     recent: Vec<String>,
     bookmarks: bookmarks::Bookmarks,
+    persistence: persistence::Persistence,
     inventory: inventory::DeviceList,
     focus: FocusHandle,
     list_focus: FocusHandle,
@@ -103,6 +105,10 @@ pub struct Workspace {
     main_window: AnyWindowHandle,
     tray: Option<crate::tray::Tray>,
     login_startup: bool,
+    device_snapshot: Value,
+    device_pending: bool,
+    device_refresh_queued: bool,
+    device_completion: Option<settings::DeviceCompletion>,
     minimize_on_close: bool,
 }
 fn input_state(
@@ -139,6 +145,7 @@ impl Workspace {
             host_filter,
             reset_filter: false,
             bookmarks: bookmarks::Bookmarks::load(&runtime.root),
+            persistence: persistence::Persistence::new(runtime.root.clone()),
             inventory: inventory::DeviceList::default(),
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
@@ -184,9 +191,22 @@ impl Workspace {
             main_window: window.window_handle(),
             tray: None,
             login_startup: false,
+            device_snapshot: Value::Null,
+            device_pending: false,
+            device_refresh_queued: false,
+            device_completion: None,
             minimize_on_close: true,
         };
         this.restore_preferences(window, cx);
+        let mut saves = this.persistence.subscribe();
+        cx.spawn(async move |this, cx| {
+            while saves.changed().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         if !remote_only {
             this.load_profiles(cx);
             this.observe_site(cx);
@@ -204,17 +224,8 @@ impl Workspace {
             weak.update(cx, |this, cx| this.close_to_tray(window, cx))
                 .is_err()
         });
-        if let Ok(snapshot) = this.runtime.device.snapshot()
-            && let Some(address) = snapshot["resume"].as_str().filter(|v| !v.is_empty())
-        {
-            this.bind
-                .update(cx, |state, cx| state.set_value(address, window, cx));
-            if resume {
-                this.page = Page::Sharing;
-                this.start_sharing(cx);
-            }
-        }
         this.initialize_tray(cx);
+        this.initialize_device_settings(resume, cx);
         window.focus(&this.focus, cx);
         if background {
             cx.defer_in(window, |this, window, _| {
@@ -243,26 +254,62 @@ impl Workspace {
         self.quitting = true;
         self.inventory.cancel();
         let sessions = [self.viewer.take(), self.sharing.take()];
-        if sessions.iter().all(Option::is_none) {
-            cx.quit();
-            return;
+        if sessions[0].is_some() {
+            self.finish_view(SessionState {
+                status: "remote_disconnected".into(),
+                finished: true,
+                ..SessionState::default()
+            });
         }
+        self.sharing_state = SessionState::default();
+        self.sync_tray();
         for job in sessions.iter().flatten() {
             job.stop();
         }
         cx.notify();
         // Never block the UI thread on capture, codec or network teardown.
+        let persistence = self.persistence.clone();
+        let mut device_completion = self.device_completion.clone();
         let stopped = netgo_core::runtime().spawn(async move {
             let cleanup = tokio::task::spawn_blocking(move || {
                 for job in sessions.into_iter().flatten() {
                     job.shutdown();
                 }
             });
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), cleanup).await;
+            let (saved, _) = tokio::join!(
+                persistence.flush(),
+                tokio::time::timeout(std::time::Duration::from_secs(3), cleanup)
+            );
+            let device_saved = if let Some(completion) = &mut device_completion {
+                loop {
+                    if let Some(result) = completion.borrow_and_update().clone() {
+                        break result;
+                    }
+                    if completion.changed().await.is_err() {
+                        break Err("设备设置操作中断，请重试".into());
+                    }
+                }
+            } else {
+                Ok(())
+            };
+            saved.and(device_saved)
         });
-        cx.spawn(async move |_, cx| {
-            let _ = stopped.await;
-            cx.update(|cx| cx.quit());
+        cx.spawn(async move |this, cx| match stopped.await {
+            Ok(Ok(())) => cx.update(|cx| cx.quit()),
+            result => {
+                let error = match result {
+                    Ok(Err(error)) => error,
+                    Err(error) => error.to_string(),
+                    Ok(Ok(())) => unreachable!(),
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.quitting = false;
+                    this.message =
+                        format!("设置尚未保存，退出已暂停。请检查数据目录后重试：{error}");
+                    this.show_main(cx);
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }

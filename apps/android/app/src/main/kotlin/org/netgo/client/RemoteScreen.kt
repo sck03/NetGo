@@ -61,7 +61,7 @@ import org.json.JSONObject
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF111827))
         .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
         if (!state.finished) RemoteStage(state, Modifier.fillMaxSize(), !toolsOpen && !keyboardOpen && !confirmingEnd && !helpOpen, viewportRevision)
-        if (!keyboardOpen) Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 600.dp),
+        if (!keyboardOpen && (actionsVisible || toolsOpen || state.finished || state.phase == RemotePhase.CONNECTING)) Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 600.dp),
             shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
@@ -81,6 +81,13 @@ import org.json.JSONObject
             }
             if (state.finished) Button(onClick = onClose) { Text("返回") }
         }
+        }
+        if (!keyboardOpen && !actionsVisible && !toolsOpen && !state.finished && state.phase != RemotePhase.CONNECTING) {
+            Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = RoundedCornerShape(24.dp),
+                tonalElevation = 6.dp, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
+                TextButton(onClick = { NativeRemote.releaseCurrentInput(); actionsVisible = true },
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) { Text("显示工具") }
+            }
         }
         if (state.finished) {
             Column(Modifier.align(Alignment.Center).padding(24.dp).widthIn(max = 440.dp),
@@ -119,7 +126,7 @@ import org.json.JSONObject
     if (helpOpen) AlertDialog(onDismissRequest = { helpOpen = false },
         title = { Text("操作指南 · " + if (state.trackpad) "触控板" else "直接触控") },
         text = { Text(remoteGestureHelp(state.trackpad, state.capabilities and ClientContract.input != 0) +
-            "\n\n可隐藏工具以完整查看画面；点击顶部“显示工具”恢复。外接键鼠按远程电脑的系统布局使用。") },
+            "\n\n可隐藏工具以完整查看画面；点击右上角“显示工具”恢复。外接键鼠按远程电脑的系统布局使用。") },
         confirmButton = { TextButton(onClick = { helpOpen = false }) { Text("知道了") } })
     if (confirmingEnd) AlertDialog(onDismissRequest = { confirmingEnd = false },
         title = { Text("结束观看？") },

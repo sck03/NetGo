@@ -6,7 +6,7 @@ use serde_json::Value;
 #[cfg(target_os = "linux")]
 mod socket;
 #[cfg(target_os = "linux")]
-pub use socket::remove_stale_socket;
+pub use socket::{helper_uid, remove_stale_socket};
 
 const TABLE: u64 = 51820;
 const PRIORITY: u64 = 18500;

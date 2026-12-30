@@ -1,8 +1,137 @@
 use super::*;
 
+pub(super) type DeviceCompletion = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
+
+#[derive(Clone)]
+enum DeviceSettingsAction {
+    Refresh,
+    Initialize(bool),
+    LoginStartup(bool),
+    Resume(String),
+    Revoke(String),
+}
+
 impl Workspace {
+    pub(super) fn initialize_device_settings(&mut self, resume: bool, cx: &mut Context<Self>) {
+        self.update_device_settings(DeviceSettingsAction::Initialize(resume), cx);
+    }
+
+    pub(super) fn refresh_device_settings(&mut self, cx: &mut Context<Self>) {
+        self.update_device_settings(DeviceSettingsAction::Refresh, cx);
+    }
+
+    pub(super) fn set_login_startup(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update_device_settings(DeviceSettingsAction::LoginStartup(enabled), cx);
+    }
+
+    fn update_device_settings(&mut self, action: DeviceSettingsAction, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        if self.device_pending {
+            if matches!(action, DeviceSettingsAction::Refresh) {
+                self.device_refresh_queued = true;
+            } else {
+                self.message = "设备设置正在更新，请稍候再试。".into();
+                cx.notify();
+            }
+            return;
+        }
+        self.device_pending = true;
+        let runtime = self.runtime.clone();
+        let operation = action.clone();
+        let (completed, completion) = tokio::sync::watch::channel(None);
+        self.device_completion = Some(completion);
+        let task = netgo_core::runtime().spawn_blocking(move || {
+            let result = match operation {
+                DeviceSettingsAction::LoginStartup(enabled) => runtime.set_login_startup(enabled),
+                DeviceSettingsAction::Resume(address) => runtime.device.resume(&address, ""),
+                DeviceSettingsAction::Revoke(id) => runtime.device.revoke(&id),
+                DeviceSettingsAction::Refresh | DeviceSettingsAction::Initialize(_) => Ok(()),
+            }
+            .map_err(|error| human(&error.to_string()));
+            // Snapshot may expire grants and persist them; it belongs off the
+            // render thread just like the OS startup probe.
+            let snapshot = runtime
+                .device
+                .snapshot()
+                .map_err(|error| human(&error.to_string()));
+            let startup = runtime
+                .login_startup_enabled()
+                .map_err(|error| human(&error.to_string()));
+            (result, snapshot, startup)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            completed.send_replace(Some(match &result {
+                Ok((operation, _, _)) => operation.clone(),
+                Err(error) => Err(error.to_string()),
+            }));
+            let _ = this.update(cx, |this, cx| {
+                this.device_pending = false;
+                this.device_completion = None;
+                match result {
+                    Ok((operation, snapshot, startup)) => {
+                        let succeeded = operation.is_ok();
+                        let mut errors = Vec::new();
+                        if let Err(error) = operation {
+                            errors.push(format!("无法更新设备设置：{error}"));
+                        }
+                        match snapshot {
+                            Ok(snapshot) => this.device_snapshot = snapshot,
+                            Err(error) => errors.push(format!("无法读取设备设置：{error}")),
+                        }
+                        match startup {
+                            Ok(startup) => this.login_startup = startup,
+                            Err(error) => errors.push(format!("无法读取登录启动设置：{error}")),
+                        }
+                        if !errors.is_empty() {
+                            this.message = errors.join("；");
+                        }
+                        if succeeded && !this.quitting {
+                            match action {
+                                DeviceSettingsAction::Initialize(resume) => {
+                                    if let Some(address) = this.device_snapshot["resume"]
+                                        .as_str()
+                                        .filter(|value| !value.is_empty())
+                                    {
+                                        let address = address.to_owned();
+                                        let bind = this.bind.clone();
+                                        let _ = this.main_window.update(cx, |_, window, cx| {
+                                            if bind.read(cx).value().is_empty() {
+                                                bind.update(cx, |state, cx| {
+                                                    state.set_value(address, window, cx)
+                                                });
+                                            }
+                                        });
+                                        if resume && this.sharing.is_none() {
+                                            this.page = Page::Sharing;
+                                            this.start_sharing(cx);
+                                        }
+                                    }
+                                }
+                                DeviceSettingsAction::Revoke(_) if !this.site_share => {
+                                    this.stop_sharing(cx);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Err(error) => this.message = format!("设备设置操作中断，请重试：{error}"),
+                }
+                this.sync_tray();
+                if std::mem::take(&mut this.device_refresh_queued) {
+                    this.refresh_device_settings(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let snapshot = self.runtime.device.snapshot().unwrap_or_default();
+        let snapshot = &self.device_snapshot;
         let resume = snapshot["resume"].as_str().unwrap_or_default();
         self.panel()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("外观"))
@@ -84,7 +213,8 @@ impl Workspace {
             .child(
                 Checkbox::new("login-startup")
                     .label("登录系统时启动 NetGo")
-                    .checked(self.runtime.login_startup_enabled().unwrap_or(false))
+                    .checked(self.login_startup)
+                    .disabled(self.device_pending)
                     .on_click(cx.listener(|this, checked, _, cx| this.set_login_startup(*checked, cx))),
             )
             .child(
@@ -108,27 +238,28 @@ impl Workspace {
                         format!("登录系统后恢复直连共享  {resume}")
                     })
                     .checked(!resume.is_empty())
+                    .disabled(self.device_pending)
                     .on_click(cx.listener(|this, checked, _, cx| {
                         let address = if *checked {
                             this.direct_address(cx)
                         } else {
                             Ok(String::new())
                         };
-                        this.message = match address.and_then(|address| {
-                            this.runtime
-                                .device
-                                .resume(&address, "")
-                                .map_err(|err| human(&err.to_string()))
-                        }) {
-                            Ok(()) => String::new(),
-                            Err(error) => error,
-                        };
-                        this.login_startup = this.runtime.login_startup_enabled().unwrap_or(false);
-                        this.sync_tray();
-                        cx.notify();
+                        match address {
+                            Ok(address) => this.update_device_settings(DeviceSettingsAction::Resume(address), cx),
+                            Err(error) => {
+                                this.message = error;
+                                cx.notify();
+                            }
+                        }
                     })),
             )
             .child(div().child(format!("本机设备码：{}", self.runtime.device_code())))
+            .child(Button::new("refresh-device-settings")
+                .ghost()
+                .label(if self.device_pending { "正在更新设备设置…" } else { "刷新设备设置" })
+                .disabled(self.device_pending)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_device_settings(cx))))
             .child(
                 div()
                     .text_sm()
@@ -149,20 +280,9 @@ impl Workspace {
                                     .flex_1()
                                     .child(format!("{} · 到期 {}", code, grant["expires"])),
                             )
-                            .child(Button::new(id.clone()).label("撤销").on_click(cx.listener(
+                            .child(Button::new(id.clone()).label("撤销").disabled(self.device_pending).on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    match this.runtime.device.revoke(&id) {
-                                        Ok(()) => {
-                                            if !this.site_share {
-                                                this.sharing.take();
-                                                this.sharing_state = SessionState::default();
-                                            }
-                                        }
-                                        Err(err) => this.message = human(&err.to_string()),
-                                    }
-                                    this.login_startup = this.runtime.login_startup_enabled().unwrap_or(false);
-                                    this.sync_tray();
-                                    cx.notify();
+                                    this.update_device_settings(DeviceSettingsAction::Revoke(id.clone()), cx);
                                 },
                             )))
                     }),

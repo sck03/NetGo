@@ -340,6 +340,30 @@ impl Host {
                             }
                             wire::INPUT_RELEASE => inputs.release(),
                             wire::KEYFRAME => self.keyframe(&gate),
+                            wire::DECODER_READY if format.codec == Codec::Av1 && message.body == [0] => {
+                                // Stop configuration before replacing its capture owner.
+                                inputs.release();
+                                if let Some(task) = configuration.take() {
+                                    if let Err(error) = task.await.unwrap_or(Err(Error::Cancelled))
+                                        && !automatic {
+                                        channels.send_control(Message::json(wire::SETTINGS, &picture::failure(&error))?).await?;
+                                    }
+                                }
+                                let (w, h, fps) = tokio::task::block_in_place(|| {
+                                    self.options.close();
+                                    if !gate.allows(CAP_VIEW) { return Err(Error::Cancelled); }
+                                    self.options.open(gate.caps.load(Ordering::Acquire), Codec::H264)
+                                })?;
+                                format = VideoFormat::new(w, h, fps, Codec::H264)?;
+                                needs_keyframe = true;
+                                requested_at = None;
+                                // Use the picture FIFO so no new format can overtake
+                                // fragments belonging to an already queued AV1 frame.
+                                channels.video.send_timeout(format_message(format, &gate)?, Duration::from_secs(3)).await
+                                    .map_err(|_| Error::Unavailable("remote_transport_timeout"))?;
+                                settings = picture::send(self.options.as_ref(), &gate, &channels).await?;
+                                adaptive = picture::Adaptive::new(crate::clock::millis());
+                            }
                             wire::CONFIGURE => {
                                 let requested = picture::parse_config(message.value()?);
                                 let checked = requested.and_then(|config| {

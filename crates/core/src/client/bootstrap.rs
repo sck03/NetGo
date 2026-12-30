@@ -210,10 +210,17 @@ impl Login {
         .await;
         client.connection.lock().await.take();
         let revoke = format!("/netgo/v4/sessions/{}", session.lease.id);
-        let (cleanup, _) =
-            tokio::join!(network.stop(), transport.call("DELETE", &revoke, None, ""));
+        let (cleanup, _) = tokio::join!(
+            client.stop_network(network),
+            transport.call("DELETE", &revoke, None, "")
+        );
         transport.close().await;
-        result.and(cleanup)
+        match (result, cleanup) {
+            (Err(error), Err(cleanup)) => Err(Error::Platform(format!(
+                "{error:?}; network cleanup: {cleanup:?}"
+            ))),
+            (result, cleanup) => result.and(cleanup),
+        }
     }
 }
 

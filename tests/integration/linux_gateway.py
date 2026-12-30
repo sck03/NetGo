@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import pwd
 import socket
 import ssl
 import statistics
@@ -36,7 +37,7 @@ def eventually(op, timeout=12):
 
 @contextlib.contextmanager
 def process(binary, config):
-    with subprocess.Popen([binary, "--config", config]) as child:
+    with subprocess.Popen(service_command(binary, config)) as child:
         try:
             yield child
         finally:
@@ -47,6 +48,14 @@ def process(binary, config):
                 child.kill()
                 child.wait()
                 raise AssertionError(f"{binary} did not shut down within 30 seconds")
+
+
+def service_command(binary, config, *args):
+    command = [binary, "--config", config]
+    if Path(binary).name == "netgo-helper":
+        # This fixture is a custom root deployment, without installing netgo.
+        command += ["--allow-uid", str(os.getuid())]
+    return command + list(args)
 
 
 def message(op, **kwargs):
@@ -85,7 +94,22 @@ def gateway_clean(ipc):
 
 def stopped_cleanup(binaries, path):
     # This is the same ownership-checked cleanup used by uninstallation.
+    checked(*service_command(binaries / "netgo-helper", path, "--cleanup"))
+
+
+def default_account_cleanup(binaries, path, ipc):
+    try:
+        account = pwd.getpwnam("netgo")
+    except KeyError:
+        print("SKIP: default service-account cleanup requires an installed netgo account", flush=True)
+        return
+    assert path.stat().st_uid == 0, "default installation keeps site.json root-owned"
+    # Reproduce a stale netgo-owned socket beside the root-owned configuration.
+    with socket.socket(socket.AF_UNIX) as stale:
+        stale.bind(ipc)
+    os.chown(ipc, account.pw_uid, account.pw_gid)
     checked(binaries / "netgo-helper", "--config", path, "--cleanup")
+    assert not Path(ipc).exists()
 
 
 def generate(count):
@@ -240,8 +264,9 @@ def main():
         config["site"]["InternetDNS"] = ["1.1.1.1"]
         path.write_text(json.dumps(config))
         ipc = config["helper_socket"]
+        default_account_cleanup(args.bin, path, ipc)
         Path(ipc).write_bytes(b"preserve an ordinary file")
-        blocked = subprocess.run([args.bin / "netgo-helper", "--config", path], capture_output=True, text=True)
+        blocked = subprocess.run(service_command(args.bin / "netgo-helper", path), capture_output=True, text=True)
         assert blocked.returncode and "invalid_helper_socket_path" in blocked.stderr
         assert Path(ipc).read_bytes() == b"preserve an ordinary file"
         Path(ipc).unlink()
@@ -250,7 +275,7 @@ def main():
             listener.listen(0)
             queued.settimeout(3)
             queued.connect(ipc)
-            blocked = subprocess.run([args.bin / "netgo-helper", "--config", path],
+            blocked = subprocess.run(service_command(args.bin / "netgo-helper", path),
                                      capture_output=True, text=True, timeout=5)
             assert blocked.returncode and "helper_already_running" in blocked.stderr
             assert Path(ipc).exists()
@@ -258,19 +283,19 @@ def main():
         seed = site / "gateway.seed"
         original_seed = seed.read_bytes()
         seed.write_bytes(b"invalid")
-        invalid = subprocess.run([args.bin / "netgo-helper", "--config", path], capture_output=True, text=True)
+        invalid = subprocess.run(service_command(args.bin / "netgo-helper", path), capture_output=True, text=True)
         assert invalid.returncode and "invalid_gateway_key" in invalid.stderr
         gateway_clean(ipc)
         seed.write_bytes(original_seed)
         checked("sysctl", "-w", "net.ipv4.ip_forward=0")
-        disabled = subprocess.run([args.bin / "netgo-helper", "--config", path], capture_output=True, text=True)
+        disabled = subprocess.run(service_command(args.bin / "netgo-helper", path), capture_output=True, text=True)
         assert disabled.returncode and "sysctl -w net.ipv4.ip_forward=1" in disabled.stderr
         gateway_clean(ipc)
         # Only change this explicit prerequisite inside the fresh test namespace.
         checked("sysctl", "-w", "net.ipv4.ip_forward=1")
         with process(args.bin / "netgo-helper", path) as helper:
             gateway(ipc, helper, args.seconds)
-            duplicate = subprocess.run([args.bin / "netgo-helper", "--config", path, "--cleanup"],
+            duplicate = subprocess.run(service_command(args.bin / "netgo-helper", path, "--cleanup"),
                                        capture_output=True, text=True)
             assert duplicate.returncode and "helper_already_running" in duplicate.stderr
         assert helper.returncode == 0, helper.returncode

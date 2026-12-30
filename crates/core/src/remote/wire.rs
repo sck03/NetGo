@@ -1,4 +1,4 @@
-//! Pinned TLS 1.3 and bounded NGR8 framing. Only complete pictures reach a decoder.
+//! Pinned TLS 1.3 and bounded NGR9 framing. Only complete pictures reach a decoder.
 use ed25519_dalek::{SigningKey, pkcs8::EncodePrivateKey};
 use netgo_domain::{Error, Result};
 use rustls::{
@@ -21,7 +21,7 @@ pub const PROOF: u32 = 3;
 pub const ACCEPTED: u32 = 4;
 /// Local capture callback tag. Never valid as an on-wire message.
 pub const CAPTURE_VIDEO: u32 = 5;
-const MAGIC: &[u8; 4] = b"NGR8";
+const MAGIC: &[u8; 4] = b"NGR9";
 pub const INPUT: u32 = 6;
 pub const RENEW: u32 = 7;
 pub const CLOSE: u32 = 8;
@@ -36,6 +36,7 @@ pub const FRAGMENT: u32 = 16;
 pub const FILE_WRITE: u32 = 17;
 pub const FILE_DATA: u32 = 18;
 pub const FILE_METADATA: usize = 1024;
+/// Initial AV1 readiness; [0] also requests the single live AV1-to-H.264 fallback.
 pub const DECODER_READY: u32 = 19;
 pub const PERMISSIONS: u32 = 20;
 pub const SETTINGS: u32 = 21;

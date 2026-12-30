@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 internal object ClientContract {
     const val protocolVersion = 4
-    const val remoteWireVersion = 8
+    const val remoteWireVersion = 9
     const val maxHostSearchChars = 64
     const val maxRequestBytes = 65536
     const val maxProfileBytes = 1048576
@@ -129,7 +129,7 @@ fun remoteAccessMessage(code: String): String = when (code) {
     "only_one_paired_relay_supported" -> "当前站点只支持一个已配对中继，请修正配置后重新导入"
     "invalid_relay_endpoint" -> "中继地址或证书配置无效，请重新导出站点配置"
     "control_timeout" -> "站点响应超时，请检查网络和站点入口"
-    "engine_cleanup_failed" -> "网络接口未能正常关闭，请重启网络服务"
+    "engine_cleanup_failed" -> "连接清理未完成，系统网络设置可能尚未恢复，请重试断开"
     "remote_connected" -> "远程桌面已连接"
     "remote_waiting_consent" -> "等待主机确认…"
     "remote_invalid_invitation" -> "邀请无效，请核对地址、端口和对方设备码"

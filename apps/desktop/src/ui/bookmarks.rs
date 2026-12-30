@@ -34,7 +34,7 @@ impl Bookmarks {
         ids.insert(0, id);
         ids.truncate(12);
     }
-    fn toggle(&mut self, account: String, id: &str, root: &Path) -> netgo_domain::Result<()> {
+    fn toggle(&mut self, account: String, id: &str) -> netgo_domain::Result<Vec<u8>> {
         let mut next = self.favorites.clone();
         let ids = next.entry(account.clone()).or_default();
         if !ids.remove(id) {
@@ -43,9 +43,9 @@ impl Bookmarks {
         if ids.is_empty() {
             next.remove(&account);
         }
-        netgo_core::vault::atomic_write(&root.join("favorites.json"), &serde_json::to_vec(&next)?)?;
+        let bytes = serde_json::to_vec(&next)?;
         self.favorites = next;
-        Ok(())
+        Ok(bytes)
     }
 }
 
@@ -59,14 +59,12 @@ impl Workspace {
         format!("{}/{user}", self.selected)
     }
     pub(super) fn toggle_favorite(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self
-            .bookmarks
-            .toggle(self.bookmark_account(), id, &self.runtime.root)
-            .is_err()
-        {
-            self.message = "无法保存收藏，请检查数据目录".into();
-        } else {
-            self.update_rows();
+        match self.bookmarks.toggle(self.bookmark_account(), id) {
+            Ok(bytes) => {
+                self.persistence.save(persistence::File::Favorites, bytes);
+                self.update_rows();
+            }
+            Err(_) => self.message = "无法保存收藏，请检查数据目录".into(),
         }
         cx.notify();
     }

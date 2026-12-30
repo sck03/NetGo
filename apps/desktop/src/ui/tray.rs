@@ -3,7 +3,6 @@ use crate::tray::Command;
 
 impl Workspace {
     pub(super) fn initialize_tray(&mut self, cx: &mut Context<Self>) {
-        self.login_startup = self.runtime.login_startup_enabled().unwrap_or(false);
         match crate::tray::Tray::new() {
             Ok((tray, mut commands)) => {
                 self.tray = Some(tray);
@@ -47,16 +46,6 @@ impl Workspace {
         }
     }
 
-    pub(super) fn set_login_startup(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.message = match self.runtime.set_login_startup(enabled) {
-            Ok(()) => String::new(),
-            Err(error) => format!("无法更新登录启动设置：{}", human(&error.to_string())),
-        };
-        self.login_startup = self.runtime.login_startup_enabled().unwrap_or(false);
-        self.sync_tray();
-        cx.notify();
-    }
-
     pub(super) fn stop_sharing(&mut self, cx: &mut Context<Self>) {
         self.sharing.take();
         self.sharing_state = SessionState::default();
@@ -74,6 +63,9 @@ impl Workspace {
                 } else {
                     Page::Settings
                 };
+                if self.page == Page::Settings {
+                    self.refresh_device_settings(cx);
+                }
                 self.show_main(cx);
             }
             Command::CopyInvitation if self.sharing.is_some() && !self.site_share => {

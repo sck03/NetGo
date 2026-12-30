@@ -74,7 +74,11 @@ impl TunFactory for Java {
         // SAFETY: VpnService hands off a detached ParcelFileDescriptor to this device.
         Ok(Arc::new(unsafe { AsyncDevice::from_fd(fd)? }))
     }
-    async fn close(&self, _: &TunSettings, _: &AsyncDevice) -> Result<()> {
+    async fn configure(&self, _: &mut TunSettings, _: &AsyncDevice) -> Result<()> {
+        // VpnService establishes its routes and DNS atomically with the descriptor.
+        Ok(())
+    }
+    async fn close(&self, _: &mut TunSettings, _: &AsyncDevice) -> Result<()> {
         Ok(())
     }
     fn protect_socket(&self, fd: i32) -> Result<()> {

@@ -236,15 +236,26 @@ impl Network {
         internet: bool,
         factory: Arc<dyn TunFactory>,
     ) -> Result<()> {
+        // A failed close retains the device and its remaining owned changes.
+        // Finish that cleanup before replacing it with a new configuration.
+        if self.device.is_some() {
+            self.stop().await?;
+        }
         let settings = TunSettings::client(plan, control_ip, internet)?;
         self.protect(factory.as_ref())?;
         let device = factory.open(&settings).await?;
-        self.factory = Some(factory);
-        self.settings = Some(settings);
+        self.factory = Some(factory.clone());
         self.device = Some(device.clone());
-        if let Err(error) = self.update(plan) {
-            let _ = self.stop().await;
-            return Err(error);
+        let configured = factory
+            .configure(self.settings.insert(settings), &device)
+            .await;
+        if let Err(error) = configured.and_then(|_| self.update(plan)) {
+            return match self.stop().await {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(Error::Platform(format!(
+                    "{error:?}; network rollback: {cleanup:?}"
+                ))),
+            };
         }
         self.launch(device);
         Ok(())
@@ -314,6 +325,8 @@ impl Network {
             name: config.interface.clone(),
         };
         let factory: Arc<dyn TunFactory> = Arc::new(NativeTun);
+        // The gateway helper owns route/DNS setup; this empty plan only opens
+        // the device and therefore needs no additional factory configuration.
         let device = factory.open(&settings).await?;
         node.factory = Some(factory);
         node.settings = Some(settings);
@@ -349,13 +362,17 @@ impl Network {
             }
         }
         let result = if let (Some(factory), Some(settings), Some(device)) =
-            (&self.factory, &self.settings, &self.device)
+            (&self.factory, &mut self.settings, &self.device)
         {
             factory.close(settings, device).await
         } else {
             Ok(())
         };
-        self.device.take();
+        if result.is_ok() {
+            self.device.take();
+            self.settings.take();
+            self.factory.take();
+        }
         self.previous = None;
         self.relay.send_replace(RelayPlan::default());
         *self

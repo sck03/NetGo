@@ -18,7 +18,7 @@ pub use policy::*;
 
 pub const PROTOCOL: u32 = 4;
 pub const SCHEMA: u32 = 13;
-pub const REMOTE_WIRE_VERSION: u32 = 8;
+pub const REMOTE_WIRE_VERSION: u32 = 9;
 pub const VERSION: &str = match option_env!("NETGO_BUILD_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),

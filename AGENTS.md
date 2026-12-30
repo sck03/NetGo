@@ -84,6 +84,18 @@ architecture/build documentation. The current baseline is:
   Mobile is not required to mirror desktop tray, autostart, unattended hosting or
   system route administration. Android hosting would require a separate feature
   design and explicit system authorization; do not imply general iOS input injection.
+- Preserve these product differences when refactoring or following UU Remote:
+  desktop clients own local sharing, trusted-device approval, tray and login-start
+  integration where available; mobile clients own viewing, touch/keyboard control
+  and file exchange. Do not expose desktop-only controls on mobile or label a
+  build flavor as proof of a runtime capability. Android `remote` omits the VPN
+  service; `full` uses the system VPN authorization. iOS uses its PacketTunnel
+  extension and ends viewing on a real background transition. Web remains an
+  administration surface. Keep site gateway and VPS relay deployment separate.
+- Document controller capabilities, host capabilities and network/build roles in
+  separate tables in architecture documentation, and keep packaging in sync.
+  Unsupported controls are omitted; permission-denied or temporarily unavailable
+  operations explain their actual state instead of looking like missing features.
 - Enable operations using the intersection of session authorization, remote
   capability and local runtime capability. Distinguish unsupported, permission
   denied and temporarily unavailable states. OS names and successful compilation

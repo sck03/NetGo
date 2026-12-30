@@ -3,7 +3,7 @@ import Foundation
 
 enum ClientContract {
     static let protocolVersion = 4
-    static let remoteWireVersion = 8
+    static let remoteWireVersion = 9
     static let maxHostSearchChars = 64
     static let maxRequestBytes = 65536
     static let maxProfileBytes = 1048576
@@ -116,7 +116,7 @@ func remoteAccessMessage(_ code: String) -> String {
     case "only_one_paired_relay_supported": return "当前站点只支持一个已配对中继，请修正配置后重新导入"
     case "invalid_relay_endpoint": return "中继地址或证书配置无效，请重新导出站点配置"
     case "control_timeout": return "站点响应超时，请检查网络和站点入口"
-    case "engine_cleanup_failed": return "网络接口未能正常关闭，请重启网络服务"
+    case "engine_cleanup_failed": return "连接清理未完成，系统网络设置可能尚未恢复，请重试断开"
     case "remote_connected": return "远程桌面已连接"
     case "remote_waiting_consent": return "等待主机确认…"
     case "remote_invalid_invitation": return "邀请无效，请核对地址、端口和对方设备码"

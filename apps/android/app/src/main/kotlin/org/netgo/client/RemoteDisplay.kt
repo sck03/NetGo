@@ -33,6 +33,11 @@ internal class RemoteDisplay(
     fun setInputEnabled(enabled: Boolean) {
         if (isEnabled != enabled) { input.release(); isEnabled = enabled }
     }
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight)
+        if (oldWidth > 0 && oldHeight > 0 && (width != oldWidth || height != oldHeight)) input.release()
+        viewport.refresh()
+    }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean = (isEnabled && input.key(event)) || super.dispatchKeyEvent(event)
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) { super.onWindowFocusChanged(hasWindowFocus); if (!hasWindowFocus) input.release() }
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {

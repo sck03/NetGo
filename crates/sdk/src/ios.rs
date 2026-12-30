@@ -99,7 +99,11 @@ impl TunFactory for Platform {
         }
         Ok(device)
     }
-    async fn close(&self, _: &TunSettings, device: &AsyncDevice) -> Result<()> {
+    async fn configure(&self, _: &mut TunSettings, _: &AsyncDevice) -> Result<()> {
+        // NetworkExtension applies the VPN settings in the native open callback.
+        Ok(())
+    }
+    async fn close(&self, _: &mut TunSettings, device: &AsyncDevice) -> Result<()> {
         let mut current = self.current.lock().map_err(|_| Error::Cancelled)?;
         if std::ptr::eq(current.1.as_ptr(), device) {
             current.1 = Weak::new();

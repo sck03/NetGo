@@ -90,7 +90,7 @@ class NativeRemote internal constructor(private val site: String, private val ho
             width * height > ClientContract.maxVideoPixels || fps !in 1..ClientContract.maxVideoFps) false else {
             releaseMedia()
             audioUnavailable = false
-            decoder = RemoteVideo(surface, width, height, fps, codec, { active && presenting }, { onStatus("remote_decoder_failed"); stop() })
+            decoder = RemoteVideo(surface, width, height, fps, codec) { active && presenting }
             if (caps and ClientContract.audio != 0) sound = RemoteAudio { audioUnavailable = true; if (active) viewerMessage.value = "音频设备不可用，继续显示画面" }
             videoAspectRatio = width.toFloat() / height
             capabilities = caps

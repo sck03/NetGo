@@ -75,6 +75,7 @@ impl SessionWindow {
         id: &'static str,
         title: &'static str,
         surface: u32,
+        available: gpui_kit::Size<Pixels>,
         body: AnyElement,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -83,8 +84,8 @@ impl SessionWindow {
             .absolute()
             .top(px(64.))
             .right(px(12.))
-            .bottom(px(12.))
-            .w(px(400.))
+            .max_h((available.height - px(108.)).max(px(120.)))
+            .w(px(400.).min((available.width - px(24.)).max(px(240.))))
             .p_3()
             .rounded_lg()
             .bg(rgb(surface))

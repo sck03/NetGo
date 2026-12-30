@@ -169,7 +169,24 @@ impl Viewer {
                                 self.restrict(caps, self.gate.deadline.load(Ordering::Acquire))?;
                             }
                             wire::ACCEPTED => {
-                                playback.reconfigure(self.update_format(&message.value()?, format.codec)?);
+                                let value = message.value()?;
+                                let next = VideoFormat::from_message(&value)?;
+                                if !playback.accepts_codec(next.codec) { return Err(Error::Protocol); }
+                                if playback.awaiting_fallback(next.codec) {
+                                    // A previously queued size update may precede the
+                                    // ordered H.264 transition. Keep waiting for it.
+                                    self.restrict(capabilities(&value)?, self.gate.deadline.load(Ordering::Acquire))?;
+                                } else {
+                                    match self.update_format(&value, next.codec) {
+                                        Ok(format) => playback.reconfigure(format),
+                                        Err(Error::Unavailable("remote_decoder_failed" | "remote_decoder_unavailable")) => {
+                                            playback.reconfigure(next);
+                                            playback.decoder_failed(self.options.as_ref(), &channels.urgent,
+                                                self.gate.caps.load(Ordering::Acquire), last_rx)?;
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
+                                }
                             }
                             wire::CLOSE => break lifecycle::closed(&message),
                             _ => break Err(Error::Invalid("remote_unexpected_message")),
@@ -177,7 +194,7 @@ impl Viewer {
                     },
                     _ = playback.ready() => {
                         if !self.gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
-                        playback.decode(self.options.as_ref(), &channels)?;
+                        playback.decode(self.options.as_ref(), &channels, self.gate.caps.load(Ordering::Acquire))?;
                     },
                     _ = ticker.tick() => {
                         self.options.check_active()?;

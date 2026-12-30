@@ -20,6 +20,9 @@ impl Workspace {
         if self.page != page {
             self.page = page;
             self.message.clear();
+            if page == Page::Settings {
+                self.refresh_device_settings(cx);
+            }
             cx.notify();
         }
     }
@@ -167,7 +170,7 @@ impl Render for Workspace {
                 .bg(rgb(bg))
                 .text_color(rgb(fg))
                 .justify_center()
-                .child("正在结束会话并退出…")
+                .child("正在保存设置并结束会话…")
                 .into_any_element();
         }
         if std::mem::take(&mut self.reset_filter) {
@@ -183,6 +186,7 @@ impl Render for Workspace {
             Page::Settings => ("偏好设置", self.settings(cx).into_any_element()),
         };
         let ready = self.sharing_state.status == "remote_host_ready" && self.sharing.is_some();
+        let saves = self.persistence.status();
         v_flex()
             .size_full()
             .bg(rgb(bg))
@@ -275,6 +279,28 @@ impl Render for Workspace {
                                         ),
                                 )
                             })
+                            .when(saves.pending, |v| {
+                                v.child(
+                                    h_flex()
+                                        .gap_2()
+                                        .text_sm()
+                                        .text_color(rgb(muted))
+                                        .child(div().flex_1().child(if saves.error.is_some() {
+                                            "偏好设置或收藏尚未保存，请检查数据目录后重试。"
+                                        } else {
+                                            "正在保存…"
+                                        }))
+                                        .when(saves.error.is_some(), |row| {
+                                            row.child(
+                                                Button::new("retry-save")
+                                                    .label("重试保存")
+                                                    .on_click(cx.listener(|this, _, _, _| {
+                                                        this.persistence.retry()
+                                                    })),
+                                            )
+                                        }),
+                                )
+                            })
                             .when_some(
                                 self.sharing_state.consent.clone(),
                                 |v, (id, peer, caps, seconds)| {
@@ -289,18 +315,32 @@ impl Render for Workspace {
                                     .overflow_y_scroll()
                                     .child(body),
                             )
-                            .when(self.site_connected(), |v| {
+                            .when(!self.remote_only && self.site_status.remote_active, |v| {
                                 let data = &self.site_status.data;
+                                let degraded = self.site_status.state == "degraded";
+                                let ready = self.site_connected();
                                 v.child(
                                     h_flex()
                                         .gap_3()
                                         .flex_wrap()
                                         .text_sm()
                                         .text_color(rgb(muted))
-                                        .child(div().text_color(rgb(self.accent())).child("已连接"))
+                                        .child(
+                                            div()
+                                                .text_color(rgb(if degraded || !ready {
+                                                    if self.dark { 0xf2c66d } else { 0x986500 }
+                                                } else {
+                                                    self.accent()
+                                                }))
+                                                .child(if degraded {
+                                                    "连接降级，部分网络能力受限".into()
+                                                } else {
+                                                    human(&self.site_status.state)
+                                                }),
+                                        )
                                         .child(data.ip.clone())
                                         .child(connection::path_label(&self.site_status.path))
-                                        .when(!data.stats_stale, |bar| {
+                                        .when(ready && !data.stats_stale, |bar| {
                                             bar.child(format!(
                                                 "↓ {}    ↑ {}",
                                                 connection::rate(data.rx),

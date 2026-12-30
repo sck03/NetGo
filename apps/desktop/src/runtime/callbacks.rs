@@ -178,6 +178,12 @@ impl Controller for Adapter {
                 if caps as u32 & netgo_domain::CAP_INPUT == 0 {
                     context.input.clear();
                 }
+                if caps as u32 & netgo_domain::CAP_AUDIO == 0
+                    && let Ok(mut slot) = self.player.lock()
+                    && let Some(player) = slot.as_mut()
+                {
+                    player.mute();
+                }
             }
             return;
         }

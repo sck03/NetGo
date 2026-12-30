@@ -15,7 +15,7 @@ import kotlin.concurrent.withLock
 // static desktop's last frame is therefore presented without another packet.
 internal class RemoteVideo(
     surface: Surface, width: Int, height: Int, fps: Int, codecId: Int,
-    private val presenting: () -> Boolean, private val failed: () -> Unit
+    private val presenting: () -> Boolean
 ) : AutoCloseable {
     companion object {
         private val decoders by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS) }
@@ -139,7 +139,8 @@ internal class RemoteVideo(
             if (closed || broken) return
             broken = true; packets.clear()
         }
-        failed()
+        // Rust observes readiness() == -1 and owns the bounded decoder reset
+        // and codec fallback. Native callbacks must not cancel that session.
     }
     override fun close() {
         lock.withLock {

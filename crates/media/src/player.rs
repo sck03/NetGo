@@ -15,10 +15,28 @@ struct Video(Vec<u8>, i64);
 
 pub struct Player {
     video: Option<SyncSender<Video>>,
-    audio: Option<SyncSender<Vec<u8>>>,
+    audio: Option<Audio>,
     live: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
+}
+
+struct Audio {
+    sender: Option<SyncSender<Vec<u8>>>,
+    live: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.live.store(false, Ordering::Release);
+        self.sender = None;
+        if let Some(worker) = self.worker.take()
+            && worker.thread().id() != std::thread::current().id()
+        {
+            let _ = worker.join();
+        }
+    }
 }
 
 impl Player {
@@ -109,7 +127,8 @@ impl Player {
 
     fn start_audio(&mut self) {
         let (tx, rx) = mpsc::sync_channel(3);
-        let running = self.live.clone();
+        let live = Arc::new(AtomicBool::new(true));
+        let running = live.clone();
         let worker = std::thread::Builder::new()
             .name("netgo-audio-play".into())
             .spawn(move || {
@@ -132,9 +151,17 @@ impl Player {
             });
         // Audio is optional: a missing device or worker must not end video.
         if let Ok(worker) = worker {
-            self.audio = Some(tx);
-            self.workers.push(worker);
+            self.audio = Some(Audio {
+                sender: Some(tx),
+                live,
+                worker: Some(worker),
+            });
         }
+    }
+
+    /// Revoke queued sound and release its device without interrupting video.
+    pub fn mute(&mut self) {
+        self.audio = None;
     }
 
     pub fn video(&self, data: &mut Vec<u8>, time: i64) -> Result<bool> {
@@ -157,7 +184,7 @@ impl Player {
             && !data.is_empty()
             && data.len() <= MAX_PCM
             && data.len().is_multiple_of(4)
-            && let Some(tx) = &self.audio
+            && let Some(tx) = self.audio.as_ref().and_then(|audio| audio.sender.as_ref())
         {
             let _ = tx.try_send(data);
         }
@@ -172,7 +199,7 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.live.store(false, Ordering::Release);
         self.video = None;
-        self.audio = None;
+        self.mute();
         // Wake both receivers before joining. Native objects are destroyed on
         // their creating threads, including after decoding/playback errors.
         for worker in self.workers.drain(..) {
@@ -214,7 +241,11 @@ mod tests {
         let (audio, sound) = mpsc::sync_channel(1);
         let player = Player {
             video: Some(video),
-            audio: Some(audio),
+            audio: Some(Audio {
+                sender: Some(audio),
+                live: Arc::new(AtomicBool::new(true)),
+                worker: None,
+            }),
             live: Arc::new(AtomicBool::new(true)),
             keyframe: Arc::new(AtomicBool::new(false)),
             workers: Vec::new(),
@@ -226,6 +257,45 @@ mod tests {
         assert_eq!(pictures.recv().unwrap().0, [7]);
         assert_eq!(sound.recv().unwrap(), [0; 4]);
         assert!(sound.try_recv().is_err());
+    }
+
+    #[test]
+    fn muting_discards_pending_sound_and_preserves_video() {
+        let (video, pictures) = mpsc::sync_channel(1);
+        let (sender, sound) = mpsc::sync_channel(3);
+        let live = Arc::new(AtomicBool::new(true));
+        let running = live.clone();
+        // The native owner must observe revocation before consuming any queued
+        // packet, including packets accepted just before the permission event.
+        let (release, released) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            while running.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            assert_eq!(sound.try_iter().count(), 3);
+            release.send(()).unwrap();
+        });
+        let mut player = Player {
+            video: Some(video),
+            audio: Some(Audio {
+                sender: Some(sender),
+                live,
+                worker: Some(worker),
+            }),
+            live: Arc::new(AtomicBool::new(true)),
+            keyframe: Arc::new(AtomicBool::new(false)),
+            workers: Vec::new(),
+        };
+        for n in 0..3 {
+            player.audio(vec![n; 4]);
+        }
+        player.mute();
+        released.try_recv().unwrap();
+        player.audio(vec![9; 4]);
+        let mut picture = vec![7];
+        assert!(player.video(&mut picture, 1).unwrap());
+        assert_eq!(pictures.recv().unwrap().0, [7]);
+        player.mute();
     }
 
     #[test]

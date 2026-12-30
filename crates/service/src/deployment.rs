@@ -149,10 +149,7 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
                 ],
             )?;
         }
-        let uid = String::from_utf8(Command::new("id").args(["-u", "netgo"]).output()?.stdout)
-            .map_err(archive_error)?
-            .trim()
-            .to_owned();
+        crate::gateway::lifecycle::helper_uid()?;
         let data = if vps {
             "/var/lib/netgo-vps"
         } else {
@@ -194,7 +191,7 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
                 (
                     "netgo-helper",
                     format!(
-                        "{}/netgo-helper --config {config}/site.json --allow-uid {uid}",
+                        "{}/netgo-helper --config {config}/site.json",
                         destination.display()
                     ),
                 ),
@@ -357,10 +354,9 @@ pub fn uninstall(vps: bool, purge: bool, plan: bool) -> Result<serde_json::Value
             if config_path.is_file() {
                 // Keep the configuration and binaries if cleanup cannot prove
                 // ownership or the helper is still running, so it can be retried.
-                use std::os::unix::fs::MetadataExt;
                 crate::gateway::lifecycle::cleanup(
                     &operations::load(&config_path)?,
-                    std::fs::metadata(&config_path)?.uid(),
+                    crate::gateway::lifecycle::helper_uid()?,
                 )?;
             }
         }

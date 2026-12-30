@@ -10,7 +10,7 @@ mod linux {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         os::unix::{
-            fs::{MetadataExt, PermissionsExt},
+            fs::PermissionsExt,
             net::{UnixListener, UnixStream},
         },
         path::PathBuf,
@@ -20,6 +20,7 @@ mod linux {
     struct Args {
         #[arg(long, default_value = "/etc/netgo/site.json")]
         config: PathBuf,
+        /// Override the netgo service account for a custom deployment.
         #[arg(long)]
         allow_uid: Option<u32>,
         /// Remove only this site's owned gateway objects; requires a stopped helper.
@@ -74,9 +75,10 @@ mod linux {
             return Err(Error::Forbidden);
         }
         let config = operations::load(&args.config)?;
-        let uid = args
-            .allow_uid
-            .unwrap_or(std::fs::metadata(&args.config)?.uid());
+        let uid = match args.allow_uid {
+            Some(uid) => uid,
+            None => lifecycle::helper_uid()?,
+        };
         if args.cleanup {
             return lifecycle::cleanup(&config, uid);
         }

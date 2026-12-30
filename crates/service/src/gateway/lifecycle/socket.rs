@@ -8,6 +8,46 @@ use std::os::{
     },
 };
 
+/// Resolve the same service account for startup, recovery and uninstall. The
+/// root-owned configuration is not the identity of the unprivileged server.
+pub fn helper_uid() -> Result<u32> {
+    account_uid(c"netgo")
+}
+
+fn account_uid(name: &std::ffi::CStr) -> Result<u32> {
+    let mut buffer = vec![0u8; 1024];
+    loop {
+        // SAFETY: passwd contains only pointers and integers.
+        let mut account: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        // SAFETY: the record, buffer and result pointer are writable and stay
+        // alive until pw_uid is copied; name is a valid NUL-terminated string.
+        let status = unsafe {
+            libc::getpwnam_r(
+                name.as_ptr(),
+                &mut account,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < 64 * 1024 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if status != 0 {
+            return Err(std::io::Error::from_raw_os_error(status).into());
+        }
+        return if found.is_null() {
+            Err(Error::Platform(
+                "NetGo service account is missing; install the service or pass --allow-uid for a custom helper".into(),
+            ))
+        } else {
+            Ok(account.pw_uid)
+        };
+    }
+}
+
 pub fn remove_stale_socket(path: &std::path::Path, uid: u32) -> Result<()> {
     let metadata = match path.symlink_metadata() {
         Ok(metadata) => metadata,
@@ -62,5 +102,19 @@ pub fn remove_stale_socket(path: &std::path::Path, uid: u32) -> Result<()> {
             Err(Error::Unavailable("helper_already_running"))
         }
         _ => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_account_lookup_uses_the_named_account() {
+        assert_eq!(account_uid(c"root").unwrap(), 0);
+        assert!(matches!(
+            account_uid(c"netgo-account-that-does-not-exist"),
+            Err(Error::Platform(_))
+        ));
     }
 }

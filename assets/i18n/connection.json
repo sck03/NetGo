@@ -27,5 +27,5 @@
   "only_one_paired_relay_supported": "当前站点只支持一个已配对中继，请修正配置后重新导入",
   "invalid_relay_endpoint": "中继地址或证书配置无效，请重新导出站点配置",
   "control_timeout": "站点响应超时，请检查网络和站点入口",
-  "engine_cleanup_failed": "网络接口未能正常关闭，请重启网络服务"
+  "engine_cleanup_failed": "连接清理未完成，系统网络设置可能尚未恢复，请重试断开"
 }

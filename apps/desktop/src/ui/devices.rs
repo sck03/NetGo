@@ -448,9 +448,7 @@ impl Workspace {
                 HostStatus::Ready if host.capabilities & CAP_VIEW == 0 => {
                     "尚未获得观看权限，请联系管理员授权。"
                 }
-                HostStatus::Ready if self.viewer.is_some() => {
-                    "已有观看会话，可从侧栏返回远程桌面。"
-                }
+                HostStatus::Ready if self.viewer.is_some() => "已有观看会话，可直接返回继续操作。",
                 HostStatus::Ready if host.require_consent => "设备已就绪，连接后等待对方确认。",
                 HostStatus::Ready => "设备已就绪，可使用现有授权连接。",
                 HostStatus::Busy => "设备正在使用，请稍后刷新重试。",
@@ -497,11 +495,20 @@ impl Workspace {
                     .flex_wrap()
                     .child(
                         Button::new("connect-host")
+                            .large()
                             .primary()
-                            .label("连接远程桌面")
-                            .disabled(!connectable)
+                            .label(if self.viewer.is_some() {
+                                "返回当前会话"
+                            } else {
+                                "连接远程桌面"
+                            })
+                            .disabled(!connectable && self.viewer.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.start_view(Some((id.clone(), caps)), cx)
+                                if this.viewer.is_some() {
+                                    this.raise_view(cx);
+                                } else {
+                                    this.start_view(Some((id.clone(), caps)), cx);
+                                }
                             })),
                     )
                     .child(
@@ -513,33 +520,36 @@ impl Workspace {
                     ),
             )
             .child(
-                v_flex()
+                h_flex()
                     .gap_2()
-                    .text_sm()
-                    .text_color(rgb(muted))
-                    .child(format!("网络路径    {}", self.peer_label(&host.id)))
-                    .child(format!(
-                        "最近在线    {}",
-                        host.last_seen
-                            .with_timezone(&chrono::Local)
-                            .format("%m-%d %H:%M")
-                    ))
-                    .child(format!("桌面授权    {expiry}")),
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .child(format!("本次请求    {}", access_label(caps))),
+                    )
+                    .when(host.capabilities & !CAP_VIEW != 0, |row| {
+                        row.child(
+                            Button::new("host-permissions")
+                                .ghost()
+                                .label(if self.inventory.permissions_expanded {
+                                    "收起权限"
+                                } else {
+                                    "调整权限"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.inventory.permissions_expanded =
+                                        !this.inventory.permissions_expanded;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("本次连接权限"),
+            .when(
+                self.inventory.permissions_expanded && host.capabilities & !CAP_VIEW != 0,
+                |v| v.child(self.permissions(Some(host.capabilities), cx)),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .child(format!("已选择    {}", access_label(caps))),
-            )
-            .when(host.capabilities & !CAP_VIEW != 0, |v| {
-                v.child(self.permissions(Some(host.capabilities), cx))
-            })
             .child(
                 div()
                     .text_sm()
@@ -551,12 +561,48 @@ impl Workspace {
                     }),
             )
             .child(
-                Button::new("copy-host-id")
+                Button::new("host-details")
                     .ghost()
-                    .label("复制设备编号")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy_id.clone()))
+                    .label(if self.inventory.details_expanded {
+                        "收起设备信息"
+                    } else {
+                        "设备信息"
+                    })
+                    .icon(if self.inventory.details_expanded {
+                        Symbol::ChevronUp
+                    } else {
+                        Symbol::ChevronDown
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.inventory.details_expanded = !this.inventory.details_expanded;
+                        cx.notify();
                     })),
             )
+            .when(self.inventory.details_expanded, |v| {
+                v.child(
+                    v_flex()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(rgb(muted))
+                        .child(format!("网络路径    {}", self.peer_label(&host.id)))
+                        .child(format!(
+                            "最近在线    {}",
+                            host.last_seen
+                                .with_timezone(&chrono::Local)
+                                .format("%m-%d %H:%M")
+                        ))
+                        .child(format!("桌面授权    {expiry}"))
+                        .child(
+                            Button::new("copy-host-id")
+                                .ghost()
+                                .label("复制设备编号")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_id.clone(),
+                                    ))
+                                })),
+                        ),
+                )
+            })
     }
 }

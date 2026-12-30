@@ -619,7 +619,7 @@ async fn frame_limits_apply_per_message_and_precede_allocation() {
             .is_err()
         );
     }
-    stream.extend_from_slice(b"NGR8");
+    stream.extend_from_slice(b"NGR9");
     stream.extend_from_slice(&FILE_DATA.to_be_bytes());
     stream.extend_from_slice(&u32::MAX.to_be_bytes());
     assert!(

@@ -35,6 +35,8 @@ python3 -B scripts/build-rust.py --target ios --arch arm64
 
 所有缓存、临时文件和下载工具放在 `.cache/toolchain`、`.cache/tests` 和 `.tools`。构建输出在 `dist`。使用 `--plan` 查看目标配置。Windows、Linux 客户端、macOS 可用 `--remote-only` 只打包独立版。桌面两版共用二进制实现，按发行文件名选择功能和数据目录，请保留原文件名。媒体模块编入桌面程序。站点、VPS 和桌面包在独立临时目录内生成清单，压缩成功后才替换对应 ZIP。
 
+构建差异不得被语言统一或界面复用抹平。主控、被控与网络角色分别见[能力矩阵](ARCHITECTURE.zh-CN.md)：移动端当前只提供主控与文件交换，Web 仅管理；Android remote 不打包系统 VPN，站点 helper 与 VPS relay 分别发布。运行时仍要核对授权与实际能力，编译通过不表示录屏、输入、硬解或系统 VPN 已获系统许可。
+
 | 平台 | 完整版和独立版 | 资源及注意事项 |
 | --- | --- | --- |
 | Windows | `NetGo.exe`、`NetGoRemote.exe` | 完整版包含 netgo-agent 和 Wintun，两版均包含每用户安装/卸载脚本及 libaom 许可与专利条款 |

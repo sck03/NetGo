@@ -58,8 +58,14 @@ impl TunSettings {
 
 #[async_trait]
 pub trait TunFactory: Send + Sync {
+    /// Allocate the device. Native VPN services may configure it atomically here.
     async fn open(&self, settings: &TunSettings) -> Result<Arc<AsyncDevice>>;
-    async fn close(&self, settings: &TunSettings, device: &AsyncDevice) -> Result<()>;
+    /// Apply additional OS configuration after Network owns the device. Retain
+    /// only owned or partially applied changes in settings, including on failure.
+    async fn configure(&self, settings: &mut TunSettings, device: &AsyncDevice) -> Result<()>;
+    /// Remove owned configuration, retaining unfinished operations in settings
+    /// when cleanup fails so the same live device can be retried safely.
+    async fn close(&self, settings: &mut TunSettings, device: &AsyncDevice) -> Result<()>;
     fn protect_socket(&self, _fd: i32) -> Result<()> {
         Ok(())
     }
@@ -74,7 +80,10 @@ impl TunFactory for NativeTun {
     async fn open(&self, _settings: &TunSettings) -> Result<Arc<AsyncDevice>> {
         Err(Error::Invalid("platform_vpn_descriptor_required"))
     }
-    async fn close(&self, _settings: &TunSettings, _device: &AsyncDevice) -> Result<()> {
+    async fn configure(&self, _settings: &mut TunSettings, _device: &AsyncDevice) -> Result<()> {
+        Ok(())
+    }
+    async fn close(&self, _settings: &mut TunSettings, _device: &AsyncDevice) -> Result<()> {
         Ok(())
     }
 }

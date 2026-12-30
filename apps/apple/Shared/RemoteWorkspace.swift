@@ -55,7 +55,19 @@ struct RemoteSessionView: View {
             GeometryReader { proxy in
                 let side = proxy.size.width >= 700 || proxy.size.width > proxy.size.height * 1.3
                 if panel != .keyboard {
-                    header.frame(maxWidth: .infinity, alignment: .top).padding(8)
+                    if actionsVisible || panel != nil || model.viewerEnded || model.remoteCapabilities == 0 {
+                        header.frame(maxWidth: .infinity, alignment: .top).padding(8)
+                    } else {
+                        Button {
+                            model.viewer.input(["type": "release"])
+                            actionsVisible = true
+                        } label: {
+                            Label("显示工具", systemImage: "line.3.horizontal")
+                                .frame(minWidth: 44, minHeight: 44).padding(.horizontal, 12)
+                        }
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(8).frame(maxWidth: .infinity, alignment: .topTrailing)
+                    }
                 }
                 if !model.viewerEnded, panel == .controls {
                     RemoteControlCenter(model: model, trackpad: $trackpad,
@@ -100,7 +112,7 @@ struct RemoteSessionView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(remoteGestureHelp(trackpad: trackpad, input: input) +
-                "\n\n可隐藏工具以完整查看画面；点击顶部“显示工具”恢复。外接键鼠按远程电脑的系统布局使用。")
+                "\n\n可隐藏工具以完整查看画面；点击右上角“显示工具”恢复。外接键鼠按远程电脑的系统布局使用。")
         }
         .confirmationDialog("结束观看？", isPresented: $confirmingEnd, titleVisibility: .visible) {
             Button("结束观看", role: .destructive) { model.stopViewer() }

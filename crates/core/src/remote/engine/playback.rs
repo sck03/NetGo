@@ -18,6 +18,8 @@ pub(super) struct Playback {
     retry_at: Option<tokio::time::Instant>,
     blocked_since: Option<u64>,
     needs_keyframe: bool,
+    decoder_resets: u8,
+    fallback_at: Option<u64>,
     format: VideoFormat,
     last_timestamp: i64,
 }
@@ -36,15 +38,32 @@ impl Playback {
             retry_at: None,
             blocked_since: None,
             needs_keyframe: true,
+            decoder_resets: 0,
+            fallback_at: None,
             format,
             last_timestamp: -1,
         }
     }
 
     pub(super) fn reconfigure(&mut self, format: VideoFormat) {
+        if format.codec != self.format.codec {
+            self.fallback_at = None;
+            self.blocked_since = None;
+        }
         self.format = format;
         self.picture = wire::Picture::default();
         self.reset();
+    }
+
+    pub(super) fn accepts_codec(&self, codec: Codec) -> bool {
+        codec == self.format.codec
+            || (self.fallback_at.is_some()
+                && self.format.codec == Codec::Av1
+                && codec == Codec::H264)
+    }
+
+    pub(super) fn awaiting_fallback(&self, codec: Codec) -> bool {
+        self.fallback_at.is_some() && codec == self.format.codec
     }
 
     fn reset(&mut self) {
@@ -86,6 +105,9 @@ impl Playback {
         control: &mpsc::Sender<Message>,
         now: u64,
     ) -> Result<()> {
+        if self.fallback_at.is_some() {
+            return self.check_deadline(now);
+        }
         let Some(bytes) = self.picture.accept(fragment)? else {
             return Ok(());
         };
@@ -124,6 +146,13 @@ impl Playback {
     }
 
     fn check_deadline(&self, now: u64) -> Result<()> {
+        if let Some(at) = self.fallback_at {
+            return if now.saturating_sub(at) >= 5000 {
+                Err(Error::Unavailable("remote_decoder_failed"))
+            } else {
+                Ok(())
+            };
+        }
         if self
             .blocked_since
             .is_some_and(|at| now.saturating_sub(at) >= 2200)
@@ -133,7 +162,48 @@ impl Playback {
         Ok(())
     }
 
-    pub(super) fn decode(&mut self, options: &dyn Controller, channels: &Channels) -> Result<()> {
+    pub(super) fn decoder_failed(
+        &mut self,
+        options: &dyn Controller,
+        control: &mpsc::Sender<Message>,
+        caps: u32,
+        now: u64,
+    ) -> Result<()> {
+        // Retain the budget across format callbacks and successful frames. A
+        // broken native decoder cannot keep a session in a restart loop.
+        let bit = self.format.codec as u8;
+        if self.decoder_resets & bit == 0 {
+            self.decoder_resets |= bit;
+            let format = self.format;
+            let restored = tokio::task::block_in_place(|| {
+                options.format(format.width, format.height, format.fps, caps, format.codec)
+            });
+            if restored.is_ok() {
+                self.blocked_since.get_or_insert(now);
+                self.recover_decoder(control, now);
+                return Ok(());
+            }
+        }
+        if self.format.codec != Codec::Av1 || self.fallback_at.is_some() {
+            return Err(Error::Unavailable("remote_decoder_failed"));
+        }
+        control
+            .try_send(Message {
+                kind: wire::DECODER_READY,
+                body: vec![0],
+            })
+            .map_err(|_| Error::Unavailable("remote_control_timeout"))?;
+        self.reset();
+        self.fallback_at = Some(now);
+        Ok(())
+    }
+
+    pub(super) fn decode(
+        &mut self,
+        options: &dyn Controller,
+        channels: &Channels,
+        caps: u32,
+    ) -> Result<()> {
         let now = crate::clock::millis();
         self.check_deadline(now)?;
         if options.take_keyframe_request() {
@@ -143,7 +213,13 @@ impl Playback {
             return Ok(());
         };
         let length = bytes.len();
-        let accepted = tokio::task::block_in_place(|| options.video(bytes, *timestamp))?;
+        let accepted = match tokio::task::block_in_place(|| options.video(bytes, *timestamp)) {
+            Ok(accepted) => accepted,
+            Err(Error::Unavailable("remote_decoder_failed")) => {
+                return self.decoder_failed(options, &channels.urgent, caps, now);
+            }
+            Err(error) => return Err(error),
+        };
         if accepted {
             self.buffered -= length;
             self.frames.pop_front();
@@ -171,6 +247,9 @@ impl Playback {
         rtt: i64,
     ) -> Result<()> {
         self.check_deadline(now)?;
+        if self.fallback_at.is_some() {
+            return Ok(());
+        }
         if options.take_keyframe_request() {
             self.recover_decoder(&channels.urgent, now);
         }
@@ -203,6 +282,90 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Decoder(Mutex<Vec<(u32, Codec)>>);
+
+    impl Endpoint for Decoder {
+        fn capabilities(&self) -> u32 {
+            CAP_VIEW
+        }
+        fn active(&self) -> bool {
+            true
+        }
+        fn status(&self, _: &str) {}
+        fn control(&self, _: &str, _: &str, _: Option<Value>, _: &str) -> Result<Value> {
+            unreachable!()
+        }
+    }
+
+    impl Controller for Decoder {
+        fn event(&self, _: &Value) {}
+        fn sign(&self, _: &[u8]) -> Result<[u8; 64]> {
+            unreachable!()
+        }
+        fn input(&self, _: &mut Vec<u8>) -> Result<Option<Value>> {
+            Ok(None)
+        }
+        fn supports_av1(&self) -> bool {
+            true
+        }
+        fn format(&self, _: u32, _: u32, _: u32, caps: u32, codec: Codec) -> Result<()> {
+            self.0.lock().unwrap().push((caps, codec));
+            Ok(())
+        }
+        fn video(&self, _: &mut Vec<u8>, _: i64) -> Result<bool> {
+            unreachable!()
+        }
+        fn audio(&self, _: Vec<u8>) {}
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decoder_restarts_are_bounded_and_av1_falls_back_once() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let decoder = Decoder::default();
+        let av1 = VideoFormat::new(640, 360, 30, Codec::Av1).unwrap();
+        let h264 = VideoFormat::new(640, 360, 30, Codec::H264).unwrap();
+        let mut player = Playback::new(0, av1);
+        assert!(!player.accepts_codec(Codec::H264));
+        player.blocked_since = Some(5);
+        player.decoder_failed(&decoder, &tx, CAP_VIEW, 10).unwrap();
+        assert_eq!(rx.try_recv().unwrap().kind, wire::KEYFRAME);
+        assert_eq!(player.blocked_since, Some(5));
+        // A format update and healthy consumption must not replenish recovery.
+        player.reconfigure(av1);
+        player.blocked_since = None;
+        player.decoder_failed(&decoder, &tx, CAP_VIEW, 20).unwrap();
+        let failed = rx.try_recv().unwrap();
+        assert_eq!(failed.kind, wire::DECODER_READY);
+        assert_eq!(failed.body, [0]);
+        assert!(player.accepts_codec(Codec::H264));
+        assert!(player.awaiting_fallback(Codec::Av1));
+        // Discard old fragments without allocating another compressed picture.
+        player.enqueue(&[0; 9], &tx, 21).unwrap();
+        assert!(player.frames.is_empty());
+        assert!(player.check_deadline(5019).is_ok());
+        assert!(player.check_deadline(5020).is_err());
+        player.reconfigure(h264);
+        assert!(!player.accepts_codec(Codec::Av1));
+        assert!(!player.awaiting_fallback(Codec::H264));
+        player
+            .decoder_failed(&decoder, &tx, CAP_VIEW, 5030)
+            .unwrap();
+        player.reconfigure(h264);
+        assert!(
+            player
+                .decoder_failed(&decoder, &tx, CAP_VIEW, 5040)
+                .is_err()
+        );
+        assert_eq!(
+            *decoder.0.lock().unwrap(),
+            [(CAP_VIEW, Codec::Av1), (CAP_VIEW, Codec::H264)]
+        );
+        while let Ok(message) = rx.try_recv() {
+            assert_eq!(message.kind, wire::KEYFRAME);
+        }
+    }
 
     #[test]
     fn native_recovery_discards_dependent_frames_and_requests_a_keyframe() {

@@ -21,6 +21,8 @@ class RemoteTouchInput: UIView {
     private var pinchStart: CGFloat = 1
     var zoomChanged: ((CGFloat) -> Void)?
     private var offset = CGPoint.zero
+    private var layoutSize = CGSize.zero
+    private var pictureSize = CGSize.zero
     var viewport: RemoteViewport {
         RemoteViewport(viewport: bounds.size, picture: viewer?.pictureSize ?? .zero, zoom: zoom, offset: offset)
     }
@@ -59,6 +61,19 @@ class RemoteTouchInput: UIView {
     }
     required init?(coder: NSCoder) { return nil }
     override var canBecomeFirstResponder: Bool { inputEnabled }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let picture = viewer?.pictureSize ?? .zero
+        if bounds.size != layoutSize || picture != pictureSize {
+            // Rotation, split view and a remote display switch invalidate any
+            // held pointer coordinates without requiring a new media session.
+            releaseInput()
+            layoutSize = bounds.size
+            pictureSize = picture
+            offset = viewport.translation
+        }
+    }
 
     @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
         if gesture.state == .began { releaseInput(); pinchStart = zoom }

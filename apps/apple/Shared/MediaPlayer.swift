@@ -34,13 +34,17 @@ final class MediaPlayer {
         queue.sync { audioPlayer.setPresenting(value) }
     }
 
-    func configure(width: UInt32, height: UInt32, codec: UInt32) -> Bool {
-        guard codec == ClientContract.codecH264 ||
+    func configure(width: UInt32, height: UInt32, fps: UInt32, codec: UInt32) -> Bool {
+        guard (2...UInt32(ClientContract.maxVideoSide)).contains(width),
+              (2...UInt32(ClientContract.maxVideoSide)).contains(height),
+              width * height <= UInt32(ClientContract.maxVideoPixels),
+              (1...UInt32(ClientContract.maxVideoFps)).contains(fps),
+              codec == ClientContract.codecH264 ||
                 (codec == ClientContract.codecAv1 && Self.supportsAV1) else { return false }
         return queue.sync {
             guard active else { return false }
-            if samples?.width == width, samples?.height == height, samples?.codec == codec { return true }
-            guard let next = VideoSamples(codec: codec, width: width, height: height) else { return false }
+            // A same-format callback is also Rust's explicit decoder restart.
+            guard let next = VideoSamples(codec: codec, width: width, height: height, fps: fps) else { return false }
             if samples != nil { flush(removeImage: false) }
             samples = next
             return true

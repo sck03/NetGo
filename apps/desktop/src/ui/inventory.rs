@@ -29,6 +29,8 @@ pub(super) struct DeviceList {
     pub query: String,
     pub group: Group,
     pub extras: u32,
+    pub permissions_expanded: bool,
+    pub details_expanded: bool,
     pub ready_only: bool,
     pub ready_count: usize,
     pub error: String,
@@ -81,6 +83,8 @@ impl DeviceList {
             let host = &self.hosts[i];
             if host.id != self.selected {
                 self.extras = 0;
+                self.permissions_expanded = false;
+                self.details_expanded = false;
                 self.selected.clone_from(&host.id);
             }
             self.extras &= host.capabilities;
@@ -88,6 +92,8 @@ impl DeviceList {
                 .scroll_to_item(position, ScrollStrategy::Nearest);
         } else {
             self.extras = 0;
+            self.permissions_expanded = false;
+            self.details_expanded = false;
             self.selected.clear();
         }
     }

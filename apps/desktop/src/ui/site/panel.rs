@@ -309,10 +309,11 @@ impl Workspace {
 
     fn connection_actions(&self, running: bool, cx: &mut Context<Self>) -> Div {
         let disabled = self.pending || self.service_down;
+        let cleanup_pending = self.site_status.error == "engine_cleanup_failed";
         h_flex()
             .gap_2()
             .flex_wrap()
-            .when(!running, |v| {
+            .when(!running && !cleanup_pending, |v| {
                 v.child(
                     Button::new("login")
                         .primary()
@@ -357,10 +358,14 @@ impl Workspace {
                         })),
                 )
             })
-            .when(running, |v| {
+            .when(running || cleanup_pending, |v| {
                 v.child(
                     Button::new("disconnect")
-                        .label("断开")
+                        .label(if cleanup_pending {
+                            "重试清理"
+                        } else {
+                            "断开"
+                        })
                         .disabled(disabled || self.site_status.state == "disconnecting")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.request(ClientRequest::Disconnect, cx, Self::set_status);

@@ -157,7 +157,7 @@ struct Connection {
 }
 struct Owner {
     stop: watch::Sender<bool>,
-    task: JoinHandle<()>,
+    task: JoinHandle<Result<()>>,
 }
 pub struct Client {
     root: PathBuf,
@@ -165,6 +165,9 @@ pub struct Client {
     factory: Arc<dyn TunFactory>,
     operation: Mutex<()>,
     owner: Mutex<Option<Owner>>,
+    // Keep the live device and only its unfinished OS changes after a failed
+    // close. The next disconnect/connect retries before starting another TUN.
+    cleanup: Arc<Mutex<Option<Network>>>,
     connection: Mutex<Option<Arc<Connection>>>,
     status: watch::Sender<Status>,
     path_changes: watch::Sender<bool>,
@@ -195,6 +198,7 @@ impl Client {
             factory,
             operation: Mutex::new(()),
             owner: Mutex::new(None),
+            cleanup: Arc::new(Mutex::new(None)),
             connection: Mutex::new(None),
             status,
             path_changes: watch::channel(true).0,
@@ -245,17 +249,48 @@ impl Client {
     }
     async fn stop_owner(&self) -> Result<()> {
         let mut slot = self.owner.lock().await;
-        let Some(owner) = slot.as_mut() else {
-            return Ok(());
-        };
-        owner.stop.send_replace(true);
-        // An SDK request can be abandoned. Keep the handle in the slot until
-        // joining completes, including across timeouts and cancelled waits.
-        let joined = tokio::time::timeout(Duration::from_secs(25), &mut owner.task)
-            .await
-            .map_err(|_| Error::Unavailable("engine_cleanup_failed"))?;
-        slot.take();
-        joined.map_err(|_| Error::Unavailable("engine_cleanup_failed"))
+        // A previously failed worker has already reported its error through
+        // status. Reap it and allow this request to retry cleanup once.
+        let mut retry_finished = slot.as_ref().is_some_and(|owner| owner.task.is_finished());
+        loop {
+            if slot.is_none() && self.cleanup.lock().await.is_some() {
+                let cleanup = self.cleanup.clone();
+                let (stop, _) = watch::channel(true);
+                // Retry in an owned task too: abandoning this SDK request must
+                // not cancel OS cleanup after it has removed some routes.
+                let task = crate::runtime().spawn(async move {
+                    let mut cleanup = cleanup.lock().await;
+                    if let Some(network) = cleanup.as_mut() {
+                        network.stop().await?;
+                        cleanup.take();
+                    }
+                    Ok(())
+                });
+                *slot = Some(Owner { stop, task });
+            }
+            let Some(owner) = slot.as_mut() else {
+                return Ok(());
+            };
+            owner.stop.send_replace(true);
+            // An SDK request can be abandoned. Keep the handle in the slot until
+            // joining completes, including across timeouts and cancelled waits.
+            let joined = tokio::time::timeout(Duration::from_secs(25), &mut owner.task)
+                .await
+                .map_err(|_| Error::Unavailable("engine_cleanup_failed"))?;
+            slot.take();
+            if retry_finished && self.cleanup.lock().await.is_some() {
+                retry_finished = false;
+                continue;
+            }
+            return joined.map_err(|_| Error::Unavailable("engine_cleanup_failed"))?;
+        }
+    }
+    async fn stop_network(&self, mut network: Network) -> Result<()> {
+        let result = network.stop().await;
+        if result.is_err() {
+            *self.cleanup.lock().await = Some(network);
+        }
+        result
     }
     pub async fn disconnect(&self) -> Result<()> {
         let _operation = self.operation.lock().await;
@@ -267,6 +302,13 @@ impl Client {
             .ok_or(Error::Conflict)?;
         self.mark_stopping();
         let result = self.stop_owner().await;
+        // A timed-out retry can still own this lock. Reporting its pending
+        // cleanup must not wait beyond the owner's shutdown deadline.
+        let cleanup_failed = self
+            .cleanup
+            .try_lock()
+            .map(|cleanup| cleanup.is_some())
+            .unwrap_or(true);
         self.status.send_modify(|status| {
             if result.is_ok() {
                 status.generation = generation;
@@ -277,11 +319,15 @@ impl Client {
                 "failed"
             }
             .into();
-            status.error = result
-                .as_ref()
-                .err()
-                .map(ToString::to_string)
-                .unwrap_or_default();
+            status.error = if cleanup_failed {
+                "engine_cleanup_failed".into()
+            } else {
+                result
+                    .as_ref()
+                    .err()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            };
             status.clear_session();
         });
         result
@@ -337,19 +383,26 @@ impl Client {
             let result = login
                 .run(&this, generation, profile, stopped, changes)
                 .await;
+            let cleanup_failed = this.cleanup.lock().await.is_some();
             this.status.send_modify(|status| {
                 if status.generation != generation {
                     return;
                 }
-                let failed = result.is_err() && !*cancelled.borrow();
+                let failed = result.is_err() && (!*cancelled.borrow() || cleanup_failed);
                 status.state = if failed { "failed" } else { "disconnected" }.into();
-                status.error = result
-                    .err()
-                    .filter(|_| failed)
-                    .map(|e| e.to_string())
-                    .unwrap_or_default();
+                status.error = if cleanup_failed {
+                    "engine_cleanup_failed".into()
+                } else {
+                    result
+                        .as_ref()
+                        .err()
+                        .filter(|_| failed)
+                        .map(|e| e.to_string())
+                        .unwrap_or_default()
+                };
                 status.clear_session();
             });
+            if cleanup_failed { result } else { Ok(()) }
         });
         *slot = Some(Owner {
             stop: stop.clone(),
@@ -547,14 +600,19 @@ impl Client {
     }
 }
 
+#[cfg(test)]
+fn cleanup_test_client() -> Arc<Client> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.cache/tests/backend-cleanup/connection")
+        .join(crypto::id());
+    let vault = Arc::new(crate::vault::NativeVault::new(root.clone()));
+    Client::new(root, vault, Arc::new(crate::network::NativeTun)).unwrap()
+}
+
 #[tokio::test]
 async fn abandoned_disconnect_retains_the_worker_until_joined() {
     use tokio::sync::oneshot;
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.cache/tests/rust-rewrite/connection")
-        .join(crypto::id());
-    let vault = Arc::new(crate::vault::NativeVault::new(root.clone()));
-    let client = Client::new(root, vault, Arc::new(crate::network::NativeTun)).unwrap();
+    let client = cleanup_test_client();
     client.cancel();
     assert_eq!(client.status().state, "disconnected");
     let (stop, mut stopped) = watch::channel(false);
@@ -564,6 +622,7 @@ async fn abandoned_disconnect_retains_the_worker_until_joined() {
         stopped.changed().await.unwrap();
         observed.send(()).unwrap();
         wait.await.unwrap();
+        Ok(())
     });
     *client.owner.lock().await = Some(Owner { stop, task });
     client.status.send_modify(|s| s.state = "connected".into());
@@ -577,4 +636,61 @@ async fn abandoned_disconnect_retains_the_worker_until_joined() {
     client.disconnect().await.unwrap();
     assert!(client.owner.lock().await.is_none());
     assert_eq!(client.status().state, "disconnected");
+}
+
+#[tokio::test]
+async fn disconnect_reports_the_workers_cleanup_failure() {
+    let client = cleanup_test_client();
+    let (stop, _) = watch::channel(false);
+    let task = tokio::spawn(async { Err(Error::Platform("DNS cleanup failed".into())) });
+    *client.owner.lock().await = Some(Owner { stop, task });
+    client.status.send_modify(|s| s.state = "connected".into());
+    client.cancel();
+    let error = client.disconnect().await.unwrap_err();
+    assert!(matches!(error, Error::Platform(ref detail) if detail.contains("DNS cleanup failed")));
+    assert_eq!(client.status().state, "failed");
+    assert_eq!(client.status().error, "platform_failure");
+}
+
+#[tokio::test]
+async fn disconnect_retains_failed_cleanup_and_retries_it_successfully() {
+    let client = cleanup_test_client();
+    // The connection worker leaves its failed cleanup resource in the slot.
+    // Its next stop has no native operations left and succeeds without a TUN.
+    *client.cleanup.lock().await = Some(Network::prepare([4; 32]).await.unwrap());
+    let (stop, mut stopped) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        stopped.changed().await.unwrap();
+        Err(Error::Platform("DNS cleanup failed".into()))
+    });
+    *client.owner.lock().await = Some(Owner { stop, task });
+    assert!(client.disconnect().await.is_err());
+    assert_eq!(client.status().state, "failed");
+    assert_eq!(client.status().error, "engine_cleanup_failed");
+    assert!(client.cleanup.lock().await.is_some());
+    client.disconnect().await.unwrap();
+    assert!(client.cleanup.lock().await.is_none());
+    assert!(client.owner.lock().await.is_none());
+    assert_eq!(client.status().state, "disconnected");
+}
+
+#[tokio::test]
+async fn disconnect_retries_cleanup_from_an_already_failed_owner() {
+    let client = cleanup_test_client();
+    *client.cleanup.lock().await = Some(Network::prepare([5; 32]).await.unwrap());
+    let (stop, _) = watch::channel(false);
+    let task = tokio::spawn(async { Err(Error::Platform("DNS cleanup failed".into())) });
+    while !task.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    *client.owner.lock().await = Some(Owner { stop, task });
+    client.status.send_modify(|status| {
+        status.state = "failed".into();
+        status.error = "engine_cleanup_failed".into();
+    });
+    client.disconnect().await.unwrap();
+    assert!(client.cleanup.lock().await.is_none());
+    assert!(client.owner.lock().await.is_none());
+    assert_eq!(client.status().state, "disconnected");
+    assert!(client.status().error.is_empty());
 }

@@ -671,7 +671,14 @@ impl Render for SessionWindow {
                     .child(self.screen(cx))
                     .children(top)
                     .when_some(drawer, |row, body| {
-                        row.child(self.tool_panel("transfer-drawer", "文件传输", surface, body, cx))
+                        row.child(self.tool_panel(
+                            "transfer-drawer",
+                            "文件传输",
+                            surface,
+                            window.viewport_size(),
+                            body,
+                            cx,
+                        ))
                     })
                     .when(self.controls && caps & CAP_VIEW != 0, |v| {
                         let body = v_flex()
@@ -684,7 +691,14 @@ impl Render for SessionWindow {
                             )
                             .child(self.control_center(caps, cx))
                             .into_any_element();
-                        v.child(self.tool_panel("control-center", "控制中心", surface, body, cx))
+                        v.child(self.tool_panel(
+                            "control-center",
+                            "控制中心",
+                            surface,
+                            window.viewport_size(),
+                            body,
+                            cx,
+                        ))
                     })
                     .when(ended, |stage| {
                         stage.child(self.finished_overlay(
