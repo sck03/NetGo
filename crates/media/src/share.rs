@@ -15,6 +15,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tokio::sync::Notify;
 
 type Command = Box<dyn FnOnce(&mut Session) + Send>;
 type Packet = Result<Capture>;
@@ -24,6 +25,7 @@ pub struct Share {
     packets: Mutex<Option<Receiver<Packet>>>,
     live: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<String>>>,
+    signal: Arc<Notify>,
     caps: u32,
 }
 
@@ -37,6 +39,7 @@ struct Session {
     quality: u32,
     active_quality: u32,
     codec: Option<Codec>,
+    signal: Arc<Notify>,
 }
 
 impl Session {
@@ -47,19 +50,45 @@ impl Session {
         self.clipboard = None;
         self.caps = 0;
         self.host.close();
+        self.signal.notify_one();
     }
-    fn pump(&mut self) {
-        let Some(tx) = &self.output else { return };
+    fn pump(&mut self) -> bool {
+        let Some(tx) = &self.output else { return false };
         let packet = self.pending.take().or_else(|| self.host.poll().transpose());
         if let Some(packet) = packet {
             let failed = packet.is_err();
             match tx.try_send(packet) {
                 Err(TrySendError::Full(item)) => self.pending = Some(item),
                 Err(TrySendError::Disconnected(_)) => self.close(),
-                Ok(()) if failed => self.close(),
-                _ => {}
+                Ok(()) => {
+                    self.signal.notify_one();
+                    if failed {
+                        self.close();
+                    }
+                }
             }
+            return true;
         }
+        false
+    }
+}
+
+/// Native capture stays responsive while active and backs off only when idle.
+struct PollCadence(Instant);
+
+impl PollCadence {
+    fn delay(&mut self, now: Instant, active: bool) -> Duration {
+        if active {
+            self.0 = now;
+        }
+        let idle = now.saturating_duration_since(self.0);
+        Duration::from_millis(if idle >= Duration::from_secs(1) {
+            16
+        } else if idle >= Duration::from_millis(250) {
+            8
+        } else {
+            5
+        })
     }
 }
 
@@ -82,6 +111,8 @@ impl Share {
         let failure = Arc::new(Mutex::new(None));
         let failed = failure.clone();
         let running = live.clone();
+        let signal = Arc::new(Notify::new());
+        let captured = signal.clone();
         std::thread::Builder::new()
             .name("netgo-capture".into())
             .spawn(move || {
@@ -104,6 +135,7 @@ impl Share {
                     quality,
                     active_quality,
                     codec: None,
+                    signal: captured,
                 };
                 if !allowed() {
                     return;
@@ -117,6 +149,7 @@ impl Share {
                 }
                 let mut check = Instant::now();
                 let mut poll = check;
+                let mut cadence = PollCadence(check);
                 while running.load(Ordering::Acquire) && allowed() {
                     let now = Instant::now();
                     if now >= check {
@@ -132,15 +165,19 @@ impl Share {
                     }
                     let deadline = if state.output.is_some() {
                         if now >= poll {
-                            state.pump();
-                            poll = now + Duration::from_millis(5);
+                            let active = state.pump();
+                            poll = now + cadence.delay(now, active);
                         }
                         poll.min(check)
                     } else {
                         check
                     };
                     match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                        Ok(command) => command(&mut state),
+                        Ok(command) => {
+                            command(&mut state);
+                            poll = Instant::now();
+                            cadence.0 = poll;
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(_) => break,
                     }
@@ -157,12 +194,16 @@ impl Share {
             packets: Mutex::default(),
             live,
             failure,
+            signal,
             caps: actual,
         })
     }
 
     pub fn capabilities(&self) -> u32 {
         self.caps
+    }
+    pub fn signal(&self) -> Arc<Notify> {
+        self.signal.clone()
     }
     pub fn active(&self) -> bool {
         self.live.load(Ordering::Acquire)
@@ -366,5 +407,35 @@ impl Share {
 impl Drop for Share {
     fn drop(&mut self) {
         self.live.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_backoff_is_bounded_and_activity_restores_fast_polling() {
+        let start = Instant::now();
+        let mut cadence = PollCadence(start);
+        for (idle_ms, expected_ms) in [
+            (0, 5),
+            (249, 5),
+            (250, 8),
+            (999, 8),
+            (1000, 16),
+            (60_000, 16),
+        ] {
+            assert_eq!(
+                cadence.delay(start + Duration::from_millis(idle_ms), false),
+                Duration::from_millis(expected_ms)
+            );
+        }
+        let active = start + Duration::from_secs(61);
+        assert_eq!(cadence.delay(active, true), Duration::from_millis(5));
+        assert_eq!(
+            cadence.delay(active + Duration::from_millis(249), false),
+            Duration::from_millis(5)
+        );
     }
 }

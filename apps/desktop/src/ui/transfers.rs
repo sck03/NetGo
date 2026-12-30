@@ -36,7 +36,12 @@ impl Workspace {
     }
     pub(super) fn transfers(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, surface, border, _, muted) = self.colors();
-        let ongoing = self.transfers.iter().filter(|t| t["done"] != true).count();
+        let ongoing = self
+            .view
+            .transfers
+            .iter()
+            .filter(|t| t["done"] != true)
+            .count();
         v_flex()
             .gap_4()
             .child(
@@ -86,7 +91,7 @@ impl Workspace {
                         .child("先连接远程设备，再使用已授权的文件传输。"),
                 )
             })
-            .when(!self.transfers.is_empty(), |v| {
+            .when(!self.view.transfers.is_empty(), |v| {
                 v.child(
                     h_flex()
                         .justify_between()
@@ -95,15 +100,15 @@ impl Workspace {
                             Button::new("clear-finished")
                                 .ghost()
                                 .label("清除已结束记录")
-                                .disabled(ongoing == self.transfers.len())
+                                .disabled(ongoing == self.view.transfers.len())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.transfers.retain(|event| event["done"] != true);
+                                    this.view.transfers.retain(|event| event["done"] != true);
                                     cx.notify();
                                 })),
                         ),
                 )
             })
-            .children(self.transfers.iter().rev().map(|event| {
+            .children(self.view.transfers.iter().rev().map(|event| {
                 let detail = if let Some(err) = event["error"].as_str().filter(|s| !s.is_empty()) {
                     human(err)
                 } else if event["done"] == true {
@@ -195,18 +200,16 @@ impl Workspace {
                         )
                     })
             }))
-            .when(self.files_loaded, |v| {
-                v.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(if self.files.is_empty() {
-                            "远程交换目录为空"
-                        } else {
-                            "远程交换目录"
-                        }),
-                )
+            .when(self.view.files_loaded, |v| {
+                v.child(div().font_weight(FontWeight::SEMIBOLD).child(
+                    if self.view.files.is_empty() {
+                        "远程交换目录为空"
+                    } else {
+                        "远程交换目录"
+                    },
+                ))
             })
-            .children(self.files.iter().map(|file| {
+            .children(self.view.files.iter().map(|file| {
                 let name = file["name"].as_str().unwrap_or("").to_owned();
                 h_flex()
                     .p_3()
@@ -225,12 +228,15 @@ impl Workspace {
                             })),
                     )
             }))
-            .when(!self.next_file.is_empty(), |v| {
+            .when(!self.view.next_file.is_empty(), |v| {
                 v.child(
                     Button::new("more-files")
                         .label("下一页文件")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.command(json!({"action":"file.list","after":this.next_file}), cx)
+                            this.command(
+                                json!({"action":"file.list","after":this.view.next_file}),
+                                cx,
+                            )
                         })),
                 )
             })

@@ -1,5 +1,6 @@
 //! A viewer owns its input focus and render resources. The workspace owns the job,
 //! so closing this window never terminates a concurrent local share.
+mod controls;
 mod input;
 mod keys;
 mod settings;
@@ -19,11 +20,15 @@ pub(super) struct SessionWindow {
     pointer: Option<(u32, u32)>,
     drawer: bool,
     controls: bool,
+    control_tab: controls::ControlTab,
+    remote_platform: controls::RemotePlatform,
+    confirming_end: bool,
     toolbar: bool,
     activity: Instant,
     viewport: Arc<Mutex<Bounds<Pixels>>>,
     image: Option<Arc<RenderImage>>,
     frame_size: (u32, u32),
+    frame_task: Option<Task<()>>,
 }
 
 impl Workspace {
@@ -33,9 +38,28 @@ impl Workspace {
         }
     }
 
-    pub(super) fn open_session(&self, cx: &mut Context<Self>) {
+    pub(super) fn open_session(&mut self, cx: &mut Context<Self>) {
         let Some(job) = &self.viewer else { return };
         let session = Arc::downgrade(&job.context);
+        let platform = controls::RemotePlatform::from_name(self.viewer_platform());
+        if let Some((handle, view)) = self.viewer_window.clone() {
+            let next = session.clone();
+            if handle
+                .update(cx, |_, window, cx| {
+                    let bound = view
+                        .update(cx, |view, cx| view.bind(next, platform, window, cx))
+                        .is_ok();
+                    if bound {
+                        window.activate_window();
+                    }
+                    bound
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
+            self.viewer_window = None;
+        }
         let bound = session.clone();
         let owner = cx.weak_entity();
         let preferred = size(px(1180.), px(760.));
@@ -55,12 +79,15 @@ impl Workspace {
                 ..window_options()
             },
             cx,
-            move |window, cx| cx.new(|cx| SessionWindow::new(owner, bound, window, cx)),
+            move |window, cx| cx.new(|cx| SessionWindow::new(owner, bound, platform, window, cx)),
         );
         cx.spawn(async move |this, cx| {
             let opened = task.await;
             let _ = this.update(cx, |this, cx| {
                 if !this.matches_session(&session) {
+                    if let Ok((handle, _)) = opened {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
                     return;
                 }
                 match opened {
@@ -79,9 +106,7 @@ impl Workspace {
     }
 
     fn matches_session(&self, session: &Weak<crate::runtime::Context>) -> bool {
-        self.viewer
-            .as_ref()
-            .is_some_and(|job| std::ptr::eq(Arc::as_ptr(&job.context), session.as_ptr()))
+        Weak::ptr_eq(&self.view.context, session)
     }
 }
 
@@ -89,6 +114,7 @@ impl SessionWindow {
     fn new(
         owner: WeakEntity<Workspace>,
         session: Weak<crate::runtime::Context>,
+        platform: controls::RemotePlatform,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -97,17 +123,6 @@ impl SessionWindow {
         let text = cx.new(|cx| InputState::new(window, cx).placeholder("向远程电脑输入文字"));
         if let Some(workspace) = owner.upgrade() {
             cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
-        }
-        if let Some(job) = session.upgrade() {
-            let mut frames = job.frames.subscribe();
-            cx.spawn(async move |this, cx| {
-                while frames.changed().await.is_ok() {
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
         }
         cx.on_blur(&focus, window, |this, _, _| this.release())
             .detach();
@@ -119,7 +134,7 @@ impl SessionWindow {
         .detach();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            let _ = weak.update(cx, |this, cx| this.stop(cx));
+            let _ = weak.update(cx, |this, cx| this.dismiss(cx));
             true
         });
         window.focus(&focus, cx);
@@ -145,9 +160,9 @@ impl SessionWindow {
             }
         })
         .detach();
-        Self {
+        let mut this = Self {
             owner,
-            session,
+            session: Weak::new(),
             text,
             text_sequence: 0,
             pending_text: None,
@@ -155,6 +170,9 @@ impl SessionWindow {
             modifiers: 0,
             drawer: false,
             controls: false,
+            control_tab: controls::ControlTab::Picture,
+            remote_platform: controls::RemotePlatform::Windows,
+            confirming_end: false,
             buttons: 0,
             pointer: None,
             toolbar: true,
@@ -162,7 +180,55 @@ impl SessionWindow {
             viewport: Arc::new(Mutex::default()),
             image: None,
             frame_size: (0, 0),
+            frame_task: None,
+        };
+        this.bind(session, platform, window, cx);
+        this
+    }
+    fn bind(
+        &mut self,
+        session: Weak<crate::runtime::Context>,
+        platform: controls::RemotePlatform,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.release();
+        self.frame_task = None;
+        if let Some(image) = self.image.take() {
+            let _ = window.drop_image(image);
         }
+        self.frame_size = (0, 0);
+        self.session = session.clone();
+        self.pending_text = None;
+        self.text
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.controls = false;
+        self.drawer = false;
+        self.confirming_end = false;
+        self.toolbar = true;
+        self.activity = Instant::now();
+        self.remote_platform = platform;
+        if let Some(job) = session.upgrade() {
+            let mut frames = job.frames.subscribe();
+            self.frame_task = Some(cx.spawn(async move |this, cx| {
+                while frames.changed().await.is_ok() {
+                    let current = this
+                        .update(cx, |this, cx| {
+                            if !Weak::ptr_eq(&this.session, &session) {
+                                return false;
+                            }
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !current {
+                        break;
+                    }
+                }
+            }));
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
     fn with_owner(
         &self,
@@ -176,8 +242,15 @@ impl SessionWindow {
         });
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stop(cx);
+        self.dismiss(cx);
         window.remove_window();
+    }
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.release();
+        self.with_owner(cx, |owner, cx| {
+            owner.dismiss_view();
+            cx.notify();
+        });
     }
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.release();
@@ -187,9 +260,24 @@ impl SessionWindow {
             }
         });
     }
+    fn reconnect(&self, cx: &mut Context<Self>) {
+        let owner = self.owner.clone();
+        let expected = self.session.clone();
+        // Rebinding this window must happen after its input callback releases
+        // the SessionWindow entity borrow.
+        cx.spawn(async move |_, cx| {
+            let _ = owner.update(cx, |owner, cx| {
+                if owner.matches_session(&expected) {
+                    owner.reconnect_view(cx);
+                }
+            });
+        })
+        .detach();
+    }
     fn toggle_drawer(&mut self, cx: &mut Context<Self>) {
         self.release();
         self.drawer = !self.drawer;
+        self.controls = false;
         self.activity = Instant::now();
         self.toolbar = true;
         cx.notify();
@@ -209,6 +297,13 @@ impl SessionWindow {
         cx.notify();
     }
     fn screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let interactive = !self.controls
+            && !self.drawer
+            && !self.confirming_end
+            && self.session.upgrade().is_some_and(|job| {
+                let state = job.state.borrow();
+                !state.finished && state.capabilities & CAP_INPUT != 0
+            });
         let capture_bounds = self.viewport.clone();
         let mut screen = div()
             .id("viewport")
@@ -244,7 +339,7 @@ impl SessionWindow {
                 .on_mouse_down(
                     button,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        if let Some((x, y)) = this.coordinates(event.position) {
+                        if interactive && let Some((x, y)) = this.coordinates(event.position) {
                             window.focus(&this.focus, cx);
                             this.pointer = Some((x, y));
                             this.buttons |= 1 << code;
@@ -264,7 +359,10 @@ impl SessionWindow {
                 );
         }
         screen
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, _| {
+                if !interactive {
+                    return;
+                }
                 let position = this.coordinates(event.position);
                 if position == this.pointer {
                     return;
@@ -274,7 +372,10 @@ impl SessionWindow {
                     this.send_input(json!({"type":"move","x":x,"y":y}));
                 }
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                if !interactive {
+                    return;
+                }
                 if this.coordinates(event.position).is_none() {
                     return;
                 }
@@ -290,17 +391,21 @@ impl SessionWindow {
                 }
                 cx.stop_propagation();
             }))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
-                this.modifiers(&event.modifiers)
-            }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if !local_key(&event.keystroke) {
+            .on_modifiers_changed(
+                cx.listener(move |this, event: &ModifiersChangedEvent, _, _| {
+                    if interactive {
+                        this.modifiers(&event.modifiers);
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if interactive && !local_key(&event.keystroke) {
                     this.key(&event.keystroke, true);
                     cx.stop_propagation();
                 }
             }))
-            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                if !local_key(&event.keystroke) {
+            .on_key_up(cx.listener(move |this, event: &KeyUpEvent, _, cx| {
+                if interactive && !local_key(&event.keystroke) {
                     this.key(&event.keystroke, false);
                     cx.stop_propagation();
                 }
@@ -329,7 +434,20 @@ impl Render for SessionWindow {
         };
         let owner = entity.read(cx);
         let state = &owner.viewer_state;
-        if let Some(frame) = self.session.upgrade().and_then(|job| job.frames.take())
+        let ended = state.finished;
+        if ended {
+            self.controls = false;
+            self.drawer = false;
+            self.confirming_end = false;
+            self.frame_task = None;
+            self.pending_text = None;
+            self.frame_size = (0, 0);
+            if let Some(image) = self.image.take() {
+                let _ = window.drop_image(image);
+            }
+        }
+        if !ended
+            && let Some(frame) = self.session.upgrade().and_then(|job| job.frames.take())
             && let Some(image) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bytes)
         {
             let next = Arc::new(RenderImage::new([image::Frame::new(image)]));
@@ -347,8 +465,10 @@ impl Render for SessionWindow {
         } else {
             human(&state.status)
         };
-        let stats = owner.stats.clone();
+        let stats = owner.view.stats.clone();
         let message = owner.message.clone();
+        let reason = owner.view.reason.clone();
+        let can_reconnect = owner.can_reconnect_view();
         let visible = self.toolbar
             || !window.is_fullscreen()
             || self.drawer
@@ -357,16 +477,17 @@ impl Render for SessionWindow {
             || self.image.is_none();
         let drawer = (self.drawer && caps & (CAP_UPLOAD | CAP_DOWNLOAD) != 0)
             .then(|| entity.update(cx, |owner, cx| owner.transfers(cx).into_any_element()));
-        // Fullscreen controls are painted over the picture, never inserted
+        // Session controls are painted over the picture, never inserted
         // into its layout. Revealing them must not rescale the live frame or
         // move the remote pointer underneath a stationary local mouse.
-        let fullscreen = window.is_fullscreen();
-        let mut top = (visible || !message.is_empty()).then(|| {
+        let top = (!ended && (visible || !message.is_empty())).then(|| {
             v_flex()
                 .w_full()
                 .occlude()
                 .bg(rgb(surface))
-                .when(fullscreen, |bar| bar.absolute().top_0().left_0())
+                .absolute()
+                .top_0()
+                .left_0()
                 .when(visible, |v| {
                     v.child(
                         h_flex()
@@ -385,13 +506,14 @@ impl Render for SessionWindow {
                                 bar.child(
                                     Button::new("controls")
                                         .label(if self.controls {
-                                            "收起控制"
+                                            "收起控制中心"
                                         } else {
-                                            "控制工具"
+                                            "控制中心"
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.release();
                                             this.controls = !this.controls;
+                                            this.drawer = false;
                                             this.activity = Instant::now();
                                             cx.notify();
                                         })),
@@ -433,7 +555,7 @@ impl Render for SessionWindow {
                                 Button::new("end")
                                     .danger()
                                     .label("结束会话")
-                                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.confirm_end(cx))),
                             ),
                     )
                 })
@@ -478,42 +600,61 @@ impl Render for SessionWindow {
                     }
                 }
             }))
-            .when(!fullscreen, |v| v.children(top.take()))
             .child(
-                h_flex()
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(self.screen(cx))
+                    .children(top)
                     .when_some(drawer, |row, body| {
                         row.child(
                             div()
                                 .id("transfer-drawer")
-                                .w(px(358.))
-                                .h_full()
+                                .absolute()
+                                .top(px(64.))
+                                .right(px(12.))
+                                .bottom(px(12.))
+                                .w(px(400.))
                                 .p_3()
+                                .rounded_lg()
+                                .bg(rgb(surface))
+                                .occlude()
                                 .overflow_y_scroll()
                                 .child(body),
                         )
+                    })
+                    .when(self.controls && caps & CAP_VIEW != 0, |v| {
+                        v.child(
+                            div()
+                                .id("control-center")
+                                .absolute()
+                                .top(px(64.))
+                                .right(px(12.))
+                                .bottom(px(12.))
+                                .w(px(400.))
+                                .p_3()
+                                .rounded_lg()
+                                .bg(rgb(surface))
+                                .occlude()
+                                .overflow_y_scroll()
+                                .child(self.control_center(caps, cx)),
+                        )
+                    })
+                    .when(ended, |stage| {
+                        stage.child(self.finished_overlay(
+                            reason,
+                            can_reconnect,
+                            surface,
+                            muted,
+                            cx,
+                        ))
+                    })
+                    .when(self.confirming_end, |stage| {
+                        stage.child(self.end_confirmation(surface, cx))
                     }),
             )
-            .children(top)
-            .when(self.controls && visible && caps & CAP_VIEW != 0, |v| {
-                v.child(
-                    div()
-                        .w_full()
-                        .bg(rgb(surface))
-                        .occlude()
-                        .when(fullscreen, |bar| bar.absolute().bottom_0().left_0())
-                        .child(
-                            v_flex()
-                                .gap_2()
-                                .child(self.picture_settings(cx))
-                                .when(caps & (CAP_INPUT | CAP_CLIPBOARD) != 0, |v| {
-                                    v.child(self.tools(caps, cx))
-                                }),
-                        ),
-                )
-            })
             .into_any_element()
     }
 }

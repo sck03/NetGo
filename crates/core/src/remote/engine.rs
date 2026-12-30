@@ -73,6 +73,7 @@ pub struct Viewer {
     pub running: AtomicBool,
     jobs: Arc<Jobs>,
     configure: Mutex<Option<PictureConfig>>,
+    commands: tokio::sync::Notify,
     gate: Arc<Gate>,
 }
 pub struct Host {

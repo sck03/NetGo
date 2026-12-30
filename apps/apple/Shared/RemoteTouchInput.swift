@@ -14,6 +14,8 @@ class RemoteTouchInput: UIView {
     private var scrollRemainder = CGPoint.zero
     private var cursor = RemotePointer()
     private var trackpad = false
+    private var pointerSensitivity: CGFloat = 1
+    private var scrollSensitivity: CGFloat = 1
     private var inputEnabled = false
     private var zoom: CGFloat = 1
     private var pinchStart: CGFloat = 1
@@ -23,11 +25,16 @@ class RemoteTouchInput: UIView {
         RemoteViewport(viewport: bounds.size, picture: viewer?.pictureSize ?? .zero, zoom: zoom, offset: offset)
     }
 
-    func configure(trackpad: Bool, zoom: CGFloat, input: Bool) {
-        guard self.trackpad != trackpad || self.zoom != zoom || inputEnabled != input else { return }
+    func configure(trackpad: Bool, zoom: CGFloat, input: Bool, pointer: Double, scroll: Double) {
+        let pointer = CGFloat(pointer.isFinite ? min(2, max(0.5, pointer)) : 1)
+        let scroll = CGFloat(scroll.isFinite ? min(2, max(0.5, scroll)) : 1)
+        guard self.trackpad != trackpad || self.zoom != zoom || inputEnabled != input ||
+              pointerSensitivity != pointer || scrollSensitivity != scroll else { return }
         releaseInput()
         if !input { resignFirstResponder() }
         self.trackpad = trackpad
+        pointerSensitivity = pointer
+        scrollSensitivity = scroll
         inputEnabled = input
         if self.zoom != zoom {
             self.zoom = zoom
@@ -150,7 +157,7 @@ class RemoteTouchInput: UIView {
         if !moved && hypot(point.x - start.x, point.y - start.y) >= 5 { moved = true }
         if trackpad, touch.type != .indirectPointer {
             guard moved else { return }
-            let delta = CGPoint(x: point.x - last.x, y: point.y - last.y)
+            let delta = CGPoint(x: (point.x - last.x) * pointerSensitivity, y: (point.y - last.y) * pointerSensitivity)
             send(viewport.relative(from: cursor.position, delta: delta), .move)
             last = point
         } else {
@@ -196,14 +203,14 @@ class RemoteTouchInput: UIView {
     }
 
     private func wheel(_ delta: CGPoint) {
-        guard inputEnabled else { return }
+        guard inputEnabled, delta.x.isFinite, delta.y.isFinite else { return }
         func step(_ distance: CGFloat, horizontal: Bool) -> CGFloat {
             let amount = Int(max(-1200, min(1200, distance)))
             if amount != 0 { viewer?.input(["type": "wheel", "delta": amount, "horizontal": horizontal]) }
             return distance - CGFloat(amount)
         }
-        scrollRemainder.x = step(scrollRemainder.x + delta.x * 6, horizontal: true)
-        scrollRemainder.y = step(scrollRemainder.y + delta.y * 6, horizontal: false)
+        scrollRemainder.x = step(max(-1200, min(1200, scrollRemainder.x + delta.x * 6 * scrollSensitivity)), horizontal: true)
+        scrollRemainder.y = step(max(-1200, min(1200, scrollRemainder.y + delta.y * 6 * scrollSensitivity)), horizontal: false)
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) { keys(presses, down: true) }

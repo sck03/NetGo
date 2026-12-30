@@ -409,6 +409,7 @@ impl Channels {
         let mut pictures = Pictures {
             queue: video_rx,
             pending: None,
+            fragment: Vec::new(),
         };
         let (sender, incoming) = mpsc::channel(32);
         let errors = sender.clone();
@@ -451,6 +452,7 @@ impl Channels {
                 if message.kind == CLOSE {
                     break;
                 }
+                pictures.recycle(message);
             }
         });
         Self {
@@ -518,6 +520,7 @@ impl Drop for Channels {
 struct Pictures {
     queue: mpsc::Receiver<Message>,
     pending: Option<(Vec<u8>, usize)>,
+    fragment: Vec<u8>,
 }
 
 impl Pictures {
@@ -535,7 +538,9 @@ impl Pictures {
         }
         let (bytes, offset) = self.pending.as_mut()?;
         let end = (*offset + FRAGMENT_BYTES).min(bytes.len());
-        let mut body = Vec::with_capacity(end - *offset + 8);
+        let mut body = std::mem::take(&mut self.fragment);
+        body.clear();
+        body.reserve(end - *offset + 8);
         body.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
         body.extend_from_slice(&(*offset as u32).to_be_bytes());
         body.extend_from_slice(&bytes[*offset..end]);
@@ -547,6 +552,13 @@ impl Pictures {
             kind: FRAGMENT,
             body,
         })
+    }
+
+    fn recycle(&mut self, mut message: Message) {
+        if message.kind == FRAGMENT {
+            message.body.clear();
+            self.fragment = message.body;
+        }
     }
 }
 
@@ -584,5 +596,80 @@ impl Picture {
             return Ok(Some(std::mem::take(&mut self.bytes)));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fragments_reuse_storage_and_keep_format_between_complete_pictures() {
+        let (tx, queue) = mpsc::channel(3);
+        let frames = [
+            vec![1; FRAGMENT_BYTES * 2 + 17],
+            vec![2; FRAGMENT_BYTES * 3 + 1],
+        ];
+        tx.try_send(Message {
+            kind: CAPTURE_VIDEO,
+            body: frames[0].clone(),
+        })
+        .unwrap();
+        tx.try_send(Message {
+            kind: ACCEPTED,
+            body: b"format".to_vec(),
+        })
+        .unwrap();
+        tx.try_send(Message {
+            kind: CAPTURE_VIDEO,
+            body: frames[1].clone(),
+        })
+        .unwrap();
+        drop(tx);
+        let mut pictures = Pictures {
+            queue,
+            pending: None,
+            fragment: Vec::new(),
+        };
+        let mut decoder = Picture::default();
+        let mut output = Vec::new();
+        let mut storage = None;
+        let mut format_seen = false;
+        while let Some(message) = pictures.next().await {
+            if message.kind == ACCEPTED {
+                assert_eq!(output.len(), 1, "format cannot overtake fragments");
+                format_seen = true;
+            } else {
+                validate(message.kind, message.body.len()).unwrap();
+                if let Some(pointer) = storage {
+                    assert_eq!(message.body.as_ptr(), pointer);
+                } else {
+                    storage = Some(message.body.as_ptr());
+                }
+                if let Some(frame) = decoder.accept(&message.body).unwrap() {
+                    if !output.is_empty() {
+                        assert!(format_seen);
+                    }
+                    output.push(frame);
+                }
+            }
+            pictures.recycle(message);
+        }
+        assert!(pictures.is_empty());
+        assert_eq!(output, frames);
+    }
+
+    #[tokio::test]
+    async fn oversized_fragment_is_rejected_before_reading_its_body() {
+        let mut header = Vec::from(MAGIC.as_slice());
+        header.extend_from_slice(&FRAGMENT.to_be_bytes());
+        header.extend_from_slice(&((FRAGMENT_BYTES + 9) as u32).to_be_bytes());
+        assert!(matches!(
+            receive(&mut header.as_slice()).await,
+            Err(Error::Invalid("remote_invalid_message"))
+        ));
+        let mut fragment = vec![0; 9];
+        fragment[..4].copy_from_slice(&((MAX_PICTURE + 1) as u32).to_be_bytes());
+        assert!(Picture::default().accept(&fragment).is_err());
     }
 }

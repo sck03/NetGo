@@ -283,3 +283,26 @@ pub unsafe extern "C" fn ng_remote_control_cleanup_timeout(
     let path = unsafe { string(path) }.unwrap_or_default();
     super::ports::cleanup_timeout_ms(&method, &path)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_file_names_use_utf8_bytes_at_the_native_boundary() {
+        let valid = |name: &[u8]| unsafe {
+            ng_remote_file_name_valid(name.as_ptr().cast(), name.len()) == 1
+        };
+        assert!(valid(&[b'a'; 240]));
+        assert!(!valid(&[b'a'; 241]));
+        assert!(valid("文".repeat(80).as_bytes()));
+        assert!(!valid("文".repeat(81).as_bytes()));
+        for name in [
+            "", ".hidden", "../file", "a/b", "a\\b", "NUL.txt", "COM1", "a.", "a ", "a\0b",
+        ] {
+            assert!(!valid(name.as_bytes()), "{name:?}");
+        }
+        assert!(!valid(&[0xff]));
+        assert_eq!(unsafe { ng_remote_file_name_valid(std::ptr::null(), 0) }, 0);
+    }
+}

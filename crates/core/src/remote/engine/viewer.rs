@@ -15,6 +15,7 @@ impl Viewer {
             running: AtomicBool::new(false),
             jobs: Arc::new(Jobs::default()),
             configure: Mutex::default(),
+            commands: tokio::sync::Notify::new(),
             gate,
         }))
     }
@@ -29,6 +30,8 @@ impl Viewer {
                 return Err(Error::Capacity("remote_command_busy"));
             }
             *pending = Some(config);
+            drop(pending);
+            self.commands.notify_one();
             return Ok(());
         }
         if !files::command_valid(&value) {
@@ -40,7 +43,9 @@ impl Viewer {
             return Err(Error::Forbidden);
         }
 
-        self.jobs.submit(value)
+        self.jobs.submit(value)?;
+        self.commands.notify_one();
+        Ok(())
     }
     pub async fn run(self: &Arc<Self>) -> Result<()> {
         if self.running.swap(true, Ordering::AcqRel) {
@@ -103,16 +108,20 @@ impl Viewer {
                 Ok(Some((old.capabilities, until, fresh.ticket, old.sequence)))
             }));
         }
-        let mut ticker = tokio::time::interval(Duration::from_millis(20));
+        let input_signal = self.options.input_signal();
+        let period = if input_signal.is_some() { 100 } else { 20 };
+        let mut ticker = tokio::time::interval(Duration::from_millis(period));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_rx = crate::clock::millis();
         let mut playback = playback::Playback::new(last_rx, format);
         let mut input = ControllerInput::new(input_clock, last_rx);
-        let input_signal = self.options.input_signal();
         let result = async {
             loop {
                 tokio::select! {
                     _ = self.stop.cancelled() => break Ok(()),
+                    _ = self.commands.notified() => {
+                        self.dispatch_commands(&commands_tx, &channels).await?;
+                    },
                     _ = async {
                         match &input_signal {
                             Some(signal) => signal.notified().await,
@@ -179,15 +188,7 @@ impl Viewer {
                         if self.gate.allows(CAP_INPUT) { input.send(self, &channels, now).await?; }
                         input.heartbeat(&channels, now);
                         playback.tick(self.options.as_ref(), &channels, now, input.rtt)?;
-                        self.jobs.dispatch(&commands_tx, self.options.as_ref())?;
-                        let config = self.configure.lock().map_err(|_| Error::Cancelled)?.take();
-                        if let Some(config) = config {
-                            if self.gate.allows(picture::required(config)) {
-                                channels.send_control(Message::json(wire::CONFIGURE, &json!(config))?).await?;
-                            } else {
-                                self.options.event(&picture::failure(&Error::Forbidden));
-                            }
-                        }
+                        self.dispatch_commands(&commands_tx, &channels).await?;
                     }
                 }
             }
@@ -214,6 +215,25 @@ impl Viewer {
 
         self.jobs.clear();
         result
+    }
+
+    async fn dispatch_commands(
+        &self,
+        commands: &std::sync::mpsc::SyncSender<Job>,
+        channels: &Channels,
+    ) -> Result<()> {
+        self.jobs.dispatch(commands, self.options.as_ref())?;
+        let config = self.configure.lock().map_err(|_| Error::Cancelled)?.take();
+        if let Some(config) = config {
+            if self.gate.allows(picture::required(config)) {
+                channels
+                    .send_control(Message::json(wire::CONFIGURE, &json!(config))?)
+                    .await?;
+            } else {
+                self.options.event(&picture::failure(&Error::Forbidden));
+            }
+        }
+        Ok(())
     }
 
     fn audio(&self, bytes: Vec<u8>) {

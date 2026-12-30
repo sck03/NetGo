@@ -262,7 +262,9 @@ impl Host {
                 Ok(Some((current, until)))
             }));
         }
-        let mut ticker = tokio::time::interval(Duration::from_millis(5));
+        let capture_signal = self.options.capture_signal();
+        let period = if capture_signal.is_some() { 100 } else { 5 };
+        let mut ticker = tokio::time::interval(Duration::from_millis(period));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut scratch = Vec::new();
         let mut last_rx = crate::clock::millis();
@@ -364,7 +366,15 @@ impl Host {
                             _ => break Err(Error::Invalid("remote_unexpected_message")),
                         }
                     },
-                    _ = ticker.tick() => {
+                    _ = async {
+                        match &capture_signal {
+                            Some(signal) => tokio::select! {
+                                _ = signal.notified() => {},
+                                _ = ticker.tick() => {},
+                            },
+                            None => { ticker.tick().await; }
+                        }
+                    } => {
                         self.options.check_active()?;
                         if !gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
                         if crate::clock::millis().saturating_sub(last_rx) > 15000 {
@@ -383,7 +393,9 @@ impl Host {
                                 requested_at = Some(now);
                             }
                         }
-                        let packet = tokio::task::block_in_place(|| self.options.poll(&mut scratch))?;
+                        let packet = tokio::task::block_in_place(|| poll_capture(
+                            self.options.as_ref(), &mut scratch, capture_signal.as_deref()
+                        ))?;
                         let Some(packet) = packet else { continue };
                         if !gate.allows(CAP_VIEW) {continue;}
                         match packet {
@@ -449,6 +461,22 @@ impl Host {
     }
 }
 
+fn poll_capture(
+    options: &dyn Sharer,
+    scratch: &mut Vec<u8>,
+    signal: Option<&tokio::sync::Notify>,
+) -> Result<Option<Capture>> {
+    let packet = options.poll(scratch)?;
+    // Notify coalesces permits. Drain one packet per select iteration so a
+    // burst stays responsive to control, then stop waking as soon as it is empty.
+    if packet.is_some()
+        && let Some(signal) = signal
+    {
+        signal.notify_one();
+    }
+    Ok(packet)
+}
+
 fn format_message(
     VideoFormat {
         width,
@@ -506,5 +534,85 @@ async fn enqueue_command(
 async fn reject(connection: &mut wire::Connection, error: &Error) {
     if let Ok(message) = Message::json(wire::CLOSE, &json!({"error":lifecycle::status(error)})) {
         let _ = wire::send(&mut connection.stream, &message).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct QueuedCapture(Mutex<VecDeque<Capture>>);
+
+    impl Endpoint for QueuedCapture {
+        fn capabilities(&self) -> u32 {
+            CAP_VIEW | CAP_AUDIO
+        }
+        fn active(&self) -> bool {
+            true
+        }
+        fn status(&self, _: &str) {}
+        fn control(&self, _: &str, _: &str, _: Option<Value>, _: &str) -> Result<Value> {
+            unreachable!()
+        }
+    }
+    impl Sharer for QueuedCapture {
+        fn unattended(&self) -> bool {
+            false
+        }
+        fn consent(&self, _: &str, _: u32, _: u32, _: Option<&mut i64>) -> u32 {
+            0
+        }
+        fn prefer_av1(&self) -> bool {
+            false
+        }
+        fn open(&self, _: u32, _: Codec) -> Result<(u32, u32, u32)> {
+            unreachable!()
+        }
+        fn poll(&self, _: &mut Vec<u8>) -> Result<Option<Capture>> {
+            Ok(self.0.lock().unwrap().pop_front())
+        }
+        fn keyframe(&self) {}
+        fn close(&self) {}
+        fn apply(&self, _: &Value, _: Allowed) -> Result<bool> {
+            unreachable!()
+        }
+        fn release(&self) {}
+        fn clipboard(&self, _: Option<&str>, _: Allowed) -> Result<String> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn one_capture_notification_drains_a_burst_without_waiting_for_watchdog() {
+        let source = QueuedCapture(Mutex::new(
+            (1..=3).map(|n| Capture::Audio(vec![n; 4])).collect(),
+        ));
+        let signal = tokio::sync::Notify::new();
+        let mut scratch = Vec::new();
+        signal.notify_one();
+        for expected in 1..=3 {
+            tokio::time::timeout(Duration::from_millis(50), signal.notified())
+                .await
+                .unwrap();
+            let Some(Capture::Audio(bytes)) =
+                poll_capture(&source, &mut scratch, Some(&signal)).unwrap()
+            else {
+                panic!("queued packet")
+            };
+            assert_eq!(bytes, vec![expected; 4]);
+        }
+        tokio::time::timeout(Duration::from_millis(50), signal.notified())
+            .await
+            .unwrap();
+        assert!(
+            poll_capture(&source, &mut scratch, Some(&signal))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), signal.notified())
+                .await
+                .is_err()
+        );
     }
 }

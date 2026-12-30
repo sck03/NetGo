@@ -74,6 +74,8 @@ Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good
 
 GitHub Actions 先用 GCC 和 G++ 独立编译各个公开的 C11 和 C++20 头文件，并检查 SDK 导出名称与管理台路由。随后检查格式、核心库、生成契约和构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test`，覆盖 JNI 签名和主机清单，检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行主机清单、连接状态、隧道生命周期和下载任务测试。
 
+Apple 下载存储的独立测试注入文件名校验接口，无需链接 SDK；正式应用由 `ClientModel` 注入 Rust ABI 校验器。文件名规则本身由 core 的 ABI 边界测试验证。Android 的纯逻辑滚轮测试包含小数余量、双轴隔离、非有限值和单次裁剪。按改动范围选择这些定向测试即可，不要求每次重新构建全部发行包。
+
 向 main 提交拉取请求时运行共享检查任务；推送 main 或手动触发时执行对应的原生产物构建。
 
 macOS 的 arm64 和 x86_64 两个任务均使用 Intel 构建机，Cargo 并行度限制为 2。打包前通过 `xcrun lipo -verify_arch` 验证桌面主程序和完整版的后台程序。手动构建可通过 `macos_arch` 选择单一架构。

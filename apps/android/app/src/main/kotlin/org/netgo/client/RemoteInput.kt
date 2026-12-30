@@ -13,6 +13,9 @@ import kotlin.math.hypot
 // shared input queue. View focus keeps local text fields and navigation local.
 internal class RemoteInput(private val view: View, private val viewport: RemoteViewport, private val session: () -> NativeRemote?) {
     private var pad = false
+    private var pointerSensitivity = 1f
+    private var scrollSensitivity = 1f
+    private val wheelInput = RemoteWheel()
     private var pointX = 0.5f
     private var pointY = 0.5f
     private var lastX = 0f
@@ -46,10 +49,15 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         release()
         pad = enabled
     }
+    fun setSensitivity(pointer: Float, scroll: Float) {
+        pointerSensitivity = if (pointer.isFinite()) pointer.coerceIn(0.5f, 2f) else 1f
+        scrollSensitivity = if (scroll.isFinite()) scroll.coerceIn(0.5f, 2f) else 1f
+    }
     fun release() {
         view.removeCallbacks(hold)
         tracking = false
         buttons = 0; scrolling = false
+        wheelInput.reset()
         session()?.send(JSONObject().put("type", "release"))
     }
     private fun move(event: MotionEvent) {
@@ -70,8 +78,8 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         buttons = next
     }
     private fun wheel(delta: Float, horizontal: Boolean = false) {
-        val amount = delta.roundToInt().coerceIn(-1200, 1200)
-        if (amount != 0) session()?.wheel(amount, horizontal)
+        val amount = wheelInput.take(delta * scrollSensitivity, horizontal)
+        if (amount != 0 && session()?.wheel(amount, horizontal) != true) release()
     }
     fun touch(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestFocus()
@@ -125,7 +133,8 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
                 distance += hypot(dx, dy)
                 if (distance > touchSlop) {
                     view.removeCallbacks(hold)
-                    if (pad) position(pointX + dx / view.width.coerceAtLeast(1), pointY + dy / view.height.coerceAtLeast(1))
+                    if (pad) position(pointX + dx * pointerSensitivity / (view.width.coerceAtLeast(1) * viewport.scale),
+                        pointY + dy * pointerSensitivity / (view.height.coerceAtLeast(1) * viewport.scale))
                     else {
                         if (buttons == 0) { position(viewport.x(downX), viewport.y(downY)); buttons(MotionEvent.BUTTON_PRIMARY) }
                         move(event)

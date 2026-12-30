@@ -25,7 +25,10 @@ internal class RemoteSessionState(
     val textInput = RemoteTextInput(scope)
     var remote by mutableStateOf<NativeRemote?>(null)
         private set
-    var trackpad by mutableStateOf(false)
+    val inputPreferences = RemoteInputPreferences(context)
+    var trackpad: Boolean
+        get() = inputPreferences.trackpad
+        set(value) { inputPreferences.trackpad = value; inputPreferences.save() }
     var videoRatio by mutableFloatStateOf(16f / 9f)
         private set
     var videoStats by mutableStateOf("")
@@ -123,7 +126,7 @@ internal class RemoteSessionState(
         close()
     }
 
-    fun reconnect() = RemoteSessionState(context, site, host, requested, control).also { it.trackpad = trackpad }
+    fun reconnect() = RemoteSessionState(context, site, host, requested, control)
 
     private fun receive(value: JSONObject) {
         if (value.optBoolean("done") && value.has("path")) {

@@ -6,6 +6,7 @@ pub mod ddns;
 pub mod deployment;
 pub mod gateway;
 pub mod http;
+mod http_body;
 pub mod metrics;
 pub mod operations;
 mod plan;

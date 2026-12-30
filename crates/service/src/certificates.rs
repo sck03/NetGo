@@ -4,9 +4,11 @@ use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, LetsEncrypt,
     NewAccount, NewOrder, OrderStatus, RetryPolicy,
 };
-use netgo_domain::{Error, Result};
+use netgo_domain::{Error, Result, ServerConfig, crypto};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
+
+const DNS_HOOK_DEADLINE: Duration = Duration::from_secs(60);
 
 pub struct TlsIdentity {
     pub(crate) chain: Vec<CertificateDer<'static>>,
@@ -41,15 +43,50 @@ fn error(error: impl std::fmt::Display) -> Error {
     Error::Platform(error.to_string())
 }
 async fn hook(program: &Path, action: &str, name: &str, value: &str) -> Result<()> {
-    let status = tokio::process::Command::new(program)
-        .args([action, name, value])
-        .kill_on_drop(true)
-        .status()
-        .await?;
-    if !status.success() {
-        return Err(Error::Platform("acme_dns_hook_failed".into()));
+    let mut command = std::process::Command::new(program);
+    command.args([action, name, value]);
+    run_hook(command, DNS_HOOK_DEADLINE).await
+}
+
+async fn run_hook(command: std::process::Command, deadline: Duration) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        netgo_platform::process::run(command, None, deadline).map(|_| ())
+    })
+    .await
+    .map_err(error)?
+}
+
+fn reusable_certificate(
+    config: &ServerConfig,
+    previous: Option<&Renewal>,
+    requested: &Renewal,
+) -> bool {
+    let Some(previous) = previous else {
+        return false;
+    };
+    if !config.site.ca.is_empty()
+        || previous.domain != requested.domain
+        || previous.staging != requested.staging
+        || config.site.origin != format!("https://{}:{}", requested.domain, config.listen.port())
+    {
+        return false;
     }
-    Ok(())
+    let Ok(bytes) = std::fs::read(&config.tls_certificate) else {
+        return false;
+    };
+    if previous.certificate_sha256 != crypto::hash(&bytes) {
+        return false;
+    }
+    let Some(Ok(cert)) = CertificateDer::pem_slice_iter(&bytes).next() else {
+        return false;
+    };
+    let Ok((_, cert)) = x509_parser::parse_x509_certificate(cert.as_ref()) else {
+        return false;
+    };
+    cert.validity().not_after.timestamp() > netgo_domain::now().timestamp() + 30 * 86400
+        && TlsIdentity::load(&config.tls_certificate, &config.tls_key)
+            .and_then(TlsIdentity::server)
+            .is_ok()
 }
 pub async fn provision(
     config_path: &Path,
@@ -72,24 +109,24 @@ pub async fn provision(
     let root = config_path
         .parent()
         .ok_or(Error::Invalid("invalid_configuration_path"))?;
-    let renewal = Renewal {
+    let renewal_path = root.join("acme-renewal.json");
+    let previous = std::fs::read(&renewal_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Renewal>(&bytes).ok());
+    let mut renewal = Renewal {
         domain: domain.into(),
         email: email.into(),
         dns_hook: dns_hook.into(),
         staging,
+        certificate_sha256: String::new(),
     };
-    netgo_platform::vault::atomic_write(
-        &root.join("acme-renewal.json"),
-        &serde_json::to_vec(&renewal)?,
-    )?;
-    if config.site.ca.is_empty()
-        && config.site.origin == format!("https://{domain}:{}", config.listen.port())
-        && let Ok(bytes) = std::fs::read(&config.tls_certificate)
-        && let Some(Ok(cert)) = rustls::pki_types::CertificateDer::pem_slice_iter(&bytes).next()
-        && let Ok((_, cert)) = x509_parser::parse_x509_certificate(cert.as_ref())
-        && cert.validity().not_after.timestamp() > netgo_domain::now().timestamp() + 30 * 86400
+    if let Some(previous) = previous.as_ref()
+        && reusable_certificate(&config, Some(previous), &renewal)
     {
-        return Ok(());
+        renewal
+            .certificate_sha256
+            .clone_from(&previous.certificate_sha256);
+        return netgo_platform::vault::atomic_write(&renewal_path, &serde_json::to_vec(&renewal)?);
     }
     let account_path = root.join(if staging {
         "acme-staging.json"
@@ -173,7 +210,9 @@ pub async fn provision(
     }
     .await;
     for (name, value) in records {
-        let _ = hook(dns_hook, "cleanup", &name, &value).await;
+        if let Err(error) = hook(dns_hook, "cleanup", &name, &value).await {
+            tracing::warn!(%error, "ACME DNS cleanup failed");
+        }
     }
     let (key, chain) = result?;
     let generation = netgo_domain::crypto::id();
@@ -188,7 +227,15 @@ pub async fn provision(
     config.tls_key = private_key;
     config.site.origin = format!("https://{domain}:{}", config.listen.port());
     config.site.ca = String::new();
-    config.site.config_revision += 1;
+    config.site.config_revision = config
+        .site
+        .config_revision
+        .checked_add(1)
+        .ok_or(Error::Invalid("configuration_revision_overflow"))?;
+    renewal.certificate_sha256 = crypto::hash(chain.as_bytes());
+    // Publish provenance first: an interrupted config write must not leave a new
+    // certificate scheduled for renewal against the previous ACME environment.
+    netgo_platform::vault::atomic_write(&renewal_path, &serde_json::to_vec(&renewal)?)?;
     deployment::write_config(config_path, &config)
 }
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -197,6 +244,9 @@ pub struct Renewal {
     pub email: String,
     pub dns_hook: std::path::PathBuf,
     pub staging: bool,
+    /// Binds the successful issuance environment to the certificate, including after restore.
+    #[serde(default)]
+    pub certificate_sha256: String,
 }
 pub async fn renew(config: &Path) -> Result<()> {
     let previous = std::fs::read(config)?;
@@ -262,7 +312,7 @@ pub async fn dns_challenge(
     if !result.status().is_success() {
         return Err(Error::Unavailable("dns_provider_failed"));
     }
-    let rows: serde_json::Value = result.json().await.map_err(error)?;
+    let rows = crate::http_body::json(result, "invalid_dns_provider_response").await?;
     if rows["success"] != true {
         return Err(Error::Unavailable("dns_provider_failed"));
     }
@@ -281,7 +331,8 @@ pub async fn dns_challenge(
             .await
             .map_err(error)?;
         if !reply.status().is_success()
-            || reply.json::<serde_json::Value>().await.map_err(error)?["success"] != true
+            || crate::http_body::json(reply, "invalid_dns_provider_response").await?["success"]
+                != true
         {
             return Err(Error::Unavailable("dns_provider_failed"));
         }
@@ -305,3 +356,7 @@ pub async fn dns_challenge(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../../tests/service/certificates.rs"]
+mod tests;

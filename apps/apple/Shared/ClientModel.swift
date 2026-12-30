@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import NetGoApple
 
 @MainActor final class ClientModel: ObservableObject {
     @Published var sites: [SiteItem] = []
@@ -49,7 +50,9 @@ import SwiftUI
 
     let viewer = RemoteViewer()
     let textInput = RemoteTextInput()
-    let queue = TransferQueue()
+    let queue = TransferQueue(downloads: RemoteDownloads(fileNameValid: { name in
+        name.withCString { ng_remote_file_name_valid($0, name.utf8.count) } == 1
+    }))
     @Published var transfers = RemoteTransferAccess()
     var remoteCapabilities: UInt32 { transfers.capabilities }
     @Published private(set) var directDevice = DirectDevice()

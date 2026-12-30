@@ -22,6 +22,7 @@ internal class RemoteDisplay(
         onFocusChangeListener = android.view.View.OnFocusChangeListener { _, focused -> if (!focused) input.release() }
     }
     fun setTrackpad(enabled: Boolean) = input.setTrackpad(enabled)
+    fun setSensitivity(pointer: Float, scroll: Float) = input.setSensitivity(pointer, scroll)
     fun resetViewport(revision: Int) {
         if (viewportRevision != revision) {
             input.release()

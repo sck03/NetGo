@@ -73,7 +73,6 @@ impl Workspace {
             .is_some_and(|job| job.context.site.is_some())
         {
             self.end_view();
-            self.transfers.clear();
         }
         if self
             .sharing

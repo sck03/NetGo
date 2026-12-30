@@ -27,7 +27,9 @@ struct TransferRow: Identifiable {
     private var session: UInt64 = 0
     private var upload: (session: UInt64, url: URL, scoped: Bool)?
     private var download: (session: UInt64, url: URL)?
-    let downloads = RemoteDownloads()
+    let downloads: RemoteDownloads
+
+    init(downloads: RemoteDownloads) { self.downloads = downloads }
 
     func begin(_ generation: UInt64) {
         session = generation

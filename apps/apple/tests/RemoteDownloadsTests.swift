@@ -2,7 +2,7 @@ import Foundation
 
 @main struct RemoteDownloadsTests {
     @MainActor static func main() async throws {
-        let queue = TransferQueue()
+        let queue = TransferQueue(downloads: RemoteDownloads(fileNameValid: { _ in false }))
         let event: [String: Any] = ["action": "upload", "name": "notes.txt", "transfer_id": UInt64(1),
                                     "bytes": 5, "size": 10, "bytes_per_second": 5, "eta_seconds": 1]
         queue.begin(10)
@@ -38,7 +38,19 @@ import Foundation
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = RemoteDownloads(root: root)
+        var checkedNames: [String] = []
+        let store = RemoteDownloads(root: root, fileNameValid: { name in
+            checkedNames.append(name)
+            return name != "rejected"
+        })
+        do {
+            _ = try await store.destination("rejected")
+            preconditionFailure("The injected validator must run before storage reserves a path")
+        } catch {}
+        let longName = String(repeating: "a", count: 240)
+        let boundary = try await store.destination(longName)
+        precondition(boundary.lastPathComponent == longName && checkedNames == ["rejected", longName])
+        store.finish(path: boundary.path, succeeded: false)
         let completed = try await store.destination("report.txt")
         let bytes = Data("verified".utf8)
         try bytes.write(to: completed)
@@ -61,7 +73,7 @@ import Foundation
         let legacy = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
         try bytes.write(to: legacy.appendingPathComponent(".netgo-BBBBBBBBBBBBBBBBBBBBBB.part"))
-        let restored = RemoteDownloads(root: root)
+        let restored = RemoteDownloads(root: root, fileNameValid: { _ in true })
         restored.refresh()
         for _ in 0..<200 {
             if !restored.loading { break }

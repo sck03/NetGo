@@ -114,21 +114,23 @@ private actor DownloadStorage {
     @Published private(set) var loading = false
     @Published private(set) var error = ""
     private let storage: DownloadStorage
+    private let fileNameValid: (String) -> Bool
     private var pending: URL?
     private var preparing = false
     private var finalization: Task<Void, Never>?
     private var revision: UInt64 = 0
 
     init(root: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("NetGo Downloads", isDirectory: true)) {
+        .appendingPathComponent("NetGo Downloads", isDirectory: true),
+         fileNameValid: @escaping (String) -> Bool) {
         storage = DownloadStorage(root: root)
+        self.fileNameValid = fileNameValid
     }
     func destination(_ name: String) async throws -> URL {
         guard pending == nil, !preparing else {
             throw NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "请等待当前下载完成或取消"])
         }
-        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"),
-              !name.contains("\\"), !name.contains(":"), !name.contains("\0"), name.utf8.count <= 180 else {
+        guard fileNameValid(name) else {
             throw NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: "无效的远端文件名"])
         }
         preparing = true

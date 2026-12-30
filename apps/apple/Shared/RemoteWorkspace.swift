@@ -39,7 +39,10 @@ struct RemoteSessionView: View {
     @State private var tool = Tool.keyboard
     @State private var expanded = false
     @State private var confirmingEnd = false
-    @State private var trackpad = false
+    @AppStorage("remote.trackpad") private var trackpad = false
+    @AppStorage("remote.pointerSensitivity") private var pointerSensitivity = 1.0
+    @AppStorage("remote.scrollSensitivity") private var scrollSensitivity = 1.0
+    private func speed(_ value: Double) -> Double { value.isFinite ? min(2, max(0.5, value)) : 1 }
     @State private var zoom: CGFloat = 1
     private var input: Bool { model.remoteCapabilities & ClientContract.input != 0 }
     private var availableTools: [Tool] {
@@ -98,6 +101,13 @@ struct RemoteSessionView: View {
                                 }.pickerStyle(.segmented)
                                 Text(trackpad ? "单指移动，轻点单击，长按拖动。双指滚动，捏合缩放，放大后双指平移。" : "轻点定位，滑动拖动。双指滚动，捏合缩放，放大后双指平移。")
                                     .font(.caption).foregroundStyle(.secondary)
+                                DisclosureGroup("操控设置") {
+                                    Text("触控板指针速度 \(Int(speed(pointerSensitivity) * 100))%").font(.caption)
+                                    Slider(value: Binding(get: { speed(pointerSensitivity) }, set: { pointerSensitivity = $0 }), in: 0.5...2)
+                                    Text("滚轮速度 \(Int(speed(scrollSensitivity) * 100))%").font(.caption)
+                                    Slider(value: Binding(get: { speed(scrollSensitivity) }, set: { scrollSensitivity = $0 }), in: 0.5...2)
+                                    Button("恢复默认速度") { pointerSensitivity = 1; scrollSensitivity = 1 }
+                                }
                             }
                             if !availableTools.isEmpty {
                                 Picker("会话工具", selection: Binding(get: { selectedTool }, set: { tool = $0 })) {
@@ -161,7 +171,8 @@ struct RemoteSessionView: View {
                     Button("返回设备列表") { model.stopViewer() }.buttonStyle(.bordered)
                 }.padding(24).frame(maxWidth: 440).foregroundStyle(.white)
             } else {
-                ScreenView(viewer: model.viewer, input: input && !expanded, trackpad: trackpad, zoom: $zoom)
+                ScreenView(viewer: model.viewer, input: input && !expanded, trackpad: trackpad,
+                           pointerSensitivity: pointerSensitivity, scrollSensitivity: scrollSensitivity, zoom: $zoom)
             }
             if !model.viewerEnded && model.remoteCapabilities == 0 {
                 VStack(spacing: 12) {

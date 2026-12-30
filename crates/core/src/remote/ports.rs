@@ -54,6 +54,10 @@ pub trait Sharer: Endpoint {
     fn prefer_av1(&self) -> bool;
     fn open(&self, caps: u32, codec: Codec) -> Result<(u32, u32, u32)>;
     fn poll(&self, scratch: &mut Vec<u8>) -> Result<Option<Capture>>;
+    /// Wake after publishing capture output; adapters without a signal are polled.
+    fn capture_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
     fn keyframe(&self);
     /// None means this capture adapter does not expose live picture controls.
     fn picture_settings(&self) -> Result<Option<PictureSettings>> {

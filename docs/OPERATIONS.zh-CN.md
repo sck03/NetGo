@@ -58,7 +58,9 @@ Linux helper 检测到网络任务退出后清理旧策略，退避重启并等�
 
 ## 证书与备份
 
-证书可通过 `ng certificate --certificate <PEM> --key <PEM>` 导入；或 `ng acme --domain <域名> --email <邮箱> --agree-terms` 使用 DNS-01。内置 netgo-dns-hook 使用 `/etc/netgo/ddns.json` 的 Cloudflare ZoneID、Name 与 TokenFile，Name 必须等于证书域名。也可指定 `--dns-hook <绝对脚本路径>` 对接其他提供商；hook 接收 `present / cleanup`、记录名、TXT 值三个参数。首次签发后重启服务并导出站点。安装器创建每日 ACME timer，距到期超过 30 天时跳过签发；只有证书配置发生变化才重启服务。
+证书可通过 `ng certificate --certificate <PEM> --key <PEM>` 导入；或 `ng acme --domain <域名> --email <邮箱> --agree-terms` 使用 DNS-01。内置 netgo-dns-hook 使用 `/etc/netgo/ddns.json` 的 Cloudflare ZoneID、Name 与 TokenFile，Name 必须等于证书域名。也可指定 `--dns-hook <绝对脚本路径>` 对接其他提供商；hook 接收 `present / cleanup`、记录名、TXT 值三个参数。每次 hook 执行含进程输入输出最多 60 秒，超时终止并回收子进程；清理失败记录日志。首次签发后重启服务并导出站点。安装器创建每日 ACME timer，仅在域名、签发环境和证书内容均与上次成功签发一致、私钥匹配，且距到期超过 30 天时跳过签发；只有证书配置发生变化才重启服务。`--staging` 仅用于测试，证书不受公共客户端信任；切换到正式环境会重新签发，签发失败保留原续期设置。
+
+DDNS 的 A / AAAA 探测分别使用 IPv4 / IPv6 出口，AAAA 默认使用仅支持 IPv6 的探测端点。WAN 地址文件与探测响应最多 128 字节，Cloudflare JSON 响应另设 1 MiB 上限；探测或提供商请求失败时保留原记录。
 
 ```sh
 sudo ng backup --output /path/to/backup.zip

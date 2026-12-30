@@ -1,5 +1,45 @@
 use super::*;
 
+/// One viewing attempt's presentation. The memory-only target survives the
+/// terminal state; reconnect creates a new session and obtains fresh consent.
+#[derive(Default)]
+pub(super) struct ViewerPresentation {
+    pub context: std::sync::Weak<crate::runtime::Context>,
+    target: Option<ViewTarget>,
+    pub reason: String,
+    pub stats: String,
+    pub picture: PictureSettings,
+    pub next_file: String,
+    pub files_loaded: bool,
+    pub files: Vec<Value>,
+    pub transfers: Vec<Value>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ViewTarget {
+    invitation: String,
+    site: Option<(String, String)>,
+    caps: u32,
+    platform: String,
+}
+
+impl ViewerPresentation {
+    fn finish(&mut self, status: &str) {
+        self.reason = human(status);
+        self.stats.clear();
+        self.picture = PictureSettings::default();
+        self.files.clear();
+        self.next_file.clear();
+        self.files_loaded = false;
+        for task in &mut self.transfers {
+            if task["done"] != true {
+                task["done"] = true.into();
+                task["error"] = "remote_disconnected".into();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Default, serde::Deserialize)]
 pub(super) struct PictureSettings {
     pub quality: u32,
@@ -22,32 +62,64 @@ pub(super) struct PictureDisplay {
 
 impl Workspace {
     pub(super) fn end_view(&mut self) {
+        self.finish_view(SessionState {
+            status: "remote_disconnected".into(),
+            finished: true,
+            ..SessionState::default()
+        });
+        self.view.reason = "站点连接已断开或切换，请先重新连接原站点。".into();
+    }
+    fn finish_view(&mut self, mut state: SessionState) {
         self.viewer.take();
+        state.capabilities = 0;
+        self.view.finish(&state.status);
+        self.viewer_state = state;
+    }
+    pub(super) fn dismiss_view(&mut self) {
+        self.viewer.take();
+        self.view.finish("remote_disconnected");
         self.viewer_state = SessionState::default();
         self.viewer_window = None;
-        self.stats.clear();
-        self.picture = PictureSettings::default();
-        self.files.clear();
-        self.next_file.clear();
-        self.files_loaded = false;
-        for task in &mut self.transfers {
-            if task["done"] != true {
-                task["done"] = true.into();
-                task["error"] = "remote_disconnected".into();
-            }
+        self.view.context = std::sync::Weak::new();
+        self.view.target = None;
+        self.view.reason.clear();
+    }
+    pub(super) fn viewer_platform(&self) -> &str {
+        self.view
+            .target
+            .as_ref()
+            .map_or("", |target| target.platform.as_str())
+    }
+    pub(super) fn can_reconnect_view(&self) -> bool {
+        self.viewer.is_none()
+            && self.view.target.as_ref().is_some_and(|target| {
+                target
+                    .site
+                    .as_ref()
+                    .is_none_or(|(site, _)| self.selected == *site && self.site_connected())
+            })
+    }
+    pub(super) fn reconnect_view(&mut self, cx: &mut Context<Self>) {
+        if !self.can_reconnect_view() {
+            return;
+        }
+        if let Some(target) = self.view.target.clone() {
+            self.connect_view(target, cx);
         }
     }
     pub(super) fn watch(&mut self, job: RemoteJob, viewer: bool, cx: &mut Context<Self>) {
         let expected = Arc::downgrade(&job.context);
         let mut state = job.context.state.subscribe();
         if viewer {
+            self.view.context = expected.clone();
+            self.view.reason.clear();
             self.viewer = Some(job);
-            self.next_file.clear();
-            self.files_loaded = false;
-            self.stats.clear();
-            self.picture = PictureSettings::default();
-            self.files.clear();
-            self.transfers.clear();
+            self.view.next_file.clear();
+            self.view.files_loaded = false;
+            self.view.stats.clear();
+            self.view.picture = PictureSettings::default();
+            self.view.files.clear();
+            self.view.transfers.clear();
             self.viewer_state = SessionState::default();
         } else {
             self.sharing = Some(job);
@@ -92,12 +164,12 @@ impl Workspace {
                         }
                         if viewer {
                             if next.capabilities & CAP_VIEW == 0 {
-                                this.picture = PictureSettings::default();
+                                this.view.picture = PictureSettings::default();
                             }
                             if next.capabilities & CAP_DOWNLOAD == 0 {
-                                this.files.clear();
-                                this.files_loaded = false;
-                                this.next_file.clear();
+                                this.view.files.clear();
+                                this.view.files_loaded = false;
+                                this.view.next_file.clear();
                             }
                             let caps = if next.finished { 0 } else { next.capabilities };
                             for event in events {
@@ -107,7 +179,7 @@ impl Workspace {
                         if next.finished {
                             this.message = human(&next.status);
                             if viewer {
-                                this.end_view();
+                                this.finish_view(next);
                             } else {
                                 this.sharing.take();
                                 this.sharing_state = SessionState::default();
@@ -138,7 +210,7 @@ impl Workspace {
     }
     fn on_event(&mut self, value: Value, caps: u32, cx: &mut Context<Self>) {
         if value["action"] == "session.configure" && value["error"].is_string() {
-            self.picture.pending = false;
+            self.view.picture.pending = false;
         }
         if value["action"] == "input" && value["type"] == "text" && !self.confirm_text(&value, cx) {
             return;
@@ -152,7 +224,7 @@ impl Workspace {
                         serde_json::from_value::<PictureSettings>(value.clone())
                     {
                         settings.ready = true;
-                        self.picture = settings;
+                        self.view.picture = settings;
                     }
                 }
                 "clipboard.get" if caps & CAP_CLIPBOARD != 0 && value["done"] == true => {
@@ -166,27 +238,28 @@ impl Workspace {
                 }
                 "input" if value["type"] == "text" => self.message = "文字已送达".into(),
                 "video.stats" => {
-                    self.stats = value["summary"].as_str().unwrap_or_default().to_owned();
+                    self.view.stats = value["summary"].as_str().unwrap_or_default().to_owned();
                 }
                 "file.list" if caps & CAP_DOWNLOAD != 0 => {
-                    self.files = value["files"].as_array().cloned().unwrap_or_default();
-                    self.next_file = value["next_after"].as_str().unwrap_or_default().to_owned();
-                    self.files_loaded = true;
+                    self.view.files = value["files"].as_array().cloned().unwrap_or_default();
+                    self.view.next_file =
+                        value["next_after"].as_str().unwrap_or_default().to_owned();
+                    self.view.files_loaded = true;
                 }
                 _ => {}
             }
         }
         if value["action"] == "upload" || value["action"] == "download" {
-            if let Some(row) = self.transfers.iter_mut().find(|v| {
+            if let Some(row) = self.view.transfers.iter_mut().find(|v| {
                 value["transfer_id"].is_number() && v["transfer_id"] == value["transfer_id"]
             }) {
                 *row = value;
             } else {
-                self.transfers.push(value);
-                if self.transfers.len() > 32
-                    && let Some(index) = self.transfers.iter().position(|t| t["done"] == true)
+                self.view.transfers.push(value);
+                if self.view.transfers.len() > 32
+                    && let Some(index) = self.view.transfers.iter().position(|t| t["done"] == true)
                 {
-                    self.transfers.remove(index);
+                    self.view.transfers.remove(index);
                 }
             }
         }
@@ -198,23 +271,48 @@ impl Workspace {
         }
         let invitation = self.value(&self.invitation, cx).trim().to_owned();
         let caps = host.as_ref().map_or(self.requested, |(_, caps)| *caps);
+        let platform = host
+            .as_ref()
+            .and_then(|(id, _)| self.inventory.hosts.iter().find(|row| row.id == *id))
+            .map(|row| row.platform.clone())
+            .unwrap_or_default();
         let site = host.map(|(host, _)| (self.selected.clone(), host));
-        let host_id = site.as_ref().map(|(_, id)| id.clone());
-        match self.runtime.view(&invitation, site, caps) {
+        self.connect_view(
+            ViewTarget {
+                invitation,
+                site,
+                caps,
+                platform,
+            },
+            cx,
+        );
+    }
+    fn connect_view(&mut self, target: ViewTarget, cx: &mut Context<Self>) {
+        let host_id = target.site.as_ref().map(|(_, id)| id.clone());
+        match self
+            .runtime
+            .view(&target.invitation, target.site.clone(), target.caps)
+        {
             Ok(job) => {
                 if let Some(id) = host_id {
                     self.bookmarks.visited(self.bookmark_account(), id);
                     self.update_rows();
                 } else {
-                    self.recent.retain(|v| v != &invitation);
-                    self.recent.insert(0, invitation);
+                    self.recent.retain(|v| v != &target.invitation);
+                    self.recent.insert(0, target.invitation.clone());
                     self.recent.truncate(5);
                 }
+                self.view.target = Some(target);
                 self.watch(job, true, cx);
                 self.open_session(cx);
                 self.message.clear();
             }
-            Err(error) => self.message = human(&error.to_string()),
+            Err(error) => {
+                self.message = human(&error.to_string());
+                if self.view.target.as_ref() == Some(&target) {
+                    self.view.reason = self.message.clone();
+                }
+            }
         }
         cx.notify();
     }
@@ -233,8 +331,8 @@ impl Workspace {
         display: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        if !self.picture.ready
-            || self.picture.pending
+        if !self.view.picture.ready
+            || self.view.picture.pending
             || self.viewer_state.capabilities & CAP_VIEW == 0
         {
             return;
@@ -245,15 +343,57 @@ impl Workspace {
             request["quality"] = quality.into();
         }
         if let Some(display) = display {
-            if !self.picture.can_switch_display {
+            if !self.view.picture.can_switch_display {
                 return;
             }
             request["display"] = display.into();
         }
         match job.command(request) {
-            Ok(()) => self.picture.pending = true,
+            Ok(()) => self.view.picture.pending = true,
             Err(error) => self.message = human(&error.to_string()),
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CAP_VIEW, PictureSettings, ViewTarget, ViewerPresentation, human};
+    use serde_json::json;
+
+    #[test]
+    fn finishing_retains_retry_target_and_completed_transfer_results() {
+        let mut view = ViewerPresentation {
+            target: Some(ViewTarget {
+                invitation: "memory-only".into(),
+                site: None,
+                caps: CAP_VIEW,
+                platform: "windows".into(),
+            }),
+            picture: PictureSettings {
+                ready: true,
+                pending: true,
+                ..Default::default()
+            },
+            stats: "old statistics".into(),
+            next_file: "cursor".into(),
+            files_loaded: true,
+            files: vec![json!({"name":"file.txt"})],
+            transfers: vec![
+                json!({"transfer_id":1,"done":false,"bytes":10}),
+                json!({"transfer_id":2,"done":true,"error":"remote_transfer_cancelled"}),
+            ],
+            ..Default::default()
+        };
+        view.finish("remote_disconnected");
+        assert_eq!(view.target.as_ref().unwrap().invitation, "memory-only");
+        assert!(!view.picture.ready && !view.picture.pending);
+        assert!(view.stats.is_empty() && view.files.is_empty() && view.next_file.is_empty());
+        assert!(!view.files_loaded);
+        assert_eq!(view.transfers[0]["done"], true);
+        assert_eq!(view.transfers[0]["error"], "remote_disconnected");
+        assert_eq!(view.transfers[0]["bytes"], 10);
+        assert_eq!(view.transfers[1]["error"], "remote_transfer_cancelled");
+        assert_eq!(view.reason, human("remote_disconnected"));
     }
 }

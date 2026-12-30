@@ -101,7 +101,12 @@ import org.json.JSONObject
             val width = minOf(maxWidth, maxHeight * state.videoRatio)
             AndroidView(modifier = Modifier.width(width).aspectRatio(state.videoRatio).align(Alignment.Center),
                 onRelease = { it.release() }, factory = { RemoteDisplay(it, state) },
-                update = { it.setTrackpad(state.trackpad); it.setInputEnabled(interactive); it.resetViewport(viewportRevision) })
+                update = {
+                    it.setTrackpad(state.trackpad)
+                    it.setSensitivity(state.inputPreferences.pointerSensitivity, state.inputPreferences.scrollSensitivity)
+                    it.setInputEnabled(interactive)
+                    it.resetViewport(viewportRevision)
+                })
         }
         if (state.phase == RemotePhase.CONNECTING) Column(Modifier.align(Alignment.Center).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -150,6 +155,7 @@ import org.json.JSONObject
             Text(if (trackpad) "滑动移动指针，轻点单击，长按后拖动。双指滚动，捏合缩放，放大后双指平移。" else "轻点定位并单击，滑动或长按后拖动。双指滚动，捏合缩放，放大后双指平移。",
                 style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { NativeRemote.releaseCurrentInput() }) { Text("释放所有按键") }
+            RemoteInputSettings(inputPreferences)
         }
         if (tabs.isNotEmpty()) PrimaryTabRow(selectedTabIndex = selectedTab) {
             tabs.forEachIndexed { index, (id, title) ->
@@ -158,7 +164,6 @@ import org.json.JSONObject
         }
         when (tabs.getOrNull(selectedTab)?.first) {
             0 -> {
-                if (phase == RemotePhase.CONNECTED && capabilities and ClientContract.input == 0) Text("本次未授予键鼠权限。", style = MaterialTheme.typography.bodySmall)
                 val tooLong = remember(input.text) { input.text.toByteArray(Charsets.UTF_8).size > textLimit }
                 OutlinedTextField(input, enabled = capabilities and ClientContract.input != 0, onValueChange = { input = it },
                     isError = tooLong, label = { Text("发送文字") }, modifier = Modifier.fillMaxWidth())

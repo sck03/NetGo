@@ -2,10 +2,12 @@
 use netgo_domain::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    net::IpAddr,
+    io::Read,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::PathBuf,
     time::{Duration, SystemTime},
 };
+const MAX_ADDRESS_BYTES: usize = 128;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct Config {
@@ -64,10 +66,30 @@ fn public(address: IpAddr) -> bool {
         }
     }
 }
+fn probe_client(config: &Config) -> Result<reqwest::Client> {
+    let source = if config.record_type == "A" {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    };
+    let builder = reqwest::Client::builder()
+        .no_proxy()
+        .local_address(source)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10));
+    #[cfg(target_os = "linux")]
+    let builder = if !config.interface.is_empty() {
+        builder.interface(&config.interface)
+    } else {
+        builder
+    };
+    builder.build().map_err(|e| Error::Transport(e.to_string()))
+}
+
 async fn address(config: &Config) -> Result<IpAddr> {
     let text = if !config.address_file.as_os_str().is_empty() {
         let metadata = std::fs::symlink_metadata(&config.address_file)?;
-        if !metadata.is_file() || metadata.len() > 128 {
+        if !metadata.is_file() || metadata.len() > MAX_ADDRESS_BYTES as u64 {
             return Err(Error::Invalid("invalid_wan_address_file"));
         }
         #[cfg(unix)]
@@ -83,26 +105,21 @@ async fn address(config: &Config) -> Result<IpAddr> {
         if age.as_secs() > config.address_file_max_age_seconds.max(120) {
             return Err(Error::Invalid("stale_wan_address_file"));
         }
-        std::fs::read_to_string(&config.address_file)?
+        let mut text = String::new();
+        std::fs::File::open(&config.address_file)?
+            .take(MAX_ADDRESS_BYTES as u64 + 1)
+            .read_to_string(&mut text)?;
+        if text.len() > MAX_ADDRESS_BYTES {
+            return Err(Error::Invalid("invalid_wan_address_file"));
+        }
+        text
     } else {
-        let builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10));
-        #[cfg(target_os = "linux")]
-        let builder = if !config.interface.is_empty() {
-            builder.interface(&config.interface)
-        } else {
-            builder
-        };
-        let client = builder
-            .build()
-            .map_err(|e| Error::Transport(e.to_string()))?;
+        let client = probe_client(config)?;
         let endpoint = if config.probe_url.is_empty() {
             if config.record_type == "A" {
                 "https://api.ipify.org"
             } else {
-                "https://api64.ipify.org"
+                "https://api6.ipify.org"
             }
         } else {
             &config.probe_url
@@ -119,15 +136,9 @@ async fn address(config: &Config) -> Result<IpAddr> {
         if !reply.status().is_success() {
             return Err(Error::Unavailable("ddns_probe_failed"));
         }
-        let bytes = reply
-            .bytes()
-            .await
-            .map_err(|e| Error::Transport(e.to_string()))?;
-        if bytes.len() > 128 {
-            return Err(Error::Invalid("invalid_ddns_probe_response"));
-        }
-        String::from_utf8(bytes.to_vec())
-            .map_err(|_| Error::Invalid("invalid_ddns_probe_response"))?
+        let bytes =
+            crate::http_body::read(reply, MAX_ADDRESS_BYTES, "invalid_ddns_probe_response").await?;
+        String::from_utf8(bytes).map_err(|_| Error::Invalid("invalid_ddns_probe_response"))?
     };
     let address: IpAddr = text
         .trim()
@@ -167,10 +178,7 @@ pub async fn update(config: &Config) -> Result<bool> {
     if !reply.status().is_success() {
         return Err(Error::Unavailable("ddns_provider_failed"));
     }
-    let value: serde_json::Value = reply
-        .json()
-        .await
-        .map_err(|_| Error::Invalid("invalid_ddns_provider_response"))?;
+    let value = crate::http_body::json(reply, "invalid_ddns_provider_response").await?;
     if value["success"] != true
         || value["result"]["type"] != config.record_type
         || value["result"]["name"] != config.name
@@ -191,10 +199,7 @@ pub async fn update(config: &Config) -> Result<bool> {
     if !response.status().is_success() {
         return Err(Error::Unavailable("ddns_provider_failed"));
     }
-    let value: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|_| Error::Invalid("invalid_ddns_provider_response"))?;
+    let value = crate::http_body::json(response, "invalid_ddns_provider_response").await?;
     if value["success"] != true || value["result"]["content"] != address.to_string() {
         return Err(Error::Unavailable("ddns_update_failed"));
     }
@@ -210,3 +215,7 @@ pub async fn run(config: Config) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../../tests/service/ddns.rs"]
+mod tests;

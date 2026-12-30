@@ -194,6 +194,9 @@ impl Controller for Adapter {
 }
 
 impl Sharer for Adapter {
+    fn capture_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
+        self.share.as_ref().map(Share::signal)
+    }
     fn input_progress(&self) -> Option<usize> {
         self.share.as_ref().and_then(Share::input_progress)
     }

@@ -5,7 +5,7 @@ impl SessionWindow {
         let settings = self
             .owner
             .upgrade()
-            .map(|owner| owner.read(cx).picture.clone())
+            .map(|owner| owner.read(cx).view.picture.clone())
             .unwrap_or_default();
         let disabled = !settings.ready || settings.pending;
         v_flex()
