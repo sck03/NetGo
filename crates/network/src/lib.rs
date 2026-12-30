@@ -119,10 +119,10 @@ fn socket(port: u16) -> Result<UdpSocket> {
     Ok(UdpSocket::from_std(socket.into())?)
 }
 async fn send(socket: &UdpSocket, bytes: &[u8], address: SocketAddr) -> std::io::Result<usize> {
+    // All data-plane sockets are dual-stack IPv6 sockets created by socket().
+    // Map IPv4 once here without querying the socket on every packet.
     let address = match address {
-        SocketAddr::V4(v) if socket.local_addr()?.is_ipv6() => {
-            SocketAddr::new(v.ip().to_ipv6_mapped().into(), v.port())
-        }
+        SocketAddr::V4(v) => SocketAddr::new(v.ip().to_ipv6_mapped().into(), v.port()),
         v => v,
     };
     socket.send_to(bytes, address).await

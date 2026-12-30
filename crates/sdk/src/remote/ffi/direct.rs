@@ -83,8 +83,8 @@ pub unsafe extern "C" fn ng_direct_invitation_address(
     }
 }
 /// # Safety
-/// Provide a valid options record and writable `out`. Keep callbacks and their
-/// context valid for the resulting device lifetime.
+/// Provide a valid options record and writable `out`. Callbacks must be thread-safe;
+/// keep them and their context valid for the resulting device lifetime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_direct_device_create(
     options: *const DeviceOptions,
@@ -94,10 +94,10 @@ pub unsafe extern "C" fn ng_direct_device_create(
         return -1;
     }
     unsafe { *out = std::ptr::null_mut() };
-    let Some(options) = (unsafe { crate::remote::callbacks::copy_options(options, 1) }) else {
+    let Some(options) = (unsafe { copy_options(options, DEVICE_ABI) }) else {
         return -1;
     };
-    match Device::new(options) {
+    match unsafe { options.adapter() }.and_then(Device::new) {
         Ok(device) => {
             let identity = IdentityHandle(device.identity.clone());
             unsafe { *out = Box::into_raw(Box::new(DeviceHandle { device, identity })) };

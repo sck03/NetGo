@@ -13,7 +13,8 @@ typedef struct ng_direct_device_options {
     void *context;
     /* Read: zero size means absent. Failures MUST return nonzero, never absent.
      * Write: zero size removes the item. Store atomically in user-only storage.
-     * Callbacks are synchronous; context remains valid until device destruction. */
+     * Callbacks are synchronous and must be thread-safe; their context remains
+     * valid until device destruction. */
     int32_t (*read)(void *, const char *, uint8_t *, size_t, size_t *);
     int32_t (*write)(void *, const char *, const uint8_t *, size_t);
     /* Optional on control-only platforms. Enable registers user-login startup;

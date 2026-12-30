@@ -67,6 +67,8 @@ struct ClientDevices: View {
                 TextField("粘贴直连邀请", text: $invitation)
                     .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .onChange(of: invitation) { _, _ in validateInvitation() }
+                    .submitLabel(.go)
+                    .onSubmit { if destination != nil { model.viewDirect(invitation) } }
                 if !invitation.isEmpty { Button("清空") { invitation = "" } }
             }
             if !model.directDevice.error.isEmpty { identityError }

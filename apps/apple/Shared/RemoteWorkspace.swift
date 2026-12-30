@@ -40,6 +40,7 @@ struct RemoteSessionView: View {
     @State private var panel: Panel?
     @State private var actionsVisible = true
     @State private var confirmingEnd = false
+    @State private var showingGestureHelp = false
     @AppStorage("remote.trackpad") private var trackpad = false
     @AppStorage("remote.pointerSensitivity") private var pointerSensitivity = 1.0
     @AppStorage("remote.scrollSensitivity") private var scrollSensitivity = 1.0
@@ -80,7 +81,8 @@ struct RemoteSessionView: View {
                                 .padding(8).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
                                 .allowsHitTesting(false)
                         }
-                        RemoteSessionActions(model: model, trackpad: $trackpad, onKeyboard: { open(.keyboard) }, onFit: fit)
+                        RemoteSessionActions(model: model, trackpad: $trackpad, onKeyboard: { open(.keyboard) }, onFit: fit,
+                            onHelp: { model.viewer.input(["type": "release"]); showingGestureHelp = true })
                             .background(.regularMaterial, in: Capsule())
                     }.frame(maxWidth: 760).padding(8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -91,9 +93,15 @@ struct RemoteSessionView: View {
         .onChange(of: trackpad) { _, _ in model.viewer.input(["type": "release"]) }
         .onChange(of: model.remoteCapabilities) { _, _ in if !input && panel == .keyboard { open(nil) } }
         .onChange(of: model.viewerEnded) { _, ended in
-            if ended { panel = nil; confirmingEnd = false }
+            if ended { panel = nil; confirmingEnd = false; showingGestureHelp = false }
         }
         .onDisappear { model.viewer.input(["type": "release"]) }
+        .alert("操作指南 · " + (trackpad ? "触控板" : "直接触控"), isPresented: $showingGestureHelp) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(remoteGestureHelp(trackpad: trackpad, input: input) +
+                "\n\n可隐藏工具以完整查看画面；点击顶部“显示工具”恢复。外接键鼠按远程电脑的系统布局使用。")
+        }
         .confirmationDialog("结束观看？", isPresented: $confirmingEnd, titleVisibility: .visible) {
             Button("结束观看", role: .destructive) { model.stopViewer() }
             Button("继续观看", role: .cancel) {}
@@ -135,7 +143,7 @@ struct RemoteSessionView: View {
                     Button("返回设备列表") { model.stopViewer() }.buttonStyle(.bordered)
                 }.padding(24).frame(maxWidth: 440).foregroundStyle(.white)
             } else {
-                ScreenView(viewer: model.viewer, input: input && panel == nil && !confirmingEnd, trackpad: trackpad,
+                ScreenView(viewer: model.viewer, input: input && panel == nil && !confirmingEnd && !showingGestureHelp, trackpad: trackpad,
                            pointerSensitivity: pointerSensitivity, scrollSensitivity: scrollSensitivity, zoom: $zoom)
             }
             if !model.viewerEnded && model.remoteCapabilities == 0 {

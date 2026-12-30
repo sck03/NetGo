@@ -19,13 +19,28 @@ internal class RemoteVideo(
 ) : AutoCloseable {
     companion object {
         private val decoders by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS) }
+        // The current handshake carries one AV1 flag, not a size/rate range.
+        // Require a useful real-time hardware configuration before advertising it;
+        // the received configuration is checked again before allocating a decoder.
         val supportsAv1 by lazy {
             runCatching {
-                decoders.codecInfos.any { info ->
-                    !info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AV1, ignoreCase = true) }
-                }
+                hardwareAv1Decoder(av1Format(1920, 1080, 60), 1920, 1080, 60) != null
             }.getOrDefault(false)
         }
+
+        private fun av1Format(width: Int, height: Int, fps: Int) =
+            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AV1, width, height).apply {
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            }
+
+        private fun hardwareAv1Decoder(format: MediaFormat, width: Int, height: Int, fps: Int): MediaCodecInfo? =
+            decoders.codecInfos.firstOrNull { info ->
+                !info.isEncoder && info.isHardwareAccelerated && !info.isAlias && runCatching {
+                    val capabilities = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AV1)
+                    capabilities.isFormatSupported(format) &&
+                        capabilities.videoCapabilities?.areSizeAndRateSupported(width, height, fps.toDouble()) == true
+                }.getOrDefault(false)
+            }
     }
 
     private data class Packet(val bytes: ByteArray, val stamp: Long)
@@ -52,7 +67,9 @@ internal class RemoteVideo(
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, ClientContract.maxPictureBytes)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             }
-            val name = decoders.findDecoderForFormat(format) ?: error("remote_decoder_unavailable")
+            val name = (if (codecId == ClientContract.codecAv1)
+                hardwareAv1Decoder(format, width, height, fps)?.name
+                else decoders.findDecoderForFormat(format)) ?: error("remote_decoder_unavailable")
             val decoder = MediaCodec.createByCodecName(name)
             codec = decoder
             decoder.setCallback(object : MediaCodec.Callback() {

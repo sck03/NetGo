@@ -1,5 +1,5 @@
 //! Shared command execution for C and JNI callers.
-use netgo_core::Client;
+use netgo_core::{Client, client::ClientRequest};
 use netgo_domain::{Error, Result, crypto};
 use std::sync::Arc;
 
@@ -8,9 +8,9 @@ use std::sync::Arc;
 pub(super) fn storage_account(scope: &str) -> std::ffi::CString {
     #[cfg(target_os = "ios")]
     if let Some(site) = scope.strip_prefix("remember:") {
-        return netgo_core::remote::callbacks::cstring(&format!("login_{site}"));
+        return crate::remote::callbacks::cstring(&format!("login_{site}"));
     }
-    netgo_core::remote::callbacks::cstring(&format!("key_{}", crypto::challenge(scope)))
+    crate::remote::callbacks::cstring(&format!("key_{}", crypto::challenge(scope)))
 }
 
 /// The caller keeps any native activity reference alive for this synchronous operation.
@@ -24,14 +24,15 @@ pub(super) fn execute(
     }
     let request = serde_json::from_slice(input)?;
     netgo_core::client::check_request(&request, input.len())?;
+    let request = ClientRequest::parse(request)?;
     let Some(active) = active else {
-        return netgo_core::runtime().block_on(client.execute(request));
+        return netgo_core::runtime().block_on(client.execute_request(request));
     };
     if !active() {
         return Err(Error::Cancelled);
     }
     netgo_core::runtime().block_on(async {
-        let future = client.execute(request);
+        let future = client.execute_request(request);
         tokio::pin!(future);
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(20));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

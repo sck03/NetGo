@@ -8,7 +8,7 @@ import { renderToString } from '@vue/server-renderer'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import * as resources from '../../packages/ui/resources.ts'
 
-test('the Go API ICMP response renders and opens in the resource editor', async () => {
+test('the Rust API ICMP response renders and opens in the resource editor', async () => {
   const resource = JSON.parse(fs.readFileSync(new URL('../contracts/resource-icmp.json', import.meta.url)))
   const source = fs.readFileSync(new URL('../../apps/ui/src/ResourcePanel.vue', import.meta.url), 'utf8')
   const { descriptor } = parse(source)

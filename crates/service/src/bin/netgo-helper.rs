@@ -4,7 +4,7 @@ mod linux {
     use clap::Parser;
     use netgo_domain::{Error, NetworkPolicy, Result, ServerConfig};
     use netgo_service::{
-        gateway::{HelperRequest, MAX_POLICY_BYTES, nft},
+        gateway::{HelperRequest, MAX_POLICY_BYTES, lifecycle},
         operations,
     };
     use std::{
@@ -14,7 +14,6 @@ mod linux {
             net::{UnixListener, UnixStream},
         },
         path::PathBuf,
-        process::{Command, Output},
     };
     #[derive(Parser)]
     #[command(version)]
@@ -23,14 +22,28 @@ mod linux {
         config: PathBuf,
         #[arg(long)]
         allow_uid: Option<u32>,
+        /// Remove only this site's owned gateway objects; requires a stopped helper.
+        #[arg(long)]
+        cleanup: bool,
     }
-    fn run(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
-        let mut command = Command::new(program);
-        command.args(args);
-        netgo_platform::process::run(command, input, Duration::from_secs(2))
+    static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    extern "C" fn terminate(_: libc::c_int) {
+        STOP.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    fn run_nft(script: &str) -> Result<()> {
-        run("nft", &["-f", "-"], Some(script.as_bytes())).map(|_| ())
+    fn install_signals() -> Result<()> {
+        // SAFETY: sigaction is initialized and its handler only stores to a
+        // lock-free atomic. No allocation, IO, or cleanup runs in signal context.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = terminate as *const () as usize;
+            libc::sigemptyset(&mut action.sa_mask);
+            for signal in [libc::SIGTERM, libc::SIGINT] {
+                if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+            }
+        }
+        Ok(())
     }
     fn credential(stream: &UnixStream) -> Result<u32> {
         use std::os::fd::AsRawFd;
@@ -64,93 +77,44 @@ mod linux {
         let uid = args
             .allow_uid
             .unwrap_or(std::fs::metadata(&args.config)?.uid());
-        let forward_path = "/proc/sys/net/ipv4/ip_forward";
-        if std::fs::read_to_string(forward_path)?.trim() != "1" {
-            std::fs::write(forward_path, "1\n")?;
+        if args.cleanup {
+            return lifecycle::cleanup(&config, uid);
         }
-        if config.bypass.enabled {
-            let gateway = &config.bypass.gateway;
-            let table = "51820";
-            run(
-                "ip",
-                &[
-                    "route",
-                    "replace",
-                    "default",
-                    "via",
-                    gateway,
-                    "dev",
-                    &config.lan_interface,
-                    "table",
-                    table,
-                ],
-                None,
-            )?;
-            let status = run("ip", &["rule", "show"], None)?;
-            if !String::from_utf8_lossy(&status.stdout).contains("51820") {
-                run(
-                    "ip",
-                    &[
-                        "rule", "add", "priority", "18500", "fwmark", "51820", "lookup", table,
-                    ],
-                    None,
-                )?;
-            }
-        }
+        let _lock = lifecycle::GatewayLock::acquire()?;
+        install_signals()?;
         let socket = &config.helper_socket;
-        if socket.exists() {
-            if UnixStream::connect(socket).is_ok() {
-                return Err(Error::Invalid("helper_already_running"));
-            }
-            std::fs::remove_file(socket)?;
-        }
+        lifecycle::remove_stale_socket(socket, uid)?;
         let listener = UnixListener::bind(socket)?;
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-        use std::os::unix::ffi::OsStrExt;
-        let path = std::ffi::CString::new(socket.as_os_str().as_bytes())
-            .map_err(|_| Error::Invalid("invalid_socket_path"))?;
-        if unsafe { libc::chown(path.as_ptr(), uid, uid) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let seed: [u8; 32] = std::fs::read(
-            args.config
-                .parent()
-                .ok_or(Error::Invalid("invalid_config_path"))?
-                .join("gateway.seed"),
-        )?
-        .try_into()
-        .map_err(|_| Error::Invalid("invalid_gateway_key"))?;
-        let mut supervisor = Supervisor::new(&config);
-        let result = supervisor.serve(listener, uid, seed);
-        supervisor.stop();
-        result
+        let result = (|| {
+            std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::ffi::OsStrExt;
+            let path = std::ffi::CString::new(socket.as_os_str().as_bytes())
+                .map_err(|_| Error::Invalid("invalid_socket_path"))?;
+            if unsafe { libc::chown(path.as_ptr(), uid, uid) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let seed: [u8; 32] = std::fs::read(
+                args.config
+                    .parent()
+                    .ok_or(Error::Invalid("invalid_config_path"))?
+                    .join("gateway.seed"),
+            )?
+            .try_into()
+            .map_err(|_| Error::Invalid("invalid_gateway_key"))?;
+            let mut supervisor = Supervisor::new(&config);
+            let result = supervisor
+                .start(seed)
+                .and_then(|()| supervisor.serve(listener, uid, seed));
+            let stopped = supervisor
+                .stop()
+                .inspect_err(|error| eprintln!("gateway cleanup: {error:?}"));
+            result.and(stopped)
+        })();
+        let removed = std::fs::remove_file(socket).map_err(Error::from);
+        result.and(removed)
     }
     use netgo_network::Network;
     use std::time::{Duration, Instant};
-
-    fn bypass_routes(config: &ServerConfig) -> Result<()> {
-        if config.bypass.enabled {
-            for (cidr, interface) in config
-                .local_cidrs
-                .iter()
-                .map(|cidr| (cidr.to_string(), config.lan_interface.as_str()))
-                .chain(std::iter::once((
-                    config.overlay_cidr.to_string(),
-                    config.interface.as_str(),
-                )))
-            {
-                run(
-                    "ip",
-                    &[
-                        "route", "replace", &cidr, "dev", interface, "table", "51820",
-                    ],
-                    None,
-                )?;
-            }
-        }
-
-        Ok(())
-    }
 
     struct Supervisor<'a> {
         config: &'a ServerConfig,
@@ -160,6 +124,7 @@ mod linux {
         installed: Option<NetworkPolicy>,
         attempts: u32,
         retry_at: Instant,
+        owned: bool,
     }
     impl<'a> Supervisor<'a> {
         fn new(config: &'a ServerConfig) -> Self {
@@ -171,12 +136,16 @@ mod linux {
                 installed: None,
                 attempts: 0,
                 retry_at: Instant::now(),
+                owned: false,
             }
         }
         fn running(&self) -> bool {
             self.network.as_ref().is_some_and(Network::running)
         }
         fn clear(&mut self) -> Result<()> {
+            if !self.owned {
+                return Err(Error::Unavailable("gateway_recovering"));
+            }
             self.applied = false;
             self.installed = None;
             let empty = NetworkPolicy {
@@ -188,40 +157,56 @@ mod linux {
                 .as_mut()
                 .map(|n| n.gateway_policy(&empty, &self.config.site.gateway_ip))
                 .transpose();
-            if let Some(batch) = nft::update(self.config, &empty, None)? {
-                run_nft(&batch)?;
-            }
+            lifecycle::apply(self.config, &empty, None)?;
             reset.map(|_| ())
         }
-        fn stop(&mut self) {
-            if let Err(error) = self.clear() {
-                eprintln!("gateway clear: {error}");
+        fn stop(&mut self) -> Result<()> {
+            let mut failure = None;
+            if self.owned
+                && let Err(error) = self.clear()
+            {
+                failure = Some(error);
             }
             if let Some(mut network) = self.network.take()
                 && let Err(error) = netgo_platform::runtime().block_on(network.stop())
             {
-                eprintln!("gateway stop: {error}");
+                failure.get_or_insert(error);
             }
+            if self.owned {
+                match lifecycle::teardown(self.config) {
+                    Ok(()) => self.owned = false,
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                    }
+                }
+            }
+            failure.map_or(Ok(()), Err)
         }
         fn start(&mut self, seed: [u8; 32]) -> Result<()> {
-            self.clear()?;
+            lifecycle::prepare(self.config)?;
+            self.owned = true;
             self.network =
                 Some(netgo_platform::runtime().block_on(Network::gateway(seed, self.config))?);
-            bypass_routes(self.config)
+            lifecycle::setup_routes(self.config)
         }
         fn supervise(&mut self, seed: [u8; 32]) {
             if self.running() {
                 return;
             }
-            if self.network.is_some() {
-                self.stop();
+            if self.network.is_some() || self.owned {
+                if let Err(error) = self.stop() {
+                    eprintln!("gateway cleanup: {error:?}");
+                    return;
+                }
             }
             if Instant::now() < self.retry_at {
                 return;
             }
             if let Err(error) = self.start(seed) {
-                eprintln!("gateway restart: {error}");
-                self.stop();
+                eprintln!("gateway restart: {error:?}");
+                if let Err(error) = self.stop() {
+                    eprintln!("gateway rollback: {error:?}");
+                }
             }
             // Repeated early exits also back off. Only successful policy
             // delivery resets the retry window.
@@ -236,14 +221,11 @@ mod linux {
                 return Err(Error::Unavailable("gateway_recovering"));
             }
             self.applied = false;
-            let batch = nft::update(self.config, &policy, self.installed.as_ref())?;
+            lifecycle::apply(self.config, &policy, self.installed.as_ref())?;
             let network = self
                 .network
                 .as_mut()
                 .ok_or(Error::Unavailable("gateway_recovering"))?;
-            if let Some(script) = batch {
-                run_nft(&script)?;
-            }
             network.gateway_policy(&policy, &self.config.site.gateway_ip)?;
             if !network.running() {
                 return Err(Error::Unavailable("gateway_recovering"));
@@ -266,10 +248,16 @@ mod linux {
             match serde_json::from_str::<HelperRequest>(&line)? {
                 HelperRequest::Apply { policy } => self.apply(*policy).inspect_err(|_| {
                     if !self.applied && self.clear().is_err() {
-                        self.stop();
+                        if let Err(error) = self.stop() {
+                            eprintln!("gateway stop: {error:?}");
+                        }
                     }
                 }),
-                HelperRequest::Clear => self.clear().inspect_err(|_| self.stop()),
+                HelperRequest::Clear => self.clear().inspect_err(|_| {
+                    if let Err(error) = self.stop() {
+                        eprintln!("gateway stop: {error:?}");
+                    }
+                }),
                 HelperRequest::Status => Ok(()),
             }
         }
@@ -282,6 +270,9 @@ mod linux {
             };
             listener.set_nonblocking(true)?;
             loop {
+                if STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(());
+                }
                 self.supervise(seed);
                 // SAFETY: poll points to one live descriptor for this whole call.
                 let ready = unsafe { libc::poll(&mut poll, 1, 500) };

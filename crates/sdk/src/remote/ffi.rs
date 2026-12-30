@@ -1,7 +1,10 @@
 //! Opaque native ABI. Callers cancel and join run before destroying callback contexts.
 use super::{
-    callbacks::{ClientOptions, HostOptions, copy_options, string},
-    device::{Device, DeviceOptions, Identity},
+    callbacks::{
+        CLIENT_ABI, ClientOptions, DEVICE_ABI, DeviceOptions, HOST_ABI, HostOptions, copy_options,
+        string,
+    },
+    device::{Device, Identity},
     engine::{Host, HostMode, Viewer, ViewerMode},
     input::InputQueue,
 };
@@ -91,12 +94,12 @@ pub unsafe extern "C" fn ng_remote_file_name_valid(name: *const c_char, length: 
     )
 }
 unsafe fn client_options(pointer: *const ClientOptions) -> Result<ClientOptions> {
-    unsafe { copy_options(pointer, 5) }
+    unsafe { copy_options(pointer, CLIENT_ABI) }
         .filter(|v| v.supports_av1 <= 1)
         .ok_or(Error::Invalid("invalid_options"))
 }
 unsafe fn host_options(pointer: *const HostOptions) -> Result<HostOptions> {
-    unsafe { copy_options(pointer, 7) }
+    unsafe { copy_options(pointer, HOST_ABI) }
         .filter(|v| v.prefer_av1 <= 1)
         .ok_or(Error::Invalid("invalid_options"))
 }
@@ -152,7 +155,7 @@ pub unsafe extern "C" fn ng_remote_client_run(viewer: *mut ViewerHandle) -> i32 
     let Some(viewer) = (unsafe { viewer.as_ref() }) else {
         return -1;
     };
-    if crate::runtime().block_on(viewer.0.run()).is_ok() {
+    if netgo_core::runtime().block_on(viewer.0.run()).is_ok() {
         0
     } else {
         -2
@@ -251,7 +254,7 @@ pub unsafe extern "C" fn ng_remote_host_run(host: *mut HostHandle) -> i32 {
     let Some(host) = (unsafe { host.as_ref() }) else {
         return -1;
     };
-    if crate::runtime().block_on(host.0.run()).is_ok() {
+    if netgo_core::runtime().block_on(host.0.run()).is_ok() {
         0
     } else {
         -2

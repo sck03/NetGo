@@ -22,6 +22,19 @@ impl Drop for Login {
     }
 }
 
+impl From<ConnectOptions> for Login {
+    fn from(mut options: ConnectOptions) -> Self {
+        Self {
+            alias: std::mem::take(&mut options.alias),
+            password: std::mem::take(&mut options.password),
+            internet: options.internet,
+            replace: options.replace,
+            remember: options.remember,
+            trust: String::new(),
+        }
+    }
+}
+
 fn profile_trust(profile: &Profile) -> String {
     crypto::hash(format!(
         "{}\n{}\n{}",

@@ -82,22 +82,27 @@ struct DeviceDirectory: View {
 
     private func details(_ host: HostItem) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Group {
-                LabeledContent("设备 ID", value: host.id).textSelection(.enabled)
-                if !host.platform.isEmpty { LabeledContent("平台", value: host.platform) }
-                LabeledContent("共享范围", value: host.scopeLabel)
-                LabeledContent("授权", value: host.expiration)
-                if let peer = peers.first(where: { $0.id == host.id }) {
-                    LabeledContent("路径", value: peer.ip + " · " + peer.pathLabel)
-                }
-            }.font(.footnote)
+            Text(host.name).font(.headline)
+            Text(host.stateLabel + " · " + host.policyLabel).font(.footnote).foregroundStyle(.secondary)
+            Button { connect(host) } label: {
+                Label("连接此电脑", systemImage: "arrow.right").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .disabled(!host.ready || directory.loading || !directory.error.isEmpty)
             if host.ready {
                 ViewerPermissions(mask: $directory.permissions, available: UInt32(host.capabilities))
-                Button { connect(host) } label: {
-                    Label("连接此电脑", systemImage: "arrow.right").frame(maxWidth: .infinity)
+            }
+            DisclosureGroup("设备与连接详情") {
+                Group {
+                    LabeledContent("设备 ID", value: host.id).textSelection(.enabled)
+                    if !host.platform.isEmpty { LabeledContent("平台", value: host.platform) }
+                    LabeledContent("共享范围", value: host.scopeLabel)
+                    LabeledContent("授权", value: host.expiration)
+                    if let peer = peers.first(where: { $0.id == host.id }) {
+                        LabeledContent("路径", value: peer.ip + " · " + peer.pathLabel)
+                    }
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(directory.loading || !directory.error.isEmpty)
+                .font(.footnote).padding(.top, 8)
             }
         }
         .padding(12).background(RemotePalette.canvas, in: RoundedRectangle(cornerRadius: 12))

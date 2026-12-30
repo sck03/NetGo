@@ -1,5 +1,6 @@
 //! Privilege boundary. HTTP/application code cannot execute arbitrary system commands.
 use netgo_domain::{Error, NetworkPolicy, Result};
+pub mod lifecycle;
 pub mod nft;
 
 pub const MAX_POLICY_BYTES: usize = 4 * 1024 * 1024;

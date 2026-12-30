@@ -51,9 +51,9 @@ impl Adapter {
             player: Mutex::default(),
         })
     }
-    fn request(&self, request: Value) -> Result<Value> {
+    fn request(&self, request: ClientRequest) -> Result<Value> {
         tokio::task::block_in_place(|| {
-            netgo_core::runtime().block_on(self.context.runtime.execute(request))
+            netgo_core::runtime().block_on(self.context.runtime.execute_request(request))
         })
     }
     fn share(&self) -> Result<&Share> {
@@ -90,10 +90,15 @@ impl Endpoint for Adapter {
             .as_ref()
             .ok_or(Error::Unavailable("remote_site_disconnected"))?;
         let request = if method == "CONTEXT" {
-            json!({"operation":"remote_context","site":site})
+            ClientRequest::RemoteContext { site: site.clone() }
         } else {
-            json!({"operation":"remote_command","site":site,"method":method,"path":path,
-                "body":body.map(|v|v.to_string()).unwrap_or_default(),"idempotency":key})
+            ClientRequest::RemoteCommand {
+                site: site.clone(),
+                method: method.into(),
+                path: path.into(),
+                body,
+                idempotency: key.into(),
+            }
         };
         let value = self.request(request)?;
         if let Some(code) = value["error"].as_str() {
@@ -105,7 +110,15 @@ impl Endpoint for Adapter {
 
 impl Controller for Adapter {
     fn sign(&self, message: &[u8]) -> Result<[u8; 64]> {
-        let value = self.request(json!({"operation":"sign_possession","site":self.context.site,"message":crypto::encode(message)}))?;
+        let site = self
+            .context
+            .site
+            .clone()
+            .ok_or(Error::Unavailable("remote_site_disconnected"))?;
+        let value = self.request(ClientRequest::SignPossession {
+            site,
+            message: crypto::encode(message),
+        })?;
         crypto::fixed::<64>(value["signature"].as_str().unwrap_or(""))
     }
     fn input(&self, _: &mut Vec<u8>) -> Result<Option<Value>> {

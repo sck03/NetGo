@@ -1,11 +1,10 @@
 //! Persistent direct identity and local grants. Site credentials never enter this registry.
-use super::callbacks::cstring;
 use ed25519_dalek::SigningKey;
 use netgo_domain::{Error, Result, capabilities_valid, crypto, now};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    ffi::{CString, c_char, c_void},
+    ffi::CString,
     sync::{Arc, Mutex},
 };
 #[cfg(test)]
@@ -17,23 +16,24 @@ pub struct Identity {
 impl Identity {
     pub fn new(seed: [u8; 32]) -> Arc<Self> {
         let key = SigningKey::from_bytes(&seed);
-        let code = cstring(&crypto::encode(key.verifying_key().as_bytes()));
+        let code = CString::new(crypto::encode(key.verifying_key().as_bytes()))
+            .expect("encoded public keys have no NUL bytes");
         Arc::new(Self { key, code })
     }
 }
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct DeviceOptions {
-    pub struct_size: u32,
-    pub abi_version: u32,
-    pub context: *mut c_void,
-    pub read:
-        Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut u8, usize, *mut usize) -> i32>,
-    pub write: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const u8, usize) -> i32>,
-    pub startup: Option<unsafe extern "C" fn(*mut c_void, i32) -> i32>,
+/// Platform storage owns its resources for as long as the device holds this port.
+/// Methods may be called from session workers and must persist each write atomically.
+pub trait DeviceStore: Send + Sync {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>>;
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<()>;
+    fn startup(&self, enabled: bool) -> Result<()> {
+        if enabled {
+            Err(Error::Invalid("direct_startup_unavailable"))
+        } else {
+            Ok(())
+        }
+    }
 }
-unsafe impl Send for DeviceOptions {}
-unsafe impl Sync for DeviceOptions {}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
     pub caps: u32,
@@ -53,65 +53,22 @@ struct State {
 }
 pub struct Device {
     pub identity: Arc<Identity>,
-    options: DeviceOptions,
+    store: Arc<dyn DeviceStore>,
     state: Mutex<State>,
 }
-impl DeviceOptions {
-    fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let callback = self.read.ok_or(Error::Invalid("direct_storage_required"))?;
-        let mut buffer = vec![0; 16384];
-        let mut length = 0;
-        if unsafe {
-            callback(
-                self.context,
-                cstring(name).as_ptr(),
-                buffer.as_mut_ptr(),
-                buffer.len(),
-                &mut length,
-            )
-        } != 0
-            || length > buffer.len()
-        {
-            return Err(Error::Invalid("direct_storage_failed"));
-        }
-        if length == 0 {
-            Ok(None)
-        } else {
-            buffer.truncate(length);
-            Ok(Some(buffer))
-        }
-    }
-    fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let callback = self
-            .write
-            .ok_or(Error::Invalid("direct_storage_required"))?;
-        if unsafe {
-            callback(
-                self.context,
-                cstring(name).as_ptr(),
-                bytes.as_ptr(),
-                bytes.len(),
-            )
-        } != 0
-        {
-            return Err(Error::Invalid("direct_storage_failed"));
-        }
-        Ok(())
-    }
-}
 impl Device {
-    pub fn new(options: DeviceOptions) -> Result<Self> {
-        let seed = match options.read("identity")? {
+    pub fn new(store: Arc<dyn DeviceStore>) -> Result<Self> {
+        let seed = match store.read("identity")? {
             Some(bytes) => bytes
                 .try_into()
                 .map_err(|_| Error::Invalid("direct_identity_corrupt"))?,
             None => {
                 let seed = crypto::random_bytes::<32>();
-                options.write("identity", &seed)?;
+                store.write("identity", &seed)?;
                 seed
             }
         };
-        let mut state: State = options
+        let mut state: State = store
             .read("devices")?
             .map(|bytes| serde_json::from_slice(&bytes))
             .transpose()?
@@ -122,28 +79,17 @@ impl Device {
         state.version = 3;
         Ok(Self {
             identity: Identity::new(seed),
-            options,
+            store,
             state: Mutex::new(state),
         })
     }
     fn save(&self, state: &State) -> Result<()> {
-        self.options.write("devices", &serde_json::to_vec(state)?)
-    }
-    fn startup(&self, enabled: bool) -> Result<()> {
-        match self.options.startup {
-            Some(callback)
-                if unsafe { callback(self.options.context, i32::from(enabled)) } != 0 =>
-            {
-                Err(Error::Invalid("direct_startup_failed"))
-            }
-            None if enabled => Err(Error::Invalid("direct_startup_unavailable")),
-            _ => Ok(()),
-        }
+        self.store.write("devices", &serde_json::to_vec(state)?)
     }
     fn commit(&self, state: &mut State, next: State) -> Result<()> {
-        self.startup(!next.resume.is_empty())?;
+        self.store.startup(!next.resume.is_empty())?;
         if let Err(error) = self.save(&next) {
-            self.startup(!state.resume.is_empty())?;
+            self.store.startup(!state.resume.is_empty())?;
             return Err(error);
         }
         *state = next;

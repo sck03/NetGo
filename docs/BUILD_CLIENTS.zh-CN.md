@@ -53,7 +53,7 @@ Windows 解压包可以直接运行，也可以在包目录执行 `./install-cli
 | Windows | Windows Graphics Capture、D3D11、Media Foundation、WASAPI 和 libaom。Windows N 系统需要可用的媒体功能 |
 | macOS | ScreenCaptureKit、VideoToolbox、Core Media、AudioToolbox 和 libaom。按需授予屏幕录制与辅助功能权限 |
 | Linux | X11 使用 ximagesrc 与 XTest。Wayland 使用桌面门户和 PipeWire。音频采集使用 PulseAudio 兼容的默认监听源 |
-| Android | Rust JNI 和 MediaCodec，arm64 APK 只需要项目的 `libnetgo_sdk.so`。按系统提供的解码器报告 AV1 能力 |
+| Android | Rust JNI 和 MediaCodec，arm64 APK 只需要项目的 `libnetgo_sdk.so`。AV1 仅报告至少支持 1080p60 的硬件解码器，并再次校验实际配置；H.264 沿用系统解码器选择 |
 | iOS | SwiftUI 经 C ABI 与 Rust SDK 连接，AV1 仅在系统提供硬件解码时启用 |
 
 Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good、bad、ugly 及 libav 插件组，按桌面环境补充 PipeWire、portal 后端和 PulseAudio 插件。用 `gst-inspect-1.0` 逐个核验。H.264 需要 h264parse、解码器和 vah264enc、nvh264enc、x264enc、openh264enc 之一。AV1 需要 av1parse，共享端尝试 vaav1enc、nvav1enc、av1enc，观看端需 dav1ddec、av1dec、avdec_av1、vaav1dec 或 nvav1dec。插件可用性及许可取决于发行版。Windows 与 macOS 的 AV1 通过 libaom-sys 构建，发布包从同一版本源码复制 LICENSE 和 PATENTS。
@@ -68,15 +68,15 @@ Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good
 
 ## 更新跨端契约
 
-修改 Rust 公共模型、权限常量、连接样本或共享文案后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。仅管理台使用的组合视图保留在 `packages/ui/admin-views.ts`。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。CI 使用 `--check` 校验生成物，不会代为更新文件。
+修改 Rust 公共模型、权限常量、连接样本或共享文案后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。仅管理台使用的组合视图保留在 `packages/ui/admin-views.ts`。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。修改公开 C 头文件后另运行 `python -B scripts/native_contracts.py`，更新 SDK 内随 Rust 编译执行的函数签名、字段类型、大小、对齐与偏移断言。CI 检查生成物，不会代为更新文件。
 
 ## 定向验证与清理
 
-GitHub Actions 先用 GCC 和 G++ 独立编译各个公开的 C11 和 C++20 头文件，并检查 SDK 导出名称与管理台路由。随后检查格式、核心库、生成契约和构建资源，运行 Web 测试和生产构建。Android 执行 `:app:test`，覆盖 JNI 签名和主机清单，检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行主机清单、连接状态、隧道生命周期和下载任务测试。
+GitHub Actions 先用 GCC 和 G++ 独立编译各个公开的 C11 和 C++20 头文件，检查 SDK 导出、ABI 断言生成物、JNI 参数和返回类型、伴生对象作用域及管理台路由。SDK 的实际 C ABI 签名与布局由 Rust 编译器检查；iOS 专属入口还需 iOS 目标编译。随后检查格式、核心库、生成契约和构建资源，运行 Web 测试和生产构建。Android 执行 full 与 remote 两个 flavor 的 Debug 单元测试，检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行主机清单、连接状态、隧道生命周期和下载任务测试。
 
-Apple 下载存储的独立测试注入文件名校验接口，无需链接 SDK；正式应用由 `ClientModel` 注入 Rust ABI 校验器。文件名规则本身由 core 的 ABI 边界测试验证。Android 的纯逻辑滚轮测试包含小数余量、双轴隔离、非有限值和单次裁剪；Android / Swift 快捷键测试覆盖远端系统识别、组合键差异与反序释放。按改动范围选择定向测试即可，不要求每次重新构建全部发行包。
+Apple 下载存储的独立测试注入文件名校验接口，无需链接 SDK；正式应用由 `ClientModel` 注入 Rust ABI 校验器。文件名规则本身由 SDK 的 ABI 边界测试验证，core 仅测试安全的业务接口。Android 的纯逻辑滚轮测试包含小数余量、双轴隔离、非有限值和单次裁剪；Android / Swift 快捷键测试覆盖远端系统识别、组合键差异与反序释放。按改动范围选择定向测试即可，不要求每次重新构建全部发行包。
 
-向 main 提交拉取请求时运行共享检查任务；推送 main 或手动触发时执行对应的原生产物构建。
+向 main 提交拉取请求时，除共享检查外，修改共享 Rust、构建脚本或对应客户端路径会触发受影响原生端验证：Windows / Linux / macOS 检查桌面目标，Android 检查 JNI SDK 并编译两个 flavor 的测试，Apple 编译单个 arm64 模拟器 Debug 应用和 PacketTunnel 扩展。后者不签名、不 archive、不打包两个 SDK，也不代表真机验证。推送 main 或手动触发时执行对应的原生产物构建。
 
 macOS 的 arm64 和 x86_64 两个任务均使用 Intel 构建机，Cargo 并行度限制为 2。打包前通过 `xcrun lipo -verify_arch` 验证桌面主程序和完整版的后台程序。手动构建可通过 `macos_arch` 选择单一架构。
 
@@ -100,6 +100,7 @@ cargo test --locked -p netgo-service --lib ddns::tests
 cargo test --locked -p netgo-service --lib signed_
 cargo test --locked -p netgo-store --lib
 cargo test --locked -p netgo-core --lib remote::
+cargo test --locked -p netgo-sdk --lib remote::
 cargo test --locked -p netgo-media --lib
 cargo test --locked -p netgo-desktop --bin netgo-desktop
 python -B scripts/check-rust.py --native-headers

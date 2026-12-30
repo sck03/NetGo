@@ -1,4 +1,4 @@
-//! The only conversion between C callback records and the session engine.
+//! The conversion between native C callback records and the safe session engine.
 //! The native caller keeps its context alive until run returns. Buffers and
 //! authorization callbacks are borrowed for one synchronous invocation only.
 use super::*;

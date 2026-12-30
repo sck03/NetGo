@@ -1,5 +1,6 @@
 //! NetworkExtension callbacks borrow Swift objects until destroy succeeds.
 use crate::mobile::{execute, response, storage_account};
+use crate::platform_options::{PLATFORM_ABI, PlatformOptions};
 use netgo_core::{
     Client,
     network::{AsyncDevice, MAX_DATAGRAM_BYTES, TunFactory, TunSettings},
@@ -13,21 +14,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct PlatformOptions {
-    pub struct_size: u32,
-    pub abi_version: u32,
-    pub context: *mut c_void,
-    pub read:
-        Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut u8, usize, *mut usize) -> i32>,
-    pub write: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const u8, usize) -> i32>,
-    pub configure: Option<unsafe extern "C" fn(*mut c_void, *const c_char, u64) -> i32>,
-    pub write_packet: Option<unsafe extern "C" fn(*mut c_void, u64, *const u8, usize) -> i32>,
-}
-// SAFETY: native hosts keep their platform context alive through successful shutdown.
-unsafe impl Send for PlatformOptions {}
-unsafe impl Sync for PlatformOptions {}
 struct Platform {
     options: PlatformOptions,
     current: Mutex<(u64, Weak<AsyncDevice>)>,
@@ -97,7 +83,7 @@ impl TunFactory for Platform {
         let configure = options
             .configure
             .ok_or(Error::Invalid("native_vpn_required"))?;
-        let json = netgo_core::remote::callbacks::cstring(&serde_json::to_string(settings)?);
+        let json = crate::remote::callbacks::cstring(&serde_json::to_string(settings)?);
         let (generation, device) = {
             let mut current = self.current.lock().map_err(|_| Error::Cancelled)?;
             let generation = current.0.checked_add(1).ok_or(Error::Cancelled)?;
@@ -171,7 +157,7 @@ pub unsafe extern "C" fn ng_client_create(
     }
     unsafe { *out = std::ptr::null_mut() };
     let result = (|| -> Result<ClientHandle> {
-        let options = unsafe { netgo_core::remote::callbacks::copy_options(platform, 2) }
+        let options = unsafe { crate::remote::callbacks::copy_options(platform, PLATFORM_ABI) }
             .filter(|v| {
                 v.write_packet.is_some()
                     && v.configure.is_some()
@@ -187,7 +173,7 @@ pub unsafe extern "C" fn ng_client_create(
             if root.is_null() {
                 return Err(Error::Invalid("invalid_string"));
             } else {
-                PathBuf::from(unsafe { netgo_core::remote::callbacks::string(root) }?)
+                PathBuf::from(unsafe { crate::remote::callbacks::string(root) }?)
             },
             platform.clone(),
             platform.clone(),

@@ -3,52 +3,24 @@ use super::*;
 pub(super) struct DeviceStore {
     pub vault: Arc<dyn Vault>,
     pub(super) startup: super::startup::LoginStartup,
+    pub smoke: bool,
 }
-pub(super) unsafe extern "C" fn read_device(
-    pointer: *mut c_void,
-    name: *const c_char,
-    out: *mut u8,
-    capacity: usize,
-    length: *mut usize,
-) -> i32 {
-    let store = unsafe { &*pointer.cast::<DeviceStore>() };
-    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
-    unsafe {
-        *length = 0;
+impl netgo_core::remote::device::DeviceStore for DeviceStore {
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        self.vault.read(&format!("direct:{name}"))
     }
-    match store.vault.read(&format!("direct:{name}")) {
-        Ok(Some(bytes)) if bytes.len() <= capacity => {
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
-                *length = bytes.len();
-            }
-            0
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.vault.write(&format!("direct:{name}"), bytes)
+    }
+    fn startup(&self, enabled: bool) -> Result<()> {
+        if self.smoke {
+            return if enabled {
+                Err(Error::Invalid("direct_startup_unavailable"))
+            } else {
+                Ok(())
+            };
         }
-        Ok(None) => 0,
-        _ => -1,
-    }
-}
-pub(super) unsafe extern "C" fn write_device(
-    pointer: *mut c_void,
-    name: *const c_char,
-    bytes: *const u8,
-    length: usize,
-) -> i32 {
-    let store = unsafe { &*pointer.cast::<DeviceStore>() };
-    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
-    let bytes = unsafe { std::slice::from_raw_parts(bytes, length) };
-    if store.vault.write(&format!("direct:{name}"), bytes).is_ok() {
-        0
-    } else {
-        -1
-    }
-}
-pub(super) unsafe extern "C" fn startup(pointer: *mut c_void, enabled: i32) -> i32 {
-    let store = unsafe { &*pointer.cast::<DeviceStore>() };
-    if store.startup.set_resume(enabled != 0).is_ok() {
-        0
-    } else {
-        -1
+        self.startup.set_resume(enabled)
     }
 }
 impl Runtime {

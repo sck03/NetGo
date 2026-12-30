@@ -1,6 +1,7 @@
 //! Inventory reads never take the site mutation lock. Superseded requests are
 //! cancelled, and their responses cannot cross a query or account boundary.
 use super::*;
+use netgo_core::client::ClientRequest;
 use netgo_domain::{MAX_HOST_SEARCH_CHARS, RemoteHostPage};
 use tokio::task::AbortHandle;
 
@@ -145,15 +146,20 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let request =
-            json!({"operation":"remote_command","site":self.selected,"method":"GET","path":path});
+        let request = ClientRequest::RemoteCommand {
+            site: self.selected.clone(),
+            method: "GET".into(),
+            path,
+            body: None,
+            idempotency: String::new(),
+        };
         let revision = list.revision;
         let runtime = self.runtime.clone();
         let task = netgo_core::runtime().spawn(async move {
             if debounce {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
-            runtime.execute(request).await
+            runtime.execute_request(request).await
         });
         list.request = Some(task.abort_handle());
         list.error.clear();

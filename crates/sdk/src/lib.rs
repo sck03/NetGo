@@ -7,8 +7,14 @@ mod apple_video;
 mod ios;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
+mod platform_options;
 
-pub use netgo_core::remote::ffi::*;
+// Generated assertions preserve C signatures, callbacks, field offsets and layout.
+#[rustfmt::skip]
+mod abi_contract;
+
+mod remote;
+pub use remote::ffi::*;
 
 /// Check a profile without starting a tunnel or modifying the client store.
 ///

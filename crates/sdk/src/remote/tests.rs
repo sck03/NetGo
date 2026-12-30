@@ -4,6 +4,7 @@ use super::{
     engine::{Host, HostMode, Viewer, ViewerMode},
     input::InputQueue,
 };
+use netgo_core::{clock, runtime};
 use netgo_domain::media::Codec;
 use serde_json::{Value, json};
 use std::{
@@ -95,7 +96,7 @@ unsafe extern "C" fn poll(
     length: *mut usize,
 ) -> i32 {
     let context = unsafe { context(pointer) };
-    let now = crate::clock::millis();
+    let now = clock::millis();
     let before = context.last_frame.load(Ordering::SeqCst);
     unsafe {
         *length = 0;
@@ -298,7 +299,7 @@ async fn removing_input_keeps_the_picture_without_restoring_access() {
     let peer = async {
         let mut stream = listener.accept().await.unwrap().stream;
         assert_eq!(receive(&mut stream).await.unwrap().kind, HELLO);
-        let format = json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":3,"input_clock_ms":crate::clock::millis()});
+        let format = json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":3,"input_clock_ms":clock::millis()});
         send(&mut stream, &Message::json(ACCEPTED, &format).unwrap())
             .await
             .unwrap();
@@ -379,7 +380,7 @@ async fn host_terminal_reason_reaches_the_viewer_over_tls() {
             &mut stream,
             &Message::json(
                 ACCEPTED,
-                &json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":1,"input_clock_ms":crate::clock::millis()}),
+                &json!({"codec":"h264","width":640,"height":360,"fps":30,"capabilities":1,"input_clock_ms":clock::millis()}),
             )
             .unwrap(),
         )
@@ -432,7 +433,7 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
     )
     .unwrap();
     let worker = host.clone();
-    let host_task = crate::runtime().spawn(async move { worker.run().await });
+    let host_task = runtime().spawn(async move { worker.run().await });
     wait(|| server_context.ready.load(Ordering::SeqCst)).await;
     let viewer = Viewer::new(
         unsafe { client_opts.adapter() }.unwrap(),
@@ -444,7 +445,7 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
     )
     .unwrap();
     let worker = viewer.clone();
-    let viewer_task = crate::runtime().spawn(async move { worker.run().await });
+    let viewer_task = runtime().spawn(async move { worker.run().await });
     wait(|| viewer_context.frames.load(Ordering::SeqCst) >= 3).await;
     if exchange {
         tokio::time::timeout(

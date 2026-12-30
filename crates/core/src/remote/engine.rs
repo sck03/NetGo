@@ -139,7 +139,8 @@ impl VideoFormat {
     }
 }
 
-pub(super) fn video_dimensions(value: &Value) -> Result<(u32, u32, u32)> {
+/// Validate a native or wire format update before accepting its dimensions.
+pub fn video_dimensions(value: &Value) -> Result<(u32, u32, u32)> {
     let number = |key: &str| {
         value[key]
             .as_u64()

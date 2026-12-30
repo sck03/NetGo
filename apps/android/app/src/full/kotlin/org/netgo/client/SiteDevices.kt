@@ -160,13 +160,15 @@ internal fun PeerHealth.pathLabel(): String {
 @Composable private fun HostDetails(host: RemoteHost, peer: PeerHealth?, model: SiteViewModel, access: DirectoryAccess, idle: Boolean) {
     val context = LocalContext.current
     RemoteCard(host.name, host.details) {
+        var requested by remember(access, host.id, host.capabilities, host.grantRevision) { mutableIntStateOf(ClientContract.view) }
+        Button(enabled = host.ready && idle, modifier = Modifier.fillMaxWidth(),
+            onClick = { model.connectHost(context, access, host, requested) }) { Text("连接此电脑") }
+        if (host.ready) {
+            ViewerPermissions(requested, idle, host.capabilities) { requested = it }
+        }
+        HorizontalDivider()
         Text("桌面授权 · ${host.expiryLabel}", style = MaterialTheme.typography.bodyMedium)
         Text(peer?.let { it.ip + " · " + it.pathLabel() } ?: "建立连接后可查看传输路径",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (host.ready) {
-            var requested by remember(access, host.id, host.capabilities, host.grantRevision) { mutableIntStateOf(ClientContract.view) }
-            ViewerPermissions(requested, idle, host.capabilities) { requested = it }
-            Button(enabled = idle, onClick = { model.connectHost(context, access, host, requested) }) { Text("连接此电脑") }
-        }
     }
 }

@@ -9,42 +9,32 @@ struct Storage {
     fail_startup: AtomicBool,
 }
 
-unsafe extern "C" fn write(
-    context: *mut c_void,
-    _: *const c_char,
-    bytes: *const u8,
-    length: usize,
-) -> i32 {
-    let storage = unsafe { &*context.cast::<Storage>() };
-    if storage.fail_write.load(Ordering::SeqCst) {
-        return -1;
+impl DeviceStore for Storage {
+    fn read(&self, _: &str) -> Result<Option<Vec<u8>>> {
+        Ok(None)
     }
-    *storage.bytes.lock().unwrap() = unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec();
-    0
-}
-
-unsafe extern "C" fn startup(context: *mut c_void, enabled: i32) -> i32 {
-    let storage = unsafe { &*context.cast::<Storage>() };
-    if storage.fail_startup.load(Ordering::SeqCst) {
-        return -1;
+    fn write(&self, _: &str, bytes: &[u8]) -> Result<()> {
+        if self.fail_write.load(Ordering::SeqCst) {
+            return Err(Error::Invalid("direct_storage_failed"));
+        }
+        *self.bytes.lock().unwrap() = bytes.to_vec();
+        Ok(())
     }
-    storage.startup.store(enabled != 0, Ordering::SeqCst);
-    0
+    fn startup(&self, enabled: bool) -> Result<()> {
+        if self.fail_startup.load(Ordering::SeqCst) {
+            return Err(Error::Invalid("direct_startup_failed"));
+        }
+        self.startup.store(enabled, Ordering::SeqCst);
+        Ok(())
+    }
 }
 
 #[test]
 fn failed_grant_or_resume_updates_restore_memory_storage_and_startup() {
-    let mut storage = Storage::default();
+    let storage = Arc::new(Storage::default());
     let device = Device {
         identity: Identity::new([1; 32]),
-        options: DeviceOptions {
-            struct_size: std::mem::size_of::<DeviceOptions>() as u32,
-            abi_version: 1,
-            context: (&mut storage as *mut Storage).cast(),
-            read: None,
-            write: Some(write),
-            startup: Some(startup),
-        },
+        store: storage.clone(),
         state: Mutex::new(State::default()),
     };
     let code = crypto::encode(&[2; 32]);

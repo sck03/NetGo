@@ -11,8 +11,8 @@ pub struct Video {
 
 #[repr(C)]
 pub struct Span {
-    data: *const u8,
-    size: usize,
+    pub(super) data: *const u8,
+    pub(super) size: usize,
 }
 impl From<&[u8]> for Span {
     fn from(bytes: &[u8]) -> Self {
@@ -24,9 +24,9 @@ impl From<&[u8]> for Span {
 }
 #[repr(C)]
 pub struct Sample {
-    picture: Span,
-    config: Span,
-    pps: Span,
+    pub(super) picture: Span,
+    pub(super) config: Span,
+    pub(super) pps: Span,
 }
 impl Video {
     fn convert(&mut self, data: &[u8]) -> Option<Sample> {

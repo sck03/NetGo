@@ -10,6 +10,8 @@ NetGo 0.5.0 使用站点 API 4、数据库 schema 13、远控协议 8。首次�
 
 Linux 站点包含 netgo-server、netgo-helper、netgoctl、netgo-ddns 和 netgo-dns-hook。需要 systemd、iproute2、nftables 与可用的 /dev/net/tun。从新构建包运行 `sudo sh install-server.sh`，然后运行 `sudo ng` 进入配置菜单。HTTP 服务以 netgo 用户运行，helper 以特权身份运行；配置、密钥与数据库分离，数据在 `/var/lib/netgo`，配置在 `/etc/netgo`，helper socket 在 `/run/netgo`。
 
+启动前由管理员明确启用 IPv4 转发：`sudo sysctl -w net.ipv4.ip_forward=1`，并按发行版网络配置方式持久化。helper 检查该前置条件，不修改或恢复宿主机共享的 sysctl，避免影响其他 VPN 或容器服务。
+
 ```sh
 sudo ng init --host 192.168.1.10 --lan-interface eth0 --lan-cidr 192.168.1.0/24
 sudo ng admin --alias admin
@@ -42,9 +44,15 @@ sudo ng doctor
 
 上行使用双向认证的 TLS 1.3 和 HTTP/2 CONNECT，只连接站点的控制服务和 WireGuard 网关。中继断开后站点按 1 至 30 秒退避重试。排查时分别查看 `journalctl -u netgo-server` 和 `journalctl -u netgo-relay`，先确认 TCP 27000 的可达性、系统时间和配对身份，再检查客户端入口。
 
+当前每个站点最多配置一个中继；多个中继的导入会被拒绝，不提供仅客户端切换而站点上行未切换的伪容灾。
+
 ## 网络与会话
 
-互联网出口通过 `ng bypass --gateway <LAN 网关> --dns <地址>` 配置，再创建并授权 internet 资源。helper 设置 IPv4 转发与专用策略表，nftables 只允许有租约的资源。客户端重新连接取得最新授权。
+互联网出口通过 `ng bypass --gateway <LAN 网关> --dns <地址>` 配置，再创建并授权 internet 资源。helper 管理专用策略表，nftables 只允许有租约的资源。客户端重新连接取得最新授权。
+
+helper 在整个运行期独占 `/run/netgo/gateway.lock`。nft `inet netgo` 表内的 `ownership` 链记录站点身份，IPv4 策略规则使用优先级 18500、表 51820 与 protocol 248。启动前检查冲突，不覆盖其他程序或无标记旧规则。遇到 ownership conflict 时，先检查 `nft list table inet netgo`、`ip -4 route show table 51820` 和 `ip -4 rule show`，确认来源后手动迁移冲突配置；不要直接清空整台机器的防火墙。
+
+普通清空策略保留拒绝规则；正常退出和 SIGTERM 则先拒绝流量、停止 TUN，再清理已确认属于本站的规则、路由和 nft 表。部分启动失败执行回滚，清理失败保留标记供下次重试。helper 停止后可运行 `sudo netgo-helper --config /etc/netgo/site.json --cleanup` 重试清理，重复执行安全；卸载也先停止服务并执行同样的清理，失败会保留配置和程序供排查。
 
 管理台的已登记设备只统计客户端终端，浏览器登录不占用设备配额。有效网络会话统计未到期的 VPN 租约。「已激活远控」统计全站已激活且未过期的会话，点击后直接查看这一范围。远程主机页的「本页会话」只统计当前页最多 50 台电脑上的未关闭、未过期会话。
 

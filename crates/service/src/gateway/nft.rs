@@ -134,7 +134,8 @@ pub fn update(
     // Replace the owned table atomically, including named sets. A table
     // flush alone can leave old timeout elements in the leased set.
     Ok(Some(format!(
-        "add table inet netgo\ndelete table inet netgo\ntable inet netgo {{\nset leased4 {{ type ipv4_addr; flags timeout; {elements} }}\nchain forward {{ type filter hook forward priority -10; policy accept;\niifname \"{}\" ip saddr != @leased4 drop\niifname \"{}\" ct state established,related accept\n{}\niifname \"{}\" drop\n}}\nchain nat {{ type nat hook postrouting priority srcnat; policy accept; ip saddr {} oifname \"{}\" masquerade; }}\n{bypass}\n}}\n",
+        "add table inet netgo\ndelete table inet netgo\ntable inet netgo {{\nchain ownership {{ comment \"netgo:{}\"; }}\nset leased4 {{ type ipv4_addr; flags timeout; {elements} }}\nchain forward {{ type filter hook forward priority -10; policy accept;\niifname \"{}\" ip saddr != @leased4 drop\niifname \"{}\" ct state established,related accept\n{}\niifname \"{}\" drop\n}}\nchain nat {{ type nat hook postrouting priority srcnat; policy accept; ip saddr {} oifname \"{}\" masquerade; }}\n{bypass}\n}}\n",
+        config.site.id,
         config.interface,
         config.interface,
         rules.join("\n"),

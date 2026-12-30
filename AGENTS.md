@@ -39,3 +39,92 @@
 - References include [Tailscale DERP](https://github.com/tailscale/tailscale/blob/main/derp/derp.go),
   [shadowsocks-rust UDP](https://github.com/shadowsocks/shadowsocks-rust/blob/master/crates/shadowsocks/src/relay/udprelay/mod.rs)
   and [Xray stream copying](https://github.com/XTLS/Xray-core/blob/main/common/buf/copy.go).
+
+# Architecture and current-version contracts
+
+- Keep shared business rules, protocol validation, session state, permissions,
+  retries and transfer scheduling in Rust. Retain thin native adapters for UI,
+  system VPN services, media, input, permissions and file providers. Do not move
+  platform UI into Rust merely to make the language uniform.
+- Preserve the modular workspace. Domain types must not depend on UI or native
+  handles; core uses safe ports; SDK/IPC boundaries adapt external representations.
+  Prefer safe Rust interfaces for in-process Rust callers instead of routing them
+  through C callbacks. Split modules by responsibility, not arbitrary line counts.
+- Reuse domain DTOs and typed commands; wrap them with presentation-only state.
+  Keep JSON parsing and string dispatch at transport boundaries. Avoid duplicate
+  models and parallel state machines across UI, SDK and core.
+- This is an unpublished, current-version product. Do not add compatibility paths
+  for obsolete protocols. Change producers, consumers, generated contracts,
+  fixtures, native headers and build metadata together; explicitly reject
+  unsupported configurations rather than silently ignoring values.
+- Before removing code, check callers, feature/cfg combinations, FFI/JNI exports,
+  packaging, scripts and native resources. A platform-only implementation or a
+  lifecycle guard is not dead code merely because the current host cannot run it.
+- Network setup must have an idempotent teardown and partial-start rollback.
+  Cover ordinary stop, SIGTERM, uninstall and container shutdown. Remove only
+  demonstrably owned routes/rules/firewall objects; record original shared system
+  settings and ownership before considering restoration.
+
+# Cross-platform product boundaries
+
+Maintain separate controller, host and network-role capability matrices in the
+architecture/build documentation. The current baseline is:
+
+| Target | Product/build baseline | Platform boundary |
+| --- | --- | --- |
+| Windows desktop | Rust GPUI, full and remote-only | Controller and host; input, capture and elevated desktops depend on runtime permissions |
+| macOS desktop | Rust GPUI, arm64/x86_64, full and remote-only | Controller and host; screen recording and accessibility permissions are independent |
+| Linux desktop | Rust GPUI, full and remote-only | Controller and host; X11 and Wayland/portal capabilities differ |
+| Android | API 31+, arm64-v8a, full/remote flavors | Controller and file exchange; full flavor owns the system VPN adapter; no phone-host implementation today |
+| iOS/iPadOS | iOS 17+, app plus PacketTunnel extension | Controller and file exchange; native VPN/lifecycle constraints; no phone-host implementation today |
+| Web | Vue management UI | Accounts, policy, inventory and session administration; not a browser video/input client |
+| Linux site/VPS | Rust services, amd64/arm64 | Site gateway/helper and VPS relay are distinct deployment roles |
+
+- Update the matrix with implementation and validation when adding a capability.
+  Mobile is not required to mirror desktop tray, autostart, unattended hosting or
+  system route administration. Android hosting would require a separate feature
+  design and explicit system authorization; do not imply general iOS input injection.
+- Enable operations using the intersection of session authorization, remote
+  capability and local runtime capability. Distinguish unsupported, permission
+  denied and temporarily unavailable states. OS names and successful compilation
+  do not prove a capability is available. Never bypass a portal's sharing scope.
+- Keep native lifecycle adapters but define common observable outcomes for
+  backgrounding, lock, file picking, activity/scene recreation and disconnection.
+  Release remote input on focus loss, overlays, mode changes and permission
+  revocation. Stale callbacks/picker results must not revive or alter a new session.
+- Probe codec configurations at runtime, including hardware/software status,
+  resolution and frame-rate support. Prefer hardware decoding on mobile and
+  define bounded recovery/H.264 fallback. A MIME decoder's presence alone does
+  not establish acceptable real-time latency, power use or thermal behavior.
+
+# Interaction references and verification
+
+- Follow [DESIGN.zh-CN.md](docs/DESIGN.zh-CN.md). Use UU Remote's
+  [desktop](https://uuyc.163.com/docs/control-pc-from-pc.html) and
+  [mobile](https://uuyc.163.com/docs/control-pc-from-phone.html) interaction hierarchy
+  as references: device list/details and an independent desktop viewer; a
+  screen-first mobile viewer with adaptive, collapsible tools and keyboard UI.
+  Keep NetGo branding and native accessibility conventions.
+- Compare platform feature differences against mature projects rather than
+  assuming identical builds: [RustDesk clients](https://rustdesk.com/docs/en/client/)
+  and [Android hosting/permissions](https://rustdesk.com/docs/en/client/android/),
+  [Moonlight input and streaming](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide),
+  and [Tailscale subnet-router roles](https://tailscale.com/docs/features/subnet-routers).
+  Recheck current official docs/source before adopting a version-specific limit;
+  distinguish upstream support from features NetGo actually implements. Respect
+  the applicable license when reusing source; reference behavior without copying
+  proprietary assets.
+- Validate affected native targets before merge when changing shared contracts,
+  SDK, media or platform adapters. Keep generated-contract checks, C ABI/JNI
+  signature/layout checks, native compilation and runtime tests distinct; a symbol
+  name comparison or standalone header compilation is not full ABI verification.
+- Match verification to the change. Remote-control regressions should exercise
+  permission revocation, input release, reconnect, rotation/IME, physical keyboard
+  and mouse, multi-DPI/displays, sleep/resume, file providers, weak networks and
+  network switching on the affected platforms. Report device/signing limitations.
+- Preserve bounded queues, backpressure, generation-based callback invalidation
+  and replacement of stale video frames. Optimize measured hot paths, including
+  copies, allocations and color conversion; benchmark release optimization choices.
+  Record comparable CPU/RSS, frame-time and input-latency percentiles, recovery time
+  and mobile power/thermal behavior. Static review or contract tests alone cannot
+  establish that the entire product is bug-free or smoother.

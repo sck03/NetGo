@@ -60,6 +60,8 @@ Windows 主窗口和观看窗口都使用客户区标题栏按钮，由 GPUI 处
 
 移动会话使用紧凑悬浮状态栏、常用操作条与「控制中心」入口。键盘、触控模式、右键和本地画面适应放在常用操作条，按实际权限显示并允许隐藏；键盘使用独立浮层，低频的远程画质、获准的屏幕切换、剪贴板和文件工具放在控制中心。展开浮层或控制中心时释放并暂停画面输入。Android 和 Apple 都支持直接触控与触控板模式、捏合缩放及放大后双指平移；触控板长按后拖动。仅观看也可调整本地视口和远程画质。设备页先显示快捷邀请，宽屏将设备列表与详情并排，窄屏展开选中设备详情。
 
+设备详情先展示名称、状态和「连接此电脑」，设备 ID、授权期限及路径等信息按需展开。常用操作条提供「操作指南」，集中解释当前模式的单击、右键、拖动、滚动和缩放；打开指南同样释放并暂停远程输入。操控模式切换提供可访问性名称与当前状态，便于屏幕阅读器识别。
+
 前台观看时保持屏幕常亮，结束或离开前台后恢复原状态。切换操控模式和打开工具时先释放按键；直接触控与触控板各自显示手势说明，仅观看明确说明可用的本地缩放手势。Apple 提供与 Android 对齐的导航、基础按键和组合快捷键。横屏工具侧置并允许滚动，软键盘只调整输入浮层，不挤压视频画面。结束观看需要确认，说明连接和进行中的文件传输会停止，已下载文件保留。会话结束后保留原因与「重新连接」「返回设备列表」，重连创建新会话并重新取得授权，不自动重连或持久保存临时邀请。
 
 移动端在本机保存操控模式、触控板指针速度和滚轮速度，速度范围 50%–200%，支持恢复默认。指针移动同时考虑本地缩放，直接触控仍按画面坐标定位；桌面与移动端的横纵滚轮各自保留小数余量，单次超量移动直接裁剪，避免后续长时间补发。组合快捷键按 Windows、macOS、Linux 远端系统生成实际键码与标签；站点连接读取主机平台，直连可手选并在本次重连时保留。macOS 使用 Command / Option，Windows 使用 Win，Linux 使用相应桌面组合键，系统接受情况仍取决于远端桌面及权限。
@@ -86,4 +88,4 @@ Android 旋转和系统文件选择保留视频解码状态；外部选择器离
 
 页面组件只发送业务操作并呈现状态。网络重试、签名、票据和分块传输由 Rust core 管理。系统文件选择、媒体解码和输入事件由原生适配层处理。新增页面沿用系统控件、键盘焦点和统一错误翻译。Web 复用分组导航、访问列表、网络摘要和权限明细组件。
 
-桌面设备、共享及观看工具的分层参考 [UU 远程桌面端](https://uuyc.163.com/docs/control-pc-from-pc.html)、[RustDesk](https://rustdesk.com/docs/en/client/)、[CrossDesk](https://github.com/kunkundi/crossdesk) 和 [KuKu](https://github.com/kukuvm/kuku-remote)。移动操控参考 [UU 移动端](https://uuyc.163.com/docs/control-pc-from-phone.html) 的画面优先和按需展开工具设计。保持 NetGo 自有标识、资源及平台原生框架，不引入参考项目的二进制或界面资源。移动导航与自适应布局参考 [Now in Android](https://github.com/android/nowinandroid) 和 [Food Truck](https://github.com/apple/sample-food-truck)。管理台参考 [Cockpit](https://cockpit-project.org/) 的状态到操作流程。
+桌面设备、共享及观看工具的分层参考 [UU 远程桌面端](https://uuyc.163.com/docs/control-pc-from-pc.html)、[RustDesk](https://rustdesk.com/docs/en/client/)、[CrossDesk](https://github.com/kunkundi/crossdesk) 和 [KuKu](https://github.com/kukuvm/kuku-remote)。移动操控参考 [UU 移动端](https://uuyc.163.com/docs/control-pc-from-phone.html) 的画面优先和按需展开工具设计，以及 [Moonlight](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide) 的直接触控、触控板和键盘分工。平台被控能力参考 RustDesk 的系统权限差异，网络角色参考 [Tailscale 子网路由](https://tailscale.com/docs/features/subnet-routers)，具体以 NetGo 已实现能力为准。保持 NetGo 自有标识、资源及平台原生框架，不引入参考项目的二进制或界面资源。移动导航与自适应布局参考 [Now in Android](https://github.com/android/nowinandroid) 和 [Food Truck](https://github.com/apple/sample-food-truck)。管理台参考 [Cockpit](https://cockpit-project.org/) 的状态到操作流程。

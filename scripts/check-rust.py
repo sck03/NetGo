@@ -5,19 +5,22 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from native_contracts import GENERATED, HEADERS, check_jni, render_contract
 ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / 'crates/sdk/include'
-HEADERS = sorted(SDK.glob('*.h')) + [ROOT / 'apps/apple/Bridge/NetGoApple.h']
 
 
 def check_sdk_exports(errors):
     """Keep native entry point declarations in sync with Rust's public C symbols."""
-    declarations = set()
-    for header in HEADERS:
-        text = re.sub(r'/\*.*?\*/|//[^\n]*', '', header.read_text(encoding='utf-8'), flags=re.S)
-        declarations.update(re.findall(r'\b(ng_\w+)\s*\(', text))
+    try:
+        generated, declarations = render_contract()
+    except ValueError as error:
+        errors.append(f'Invalid native contract: {error}')
+        return
+    if not GENERATED.exists() or GENERATED.read_text(encoding='utf-8') != generated:
+        errors.append('C ABI compiler assertions are stale; run python -B scripts/native_contracts.py')
     exports = set()
-    for folder in ('crates/sdk/src', 'crates/core/src/remote'):
+    for folder in ('crates/sdk/src',):
         for path in (ROOT / folder).rglob('*.rs'):
             text = path.read_text(encoding='utf-8')
             exports.update(re.findall(
@@ -75,8 +78,12 @@ def main():
             if re.search(r'actions/setup-go|\bgo (?:build|test|install|generate|mod)\b|gomobile|netbird-server',text):errors.append(f'Legacy build/runtime dependency: {path.relative_to(ROOT)}')
     check_routes(errors)
     check_sdk_exports(errors)
+    try:
+        errors.extend(check_jni())
+    except ValueError as error:
+        errors.append(f'Invalid JNI contract: {error}')
     if errors:raise SystemExit('\n'.join(errors))
     if args.native_headers:
         check_native_headers()
-    print('Rust source, configuration, SDK exports, admin routes and zero-Go checks passed')
+    print('Rust source, configuration, C ABI assertions, JNI signatures, admin routes and zero-Go checks passed')
 if __name__=='__main__':main()

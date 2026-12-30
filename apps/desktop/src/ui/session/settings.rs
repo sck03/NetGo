@@ -2,12 +2,13 @@ use super::*;
 
 impl SessionWindow {
     pub(super) fn picture_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = self
+        let picture = self
             .owner
             .upgrade()
             .map(|owner| owner.read(cx).view.picture.clone())
             .unwrap_or_default();
-        let disabled = !settings.ready || settings.pending;
+        let settings = picture.settings.as_ref();
+        let disabled = settings.is_none() || picture.pending;
         v_flex()
             .p_2()
             .gap_2()
@@ -15,7 +16,7 @@ impl SessionWindow {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(div().child(if settings.pending {
+                    .child(div().child(if picture.pending {
                         "正在调整画面…"
                     } else {
                         "画面质量"
@@ -28,7 +29,10 @@ impl SessionWindow {
                                 Button::new(("session-quality", quality))
                                     .label(label)
                                     .disabled(disabled)
-                                    .when(settings.quality == quality as u32, |b| b.primary())
+                                    .when(
+                                        settings.is_some_and(|s| s.quality == quality as u32),
+                                        |b| b.primary(),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.release();
                                         this.with_owner(cx, |owner, cx| {
@@ -38,14 +42,14 @@ impl SessionWindow {
                             }),
                     ),
             )
-            .when(settings.ready && settings.quality == 0, |v| {
+            .when_some(settings.filter(|s| s.quality == 0), |v, settings| {
                 v.child(
                     div()
                         .text_xs()
                         .child(format!("自动调节 · 当前档位 {}", settings.active_quality)),
                 )
             })
-            .when(settings.can_switch_display, |v| {
+            .when_some(settings.filter(|s| s.can_switch_display), |v, settings| {
                 v.child(
                     h_flex().gap_2().flex_wrap().child("远程屏幕").children(
                         settings

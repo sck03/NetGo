@@ -1,4 +1,5 @@
 use super::*;
+use netgo_domain::media::PictureSettings;
 
 /// One viewing attempt's presentation. The memory-only target survives the
 /// terminal state; reconnect creates a new session and obtains fresh consent.
@@ -9,7 +10,7 @@ pub(super) struct ViewerPresentation {
     recorded: bool,
     pub reason: String,
     pub stats: String,
-    pub picture: PictureSettings,
+    pub picture: PicturePresentation,
     pub next_file: String,
     pub files_loaded: bool,
     pub files: Vec<Value>,
@@ -29,7 +30,7 @@ impl ViewerPresentation {
     fn finish(&mut self, status: &str) {
         self.reason = human(status);
         self.stats.clear();
-        self.picture = PictureSettings::default();
+        self.picture = PicturePresentation::default();
         self.files.clear();
         self.next_file.clear();
         self.files_loaded = false;
@@ -42,24 +43,10 @@ impl ViewerPresentation {
     }
 }
 
-#[derive(Clone, Default, serde::Deserialize)]
-pub(super) struct PictureSettings {
-    pub quality: u32,
-    pub active_quality: u32,
-    pub display: u64,
-    pub can_switch_display: bool,
-    pub displays: Vec<PictureDisplay>,
-    #[serde(skip)]
-    pub ready: bool,
-    #[serde(skip)]
+#[derive(Clone, Default)]
+pub(super) struct PicturePresentation {
+    pub settings: Option<PictureSettings>,
     pub pending: bool,
-}
-
-#[derive(Clone, serde::Deserialize)]
-pub(super) struct PictureDisplay {
-    pub id: u64,
-    pub width: u32,
-    pub height: u32,
 }
 
 impl Workspace {
@@ -120,7 +107,7 @@ impl Workspace {
             self.view.next_file.clear();
             self.view.files_loaded = false;
             self.view.stats.clear();
-            self.view.picture = PictureSettings::default();
+            self.view.picture = PicturePresentation::default();
             self.view.files.clear();
             self.view.transfers.clear();
             self.viewer_state = SessionState::default();
@@ -170,7 +157,7 @@ impl Workspace {
                                 this.record_view();
                             }
                             if next.capabilities & CAP_VIEW == 0 {
-                                this.view.picture = PictureSettings::default();
+                                this.view.picture = PicturePresentation::default();
                             }
                             if next.capabilities & CAP_DOWNLOAD == 0 {
                                 this.view.files.clear();
@@ -226,11 +213,13 @@ impl Workspace {
         } else {
             match value["action"].as_str().unwrap_or_default() {
                 "session.settings" if caps & CAP_VIEW != 0 => {
-                    if let Ok(mut settings) =
-                        serde_json::from_value::<PictureSettings>(value.clone())
+                    if let Ok(settings) = serde_json::from_value::<PictureSettings>(value.clone())
+                        && settings.validate().is_ok()
                     {
-                        settings.ready = true;
-                        self.view.picture = settings;
+                        self.view.picture = PicturePresentation {
+                            settings: Some(settings),
+                            pending: false,
+                        };
                     }
                 }
                 "clipboard.get" if caps & CAP_CLIPBOARD != 0 && value["done"] == true => {
@@ -346,19 +335,19 @@ impl Workspace {
         display: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        if !self.view.picture.ready
-            || self.view.picture.pending
-            || self.viewer_state.capabilities & CAP_VIEW == 0
-        {
+        if self.view.picture.pending || self.viewer_state.capabilities & CAP_VIEW == 0 {
             return;
         }
+        let Some(settings) = &self.view.picture.settings else {
+            return;
+        };
         let Some(job) = &self.viewer else { return };
         let mut request = json!({"action":"session.configure"});
         if let Some(quality) = quality {
             request["quality"] = quality.into();
         }
         if let Some(display) = display {
-            if !self.view.picture.can_switch_display {
+            if !settings.can_switch_display {
                 return;
             }
             request["display"] = display.into();
@@ -373,7 +362,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{CAP_VIEW, PictureSettings, ViewTarget, ViewerPresentation, human};
+    use super::{CAP_VIEW, PicturePresentation, ViewTarget, ViewerPresentation, human};
     use serde_json::json;
 
     #[test]
@@ -386,10 +375,15 @@ mod tests {
                 platform: "windows".into(),
                 account: String::new(),
             }),
-            picture: PictureSettings {
-                ready: true,
+            picture: PicturePresentation {
+                settings: Some(netgo_domain::media::PictureSettings {
+                    quality: 0,
+                    active_quality: 2,
+                    display: 0,
+                    can_switch_display: false,
+                    displays: Vec::new(),
+                }),
                 pending: true,
-                ..Default::default()
             },
             stats: "old statistics".into(),
             next_file: "cursor".into(),
@@ -403,7 +397,7 @@ mod tests {
         };
         view.finish("remote_disconnected");
         assert_eq!(view.target.as_ref().unwrap().invitation, "memory-only");
-        assert!(!view.picture.ready && !view.picture.pending);
+        assert!(view.picture.settings.is_none() && !view.picture.pending);
         assert!(view.stats.is_empty() && view.files.is_empty() && view.next_file.is_empty());
         assert!(!view.files_loaded);
         assert_eq!(view.transfers[0]["done"], true);

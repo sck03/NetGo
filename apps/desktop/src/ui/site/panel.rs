@@ -330,7 +330,9 @@ impl Workspace {
                         .disabled(disabled)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.request(
-                                json!({"operation":"restore","site":this.selected}),
+                                ClientRequest::Restore {
+                                    site: this.selected.clone(),
+                                },
                                 cx,
                                 Self::set_status,
                             );
@@ -343,7 +345,9 @@ impl Workspace {
                         .disabled(disabled)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.request(
-                                json!({"operation":"forget","site":this.selected}),
+                                ClientRequest::Forget {
+                                    site: this.selected.clone(),
+                                },
                                 cx,
                                 |this, _, _| {
                                     this.remember = false;
@@ -359,7 +363,7 @@ impl Workspace {
                         .label("断开")
                         .disabled(disabled || self.site_status.state == "disconnecting")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.request(json!({"operation":"disconnect"}), cx, Self::set_status);
+                            this.request(ClientRequest::Disconnect, cx, Self::set_status);
                         })),
                 )
             })

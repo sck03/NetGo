@@ -28,6 +28,30 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: '1'
   HOMEBREW_NO_INSTALL_CLEANUP: '1'
 jobs:
+  native-changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      desktop: ${{ steps.paths.outputs.desktop }}
+      android: ${{ steps.paths.outputs.android }}
+      apple: ${{ steps.paths.outputs.apple }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -B - <<'PY'
+          import os, subprocess
+          paths = subprocess.check_output(['git', 'diff', '--name-only', os.environ['BASE_SHA'] + '...' + os.environ['HEAD_SHA']], text=True).splitlines() if os.environ.get('BASE_SHA') else []
+          shared = ('crates/', 'scripts/', 'tests/contracts/', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.github/workflows/rust.yml')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              for name, folders in [('desktop', ('apps/desktop/', 'assets/')), ('android', ('apps/android/', 'assets/')), ('apple', ('apps/apple/', 'assets/'))]:
+                  changed = any(path.startswith(shared + folders) for path in paths)
+                  print(f'{name}={str(changed).lower()}', file=output)
+          PY
   checks:
     runs-on: ubuntu-24.04
     steps:
@@ -43,7 +67,7 @@ jobs:
           node-version: '26.15.1'
       - run: npm ci --ignore-scripts && npm test && npm run build
       - run: cargo fmt --all --check
-      - run: cargo test --locked -p netgo-domain -p netgo-platform -p netgo-store -p netgo-network -p netgo-core -p netgo-service --lib
+      - run: cargo test --locked -p netgo-domain -p netgo-platform -p netgo-store -p netgo-network -p netgo-core -p netgo-sdk -p netgo-service --lib
       - run: python3 -B scripts/generate-contracts.py --check
       - run: python3 -B -m unittest discover -s tests/build
   linux-server:
@@ -75,7 +99,8 @@ jobs:
           name: linux-server-${{ matrix.arch }}
           path: dist/*.zip
   windows:
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows'
+    needs: native-changes
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows' || (github.event_name == 'pull_request' && needs.native-changes.outputs.desktop == 'true')
     runs-on: windows-2025
     env:
       RUSTUP_TOOLCHAIN: '1.101.0-x86_64-pc-windows-gnu'
@@ -104,14 +129,20 @@ jobs:
           . ./scripts/project-environment.ps1
           & $taskPython -B -m unittest discover -s tests/build -p test_windows_install.py
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
-          & $taskPython -B scripts/build-rust.py --target windows
+          if($env:GITHUB_EVENT_NAME -eq 'pull_request'){
+            cargo check --locked --jobs 2 -p netgo-desktop --all-targets
+          }else{
+            & $taskPython -B scripts/build-rust.py --target windows
+          }
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'pull_request'
         with:
           name: windows-client
           path: dist/*.zip
   linux-client:
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'linux-client'
+    needs: native-changes
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'linux-client' || (github.event_name == 'pull_request' && needs.native-changes.outputs.desktop == 'true')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -123,23 +154,29 @@ jobs:
         with:
           toolchain: '1.101.0'
       - name: Test video and moving cursor on an isolated display
+        if: github.event_name != 'pull_request'
         run: |
           NETGO_TEST_XVFB=1 xvfb-run -a -s '-screen 0 1024x768x24' \
             cargo test --locked -p netgo-media --lib -- --ignored synthetic_stream_and_refresh xvfb_moving_cursor --test-threads=1
-      - run: python3 -B scripts/build-rust.py --target linux-client
+      - if: github.event_name == 'pull_request'
+        run: cargo check --locked --jobs 2 -p netgo-desktop --all-targets
+      - if: github.event_name != 'pull_request'
+        run: python3 -B scripts/build-rust.py --target linux-client
       - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'pull_request'
         with:
           name: linux-client
           path: dist/*.zip
   macos:
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
+    needs: native-changes
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos' || (github.event_name == 'pull_request' && needs.native-changes.outputs.desktop == 'true')
     env:
       CARGO_BUILD_JOBS: '2'
       MACOSX_DEPLOYMENT_TARGET: '14.0'
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(inputs.macos_arch == 'arm64' && '["arm64"]' || inputs.macos_arch == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
+        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64"]' || inputs.macos_arch == 'arm64' && '["arm64"]' || inputs.macos_arch == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
     # Xcode and Rust support both targets on Intel, including when ARM runners are unavailable.
     runs-on: macos-26-intel
     steps:
@@ -152,13 +189,18 @@ jobs:
         with:
           toolchain: '1.101.0'
           targets: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
-      - run: python3 -B scripts/build-rust.py --target macos --arch '${{ matrix.arch }}'
+      - if: github.event_name == 'pull_request'
+        run: cargo check --locked --jobs 2 -p netgo-desktop --all-targets --target '${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}'
+      - if: github.event_name != 'pull_request'
+        run: python3 -B scripts/build-rust.py --target macos --arch '${{ matrix.arch }}'
       - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'pull_request'
         with:
           name: macos-${{ matrix.arch }}
           path: dist/macos-client/*.zip
   android:
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'android'
+    needs: native-changes
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'android' || (github.event_name == 'pull_request' && needs.native-changes.outputs.android == 'true')
     runs-on: ubuntu-24.04
     env:
       GRADLE_USER_HOME: ${{ github.workspace }}/.cache/toolchain/gradle
@@ -178,19 +220,31 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@v4.0.4
       - run: sdkmanager 'ndk;30.0.16248370' 'platforms;android-37.2' 'build-tools;37.0.0'
-      - run: python3 -B scripts/build-rust.py --target android --arch arm64
+      - if: github.event_name == 'pull_request'
+        name: Check Android Rust JNI implementation
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
+          ndk_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk_bin/aarch64-linux-android31-clang"
+          export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+          export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
+          cargo check --locked --jobs 2 -p netgo-sdk --target aarch64-linux-android
+      - if: github.event_name != 'pull_request'
+        run: python3 -B scripts/build-rust.py --target android --arch arm64
       - name: Verify Android inventory and status contracts
         working-directory: apps/android
         run: |
-          ./gradlew --no-daemon --console=plain :app:test
+          ./gradlew --no-daemon --console=plain :app:testFullDebugUnitTest :app:testRemoteDebugUnitTest
           # Guard against a successful Gradle invocation with no full-flavor tests.
           grep -Eq '<testsuite .*tests="[1-9]' app/build/test-results/*/TEST-org.netgo.client.RemoteHostPageTest.xml
       - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'pull_request'
         with:
           name: android-client
           path: dist/android-client/*
   ios:
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'ios'
+    needs: native-changes
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'ios' || (github.event_name == 'pull_request' && needs.native-changes.outputs.apple == 'true')
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7.0.1
@@ -215,8 +269,26 @@ jobs:
           done
           swiftc apps/apple/Shared/{ClientContract,SiteSnapshot,RemoteDownloads,RemoteTransferAccess,TransferQueue}.swift apps/apple/tests/RemoteDownloadsTests.swift -o .cache/tests/ios/downloads
           .cache/tests/ios/downloads .cache/tests/ios
-      - run: python3 -B scripts/build-rust.py --target ios --arch arm64
+      - if: github.event_name == 'pull_request'
+        name: Build simulator SDK, SwiftUI client and tunnel extension
+        run: |
+          export SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          export IPHONEOS_DEPLOYMENT_TARGET=17.0
+          cargo build --locked --jobs 2 -p netgo-sdk --target aarch64-apple-ios-sim
+          PYTHONPATH=scripts python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from apple_project import create
+          create(Path.cwd() / '.cache/tests/ios/pr-project', Path(os.environ['CARGO_TARGET_DIR']) / 'aarch64-apple-ios-sim/debug/libnetgo_sdk.a')
+          PY
+          xcodebuild -project .cache/tests/ios/pr-project/NetGo.xcodeproj -scheme NetGo \
+            -configuration Debug -sdk iphonesimulator \
+            -derivedDataPath "$PWD/.cache/tests/ios/pr-derived" \
+            CODE_SIGNING_ALLOWED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES -jobs 2 build
+      - if: github.event_name != 'pull_request'
+        run: python3 -B scripts/build-rust.py --target ios --arch arm64
       - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'pull_request'
         with:
           name: ios-client
           path: dist/ios-client/*

@@ -27,6 +27,7 @@ import org.json.JSONObject
     var keyboardOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var actionsVisible by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var confirmingEnd by remember { mutableStateOf(false) }
+    var helpOpen by remember { mutableStateOf(false) }
     var viewportRevision by remember { mutableIntStateOf(0) }
     val view = LocalView.current
     val focus = LocalFocusManager.current
@@ -38,7 +39,7 @@ import org.json.JSONObject
         if (state.capabilities and ClientContract.input == 0) closeKeyboard()
     }
     LaunchedEffect(state.finished) {
-        if (state.finished) { toolsOpen = false; closeKeyboard(); confirmingEnd = false }
+        if (state.finished) { toolsOpen = false; closeKeyboard(); confirmingEnd = false; helpOpen = false }
     }
     DisposableEffect(view, state.finished) {
         val previous = view.keepScreenOn
@@ -48,6 +49,7 @@ import org.json.JSONObject
     BackHandler {
         NativeRemote.releaseCurrentInput()
         when {
+            helpOpen -> helpOpen = false
             keyboardOpen -> closeKeyboard()
             toolsOpen -> toolsOpen = false
             state.finished -> onClose()
@@ -58,7 +60,7 @@ import org.json.JSONObject
     // Tool overlays can move above the IME without changing pointer geometry.
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF111827))
         .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
-        if (!state.finished) RemoteStage(state, Modifier.fillMaxSize(), !toolsOpen && !keyboardOpen && !confirmingEnd, viewportRevision)
+        if (!state.finished) RemoteStage(state, Modifier.fillMaxSize(), !toolsOpen && !keyboardOpen && !confirmingEnd && !helpOpen, viewportRevision)
         if (!keyboardOpen) Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 600.dp),
             shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
@@ -105,7 +107,7 @@ import org.json.JSONObject
                 }
                 Surface(shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
-                    RemoteSessionActions(state, ::openKeyboard, ::fit)
+                    RemoteSessionActions(state, ::openKeyboard, ::fit) { NativeRemote.releaseCurrentInput(); helpOpen = true }
                 }
             }
         }
@@ -114,6 +116,11 @@ import org.json.JSONObject
                 .heightIn(max = (maxHeight - 16.dp).coerceAtLeast(80.dp)))
         }
     }
+    if (helpOpen) AlertDialog(onDismissRequest = { helpOpen = false },
+        title = { Text("操作指南 · " + if (state.trackpad) "触控板" else "直接触控") },
+        text = { Text(remoteGestureHelp(state.trackpad, state.capabilities and ClientContract.input != 0) +
+            "\n\n可隐藏工具以完整查看画面；点击顶部“显示工具”恢复。外接键鼠按远程电脑的系统布局使用。") },
+        confirmButton = { TextButton(onClick = { helpOpen = false }) { Text("知道了") } })
     if (confirmingEnd) AlertDialog(onDismissRequest = { confirmingEnd = false },
         title = { Text("结束观看？") },
         text = { Text("远程连接和正在进行的文件传输将停止，已下载的文件会保留。") },

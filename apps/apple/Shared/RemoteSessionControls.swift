@@ -5,6 +5,7 @@ struct RemoteSessionActions: View {
     @Binding var trackpad: Bool
     let onKeyboard: () -> Void
     let onFit: () -> Void
+    let onHelp: () -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -15,6 +16,9 @@ struct RemoteSessionActions: View {
                         model.viewer.input(["type": "release"])
                         trackpad.toggle()
                     }.frame(minHeight: 44)
+                        .accessibilityLabel("切换操控模式")
+                        .accessibilityValue(trackpad ? "触控板" : "直接触控")
+                        .accessibilityHint(trackpad ? "切换到直接触控" : "切换到触控板")
                     Button("右键") {
                         model.viewer.input(["type": "release"])
                         if !model.viewer.input([["type": "button", "button": 2, "down": true],
@@ -24,6 +28,7 @@ struct RemoteSessionActions: View {
                     }.frame(minHeight: 44)
                 }
                 Button("适应屏幕", action: onFit).frame(minHeight: 44)
+                Button("操作指南", action: onHelp).frame(minHeight: 44)
             }.padding(.horizontal, 16)
         }.fixedSize(horizontal: false, vertical: true)
     }

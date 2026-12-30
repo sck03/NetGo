@@ -332,6 +332,7 @@ pub(super) struct Recorder {
     source: gst::Element,
     output: AppSink,
     remaining: Vec<u8>,
+    offset: usize,
 }
 impl Recorder {
     pub fn new() -> Result<Self> {
@@ -356,6 +357,7 @@ impl Recorder {
             source,
             output,
             remaining: Vec::new(),
+            offset: 0,
         })
     }
     pub fn start(&self) -> Result<()> {
@@ -365,7 +367,9 @@ impl Recorder {
         if !self.pipeline.healthy() {
             return Err(capture_error());
         }
-        if self.remaining.is_empty() {
+        if self.offset == self.remaining.len() {
+            self.remaining.clear();
+            self.offset = 0;
             let Some(sample) = self.output.try_pull_sample(gst::ClockTime::ZERO) else {
                 return Ok(None);
             };
@@ -380,10 +384,9 @@ impl Recorder {
             self.remaining
                 .extend_from_slice(buffer.map_readable().map_err(pipeline_error)?.as_slice());
         }
-        let bytes = self
-            .remaining
-            .drain(..MAX_PCM.min(self.remaining.len()))
-            .collect();
+        let end = (self.offset + MAX_PCM).min(self.remaining.len());
+        let bytes = self.remaining[self.offset..end].to_vec();
+        self.offset = end;
         Ok(Some(Capture::Audio(bytes)))
     }
 }

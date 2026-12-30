@@ -1,7 +1,10 @@
 mod panel;
 
 use super::*;
-use netgo_core::{Status, client::MAX_PROFILE};
+use netgo_core::{
+    Status,
+    client::{ClientRequest, MAX_PROFILE},
+};
 
 impl Workspace {
     fn site_running(&self) -> bool {
@@ -31,7 +34,7 @@ impl Workspace {
                 }
                 let runtime = runtime.clone();
                 let result = netgo_core::runtime()
-                    .spawn(async move { runtime.execute(json!({"operation":"status"})).await })
+                    .spawn(async move { runtime.execute_request(ClientRequest::Status).await })
                     .await;
                 if this
                     .update(cx, |this, cx| {
@@ -141,7 +144,7 @@ impl Workspace {
     // Site mutations are serialized. Poll results never supersede an in-flight action.
     fn request(
         &mut self,
-        request: Value,
+        request: ClientRequest,
         cx: &mut Context<Self>,
         apply: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
     ) {
@@ -155,7 +158,7 @@ impl Workspace {
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             let result = netgo_core::runtime()
-                .spawn(async move { runtime.execute(request).await })
+                .spawn(async move { runtime.execute_request(request).await })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.pending = false;
@@ -178,7 +181,7 @@ impl Workspace {
         .detach();
     }
     pub(super) fn load_profiles(&mut self, cx: &mut Context<Self>) {
-        self.request(json!({"operation":"profiles"}), cx, |this, value, cx| {
+        self.request(ClientRequest::Profiles, cx, |this, value, cx| {
             match serde_json::from_value::<Vec<netgo_core::client::ProfileSummary>>(value) {
                 Ok(profiles) => {
                     this.profiles = profiles;
@@ -249,10 +252,14 @@ impl Workspace {
     fn connect_site(&mut self, cx: &mut Context<Self>) {
         let alias = self.value(&self.alias, cx);
         let password = self.value(&self.password, cx);
-        let request = json!({
-            "operation": "connect", "site": self.selected, "alias": alias, "password": password,
-            "internet": self.internet, "remember": self.remember, "replace": self.replace_session,
-        });
+        let request = ClientRequest::connect(
+            self.selected.clone(),
+            alias,
+            password,
+            self.internet,
+            self.replace_session,
+            self.remember,
+        );
         self.request(request, cx, |this, value, cx| {
             this.replace_session = false;
             this.set_status(value, cx);
@@ -288,7 +295,7 @@ impl Workspace {
             return;
         };
         let id = profile.id.clone();
-        let request = json!({"operation":"import","profile":profile,"trusted":changed});
+        let request = ClientRequest::import(profile.clone(), changed);
         self.reset_credentials(window, cx);
         self.request(request, cx, move |this, _, cx| {
             this.review = None;

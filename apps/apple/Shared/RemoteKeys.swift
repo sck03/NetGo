@@ -67,6 +67,6 @@ enum RemoteKeys {
 func remoteGestureHelp(trackpad: Bool, input: Bool) -> String {
     let viewport = "捏合缩放，放大后双指平移。"
     guard input else { return viewport }
-    let pointer = trackpad ? "单指移动指针，轻点单击，长按拖动。" : "轻点定位并单击，滑动拖动。"
-    return pointer + "双指滚动，" + viewport
+    let pointer = trackpad ? "单指移动指针，轻点单击，长按后拖动。" : "轻点定位并单击，滑动拖动。"
+    return pointer + "右键请点底部工具条的“右键”。原始比例下双指滚动，" + viewport
 }

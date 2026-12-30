@@ -227,7 +227,7 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
                 ""
             };
             let privileges = if helper {
-                "User=root\nGroup=netgo\nRuntimeDirectory=netgo\nRuntimeDirectoryMode=0750\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN CAP_DAC_READ_SEARCH\n"
+                "User=root\nGroup=netgo\nRuntimeDirectory=netgo\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=yes\nTimeoutStopSec=30\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN CAP_DAC_READ_SEARCH\n"
             } else {
                 "User=netgo\nGroup=netgo\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\n"
             };
@@ -332,7 +332,7 @@ pub fn uninstall(vps: bool, purge: bool, plan: bool) -> Result<serde_json::Value
     let units = if vps {
         vec!["netgo-relay"]
     } else {
-        vec!["netgo-helper", "netgo-server", "netgo-ddns"]
+        vec!["netgo-ddns", "netgo-server", "netgo-helper"]
     };
     let value =
         serde_json::json!({"root":root,"configuration":config,"purge":purge,"services":units});
@@ -346,8 +346,25 @@ pub fn uninstall(vps: bool, purge: bool, plan: bool) -> Result<serde_json::Value
         if unsafe { libc::geteuid() } != 0 {
             return Err(Error::Forbidden);
         }
+        for unit in &units {
+            let path = PathBuf::from(format!("/etc/systemd/system/{unit}.service"));
+            if path.is_file() {
+                checked("systemctl", &["disable", "--now", unit])?;
+            }
+        }
+        if !vps {
+            let config_path = Path::new(config).join("site.json");
+            if config_path.is_file() {
+                // Keep the configuration and binaries if cleanup cannot prove
+                // ownership or the helper is still running, so it can be retried.
+                use std::os::unix::fs::MetadataExt;
+                crate::gateway::lifecycle::cleanup(
+                    &operations::load(&config_path)?,
+                    std::fs::metadata(&config_path)?.uid(),
+                )?;
+            }
+        }
         for unit in units {
-            let _ = checked("systemctl", &["disable", "--now", unit]);
             let path = PathBuf::from(format!("/etc/systemd/system/{unit}.service"));
             if path.is_file() {
                 std::fs::remove_file(path)?;

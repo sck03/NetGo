@@ -66,6 +66,18 @@ impl Profile {
         if self.protocol != PROTOCOL {
             return Err(Error::Protocol);
         }
+        // The site maintains one paired reverse uplink, so advertising further
+        // relays would promise failover that the site cannot provide.
+        if self.relays.len() > 1 {
+            return Err(Error::Invalid("only_one_paired_relay_supported"));
+        }
+        if self
+            .relays
+            .iter()
+            .any(|relay| relay.address.port() == 0 || relay.ca.len() > 32_768)
+        {
+            return Err(Error::Invalid("invalid_relay_endpoint"));
+        }
         if !valid_id(&self.id)
             || self.name.is_empty()
             || self.name.len() > 256
@@ -260,6 +272,28 @@ pub fn valid_id(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_rejects_unavailable_relay_failover() {
+        let mut profile: Profile =
+            serde_json::from_str(include_str!("../../../tests/contracts/profiles.json")).unwrap();
+        let relay = RelayEndpoint {
+            address: "127.0.0.1:28443".parse().unwrap(),
+            ca: String::new(),
+        };
+        profile.relays = vec![relay.clone()];
+        profile.validate().unwrap();
+        profile.relays.push(relay);
+        assert!(matches!(
+            profile.validate(),
+            Err(Error::Invalid("only_one_paired_relay_supported"))
+        ));
+        profile.relays.pop();
+        profile.relays[0].address.set_port(0);
+        assert!(matches!(
+            profile.validate(),
+            Err(Error::Invalid("invalid_relay_endpoint"))
+        ));
+    }
     #[test]
     fn native_profile_fields_and_default_https_candidate() {
         let profile: Profile =

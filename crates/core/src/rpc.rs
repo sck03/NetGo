@@ -1,7 +1,7 @@
 //! Owner-scoped desktop IPC. The privileged agent exposes only finite client operations.
 use crate::{
     Client,
-    client::{MAX_ENVELOPE, check_request},
+    client::{ClientRequest, MAX_ENVELOPE, check_request},
     vault::atomic_write,
 };
 use netgo_domain::{Error, Result, crypto};
@@ -30,6 +30,9 @@ pub struct AgentClient {
     pub token_file: PathBuf,
 }
 impl AgentClient {
+    pub async fn execute_request(&self, request: ClientRequest) -> Result<Value> {
+        self.execute(serde_json::to_value(request)?).await
+    }
     pub async fn execute(&self, request: Value) -> Result<Value> {
         let token = std::fs::read_to_string(&self.token_file)
             .map_err(|_| Error::Unavailable("network_service_unavailable"))?;

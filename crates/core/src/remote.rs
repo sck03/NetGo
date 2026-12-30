@@ -1,11 +1,7 @@
-//! Remote session runtime and native media boundary.
-pub mod callbacks;
+//! Safe remote session runtime and platform ports. Native ABI adaptation lives in the SDK.
 pub mod device;
 pub mod engine;
-pub mod ffi;
 pub mod files;
 pub mod input;
 pub mod ports;
-#[cfg(test)]
-mod tests;
 pub mod wire;

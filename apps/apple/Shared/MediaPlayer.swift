@@ -5,20 +5,15 @@ final class MediaPlayer {
     static let supportsAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
     let layer: AVSampleBufferDisplayLayer
     private let renderer: AVSampleBufferVideoRenderer
-    private let queue = DispatchQueue(label: "org.netgo.media", qos: .userInteractive)
+    private let queue: DispatchQueue
+    private let audioPlayer: RemoteAudioPlayer
     private var active = false
-    private var presenting = true
     private var flushing = 0
     private var samples: VideoSamples?
-    private var audioEngine: AVAudioEngine?
-    private var audioNode: AVAudioPlayerNode?
-    private var pendingAudio = 0
-    private var audioDisabled = true
-    private var audioGeneration: UInt64 = 0
-    private let audioFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000,
-                                            channels: 2, interleaved: false)!
-
     init() {
+        let queue = DispatchQueue(label: "org.netgo.media", qos: .userInteractive)
+        self.queue = queue
+        audioPlayer = RemoteAudioPlayer(queue: queue)
         let layer = AVSampleBufferDisplayLayer()
         layer.videoGravity = .resizeAspect
         self.layer = layer
@@ -28,7 +23,7 @@ final class MediaPlayer {
     func start() {
         queue.sync {
             active = true
-            audioDisabled = false
+            audioPlayer.start()
         }
     }
 
@@ -36,15 +31,7 @@ final class MediaPlayer {
     // exception. Real background transitions stop the session in ClientModel.
     // Audio can be discarded independently without needing a new keyframe.
     func setPresenting(_ value: Bool) {
-        queue.sync {
-            guard presenting != value else { return }
-            presenting = value
-            if !value {
-                let disabled = audioDisabled
-                resetAudio()
-                audioDisabled = disabled
-            }
-        }
+        queue.sync { audioPlayer.setPresenting(value) }
     }
 
     func configure(width: UInt32, height: UInt32, codec: UInt32) -> Bool {
@@ -84,69 +71,19 @@ final class MediaPlayer {
         }
     }
 
-    enum AudioResult { case accepted, disabled, failed }
+    typealias AudioResult = RemoteAudioPlayer.WriteResult
 
     func audio(_ bytes: UnsafePointer<UInt8>?, count: Int) -> AudioResult {
-        queue.sync {
-            guard active, let bytes, count > 0, count % 4 == 0, count <= 3840 else { return .failed }
-            if !presenting || audioDisabled { return .accepted }
-            if audioEngine == nil {
-                let engine = AVAudioEngine()
-                let node = AVAudioPlayerNode()
-                engine.attach(node)
-                engine.connect(node, to: engine.mainMixerNode, format: audioFormat)
-                do {
-                    try engine.start()
-                    node.play()
-                    audioEngine = engine
-                    audioNode = node
-                } catch {
-                    engine.stop()
-                    audioDisabled = true
-                    return .disabled
-                }
-            }
-            guard pendingAudio < 8,
-                  let buffer = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: AVAudioFrameCount(count / 4)),
-                  let channels = buffer.floatChannelData else { return .accepted }
-            buffer.frameLength = buffer.frameCapacity
-            let pcm = UnsafeRawBufferPointer(start: bytes, count: count)
-            for frame in 0..<Int(buffer.frameLength) {
-                for channel in 0..<2 {
-                    let raw = pcm.loadUnaligned(fromByteOffset: frame * 4 + channel * 2, as: Int16.self)
-                    channels[channel][frame] = Float(Int16(littleEndian: raw)) / 32768
-                }
-            }
-            pendingAudio += 1
-            let epoch = audioGeneration
-            audioNode?.scheduleBuffer(buffer) { [weak self] in self?.playedAudio(epoch) }
-            return .accepted
-        }
+        queue.sync { audioPlayer.write(bytes, count: count) }
     }
 
-    private func playedAudio(_ epoch: UInt64) {
-        queue.async {
-            if self.audioGeneration == epoch { self.pendingAudio -= 1 }
-        }
-    }
-
-    private func resetAudio() {
-        audioGeneration &+= 1
-        audioDisabled = true
-        audioNode?.stop()
-        audioEngine?.stop()
-        audioNode = nil
-        audioEngine = nil
-        pendingAudio = 0
-    }
-
-    func mute() { queue.sync { resetAudio() } }
+    func mute() { queue.sync { audioPlayer.mute() } }
 
     func stop() {
         queue.async {
             guard self.active else { return }
             self.active = false
-            self.resetAudio()
+            self.audioPlayer.stop()
             if self.samples != nil {
                 self.samples = nil
                 self.flush(removeImage: true)

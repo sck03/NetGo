@@ -1,4 +1,4 @@
-//! Exercise the real session control path without depending on a desktop or codec.
+//! Exercise native callback adaptation and session control without desktop codecs.
 use super::*;
 use crate::remote::ports::{Allowed, Endpoint, Sharer};
 use netgo_domain::{

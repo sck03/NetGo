@@ -1,6 +1,7 @@
 //! One connection owner and generation fence shared by all platform frontends.
 mod bootstrap;
 mod maintenance;
+mod request;
 use crate::{
     http::Transport,
     network::{Network, TunFactory},
@@ -10,6 +11,7 @@ use bootstrap::Login;
 use ed25519_dalek::SigningKey;
 use maintenance::Session;
 use netgo_domain::{crypto, *};
+pub use request::{ClientRequest, ConnectOptions, ProfileInput};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -485,47 +487,37 @@ impl Client {
         let _ = self.path_changes.send(available);
     }
     pub async fn execute(self: &Arc<Self>, request: Value) -> Result<Value> {
-        let operation = request["operation"]
-            .as_str()
-            .ok_or(Error::Invalid("invalid_client_operation"))?;
-        let text = |key: &str| request[key].as_str().unwrap_or("");
-        match operation {
-            "status" => Ok(serde_json::to_value(self.status())?),
-            "profiles" => Ok(serde_json::to_value(self.profiles()?)?),
-            "import" => {
-                let profile: Profile = if let Some(raw) = request["profile"].as_str() {
-                    if raw.len() > MAX_PROFILE {
-                        return Err(Error::Invalid("profile_too_large"));
-                    }
-                    serde_json::from_str(raw)?
-                } else {
-                    serde_json::from_value(request["profile"].clone())?
-                };
-                self.import(profile, request["trusted"].as_bool().unwrap_or(false))
-                    .await?;
+        self.execute_request(ClientRequest::parse(request)?).await
+    }
+    pub async fn execute_request(self: &Arc<Self>, request: ClientRequest) -> Result<Value> {
+        match request {
+            ClientRequest::Status => Ok(serde_json::to_value(self.status())?),
+            ClientRequest::Profiles => Ok(serde_json::to_value(self.profiles()?)?),
+            ClientRequest::Import { profile, trusted } => {
+                self.import(profile.into_profile()?, trusted).await?;
                 Ok(json!({"imported":true}))
             }
-            "connect" | "restore" => {
-                let login = (operation == "connect")
-                    .then(|| Login::deserialize(&request))
-                    .transpose()?;
-                self.connect(text("site"), login).await?;
+            ClientRequest::Connect { site, options } => {
+                self.connect(&site, Some(options.into())).await?;
                 Ok(serde_json::to_value(self.status())?)
             }
-            "disconnect" => {
+            ClientRequest::Restore { site } => {
+                self.connect(&site, None).await?;
+                Ok(serde_json::to_value(self.status())?)
+            }
+            ClientRequest::Disconnect => {
                 self.disconnect().await?;
                 Ok(serde_json::to_value(self.status())?)
             }
-            "forget" => {
+            ClientRequest::Forget { site } => {
                 let _operation = self.operation.lock().await;
-                let site = text("site");
                 let status = self.status();
                 if status.site_id == site
                     && !matches!(status.state.as_str(), "disconnected" | "failed")
                 {
                     return Err(Error::Invalid("disconnect_before_forget"));
                 }
-                if !valid_id(site) {
+                if !valid_id(&site) {
                     return Err(Error::Invalid("invalid_profile"));
                 }
                 // A non-empty tombstone also works with native vaults that reject empty values.
@@ -533,37 +525,24 @@ impl Client {
                 Ok(json!({"forgotten":true}))
             }
 
-            "remote_context" => self.remote_context(text("site")).await,
-            "remote_command" => {
-                let body = if request["body"].is_null() {
-                    None
-                } else if request["body"].is_string() {
-                    if text("body").is_empty() {
-                        None
-                    } else {
-                        Some(serde_json::from_str(text("body"))?)
-                    }
-                } else {
-                    Some(request["body"].clone())
-                };
-                self.remote_command(
-                    text("site"),
-                    text("method"),
-                    text("path"),
-                    body,
-                    text("idempotency"),
-                )
-                .await
+            ClientRequest::RemoteContext { site } => self.remote_context(&site).await,
+            ClientRequest::RemoteCommand {
+                site,
+                method,
+                path,
+                body,
+                idempotency,
+            } => {
+                self.remote_command(&site, &method, &path, body, &idempotency)
+                    .await
             }
-            "sign_possession" => Ok(
-                json!({"signature":crypto::encode(&self.sign_possession(text("site"),&crypto::decode(text("message"))?).await?)}),
+            ClientRequest::SignPossession { site, message } => Ok(
+                json!({"signature":crypto::encode(&self.sign_possession(&site,&crypto::decode(&message)?).await?)}),
             ),
-            "network_changed" => {
-                self.network_changed(request["available"].as_bool().unwrap_or(false))
-                    .await;
+            ClientRequest::NetworkChanged { available } => {
+                self.network_changed(available).await;
                 Ok(json!({"notified":true}))
             }
-            _ => Err(Error::Invalid("invalid_client_operation")),
         }
     }
 }

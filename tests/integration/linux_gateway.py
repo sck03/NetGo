@@ -42,10 +42,11 @@ def process(binary, config):
         finally:
             child.terminate()
             try:
-                child.wait(timeout=6)
+                child.wait(timeout=30)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
+                raise AssertionError(f"{binary} did not shut down within 30 seconds")
 
 
 def message(op, **kwargs):
@@ -61,6 +62,30 @@ def exchange(ipc, request):
             result = json.loads(response.readline(4096))
     assert result["ok"], result
     return result
+
+
+def gateway_routes():
+    return [route for route in json.loads(checked("ip", "-j", "-N", "-4", "route", "show", "table", "all"))
+            if route.get("table") == 51820 and route.get("protocol") == 248]
+
+
+def gateway_rules():
+    return [rule for rule in json.loads(checked("ip", "-j", "-N", "-4", "rule", "show"))
+            if rule.get("priority") == 18500 and rule.get("table") == 51820 and rule.get("protocol") == 248]
+
+
+def gateway_clean(ipc):
+    tables = json.loads(checked("nft", "-j", "list", "tables"))["nftables"]
+    assert not any(row.get("table", {}).get("family") == "inet"
+                   and row["table"].get("name") == "netgo" for row in tables)
+    assert not gateway_routes() and not gateway_rules()
+    assert "ng0" not in dict(socket.if_nameindex()).values()
+    assert not Path(ipc).exists()
+
+
+def stopped_cleanup(binaries, path):
+    # This is the same ownership-checked cleanup used by uninstallation.
+    checked(binaries / "netgo-helper", "--config", path, "--cleanup")
 
 
 def generate(count):
@@ -88,6 +113,7 @@ def gateway(ipc, helper, seconds):
     policy = generate(400)
     eventually(lambda: exchange(ipc, message("status"))["running"])
     assert "100.96.0.1" in checked("ip", "addr", "show", "dev", "ng0")
+    assert len(gateway_routes()) == 3 and len(gateway_rules()) == 1
     snapshot = lambda: checked("nft", "-a", "list", "table", "inet", "netgo")
     request = renew(policy, 1)
     start = time.monotonic()
@@ -200,6 +226,7 @@ def main():
         raise SystemExit("Use unshare -n as root with a fresh network namespace")
     checked("ip", "link", "set", "lo", "up")
     checked("ip", "link", "add", "lan0", "type", "dummy")
+    checked("ip", "address", "add", "192.168.50.254/24", "dev", "lan0")
     checked("ip", "link", "set", "lan0", "up")
     base = Path(__file__).resolve().parents[2] / ".cache/tests/gateway"
     base.mkdir(exist_ok=True, parents=True)
@@ -209,12 +236,62 @@ def main():
                 "--lan-interface", "lan0", "--lan-cidr", "192.168.50.0/24")
         path = site / "site.json"
         config = json.loads(path.read_text())
+        config["bypass"] = dict(enabled=True, gateway="192.168.50.1", dns=["1.1.1.1"], fake_ip_cidr=None)
+        config["site"]["InternetDNS"] = ["1.1.1.1"]
+        path.write_text(json.dumps(config))
         ipc = config["helper_socket"]
+        Path(ipc).write_bytes(b"preserve an ordinary file")
+        blocked = subprocess.run([args.bin / "netgo-helper", "--config", path], capture_output=True, text=True)
+        assert blocked.returncode and "invalid_helper_socket_path" in blocked.stderr
+        assert Path(ipc).read_bytes() == b"preserve an ordinary file"
+        Path(ipc).unlink()
+        with socket.socket(socket.AF_UNIX) as listener, socket.socket(socket.AF_UNIX) as queued:
+            listener.bind(ipc)
+            listener.listen(0)
+            queued.settimeout(3)
+            queued.connect(ipc)
+            blocked = subprocess.run([args.bin / "netgo-helper", "--config", path],
+                                     capture_output=True, text=True, timeout=5)
+            assert blocked.returncode and "helper_already_running" in blocked.stderr
+            assert Path(ipc).exists()
+        Path(ipc).unlink()
+        seed = site / "gateway.seed"
+        original_seed = seed.read_bytes()
+        seed.write_bytes(b"invalid")
+        invalid = subprocess.run([args.bin / "netgo-helper", "--config", path], capture_output=True, text=True)
+        assert invalid.returncode and "invalid_gateway_key" in invalid.stderr
+        gateway_clean(ipc)
+        seed.write_bytes(original_seed)
+        checked("sysctl", "-w", "net.ipv4.ip_forward=0")
+        disabled = subprocess.run([args.bin / "netgo-helper", "--config", path], capture_output=True, text=True)
+        assert disabled.returncode and "sysctl -w net.ipv4.ip_forward=1" in disabled.stderr
+        gateway_clean(ipc)
+        # Only change this explicit prerequisite inside the fresh test namespace.
+        checked("sysctl", "-w", "net.ipv4.ip_forward=1")
         with process(args.bin / "netgo-helper", path) as helper:
             gateway(ipc, helper, args.seconds)
-        # Restart to remove the synthetic revision before testing the real service.
-        with process(args.bin / "netgo-helper", path):
+            duplicate = subprocess.run([args.bin / "netgo-helper", "--config", path, "--cleanup"],
+                                       capture_output=True, text=True)
+            assert duplicate.returncode and "helper_already_running" in duplicate.stderr
+        assert helper.returncode == 0, helper.returncode
+        gateway_clean(ipc)
+        with process(args.bin / "netgo-helper", path) as crashed:
             eventually(lambda: exchange(ipc, message("status"))["running"])
+            crashed.kill()
+            crashed.wait(timeout=5)
+            assert Path(ipc).exists() and gateway_routes() and gateway_rules()
+        stopped_cleanup(args.bin, path)
+        gateway_clean(ipc)
+        # SIGKILL cannot run cleanup. A restart must reclaim only this site's
+        # marked state and recreate one complete policy table and rule set.
+        with process(args.bin / "netgo-helper", path) as crashed:
+            eventually(lambda: exchange(ipc, message("status"))["running"])
+            crashed.kill()
+            crashed.wait(timeout=5)
+            assert gateway_routes() and gateway_rules()
+        with process(args.bin / "netgo-helper", path) as helper:
+            eventually(lambda: exchange(ipc, message("status"))["running"])
+            assert len(gateway_routes()) == 3 and len(gateway_rules()) == 1
             with process(args.bin / "netgo-server", path):
                 eventually(lambda: health(config))
                 eventually(lambda: exchange(ipc, message("status"))["applied"])
@@ -222,7 +299,12 @@ def main():
             if args.relay:
                 paired_relay(args.bin, path, shared=False)
                 paired_relay(args.bin, path, shared=True)
-        print("OK: TUN, nftables, renew, revoke, clear, restart, HTTPS, shutdown")
+        assert helper.returncode == 0, helper.returncode
+        gateway_clean(ipc)
+        stopped_cleanup(args.bin, path)
+        stopped_cleanup(args.bin, path)
+        gateway_clean(ipc)
+        print("OK: TUN, nftables, renew, revoke, clear, ownership lock, crash recovery, HTTPS, SIGTERM, cleanup")
 
 
 if __name__ == "__main__":

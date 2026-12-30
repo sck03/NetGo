@@ -1,7 +1,8 @@
 //! UI-independent session ownership. Sessions publish state through a watch channel.
 use netgo_core::{
+    client::ClientRequest,
     remote::{
-        device::{Device, DeviceOptions},
+        device::Device,
         engine::{Host, HostMode, Viewer, ViewerMode},
         input::InputQueue,
         ports::{Allowed, Controller, Endpoint, Sharer},
@@ -13,7 +14,6 @@ use netgo_domain::{CAP_VIEW, Error, Result, crypto};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    ffi::{CStr, c_char, c_void},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -45,7 +45,7 @@ pub struct ShareSettings {
     pub prefer_av1: bool,
     pub allow_display_switch: bool,
 }
-use platform::{DeviceStore, MemoryVault, hostname, read_device, startup, write_device};
+use platform::{DeviceStore, MemoryVault, hostname};
 pub struct Runtime {
     pub root: PathBuf,
     pub agent: AgentClient,
@@ -63,15 +63,9 @@ impl Runtime {
         let store = Arc::new(DeviceStore {
             vault,
             startup: startup::LoginStartup::new(&root, smoke)?,
+            smoke,
         });
-        let device = Arc::new(Device::new(DeviceOptions {
-            struct_size: std::mem::size_of::<DeviceOptions>() as u32,
-            abi_version: 1,
-            context: Arc::as_ptr(&store).cast_mut().cast(),
-            read: Some(read_device),
-            write: Some(write_device),
-            startup: if smoke { None } else { Some(startup) },
-        })?);
+        let device = Arc::new(Device::new(store.clone())?);
         Ok(Arc::new(Self {
             agent: AgentClient {
                 endpoint: netgo_core::rpc::endpoint(&root),
@@ -82,8 +76,8 @@ impl Runtime {
             _store: store,
         }))
     }
-    pub async fn execute(&self, request: Value) -> Result<Value> {
-        self.agent.execute(request).await
+    pub async fn execute_request(&self, request: ClientRequest) -> Result<Value> {
+        self.agent.execute_request(request).await
     }
     pub fn device_code(&self) -> String {
         self.device.identity.code.to_str().unwrap_or("").into()
