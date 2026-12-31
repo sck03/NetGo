@@ -65,14 +65,14 @@ pub(super) fn closed(message: &Message) -> Result<()> {
 pub(super) struct Gate {
     pub(super) caps: AtomicU32,
     pub(super) deadline: AtomicU64,
-    pub(super) stop: CancellationToken,
+    pub(super) stop: Arc<CancellationToken>,
 }
 impl Gate {
     pub(super) fn new(stop: CancellationToken) -> Arc<Self> {
         Arc::new(Self {
             caps: AtomicU32::new(0),
             deadline: AtomicU64::new(0),
-            stop,
+            stop: Arc::new(stop),
         })
     }
     pub(super) fn allows(&self, cap: u32) -> bool {

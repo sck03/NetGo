@@ -37,6 +37,8 @@ int32_t ng_direct_device_remember(ng_direct_device *, const char *, uint32_t, ui
 int32_t ng_direct_device_revoke(ng_direct_device *, const char *);
 int32_t ng_direct_device_expire(ng_direct_device *); /* 1 changed, 0 unchanged, <0 error */
 int32_t ng_direct_device_expire_at(ng_direct_device *, int64_t now);
+/* Empty disables resume. "auto" reselects the interface after login and
+ * requires an empty mapping. Otherwise provide a numeric local address. */
 int32_t ng_direct_device_set_resume(ng_direct_device *, const char *address, const char *mapping);
 #ifdef __cplusplus
 }

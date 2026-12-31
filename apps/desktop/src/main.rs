@@ -129,6 +129,24 @@ fn default_root(edition: Edition) -> PathBuf {
         root.join(name)
     }
 }
+fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        // Let the focused remote picture receive Tab events before local form traversal.
+        KeyBinding::new("tab", NoAction, Some("RemotePicture")),
+        KeyBinding::new("shift-tab", NoAction, Some("RemotePicture")),
+        KeyBinding::new("f11", ui::Fullscreen, None),
+        KeyBinding::new("ctrl-l", ui::SearchDevices, Some("Workspace")),
+        KeyBinding::new("cmd-l", ui::SearchDevices, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-t", ui::ShowTransfers, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-shift-t", ui::ShowTransfers, Some("Viewer")),
+        KeyBinding::new("ctrl-alt-shift-z", ui::ReleaseKeys, Some("Viewer")),
+        KeyBinding::new("cmd-w", ui::CloseViewer, Some("Viewer")),
+        KeyBinding::new("alt-f4", ui::CloseViewer, Some("Viewer")),
+        KeyBinding::new("ctrl-q", ui::Quit, Some("Workspace")),
+        KeyBinding::new("cmd-q", ui::Quit, Some("Workspace")),
+    ]);
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let edition = Edition::resolve(&std::env::current_exe()?, args.remote_only);
@@ -138,27 +156,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     application.on_reopen(|cx| {
         if let Some(owner) = cx.try_global::<ApplicationOwner>() {
             let window = owner.window;
-            let _ = window.update(cx, |_, window, cx| {
+            let _ = window.update(cx, |_, window, _cx| {
                 tray::restore(window);
-                cx.activate(true);
+                #[cfg(not(windows))]
+                _cx.activate(true);
             });
         }
     });
     application.run(move |cx| {
         gpui_kit::init(cx);
         ui::set_theme(ui::is_dark(cx.window_appearance()), None, cx);
-        cx.bind_keys([
-            KeyBinding::new("f11", ui::Fullscreen, None),
-            KeyBinding::new("ctrl-l", ui::SearchDevices, Some("Workspace")),
-            KeyBinding::new("cmd-l", ui::SearchDevices, Some("Workspace")),
-            KeyBinding::new("ctrl-shift-t", ui::ShowTransfers, Some("Workspace")),
-            KeyBinding::new("ctrl-alt-shift-t", ui::ShowTransfers, Some("Viewer")),
-            KeyBinding::new("ctrl-alt-shift-z", ui::ReleaseKeys, Some("Viewer")),
-            KeyBinding::new("cmd-w", ui::CloseViewer, Some("Viewer")),
-            KeyBinding::new("alt-f4", ui::CloseViewer, Some("Viewer")),
-            KeyBinding::new("ctrl-q", ui::Quit, Some("Workspace")),
-            KeyBinding::new("cmd-q", ui::Quit, Some("Workspace")),
-        ]);
+        bind_keys(cx);
         let preferred = size(px(1080.), px(720.));
         let initial = cx
             .primary_display()

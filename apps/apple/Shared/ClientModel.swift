@@ -61,7 +61,8 @@ import NetGoApple
     }
     struct DirectRequest {
         var invite = ""
-        var permissions = ClientContract.all
+        var permissions = ClientContract.defaultPermissions
+        var platform = RemotePlatform.windows
     }
     @Published var directDraft = DirectRequest()
     @Published var recentDirect = [DirectRequest]()
@@ -70,7 +71,7 @@ import NetGoApple
         let source: ViewerSource
         let site: String
         let host: String
-        let permissions: UInt32
+        var permissions: UInt32
         let control: RemoteRequest?
         let direct: DirectDevice?
         var platform = RemotePlatform.windows
@@ -88,6 +89,7 @@ import NetGoApple
     @Published var picturePending = false
     @Published var targetDisplay: UInt64?
     @Published var hasFrame = false
+    @Published var inputConfirmed = false
     @Published var remoteVisible = false
     @Published var rightClickPending = false
     @Published var muted = false

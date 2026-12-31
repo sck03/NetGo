@@ -724,7 +724,7 @@ fn remote_sweep_preserves_renewed_candidates_and_matches_transition_checks() {
     })
     .unwrap();
     let candidates = service.invalid_remote_sessions().unwrap();
-    assert_eq!(candidates, [remote.id.clone()]);
+    assert_eq!(candidates, std::slice::from_ref(&remote.id));
     service
         .heartbeat_host(&host, &host.device.id, &boot)
         .unwrap();
@@ -805,7 +805,7 @@ fn remote_sweep_preserves_renewed_candidates_and_matches_transition_checks() {
         .unwrap();
         assert_eq!(
             service.invalid_remote_sessions().unwrap(),
-            [remote.id.clone()],
+            std::slice::from_ref(&remote.id),
             "{kind:?}.{field}"
         );
         transaction(service.repository.as_ref(), true, |unit| {
@@ -820,7 +820,7 @@ fn remote_sweep_preserves_renewed_candidates_and_matches_transition_checks() {
     .unwrap();
     assert_eq!(
         service.invalid_remote_sessions().unwrap(),
-        [remote.id.clone()]
+        std::slice::from_ref(&remote.id)
     );
     service.sweep().unwrap();
     let closed: RemoteSession = transaction(service.repository.as_ref(), false, |unit| {

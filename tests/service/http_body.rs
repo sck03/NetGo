@@ -7,7 +7,10 @@ async fn reply(wire: Vec<u8>, finish: bool) -> (reqwest::Response, tokio::task::
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = [0; 4096];
-        stream.read(&mut request).await.unwrap();
+        assert!(
+            stream.read(&mut request).await.unwrap() > 0,
+            "client closed before request"
+        );
         stream.write_all(&wire).await.unwrap();
         if !finish {
             std::future::pending::<()>().await;

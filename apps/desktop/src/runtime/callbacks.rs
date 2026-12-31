@@ -59,6 +59,27 @@ impl Adapter {
     fn share(&self) -> Result<&Share> {
         self.share.as_ref().ok_or(Error::Forbidden)
     }
+    fn commit_consent(
+        &self,
+        code: &str,
+        offered: u32,
+        choice: Option<(u32, u32)>,
+        expires: Option<&mut i64>,
+    ) -> Result<u32> {
+        let Some((allowed, days)) = choice else {
+            return Ok(0);
+        };
+        if allowed & CAP_VIEW == 0 || allowed & !offered != 0 || !self.active() {
+            return Ok(0);
+        }
+        if days != 0 {
+            let Some(expires) = expires.filter(|_| self.context.site.is_none()) else {
+                return Ok(0);
+            };
+            *expires = self.context.runtime.device.remember(code, allowed, days)?;
+        }
+        Ok(allowed)
+    }
 }
 
 impl Endpoint for Adapter {
@@ -178,19 +199,23 @@ impl Controller for Adapter {
             context
                 .state
                 .send_if_modified(|state| state.input_result(value));
+            // Only the explicit text editor needs a per-request receipt.
+            if value["type"] != "text" || !value["id"].is_u64() {
+                return;
+            }
         }
         if value["action"] == "session.permissions" {
             if let Some(caps) = value["capabilities"].as_u64() {
-                context
-                    .state
-                    .send_modify(|state| state.capabilities &= caps as u32);
+                context.state.send_modify(|state| {
+                    state.capabilities &= caps as u32;
+                    if state.capabilities & CAP_INPUT == 0 {
+                        state.input = InputFeedback::default();
+                    }
+                });
                 if caps as u32 & CAP_AUDIO == 0 {
                     context.stop_audio();
                 }
             }
-            return;
-        }
-        if value["action"] == "input" && value["error"].is_null() && value["type"] != "text" {
             return;
         }
         if let Ok(mut pending) = context.events.lock() {
@@ -223,6 +248,12 @@ impl Controller for Adapter {
 }
 
 impl Sharer for Adapter {
+    fn direct_device(&self) -> Option<&Device> {
+        self.context
+            .site
+            .is_none()
+            .then_some(&self.context.runtime.device)
+    }
     fn capture_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
         self.share.as_ref().map(Share::signal)
     }
@@ -270,6 +301,12 @@ impl Sharer for Adapter {
         self.share()?.configure(config, active_quality, allowed)
     }
     fn release(&self) -> Result<()> {
+        #[cfg(all(test, windows))]
+        if let Some(sink) = self.context.input_sink.get() {
+            return sink
+                .try_send(netgo_domain::RemoteInput::Release)
+                .map_err(|_| Error::Cancelled);
+        }
         self.share()?.release()
     }
     fn close(&self) {
@@ -285,6 +322,18 @@ impl Sharer for Adapter {
         event: &netgo_domain::RemoteInput,
         allowed: Allowed,
     ) -> Result<netgo_domain::InputOutcome> {
+        // The loopback viewer and host share one desktop. Never feed its
+        // synthetic events back into the same window through the OS.
+        #[cfg(all(test, windows))]
+        if let Some(sink) = self.context.input_sink.get() {
+            if !allowed() {
+                return Err(Error::Forbidden);
+            }
+            return sink
+                .try_send(event.clone())
+                .map(|_| netgo_domain::InputOutcome::Applied)
+                .map_err(|_| Error::Cancelled);
+        }
         self.share()?.apply(event, allowed)
     }
     fn clipboard(&self, set: Option<&str>, allowed: Allowed) -> Result<String> {
@@ -293,6 +342,7 @@ impl Sharer for Adapter {
     fn consent(&self, code: &str, caps: u32, remaining_ms: u32, expires: Option<&mut i64>) -> u32 {
         let context = &self.context;
         if context.site.is_none()
+            && expires.is_some()
             && let Ok(Some(until)) =
                 context
                     .runtime
@@ -323,6 +373,7 @@ impl Sharer for Adapter {
             if seconds != next {
                 seconds = next;
                 context.state.send_modify(|state| {
+                    state.consent_error = None;
                     state.consent = Some((request_id, code.into(), caps, seconds));
                 });
             }
@@ -344,32 +395,16 @@ impl Sharer for Adapter {
                 break None;
             }
         };
-        context.state.send_modify(|state| state.consent = None);
-        let Some((allowed, days)) = choice else {
-            return 0;
-        };
-        if allowed & CAP_VIEW == 0 || allowed & !caps != 0 {
-            return 0;
-        }
-        if context.site.is_none() && days != 0 {
-            if context
-                .runtime
-                .device
-                .remember(code, allowed, days)
-                .is_err()
-            {
-                return 0;
-            }
-            if let Ok(Some(until)) =
-                context
-                    .runtime
-                    .device
-                    .permits(code, allowed, netgo_domain::now().timestamp())
-                && let Some(expires) = expires
-            {
-                *expires = until;
-            }
-        }
-        allowed
+        // Dismissing the prompt refreshes the device list. Publish it only
+        // after the store has accepted the grant, including on a slow disk.
+        let result = self.commit_consent(code, caps, choice, expires);
+        context.state.send_modify(|state| {
+            state.consent = None;
+            state.consent_error = result.as_ref().err().map(|error| match error {
+                Error::Capacity("direct_device_limit") => "direct_device_limit",
+                _ => "direct_storage_failed",
+            });
+        });
+        result.unwrap_or(0)
     }
 }

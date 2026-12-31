@@ -34,6 +34,9 @@ pub const CAP_CLIPBOARD: u32 = 8;
 pub const CAP_UPLOAD: u32 = 16;
 pub const CAP_DOWNLOAD: u32 = 32;
 pub const CAP_ALL: u32 = 63;
+/// New viewers request only the picture and interactive control. Additional
+/// devices and data channels require explicit selection in the client.
+pub const DEFAULT_REMOTE_CAPS: u32 = CAP_VIEW | CAP_INPUT;
 
 pub fn capabilities_valid(value: u32) -> bool {
     value & CAP_VIEW != 0 && value & !CAP_ALL == 0

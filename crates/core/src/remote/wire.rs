@@ -50,7 +50,7 @@ pub struct Message {
     pub body: Vec<u8>,
 }
 impl Message {
-    pub fn json(kind: u32, value: &serde_json::Value) -> Result<Self> {
+    pub fn json(kind: u32, value: &impl serde::Serialize) -> Result<Self> {
         Ok(Self {
             kind,
             body: serde_json::to_vec(value)?,

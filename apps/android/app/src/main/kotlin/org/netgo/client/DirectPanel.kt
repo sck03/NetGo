@@ -38,7 +38,9 @@ import kotlinx.coroutines.launch
         isError = identityReady && invite.isNotEmpty() && address == null,
         onValueChange = {
             val normalized = it.trim().take(129)
-            if (normalized != invite) model.editDirect(DirectRequest(normalized))
+            if (normalized != invite) model.editDirect(
+                model.recentDirect.firstOrNull { it.invite == normalized } ?: DirectRequest(normalized)
+            )
         },
         label = { Text("粘贴对方的完整邀请") },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),

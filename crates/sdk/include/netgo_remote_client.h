@@ -62,7 +62,8 @@ typedef struct ng_remote_client_options {
      * video.stats: submitted_fps (decoder accepts), kbps (received), rtt_ms (-1 unknown),
      * recoveries (session total), summary (display text). Never transfer progress.
      * input: {action:"input",type:"text"|...,id?:uint,done:true,error?:code}.
-     * Successful move receipts are omitted. ignored denotes an unmatched up.
+     * Only the first successful move and the first after a move error are sent.
+     * ignored denotes an unmatched up.
      * skipped denotes a dependent event after an earlier failure in its group.
      * session.display carries the ID bound to the next ordered format callback.
      * Text may supply a positive id; clear UI text only after its success result.

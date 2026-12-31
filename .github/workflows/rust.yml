@@ -131,6 +131,12 @@ jobs:
             cargo check --locked --jobs 2 -p netgo-desktop --all-targets
           }else{
             & $taskPython -B scripts/build-rust.py --target windows
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            $taskVersion=& $taskPython -B scripts/build_config.py --target windows --field version
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            $taskCommit=git rev-parse HEAD
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            & $taskPython -B scripts/verify-windows-packages.py --version $taskVersion --commit $taskCommit
           }
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7.0.2

@@ -5,6 +5,15 @@
 
 // crates/sdk/include/netgo_remote_client.h
 const _: () = assert!(crate::remote::callbacks::CLIENT_ABI == 6);
+type Expected_ng_remote_client_options_active = Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>;
+type Expected_ng_remote_client_options_control = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32>;
+type Expected_ng_remote_client_options_sign = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *mut u8) -> i32>;
+type Expected_ng_remote_client_options_format = Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32, u32, u32, u32) -> i32>;
+type Expected_ng_remote_client_options_video = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, i64) -> i32>;
+type Expected_ng_remote_client_options_audio = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize) -> i32>;
+type Expected_ng_remote_client_options_status = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> ()>;
+type Expected_ng_remote_client_options_event = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> ()>;
+type Expected_ng_remote_client_options_tick = Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> ()>;
 #[repr(C)]
 struct Expected_ng_remote_client_options {
     struct_size: u32,
@@ -14,16 +23,16 @@ struct Expected_ng_remote_client_options {
     capabilities: u32,
     supports_av1: u32,
     context: *mut std::ffi::c_void,
-    active: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
-    control: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32>,
-    sign: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *mut u8) -> i32>,
+    active: Expected_ng_remote_client_options_active,
+    control: Expected_ng_remote_client_options_control,
+    sign: Expected_ng_remote_client_options_sign,
     input_queue: *mut netgo_core::remote::input::InputQueue,
-    format: Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32, u32, u32, u32) -> i32>,
-    video: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, i64) -> i32>,
-    audio: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize) -> i32>,
-    status: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> ()>,
-    event: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> ()>,
-    tick: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> ()>,
+    format: Expected_ng_remote_client_options_format,
+    video: Expected_ng_remote_client_options_video,
+    audio: Expected_ng_remote_client_options_audio,
+    status: Expected_ng_remote_client_options_status,
+    event: Expected_ng_remote_client_options_event,
+    tick: Expected_ng_remote_client_options_tick,
 }
 const _: () = {
     assert!(std::mem::size_of::<crate::remote::callbacks::ClientOptions>() == std::mem::size_of::<Expected_ng_remote_client_options>());
@@ -54,16 +63,16 @@ fn fields_ng_remote_client_options(value: &crate::remote::callbacks::ClientOptio
     let _: &u32 = &value.capabilities;
     let _: &u32 = &value.supports_av1;
     let _: &*mut std::ffi::c_void = &value.context;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32> = &value.active;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32> = &value.control;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *mut u8) -> i32> = &value.sign;
+    let _: &Expected_ng_remote_client_options_active = &value.active;
+    let _: &Expected_ng_remote_client_options_control = &value.control;
+    let _: &Expected_ng_remote_client_options_sign = &value.sign;
     let _: &*mut netgo_core::remote::input::InputQueue = &value.input_queue;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32, u32, u32, u32) -> i32> = &value.format;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, i64) -> i32> = &value.video;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize) -> i32> = &value.audio;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> ()> = &value.status;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> ()> = &value.event;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> ()> = &value.tick;
+    let _: &Expected_ng_remote_client_options_format = &value.format;
+    let _: &Expected_ng_remote_client_options_video = &value.video;
+    let _: &Expected_ng_remote_client_options_audio = &value.audio;
+    let _: &Expected_ng_remote_client_options_status = &value.status;
+    let _: &Expected_ng_remote_client_options_event = &value.event;
+    let _: &Expected_ng_remote_client_options_tick = &value.tick;
 }
 
 const _: unsafe extern "C" fn(u32) -> i32 = crate::ng_remote_capabilities_valid;
@@ -84,14 +93,17 @@ const _: unsafe extern "C" fn(*const std::ffi::c_char, *const std::ffi::c_char, 
 
 // crates/sdk/include/netgo_remote_device.h
 const _: () = assert!(crate::remote::callbacks::DEVICE_ABI == 1);
+type Expected_ng_direct_device_options_read = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *mut u8, usize, *mut usize) -> i32>;
+type Expected_ng_direct_device_options_write = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const u8, usize) -> i32>;
+type Expected_ng_direct_device_options_startup = Option<unsafe extern "C" fn(*mut std::ffi::c_void, i32) -> i32>;
 #[repr(C)]
 struct Expected_ng_direct_device_options {
     struct_size: u32,
     abi_version: u32,
     context: *mut std::ffi::c_void,
-    read: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *mut u8, usize, *mut usize) -> i32>,
-    write: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const u8, usize) -> i32>,
-    startup: Option<unsafe extern "C" fn(*mut std::ffi::c_void, i32) -> i32>,
+    read: Expected_ng_direct_device_options_read,
+    write: Expected_ng_direct_device_options_write,
+    startup: Expected_ng_direct_device_options_startup,
 }
 const _: () = {
     assert!(std::mem::size_of::<crate::remote::callbacks::DeviceOptions>() == std::mem::size_of::<Expected_ng_direct_device_options>());
@@ -107,9 +119,9 @@ fn fields_ng_direct_device_options(value: &crate::remote::callbacks::DeviceOptio
     let _: &u32 = &value.struct_size;
     let _: &u32 = &value.abi_version;
     let _: &*mut std::ffi::c_void = &value.context;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *mut u8, usize, *mut usize) -> i32> = &value.read;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const u8, usize) -> i32> = &value.write;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, i32) -> i32> = &value.startup;
+    let _: &Expected_ng_direct_device_options_read = &value.read;
+    let _: &Expected_ng_direct_device_options_write = &value.write;
+    let _: &Expected_ng_direct_device_options_startup = &value.startup;
 }
 
 const _: unsafe extern "C" fn(*const crate::remote::callbacks::DeviceOptions, *mut *mut crate::DeviceHandle) -> i32 = crate::ng_direct_device_create;
@@ -135,6 +147,16 @@ const _: unsafe extern "C" fn(*const crate::remote::callbacks::ClientOptions, *c
 
 // crates/sdk/include/netgo_remote_host.h
 const _: () = assert!(crate::remote::callbacks::HOST_ABI == 7);
+type Expected_ng_remote_host_options_active = Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>;
+type Expected_ng_remote_host_options_control = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32>;
+type Expected_ng_remote_host_options_consent = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, u32, u32, *mut i64) -> u32>;
+type Expected_ng_remote_host_options_open = Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32, *mut u32, *mut u32, *mut u32) -> i32>;
+type Expected_ng_remote_host_options_poll = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u32, *mut u8, usize, *mut usize) -> i32>;
+type Expected_ng_remote_host_options_input = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, usize, Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>, *mut std::ffi::c_void) -> i32>;
+type Expected_ng_remote_host_options_close = Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> ()>;
+type Expected_ng_remote_host_options_clipboard = Option<unsafe extern "C" fn(*mut std::ffi::c_void, i32, *const std::ffi::c_char, usize, *mut std::ffi::c_char, usize, *mut usize, Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>, *mut std::ffi::c_void) -> i32>;
+type Expected_ng_remote_host_options_status = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> ()>;
+type Expected_ng_remote_host_options_request_keyframe = Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>;
 #[repr(C)]
 struct Expected_ng_remote_host_options {
     struct_size: u32,
@@ -147,16 +169,16 @@ struct Expected_ng_remote_host_options {
     unattended: u32,
     prefer_av1: u32,
     context: *mut std::ffi::c_void,
-    active: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
-    control: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32>,
-    consent: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, u32, u32, *mut i64) -> u32>,
-    open: Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32, *mut u32, *mut u32, *mut u32) -> i32>,
-    poll: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u32, *mut u8, usize, *mut usize) -> i32>,
-    input: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, usize, Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>, *mut std::ffi::c_void) -> i32>,
-    close: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> ()>,
-    clipboard: Option<unsafe extern "C" fn(*mut std::ffi::c_void, i32, *const std::ffi::c_char, usize, *mut std::ffi::c_char, usize, *mut usize, Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>, *mut std::ffi::c_void) -> i32>,
-    status: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> ()>,
-    request_keyframe: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
+    active: Expected_ng_remote_host_options_active,
+    control: Expected_ng_remote_host_options_control,
+    consent: Expected_ng_remote_host_options_consent,
+    open: Expected_ng_remote_host_options_open,
+    poll: Expected_ng_remote_host_options_poll,
+    input: Expected_ng_remote_host_options_input,
+    close: Expected_ng_remote_host_options_close,
+    clipboard: Expected_ng_remote_host_options_clipboard,
+    status: Expected_ng_remote_host_options_status,
+    request_keyframe: Expected_ng_remote_host_options_request_keyframe,
 }
 const _: () = {
     assert!(std::mem::size_of::<crate::remote::callbacks::HostOptions>() == std::mem::size_of::<Expected_ng_remote_host_options>());
@@ -193,16 +215,16 @@ fn fields_ng_remote_host_options(value: &crate::remote::callbacks::HostOptions) 
     let _: &u32 = &value.unattended;
     let _: &u32 = &value.prefer_av1;
     let _: &*mut std::ffi::c_void = &value.context;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32> = &value.active;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32> = &value.control;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, u32, u32, *mut i64) -> u32> = &value.consent;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32, u32, *mut u32, *mut u32, *mut u32) -> i32> = &value.open;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u32, *mut u8, usize, *mut usize) -> i32> = &value.poll;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, usize, Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>, *mut std::ffi::c_void) -> i32> = &value.input;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> ()> = &value.close;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, i32, *const std::ffi::c_char, usize, *mut std::ffi::c_char, usize, *mut usize, Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>, *mut std::ffi::c_void) -> i32> = &value.clipboard;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> ()> = &value.status;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32> = &value.request_keyframe;
+    let _: &Expected_ng_remote_host_options_active = &value.active;
+    let _: &Expected_ng_remote_host_options_control = &value.control;
+    let _: &Expected_ng_remote_host_options_consent = &value.consent;
+    let _: &Expected_ng_remote_host_options_open = &value.open;
+    let _: &Expected_ng_remote_host_options_poll = &value.poll;
+    let _: &Expected_ng_remote_host_options_input = &value.input;
+    let _: &Expected_ng_remote_host_options_close = &value.close;
+    let _: &Expected_ng_remote_host_options_clipboard = &value.clipboard;
+    let _: &Expected_ng_remote_host_options_status = &value.status;
+    let _: &Expected_ng_remote_host_options_request_keyframe = &value.request_keyframe;
 }
 
 const _: unsafe extern "C" fn(*const crate::remote::callbacks::HostOptions, *mut *mut crate::HostHandle) -> i32 = crate::ng_remote_host_create;
@@ -212,15 +234,19 @@ const _: unsafe extern "C" fn(*mut crate::HostHandle) -> () = crate::ng_remote_h
 
 // crates/sdk/include/netgo_sdk.h
 const _: () = assert!(crate::platform_options::PLATFORM_ABI == 2);
+type Expected_ng_platform_options_read = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *mut u8, usize, *mut usize) -> i32>;
+type Expected_ng_platform_options_write = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const u8, usize) -> i32>;
+type Expected_ng_platform_options_configure = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, u64) -> i32>;
+type Expected_ng_platform_options_write_packet = Option<unsafe extern "C" fn(*mut std::ffi::c_void, u64, *const u8, usize) -> i32>;
 #[repr(C)]
 struct Expected_ng_platform_options {
     struct_size: u32,
     abi_version: u32,
     context: *mut std::ffi::c_void,
-    read: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *mut u8, usize, *mut usize) -> i32>,
-    write: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const u8, usize) -> i32>,
-    configure: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, u64) -> i32>,
-    write_packet: Option<unsafe extern "C" fn(*mut std::ffi::c_void, u64, *const u8, usize) -> i32>,
+    read: Expected_ng_platform_options_read,
+    write: Expected_ng_platform_options_write,
+    configure: Expected_ng_platform_options_configure,
+    write_packet: Expected_ng_platform_options_write_packet,
 }
 const _: () = {
     assert!(std::mem::size_of::<crate::platform_options::PlatformOptions>() == std::mem::size_of::<Expected_ng_platform_options>());
@@ -237,10 +263,10 @@ fn fields_ng_platform_options(value: &crate::platform_options::PlatformOptions) 
     let _: &u32 = &value.struct_size;
     let _: &u32 = &value.abi_version;
     let _: &*mut std::ffi::c_void = &value.context;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *mut u8, usize, *mut usize) -> i32> = &value.read;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const u8, usize) -> i32> = &value.write;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, u64) -> i32> = &value.configure;
-    let _: &Option<unsafe extern "C" fn(*mut std::ffi::c_void, u64, *const u8, usize) -> i32> = &value.write_packet;
+    let _: &Expected_ng_platform_options_read = &value.read;
+    let _: &Expected_ng_platform_options_write = &value.write;
+    let _: &Expected_ng_platform_options_configure = &value.configure;
+    let _: &Expected_ng_platform_options_write_packet = &value.write_packet;
 }
 
 const _: unsafe extern "C" fn(*const u8, usize) -> i32 = crate::ng_profile_validate;

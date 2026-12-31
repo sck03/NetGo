@@ -22,6 +22,7 @@ internal class RemoteSessionState(
     val requested: Int, private val control: SiteControl? = null, platform: String = ""
 ) : AutoCloseable {
     val direct get() = control == null
+    private var retryPermissions = requested
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val textInput = RemoteTextInput(scope)
     var keyboardPlatform by mutableStateOf(RemotePlatform.fromName(platform))
@@ -34,6 +35,8 @@ internal class RemoteSessionState(
     var audioUnavailable by mutableStateOf(false)
         private set
     var hasFrame by mutableStateOf(false)
+        private set
+    var inputConfirmed by mutableStateOf(false)
         private set
     private var targetDisplay by mutableStateOf<Long?>(null)
     val switching get() = targetDisplay != null
@@ -117,11 +120,16 @@ internal class RemoteSessionState(
                 viewerMessage.value = "音频设备不可用，继续显示画面"
             }
             session.capabilitiesChanged = {
+                if (it and ClientContract.view != 0) retryPermissions = retryPermissions and it
                 if (it != 0) phase = RemotePhase.CONNECTED
                 capabilities = it
                 transfers.permissions(it)
                 if (it and ClientContract.download == 0) { files = emptyList(); nextAfter = ""; listing = false }
-                if (it and ClientContract.input == 0) { cancelGesture(); textInput.interrupt() }
+                if (it and ClientContract.input == 0) {
+                    inputConfirmed = false
+                    cancelGesture()
+                    textInput.interrupt()
+                }
                 if (it and ClientContract.view == 0) {
                     picture = null; picturePending = false; hasFrame = false; targetDisplay = null
                 }
@@ -175,7 +183,7 @@ internal class RemoteSessionState(
         close()
     }
 
-    fun reconnect() = RemoteSessionState(context, site, host, requested, control, keyboardPlatform.name)
+    fun reconnect() = RemoteSessionState(context, site, host, retryPermissions, control, keyboardPlatform.name)
 
     private fun receive(value: JSONObject) {
         if (value.optBoolean("done") && value.has("path")) {
@@ -184,9 +192,17 @@ internal class RemoteSessionState(
         if (value.has("transfer_id")) { queue.receive(value); return }
         if (closed || finished) return
         if (value.optString("action") == "file.list") listing = false
-        if (value.optString("action") == "video.stats") { videoStats = value.optString("summary"); return }
+        if (value.optString("action") == "video.stats") {
+            val recoveries = value.optLong("recoveries", 0)
+            videoStats = value.optString("summary") + if (recoveries > 0) " · 解码恢复 $recoveries 次" else ""
+            return
+        }
         if (value.optString("action") == "input") {
-            if (value.optString("type") == "text") textInput.receive(value)
+            val type = value.optString("type")
+            if (!inputConfirmed && capabilities and ClientContract.input != 0 && type != "release" &&
+                value.optBoolean("done") && !value.has("error") && !value.optBoolean("ignored") && !value.optBoolean("skipped")
+            ) inputConfirmed = true
+            if (type == "text" && value.has("id")) textInput.receive(value)
             else if (value.has("error") && !value.optBoolean("skipped"))
                 viewerMessage.value = remoteAccessMessage(value.getString("error"))
             return
@@ -232,7 +248,8 @@ internal class RemoteSessionState(
         }
         when {
             text.isNullOrEmpty() -> viewerMessage.value = "本机剪贴板没有文字"
-            '\u0000' in text || text.toByteArray().size > NativeRemote.textLimitNative() ->
+            '\u0000' in text -> viewerMessage.value = remoteAccessMessage("remote_clipboard_invalid")
+            text.toByteArray().size > NativeRemote.textLimitNative() ->
                 viewerMessage.value = remoteAccessMessage("remote_clipboard_too_large")
             else -> remote?.command(JSONObject().put("action", "clipboard.set").put("text", text))
         }

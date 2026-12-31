@@ -6,7 +6,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 
-internal data class DirectRequest(val invite: String = "", val capabilities: Int = ClientContract.all)
+internal data class DirectRequest(
+    val invite: String = "",
+    val capabilities: Int = ClientContract.defaultPermissions,
+    val platform: RemotePlatform = RemotePlatform.WINDOWS
+)
 
 // Activity recreation retains only in-memory operations. Credentials are never
 // written into a Bundle/SavedStateHandle; process death requires a fresh login.
@@ -36,7 +40,8 @@ internal open class ClientViewModel : ViewModel() {
 
     fun recordDirect(session: RemoteSessionState) {
         if (session !== remote || !session.direct || session.phase != RemotePhase.CONNECTED) return
-        val entry = DirectRequest(session.host, session.requested)
+        if (session.capabilities and ClientContract.view == 0) return
+        val entry = DirectRequest(session.host, session.requested and session.capabilities, session.keyboardPlatform)
         recentDirect = listOf(entry) + recentDirect.filterNot { it.invite == entry.invite }.take(4)
     }
     var lastTransfers by mutableStateOf<TransferQueue?>(null)
@@ -54,7 +59,8 @@ internal open class ClientViewModel : ViewModel() {
     fun openDirect(context: Context, request: DirectRequest) {
         if (remote != null || pendingDirect != null || request != directDraft) return
         editDirect(DirectRequest())
-        remote = RemoteSessionState(context.applicationContext, "", request.invite, request.capabilities)
+        remote = RemoteSessionState(context.applicationContext, "", request.invite, request.capabilities,
+            platform = request.platform.name)
     }
 
     fun closeRemote() {

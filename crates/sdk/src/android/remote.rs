@@ -1,5 +1,6 @@
 //! Direct and site viewers use the same authorization, input and playback paths.
 use super::*;
+use crate::remote::ViewerInput;
 use netgo_core::remote::{
     device::Identity,
     engine::{Viewer, ViewerMode},
@@ -22,7 +23,7 @@ struct Callbacks {
     java: Java,
     caps: u32,
     active: AtomicBool,
-    input: InputQueue,
+    input: ViewerInput,
 }
 
 impl Endpoint for Callbacks {
@@ -85,7 +86,7 @@ impl Endpoint for Callbacks {
 
 impl Controller for Callbacks {
     fn event(&self, value: &Value) {
-        if !input::visible_receipt(value) {
+        if !self.input.forward(value) {
             return;
         }
         let _ = self.java.call(|env, object| {
@@ -120,7 +121,7 @@ impl Controller for Callbacks {
             .ok_or(Error::Forbidden)
     }
     fn input(&self) -> &InputQueue {
-        &self.input
+        &self.input.queue
     }
     fn supports_av1(&self) -> bool {
         self.java
@@ -225,7 +226,7 @@ extern "system" fn Java_org_netgo_client_NativeRemote_startNative(
             java: Java::new(env, &object)?,
             caps: caps as u32,
             active: AtomicBool::new(true),
-            input: InputQueue::default(),
+            input: ViewerInput::default(),
         });
         let Ok(viewer) = Viewer::new(callbacks.clone(), mode) else {
             return Ok(0);
@@ -288,7 +289,7 @@ extern "system" fn Java_org_netgo_client_NativeRemote_inputNative(
     data: JByteArray,
 ) -> bool {
     submit(env, id, data, input::BATCH_LIMIT, |session, value| {
-        session.callbacks.input.push(value)
+        session.callbacks.input.queue.push(value)
     })
 }
 #[unsafe(no_mangle)]

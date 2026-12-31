@@ -33,7 +33,7 @@ internal class SiteViewModel : ClientViewModel() {
 
     fun selected(target: DirectoryAccess) = draft?.takeIf { it.target == target }?.host
     fun permissions(target: DirectoryAccess, host: RemoteHost): Int =
-        draft?.takeIf { it.target == target && it.host == host }?.permissions ?: (ClientContract.all and host.capabilities)
+        draft?.takeIf { it.target == target && it.host == host }?.permissions ?: (ClientContract.defaultPermissions and host.capabilities)
 
     fun select(target: DirectoryAccess, host: RemoteHost?, mask: Int? = null) {
         draft = host?.let { Draft(target, it, (mask ?: permissions(target, it)) and it.capabilities) }

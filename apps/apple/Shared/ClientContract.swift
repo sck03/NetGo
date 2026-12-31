@@ -21,6 +21,7 @@ enum ClientContract {
     static let upload: UInt32 = 16
     static let download: UInt32 = 32
     static let all: UInt32 = 63
+    static let defaultPermissions: UInt32 = 3
     static let knownStates: Set<String> = ["connected", "negotiating", "degraded", "configuring", "probing", "recovering", "authenticating", "disconnecting", "disconnected", "failed"]
     static let activeStates: Set<String> = ["connected", "negotiating", "degraded", "configuring", "recovering"]
     static let readyStates: Set<String> = ["connected", "degraded"]

@@ -34,9 +34,10 @@ impl Workspace {
     }
 
     pub(super) fn show_main(&self, cx: &mut Context<Self>) {
-        let _ = self.main_window.update(cx, |_, window, cx| {
+        let _ = self.main_window.update(cx, |_, window, _cx| {
             crate::tray::restore(window);
-            cx.activate(true);
+            #[cfg(not(windows))]
+            _cx.activate(true);
         });
     }
 
@@ -64,9 +65,7 @@ impl Workspace {
                 } else {
                     Page::Settings
                 };
-                if self.page == Page::Settings {
-                    self.refresh_device_settings(cx);
-                }
+                self.refresh_device_settings(cx);
                 self.show_main(cx);
             }
             Command::CopyInvitation => self.copy_invitation(cx),

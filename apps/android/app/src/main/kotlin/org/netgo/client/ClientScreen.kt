@@ -42,7 +42,7 @@ private enum class Destination(val label: String, val icon: Int) {
     }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (session != null) {
-            LaunchedEffect(session, session.phase) { model.recordDirect(session) }
+            LaunchedEffect(session, session.phase, session.capabilities, session.keyboardPlatform) { model.recordDirect(session) }
             key(session) { RemoteScreen(session, picker, onReconnect = { model.reconnectRemote() }, onClose = { model.closeRemote() }) }
         } else BoxWithConstraints(Modifier.safeDrawingPadding().imePadding().fillMaxSize()) {
             val wide = maxWidth >= 700.dp

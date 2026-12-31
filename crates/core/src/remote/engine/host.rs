@@ -36,6 +36,11 @@ impl Drop for SiteRegistration {
 
 impl Host {
     pub fn new(options: Arc<dyn Sharer>, mode: HostMode, directory: String) -> Result<Arc<Self>> {
+        if let HostMode::Direct { endpoint, .. } = &mode
+            && !crate::remote::device::direct_ip(endpoint.ip())
+        {
+            return Err(Error::Invalid("numeric_direct_address_required"));
+        }
         if !capabilities_valid(options.capabilities()) {
             return Err(Error::Invalid("remote_invalid_options"));
         }
@@ -338,13 +343,8 @@ impl Host {
                                 let _ = channels.urgent.try_send(Message {kind:wire::PING, body});
                             }
                             wire::INPUT => {
-                                let value = message.value()?;
-                                if configuration.is_some() && !automatic {
-                                    if !input::valid_batch(&value["events"]) { return Err(Error::Protocol); }
-                                    let receipts: Vec<_> = value["events"].as_array().expect("validated batch").iter()
-                                        .map(input::interrupted).collect();
-                                    channels.send_control(Message::json(wire::INPUT_RESULT, &json!(receipts))?).await?;
-                                } else if let Some(receipts) = inputs.enqueue(value)? {
+                                let packet = input::Packet::decode(&message.body)?;
+                                if let Some(receipts) = inputs.enqueue(packet, configuration.is_some() && !automatic)? {
                                     channels.send_control(Message::json(wire::INPUT_RESULT, &receipts)?).await?;
                                 }
                             }
@@ -353,11 +353,10 @@ impl Host {
                             wire::DECODER_READY if format.codec == Codec::Av1 && message.body == [0] => {
                                 // Stop configuration before replacing its capture owner.
                                 inputs.release();
-                                if let Some(task) = configuration.take() {
-                                    if let Err(error) = task.await.unwrap_or(Err(Error::Cancelled))
-                                        && !automatic {
-                                        channels.send_control(Message::json(wire::SETTINGS, &picture::failure(&error))?).await?;
-                                    }
+                                if let Some(task) = configuration.take()
+                                    && let Err(error) = task.await.unwrap_or(Err(Error::Cancelled))
+                                    && !automatic {
+                                    channels.send_control(Message::json(wire::SETTINGS, &picture::failure(&error))?).await?;
                                 }
                                 let (w, h, fps) = tokio::task::block_in_place(|| {
                                     self.options.close();

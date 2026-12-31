@@ -83,11 +83,10 @@ impl Workspace {
                 }
             }
         };
-        let caps = CAP_VIEW | CAP_INPUT | CAP_UPLOAD | CAP_DOWNLOAD | CAP_CLIPBOARD | CAP_AUDIO;
         match self.runtime.share(
             &address,
             site,
-            caps,
+            CAP_ALL,
             self.site_share && self.unattended,
             self.share_settings,
         ) {
@@ -145,13 +144,21 @@ impl Workspace {
                     .child(choice("仅允许观看", CAP_VIEW, 0))
                     .when(caps != CAP_VIEW, |v| {
                         v.child(choice("本次允许全部", caps, 0))
-                    })
-                    .when(direct, |v| {
-                        v.child(choice("授权 1 天", caps, 1))
-                            .child(choice("授权 7 天", caps, 7))
-                            .child(choice("授权 30 天", caps, 30))
                     }),
             )
+            .when(direct, |v| {
+                v.child(div().text_sm().child(
+                    "无人值守 · 核对设备码后，可在下列期限内允许该设备按上述权限免确认连接。",
+                ))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(choice("信任 1 天", caps, 1))
+                        .child(choice("信任 7 天", caps, 7))
+                        .child(choice("信任 30 天", caps, 30)),
+                )
+            })
     }
 
     fn load_displays(&mut self, cx: &mut Context<Self>) {
@@ -361,11 +368,20 @@ impl Workspace {
                             }),
                     ),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(muted))
-                    .child("直连请求需要逐次确认，已授权的可信设备除外。可在偏好设置中撤销授权。"),
-            )
+            .when(!self.site_share, |page| {
+                let count = self.device_snapshot.devices.len();
+                page.child(self.panel()
+                    .child(h_flex().gap_3()
+                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(format!("无人值守 · {count} 台可信设备")))
+                        .child(Button::new("trusted-settings").label("管理授权与登录恢复").on_click(
+                            cx.listener(|this, _, window, cx| this.navigate(Page::Settings, window, cx)))))
+                    .child(div().text_sm().text_color(rgb(muted)).child(if count == 0 {
+                        "首次连接时选择信任期限。共享开启期间，该设备可在已授权范围内免确认连接。"
+                    } else if self.device_snapshot.resume.is_empty() {
+                        "仅在共享开启时接受连接。重启登录后需手动开启共享。"
+                    } else {
+                        "已开启登录恢复。停止共享会立即断开连接，下次登录仍会恢复。"
+                    })))
+            })
     }
 }

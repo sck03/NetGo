@@ -36,12 +36,14 @@ extension ClientModel {
             if let viewingHost {
                 directory.visited(viewingHost)
                 self.viewingHost = nil
-            } else if let target = viewerTarget, target.source == .direct, recentDirect.first?.invite != target.host || recentDirect.first?.permissions != target.permissions {
-                let entry = DirectRequest(invite: target.host, permissions: target.permissions)
-                recentDirect = [entry] + recentDirect.filter { $0.invite != entry.invite }.prefix(4)
+            }
+            if var target = viewerTarget {
+                target.permissions &= bits
+                viewerTarget = target
             }
         }
         transfers.update(bits)
+        recordDirect()
         if bits & ClientContract.download == 0 { queue.clearFiles() }
         if bits & ClientContract.view == 0 {
             videoStats = ""; picture = nil; picturePending = false; remotePictureSize = .zero
@@ -49,10 +51,21 @@ extension ClientModel {
             muted = false; audioUnavailable = false
         }
         if bits & ClientContract.input == 0 {
+            inputConfirmed = false
             viewer.input.cancelGesture()
             rightClickPending = false
             textInput.interrupt()
         }
+    }
+    func recordDirect() {
+        guard var target = viewerTarget, target.source == .direct, !viewerEnded,
+              remoteCapabilities & ClientContract.view != 0 else { return }
+        target.platform = keyboardPlatform
+        viewerTarget = target
+        let entry = DirectRequest(invite: target.host, permissions: target.permissions, platform: keyboardPlatform)
+        if let recent = recentDirect.first, recent.invite == entry.invite,
+           recent.permissions == entry.permissions, recent.platform == entry.platform { return }
+        recentDirect = [entry] + recentDirect.filter { $0.invite != entry.invite }.prefix(4)
     }
     private func beginViewing(_ target: ViewerTarget) {
         updatePermissions(0)
@@ -72,7 +85,7 @@ extension ClientModel {
             message = "请粘贴完整直连邀请"; return
         }
         beginViewing(.init(source: .direct, site: "", host: value, permissions: directDraft.permissions,
-                           control: nil, direct: directDevice))
+                           control: nil, direct: directDevice, platform: directDraft.platform))
         directDraft = DirectRequest()
     }
     func stopViewer() {
@@ -144,8 +157,17 @@ extension ClientModel {
             return
         }
         guard current else { return }
-        if action == "video.stats" { videoStats = value["summary"] as? String ?? ""; return }
+        if action == "video.stats" {
+            let recoveries = value["recoveries"] as? Int ?? 0
+            videoStats = (value["summary"] as? String ?? "") + (recoveries > 0 ? " · 解码恢复 \(recoveries) 次" : "")
+            return
+        }
         if action == "input" {
+            if !inputConfirmed, remoteCapabilities & ClientContract.input != 0,
+               value["type"] as? String != "release", value["done"] as? Bool == true,
+               value["error"] == nil, value["ignored"] as? Bool != true, value["skipped"] as? Bool != true {
+                inputConfirmed = true
+            }
             if value["type"] as? String == "text", value["id"] != nil { textInput.receive(value) }
             else if let error = value["error"] as? String, value["skipped"] as? Bool != true {
                 viewerMessage = remoteAccessMessage(error)

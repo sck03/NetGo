@@ -1,4 +1,4 @@
-// AGP 9.5 embeds KGP 2.2.10. Keep it aligned with the Compose compiler.
+// Upgrade AGP's built-in Kotlin using the same pinned version as the Compose compiler.
 buildscript {
   dependencies {
     classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:${libs.versions.kotlin.get()}")

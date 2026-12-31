@@ -46,11 +46,11 @@ impl Frames {
     }
     pub fn take(&self) -> Option<Frame> {
         let mut slot = self.pending.lock().ok()?;
+        let frame = slot.frame.take()?;
         if slot.target.is_some() && slot.target != slot.display {
-            slot.frame = None;
+            drop(slot);
             return None;
         }
-        let frame = slot.frame.take()?;
         slot.target = None;
         Some(frame)
     }
@@ -58,26 +58,27 @@ impl Frames {
     /// Retire old pixels and bind the display marker to this decoder only.
     /// A decoder reset on the same stream keeps its display identity.
     pub(super) fn decoder(self: Arc<Self>) -> impl Fn(Frame) {
-        let generation = {
+        let (generation, retired) = {
             let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            slot.frame = None;
             if let Some(id) = slot.marker.take() {
                 slot.display = Some(id);
             }
             slot.generation = slot.generation.wrapping_add(1);
-            slot.generation
+            (slot.generation, slot.frame.take())
         };
+        drop(retired);
         move |frame| {
-            let wake = {
+            // Free superseded pixel buffers outside the handoff lock.
+            let replaced = {
                 let Ok(mut slot) = self.pending.lock() else {
                     return;
                 };
                 if slot.generation != generation {
                     return;
                 }
-                slot.frame.replace(frame).is_none()
+                slot.frame.replace(frame)
             };
-            if wake {
+            if replaced.is_none() {
                 self.changed.send_replace(());
             }
         }

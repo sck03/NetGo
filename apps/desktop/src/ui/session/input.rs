@@ -28,29 +28,42 @@ impl ScrollAccumulator {
 
 impl SessionWindow {
     pub(super) fn release(&mut self) {
-        self.send_input(json!({"type":"release"}));
+        self.ime = None;
+        self.send_input(vec![RemoteInput::Release]);
+        self.reset_input_state();
+    }
+
+    fn reset_input_state(&mut self) {
         self.modifiers = 0;
         self.pressed.clear();
         self.buttons = 0;
         self.pointer = None;
         self.scroll = ScrollAccumulator::default();
     }
-    pub(super) fn send_input(&self, event: Value) -> bool {
+
+    pub(super) fn send_input(&mut self, events: Vec<RemoteInput>) -> bool {
         let Some(job) = self.session.upgrade() else {
             return false;
         };
         if job.state.borrow().capabilities & CAP_INPUT == 0
-            || (event["type"] != "release" && (job.frames.switching() || self.image.is_none()))
+            || (events != [RemoteInput::Release]
+                && (job.frames.switching() || self.image.is_none()))
         {
             return false;
         }
-        if let Err(err) = job.input.push(event) {
-            job.report_input_error(err);
+        let kind = events.last().map_or("input", RemoteInput::kind);
+        let has_up = events.iter().any(RemoteInput::is_up);
+        if let Err(err) = job.input.submit(events) {
+            // The queue replaces the rejected up with a release of all held input.
+            if has_up {
+                self.reset_input_state();
+            }
+            job.report_input_error(kind, err);
             return false;
         }
         true
     }
-    pub(super) fn modifier_events(&self, keys: &Modifiers) -> (u32, Vec<Value>) {
+    pub(super) fn modifier_events(&self, keys: &Modifiers) -> (u32, Vec<RemoteInput>) {
         let mut current = 0u32;
         let mut events = Vec::new();
         // GPUI exposes aggregate modifiers. Use explicit left-side VKs and
@@ -65,16 +78,18 @@ impl SessionWindow {
                 current |= bit;
             }
             if (self.modifiers & bit != 0) != pressed {
-                events.push(
-                    json!({"type":"key","code":code,"down":pressed,"extended":netgo_domain::input::EXTENDED_KEYS.contains(&code)}),
-                );
+                events.push(RemoteInput::Key {
+                    code: code as u8,
+                    down: pressed,
+                    extended: netgo_domain::input::EXTENDED_KEYS.contains(&code),
+                });
             }
         }
         (current, events)
     }
     pub(super) fn modifiers(&mut self, keys: &Modifiers) {
         let (current, events) = self.modifier_events(keys);
-        if !events.is_empty() && self.send_input(events.into()) {
+        if !events.is_empty() && self.send_input(events) {
             self.modifiers = current;
         }
     }
@@ -91,13 +106,17 @@ impl SessionWindow {
         let mut modifiers = event.modifiers;
         modifiers.shift |= down && keys::unshifted(&event.key).is_some();
         let (current, mut events) = self.modifier_events(&modifiers);
-        let key = json!({"type":"key","code":code,"down":down,"extended":extended});
+        let key = RemoteInput::Key {
+            code: code as u8,
+            down,
+            extended,
+        };
         if down {
             events.push(key);
         } else {
             events.insert(0, key);
         }
-        if self.send_input(events.into()) {
+        if self.send_input(events) {
             self.modifiers = current;
             if down {
                 self.pressed.insert((code, extended));
@@ -105,38 +124,8 @@ impl SessionWindow {
         }
         true
     }
-    pub(super) fn coordinates(&self, position: Point<Pixels>) -> Option<(u32, u32)> {
-        let (w, h) = self.frame_size;
-        if w == 0 || h == 0 {
-            return None;
-        }
-        let bounds = *self.viewport.lock().ok()?;
-        let width: f32 = bounds.size.width.into();
-        let height: f32 = bounds.size.height.into();
-        let x: f32 = (position.x - bounds.origin.x).into();
-        let y: f32 = (position.y - bounds.origin.y).into();
-        let scale = (width / w as f32).min(height / h as f32);
-        let shown = (w as f32 * scale, h as f32 * scale);
-        let offset = ((width - shown.0) / 2., (height - shown.1) / 2.);
-        if !scale.is_finite()
-            || scale <= 0.
-            || !x.is_finite()
-            || !y.is_finite()
-            || (self.buttons == 0
-                && (x < offset.0
-                    || y < offset.1
-                    || x > offset.0 + shown.0
-                    || y > offset.1 + shown.1))
-        {
-            return None;
-        }
-        let normalized_x = ((x - offset.0) / shown.0 * 65535.)
-            .round()
-            .clamp(0., 65535.) as u32;
-        let normalized_y = ((y - offset.1) / shown.1 * 65535.)
-            .round()
-            .clamp(0., 65535.) as u32;
-        Some((normalized_x, normalized_y))
+    pub(super) fn coordinates(&self, position: Point<Pixels>) -> Option<(u16, u16)> {
+        self.viewport.map(position, self.buttons != 0)
     }
 
     fn send_text(&mut self, cx: &mut Context<Self>) {
@@ -151,8 +140,7 @@ impl SessionWindow {
         }
         let submitted = self.text.read(cx).value().to_string();
         let id = self.text_sequence.wrapping_add(1).max(1);
-        let event = json!({"type":"text", "text":submitted, "id":id});
-        if !netgo_core::remote::input::valid(&event) {
+        if !netgo_core::remote::input::valid_text(&submitted) {
             let limit = netgo_core::remote::input::TEXT_LIMIT;
             self.with_owner(cx, |owner, cx| {
                 owner.message = format!("请发送 1 至 {limit} 字节的有效文字");
@@ -160,8 +148,12 @@ impl SessionWindow {
             });
             return;
         }
-        if let Err(error) = job.input.push(event) {
-            job.report_input_error(error);
+        let event = RemoteInput::Text {
+            text: submitted.as_str().into(),
+            id: Some(id),
+        };
+        if let Err(error) = job.input.submit(vec![event]) {
+            job.report_input_error("text", error);
             return;
         }
         self.text_sequence = id;
@@ -248,6 +240,9 @@ impl SessionWindow {
                                     Some(text) if text.len() > TEXT_LIMIT => {
                                         owner.message = human("remote_clipboard_too_large")
                                     }
+                                    Some(text) if !text.is_empty() => {
+                                        owner.message = human("remote_clipboard_invalid")
+                                    }
                                     _ => owner.message = "本机剪贴板没有可发送的文字".into(),
                                 }
                                 cx.notify();
@@ -264,6 +259,26 @@ impl SessionWindow {
                         })),
                 )
             })
+    }
+}
+
+impl Workspace {
+    pub(in crate::ui) fn confirm_text(&self, event: &Value, cx: &mut Context<Self>) -> bool {
+        let (Some(id), Some((handle, view))) = (event["id"].as_u64(), &self.viewer_window) else {
+            return false;
+        };
+        let success = event["error"].is_null();
+        let processed = event["processed"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok());
+        handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.confirm_text(id, success, processed, window, cx)
+                })
+                .unwrap_or(false)
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -292,25 +307,5 @@ mod scroll_tests {
         assert_eq!(scroll.take(0., true), 0);
         assert_eq!(scroll.take(f32::NAN, false), 0);
         assert_eq!(scroll.take(0., false), 0);
-    }
-}
-
-impl Workspace {
-    pub(in crate::ui) fn confirm_text(&self, event: &Value, cx: &mut Context<Self>) -> bool {
-        let (Some(id), Some((handle, view))) = (event["id"].as_u64(), &self.viewer_window) else {
-            return false;
-        };
-        let success = event["error"].is_null();
-        let processed = event["processed"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok());
-        handle
-            .update(cx, |_, window, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.confirm_text(id, success, processed, window, cx)
-                })
-                .unwrap_or(false)
-            })
-            .unwrap_or(false)
     }
 }

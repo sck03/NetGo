@@ -232,8 +232,9 @@ impl Host {
                     return Err(Error::Forbidden);
                 }
                 let mut expires = 0i64;
+                let peer = crypto::encode(&connection.peer);
                 let caps = self.confirm(
-                    &crypto::encode(&connection.peer),
+                    &peer,
                     offered,
                     crate::clock::millis() + 30_000,
                     Some(&mut expires),
@@ -242,11 +243,16 @@ impl Host {
                 let deadline = if expires == 0 {
                     u64::MAX
                 } else {
-                    let remaining = expires.saturating_sub(now().timestamp());
-                    if remaining <= 0 || remaining > 30 * 86400 {
+                    if let Some(device) = self.options.direct_device() {
+                        device.track_grant(&peer, caps, expires, &gate.stop)?;
+                    }
+                    let remaining = expires
+                        .saturating_mul(1000)
+                        .saturating_sub(now().timestamp_millis());
+                    if remaining <= 0 || remaining > 30 * 86400 * 1000 {
                         return Err(Error::Forbidden);
                     }
-                    crate::clock::millis() + remaining as u64 * 1000
+                    crate::clock::millis() + remaining as u64
                 };
                 gate.set(caps, deadline);
             }

@@ -121,6 +121,16 @@ impl Tray {
     }
 }
 
+#[cfg(windows)]
+fn native_window(window: &gpui_kit::Window) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(raw) => Some(HWND(raw.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
 pub fn hide(window: &gpui_kit::Window, available: bool) {
     #[cfg(target_os = "macos")]
     if available && let Some(native) = cocoa_window(window) {
@@ -128,21 +138,13 @@ pub fn hide(window: &gpui_kit::Window, available: bool) {
         return;
     }
     #[cfg(windows)]
-    if available {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::{
-            Foundation::HWND,
-            UI::WindowsAndMessaging::{SW_HIDE, ShowWindow},
-        };
-        if let Ok(handle) = HasWindowHandle::window_handle(window)
-            && let RawWindowHandle::Win32(raw) = handle.as_raw()
-        {
-            // SAFETY: this handle is borrowed from the live main window on its UI thread.
-            unsafe {
-                let _ = ShowWindow(HWND(raw.hwnd.get() as *mut _), SW_HIDE);
-            }
-            return;
+    if available && let Some(hwnd) = native_window(window) {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+        // SAFETY: the window is borrowed on its owning UI thread.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
         }
+        return;
     }
     let _ = available;
     // Keep a taskbar/dock recovery path when the desktop has no tray host.
@@ -156,21 +158,23 @@ pub fn restore(window: &gpui_kit::Window) {
         native.makeKeyAndOrderFront(None);
     }
     #[cfg(windows)]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::{
-            Foundation::HWND,
-            UI::WindowsAndMessaging::{SW_RESTORE, ShowWindow},
+    if let Some(hwnd) = native_window(window) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
         };
-        if let Ok(handle) = HasWindowHandle::window_handle(window)
-            && let RawWindowHandle::Win32(raw) = handle.as_raw()
-        {
-            // SAFETY: this handle is borrowed from the live main window on its UI thread.
-            unsafe {
-                let _ = ShowWindow(HWND(raw.hwnd.get() as *mut _), SW_RESTORE);
+        // GPUI simulates an Alt tap on Windows activation. Respect normal
+        // foreground rules so a viewer never forwards a synthetic key.
+        // SAFETY: the window is borrowed on its owning UI thread.
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
             }
+            let _ = SetForegroundWindow(hwnd);
         }
     }
+    #[cfg(not(windows))]
     window.activate_window();
 }
 

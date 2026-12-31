@@ -17,6 +17,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
@@ -61,12 +64,13 @@ import org.json.JSONObject
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF111827))
         .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
         val wide = maxWidth >= 700.dp || maxWidth > maxHeight * 1.3f
+        val compact = maxWidth < 420.dp
         if (!state.finished) RemoteStage(state, Modifier.fillMaxSize(), !toolsOpen && !keyboardOpen && !confirmingEnd && !helpOpen, viewportRevision)
         if (!keyboardOpen && (actionsVisible || toolsOpen || state.finished || state.phase == RemotePhase.CONNECTING)) Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max = 600.dp),
             shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp,
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 12.dp)) {
             Column(Modifier.weight(1f, fill = false)) {
                 val label = when (state.phase) {
                     RemotePhase.CONNECTING -> if (state.direct) "正在连接 · 独立直连" else "正在连接 · 站点连接"
@@ -75,18 +79,31 @@ import org.json.JSONObject
                         !state.hasFrame -> "等待首帧"
                         state.rightClickPending -> "轻点画面发送右键"
                         state.capabilities and ClientContract.input == 0 -> "仅观看 · 未授权键鼠"
-                        toolsOpen || confirmingEnd || helpOpen -> "键鼠已授权 · 画面输入暂停"
-                        state.trackpad -> "键鼠已授权 · 触控板"
-                        else -> "键鼠已授权 · 直接触控"
+                        toolsOpen || confirmingEnd || helpOpen -> "画面输入已暂停"
+                        else -> {
+                            val feedback = if (state.inputConfirmed) "已收到回执" else "键鼠已授权"
+                            val mode = if (state.trackpad) "触控板" else "直接触控"
+                            "$feedback · $mode"
+                        }
                     }
                     RemotePhase.ENDED -> "远程会话已结束"
                     RemotePhase.FAILED -> "远程会话异常结束"
                 }
-                Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!state.finished) {
-                TextButton(onClick = { state.releaseInput(); actionsVisible = !actionsVisible }) { Text(if (actionsVisible) "隐藏工具" else "显示工具") }
-                TextButton(onClick = { state.releaseInput(); toolsOpen = !toolsOpen }) { Text(if (toolsOpen) "完成" else "控制中心") }
+                val toggleLabel = if (actionsVisible) "隐藏工具" else "显示工具"
+                val controlLabel = if (toolsOpen) "完成" else "控制中心"
+                TextButton(modifier = Modifier.semantics { contentDescription = toggleLabel }, onClick = {
+                    state.releaseInput()
+                    toolsOpen = false
+                    actionsVisible = !actionsVisible
+                }) { Text(if (!compact) toggleLabel else if (actionsVisible) "隐藏" else "显示") }
+                TextButton(modifier = Modifier.semantics { contentDescription = controlLabel },
+                    onClick = { state.releaseInput(); toolsOpen = !toolsOpen }) {
+                    Text(if (compact && !toolsOpen) "控制" else controlLabel)
+                }
             }
             if (state.finished) Button(onClick = onClose) { Text("返回") }
         }
@@ -155,7 +172,7 @@ import org.json.JSONObject
                 update = {
                     it.setTrackpad(state.trackpad)
                     it.setSensitivity(state.inputPreferences.pointerSensitivity, state.inputPreferences.scrollSensitivity)
-                it.setInputEnabled(interactive && !state.switching && state.hasFrame)
+                    it.setInputEnabled(interactive && !state.switching && state.hasFrame)
                     it.resetViewport(viewportRevision)
                 })
         }

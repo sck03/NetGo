@@ -56,7 +56,7 @@ struct RemoteSessionView: View {
                 let side = proxy.size.width >= 700 || proxy.size.width > proxy.size.height * 1.3
                 if panel != .keyboard {
                     if actionsVisible || panel != nil || model.viewerEnded || model.remoteCapabilities == 0 {
-                        header.frame(maxWidth: .infinity, alignment: .top).padding(8)
+                        header(compact: proxy.size.width < 420).frame(maxWidth: .infinity, alignment: .top).padding(8)
                     } else {
                         Button {
                             model.releaseInput()
@@ -126,17 +126,21 @@ struct RemoteSessionView: View {
     private func open(_ value: Panel?) { model.releaseInput(); panel = value }
     private func fit() { model.releaseInput(); zoom = 1 }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            Label(status, systemImage: "display").font(.subheadline).lineLimit(1)
+    private func header(compact: Bool) -> some View {
+        HStack(spacing: compact ? 6 : 12) {
+            Label(status, systemImage: "display").font(.subheadline).lineLimit(1).minimumScaleFactor(0.85)
             if model.viewerEnded {
                 Button("返回设备") { model.stopViewer() }
             } else {
-                Button(actionsVisible ? "隐藏工具" : "显示工具") {
-                    model.releaseInput()
+                let toggleLabel = actionsVisible ? "隐藏工具" : "显示工具"
+                let controlLabel = panel == .controls ? "完成" : "控制中心"
+                Button(compact ? (actionsVisible ? "隐藏" : "显示") : toggleLabel) {
+                    open(nil)
                     actionsVisible.toggle()
                 }
-                Button(panel == .controls ? "完成" : "控制中心") { open(panel == .controls ? nil : .controls) }
+                .frame(minWidth: 44, minHeight: 44).accessibilityLabel(Text(toggleLabel))
+                Button(compact && panel != .controls ? "控制" : controlLabel) { open(panel == .controls ? nil : .controls) }
+                    .frame(minWidth: 44, minHeight: 44).accessibilityLabel(Text(controlLabel))
             }
         }.padding(.horizontal, 12).frame(minHeight: 44)
             .background(.regularMaterial, in: Capsule())
@@ -149,8 +153,9 @@ struct RemoteSessionView: View {
         if !model.hasFrame { return "等待首帧" }
         if model.rightClickPending { return "轻点画面发送右键" }
         if !input { return "仅观看 · 未授权键鼠" }
-        if panel != nil || confirmingEnd || showingGestureHelp { return "键鼠已授权 · 画面输入暂停" }
-        return trackpad ? "键鼠已授权 · 触控板" : "键鼠已授权 · 直接触控"
+        if panel != nil || confirmingEnd || showingGestureHelp { return "画面输入已暂停" }
+        let feedback = model.inputConfirmed ? "已收到回执" : "键鼠已授权"
+        return feedback + (trackpad ? " · 触控板" : " · 直接触控")
     }
 
     private var stage: some View {

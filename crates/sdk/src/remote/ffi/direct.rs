@@ -200,6 +200,7 @@ pub unsafe extern "C" fn ng_direct_device_remember(
         device
             .device
             .remember(&unsafe { string(peer) }?, caps, days)
+            .map(|_| ())
     })();
     if result.is_ok() { 0 } else { -2 }
 }

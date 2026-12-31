@@ -27,7 +27,10 @@ struct RemoteKeyboardTools: View {
                 }
             }
         }
-        .onChange(of: model.keyboardPlatform) { _, _ in model.releaseInput() }
+        .onChange(of: model.keyboardPlatform) { _, _ in
+            model.releaseInput()
+            model.recordDirect()
+        }
     }
 
     private func click(_ button: Int) {

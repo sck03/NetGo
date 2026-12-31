@@ -22,7 +22,7 @@ netgo-core.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 libaom-sys = "0.18.1"
-yuv = "0.8.23"
+yuv = "0.8.24"
 
 [target.'cfg(windows)'.dependencies]
 fast_image_resize = { version = "6.2.0", features = ["only_u8x4"] }
@@ -47,7 +47,7 @@ gstreamer-app = { version = "0.25.2", features = ["v1_24"] }
 gstreamer-video = { version = "0.25.4", features = ["v1_24"] }
 x11rb = { version = "0.14.0", features = ["randr", "xtest", "xkb"] }
 xkeysym = "0.2.1"
-zbus = { version = "6.9.0", default-features = false, features = ["default-rt"] }
+zbus = { version = "6.11.1", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"

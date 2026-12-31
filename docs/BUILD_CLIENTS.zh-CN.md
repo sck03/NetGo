@@ -1,6 +1,8 @@
 # 构建
 
-使用 Rust 1.101.0、Node 26.15.1 和 Python 3.11 以上。直接依赖按各自的稳定发行版选取，Cargo.lock 与 package-lock.json 固定解析结果。Vue 类型检查保留 TypeScript 6.0.3。vue-tsc 3.4.5 仍要加载 `typescript/lib/tsc`，TypeScript 7.1.2 已不再导出该入口。GPUI 上游选择的传递依赖随稳定版锁定。
+使用 Rust 1.101.0、Node 26.15.1 和 Python 3.11 以上。直接依赖按各自的稳定发行版选取，Cargo.lock 与 package-lock.json 固定解析结果。本轮已核对官方 npm latest，Vue 3.5.48、Vite 8.4.6、plugin-vue 6.1.2 与 vue-tsc 3.4.5 已是对应的最新稳定版。Vue 类型检查保留当前兼容的 TypeScript 6.0.3。实装 TypeScript 7.1.2 后，vue-tsc 因加载不再导出的 `typescript/lib/tsc` 而失败，已恢复兼容版本并验证生产构建。GPUI 上游选择的传递依赖随稳定版锁定。
+
+2026-12-31 核对 crates.io 后，将 serde_json、thiserror、reqwest、hyper-util、yuv 和 zbus 分别升级至 1.0.158、2.0.28、0.13.6、0.1.23、0.8.24 和 6.11.1。`route_manager` 保留 0.2.18，0.2.19 会引入 `netlink-packet-route 1.0.0-rc3`，本轮升级未新增预发布依赖。libaom-sys 0.18.1 及其 libaom 3.15.3 已是本轮核验的最新稳定版。
 
 Windows 先将 MSYS2 UCRT64 的 GCC、CMake 和 Ninja 加入当前进程 PATH，准备 Git for Windows 的 Perl。通过仓库脚本执行以下命令。
 
@@ -9,7 +11,7 @@ Windows 先将 MSYS2 UCRT64 的 GCC、CMake 和 Ninja 加入当前进程 PATH，
 .\scripts\run-local.ps1 python -B scripts/build-rust.py --target windows
 ```
 
-使用 GNU Rust 宿主工具链和 target、官方 Wintun 0.14.1 签名 DLL、Microsoft SDK FXC。仅向 MSVC 宿主安装 GNU target 会导致 GPUI 的资源编译格式不匹配；使用 `1.101.0-x86_64-pc-windows-gnu` 工具链。FXC 可通过 `GPUI_FXC_PATH` 指向项目内 `.tools/windows-sdk/fxc.exe`；其 DLL 从 SDK 同一 bin 目录提取。准备脚本下载 NASM 3.02 与 Wintun，核验归档校验和。外部下载 TLS 验证失败时保留错误，使用已经校验的项目内官方归档，不关闭 TLS 验证。
+使用 GNU Rust 宿主工具链和 target、官方 Wintun 0.14.1 签名 DLL、Microsoft SDK FXC。仅向 MSVC 宿主安装 GNU target 会导致 GPUI 的资源编译格式不匹配，使用 `1.101.0-x86_64-pc-windows-gnu` 工具链。FXC 可通过 `GPUI_FXC_PATH` 指向项目内 `.tools/windows-sdk/fxc.exe`，其 DLL 从 SDK 同一 bin 目录提取。准备脚本下载 NASM 3.02、Wintun 与 Microsoft.Windows.SDK.CPP 10.0.28000.3231，流式核验归档校验和，SDK 使用官方 NuGet SHA512。SDK 缓存归档包含版本号，仅在安装的 `version.txt`、FXC 和所需 DLL 均匹配时复用，避免升级后继续使用旧缓存。下载证书验证失败时保留实际错误，使用已经校验的项目内官方归档，不关闭 TLS 验证。
 
 Linux 站点和 VPS 在对应架构的主机上构建，需要 musl-tools、C/C++ 编译器、CMake、Ninja、Python 和对应 Rust musl target。仅站点构建需要 Node 来打包 Web。Linux 桌面使用 glibc、XCB、xkbcommon、Wayland、Vulkan、fontconfig 与 GStreamer 1.24 以上的开发包。Ubuntu 24.04 的软件包清单见 [CI](../.github/workflows/rust.yml)。
 
@@ -68,13 +70,15 @@ Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good
 
 `BUILDINFO.json` 记录 Git 提交、目标、版本、架构和后端。`protocol`、`schema`、`remote_wire_version` 由 [build_config.py](../scripts/build_config.py) 读取 [Rust 版本常量](../crates/domain/src/lib.rs)。打包需要可解析的 Git HEAD。`SHA256SUMS` 覆盖同目录发布内容。两者位于桌面和服务端压缩包内，macOS 位于应用的 Contents/Resources 目录，移动版与 APK 或应用压缩包同级。Android 仅收集 full 和 remote 各一个 release APK。构建任务的产物可在 [GitHub Actions](https://github.com/sck03/NetGo/actions/workflows/rust.yml) 里按提交下载。
 
+Windows CI 在上传前运行 `python -B scripts/verify-windows-packages.py --version <版本> --commit <提交>`，核对两版 ZIP 的 CRC、文件清单、SHA256、版本与提交、AMD64 PE 格式及两版共用的桌面程序。独立版不得混入网络代理或 Wintun。校验失败会阻止上传，文件校验仍不能代替程序启动和系统权限测试。
+
 `--version` 或 `NETGO_VERSION` 选择的完整 SemVer 通过进程内 `NETGO_BUILD_VERSION` 编入 Rust 应用，和发布清单、原生应用版本保持一致。直接使用 Cargo 时默认采用 workspace 版本。Apple 的 `CFBundleShortVersionString` 只写入三段数字，预发布及构建标识保存在 `NetGoBuildVersion` 中。Android 和 iOS 在独立暂存目录收集本次产物并生成清单，全部成功后替换对应发行目录；中途失败保留上一组有效产物。只构建一个 iOS SDK 时，清单不会包含上次构建的另一个 SDK 或旧版本。
 
 原生依赖下载先写入项目内的临时目录，完整取得后才发布到缓存路径。网络中断不会留下被下次运行误认为完整归档的文件。下载仍执行系统 TLS 校验及已有归档校验和检查。
 
 ## 更新跨端契约
 
-修改 Rust 公共模型、权限常量、连接状态样本 `tests/contracts/connection.json`、共享文案或 `assets/i18n/remote-shortcuts.json` 后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、桌面的 `ui/session/shortcuts.rs`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。管理台组合视图由 Rust service 生成模型。客户端 ABI 6 需要输入队列句柄，主机 ABI 7 提供忽略结果。直连地址解析需要本机身份。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。修改公开 C 头文件后另运行 `python -B scripts/native_contracts.py`，更新 SDK 内随 Rust 编译执行的函数签名、字段类型、大小、对齐与偏移断言。CI 检查生成物，不会代为更新文件。
+修改 Rust 公共模型、权限常量、默认连接权限 `DEFAULT_REMOTE_CAPS`、连接状态样本 `tests/contracts/connection.json`、共享文案或 `assets/i18n/remote-shortcuts.json` 后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、桌面的 `ui/session/shortcuts.rs`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。管理台组合视图由 Rust service 生成模型。客户端 ABI 6 需要输入队列句柄，主机 ABI 7 提供忽略结果。直连地址解析需要本机身份。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。修改公开 C 头文件后另运行 `python -B scripts/native_contracts.py`，更新 SDK 内随 Rust 编译执行的函数签名、字段类型、大小、对齐与偏移断言，包含类型别名的断言由生成器维护。CI 检查生成物，不会代为更新文件。
 
 ## 定向验证与清理
 
@@ -145,4 +149,20 @@ cargo run --locked -p netgo-core --example remote-input-probe -- run (Join-Path 
 
 两端都应成功。控制端 `controller/controller-result.json` 应含 12 条成功输入回执并收到视频，`native-result.json` 记录的是 Windows 测试窗口的 12 个实际事件。统一释放没有独立回执，窗口在确认 Shift 已松开之后才接受后续 F23。仅有授权或成功回执不足以判断系统已收到输入。
 
-GPUI 观看窗口在独立 Windows 测试桌面另行验证。运行 `cargo test --locked -j 1 -p netgo-desktop --bin netgo-desktop -- --ignored --exact ui::loopback::gpui_loopback --nocapture --test-threads=1`，确认首帧包含有效像素，窗口在 5 秒内取用多帧且测试程序正常退出。该测试不会向真实桌面发送按键。覆盖范围与限制见[验证记录](RUST_REWRITE.zh-CN.md)。
+GPUI 观看窗口在独立 Windows 测试桌面另行验证。加载项目环境后运行 `cargo test --locked -j 1 -p netgo-desktop --bin netgo-desktop -- --ignored --exact ui::loopback::gpui_loopback --nocapture --test-threads=1`。夹具使用本机直连、独立测试身份和仅本次授权，确认首帧有效像素与持续取帧。通过真实窗口的 GPUI 事件分发，逐阶段核对黑边拒绝输入、缩放后坐标、点击、拖动与越界释放、双轴滚轮、A、Tab、Shift+Tab、Ctrl+C、焦点丢失与恢复、中文预编辑不外发、确认文字只发一次及陈旧输入法回调拒绝，并核对被控输入适配器事件顺序和回执。
+
+需要向本地观看窗口提供鼠标和键盘事件时，在同一个独立桌面设置以下进程变量再运行测试。观看窗口就绪后的 12 秒内点击画面中心，按下并松开 A 和 Tab。测试仍由 GPUI 提交中文。
+
+```powershell
+. ./scripts/project-environment.ps1
+$env:NETGO_TEST_NATIVE_INPUT = '1'
+try {
+    cargo test --locked -j 1 -p netgo-desktop --bin netgo-desktop -- --ignored --exact ui::loopback::gpui_loopback --nocapture --test-threads=1
+} finally {
+    Remove-Item Env:NETGO_TEST_NATIVE_INPUT -ErrorAction SilentlyContinue
+}
+```
+
+两个 GPUI 模式的被控端均使用记录事件的输入适配器，避免同一桌面反复注入。因此它们验证本地观看窗口到被控适配器的链路，远端操作系统的实际注入需另外使用双机探针验证。覆盖范围与限制见[验证记录](RUST_REWRITE.zh-CN.md)。
+
+发布版队列和像素缓冲基准使用 [tests/performance/run.ps1](../tests/performance/run.ps1)，默认保存三次测量、编译器与机器信息、源码和可执行文件哈希。它使用生产输入队列和桌面帧缓存，检查背压、移动合并和旧帧替换，记录操作延迟分位数、进程 CPU 与 RSS。测量范围及比较条件见[基准说明](../tests/performance/README.md)，队列耗时不能代替实际画面帧时间、端到端键鼠延迟或移动功耗。

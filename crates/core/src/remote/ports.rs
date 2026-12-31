@@ -50,6 +50,11 @@ pub trait Controller: Endpoint {
 }
 
 pub trait Sharer: Endpoint {
+    /// When the Rust registry owns a timed grant, bind revocation to that
+    /// session's gate without tearing down the listener or other peer grants.
+    fn direct_device(&self) -> Option<&super::device::Device> {
+        None
+    }
     fn unattended(&self) -> bool;
     fn consent(&self, peer: &str, caps: u32, remaining_ms: u32, expires: Option<&mut i64>) -> u32;
     fn prefer_av1(&self) -> bool;

@@ -81,7 +81,9 @@ async fn endpoint(address: &str) -> (String, tokio::task::JoinHandle<()>) {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0; 4096];
-            stream.read(&mut request).await.unwrap();
+            if stream.read(&mut request).await.unwrap() == 0 {
+                continue;
+            }
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .await

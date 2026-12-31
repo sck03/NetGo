@@ -30,7 +30,9 @@ struct ClientDevices: View {
     private var invitation: Binding<String> {
         Binding(get: { model.directDraft.invite }, set: { text in
             let value = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(129))
-            if value != model.directDraft.invite { model.directDraft = .init(invite: value) }
+            if value != model.directDraft.invite {
+                model.directDraft = model.recentDirect.first { $0.invite == value } ?? .init(invite: value)
+            }
         })
     }
 

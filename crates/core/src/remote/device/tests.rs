@@ -33,6 +33,23 @@ impl DeviceStore for Storage {
 fn invitations_reject_self_malformed_and_oversize_before_connecting() {
     let local = Identity::new([1; 32]);
     let peer = Identity::new([2; 32]);
+    for invalid in [
+        "0.0.0.0",
+        "::",
+        "::ffff:0.0.0.0",
+        "255.255.255.255",
+        "224.0.0.1",
+        "ff02::1",
+    ] {
+        assert!(invitation(&peer, invalid, 29991, "").is_err());
+        assert!(invitation(&peer, "192.0.2.1", 29991, &format!("{invalid}@29991")).is_err());
+        let value = invitation(&peer, "192.0.2.1", 29991, "").unwrap();
+        assert!(
+            local
+                .destination(&value.replace("192.0.2.1", invalid))
+                .is_err()
+        );
+    }
     for ip in ["192.0.2.1", "2001:db8::1"] {
         let value = invitation(&peer, ip, 29991, "").unwrap();
         let (endpoint, key) = local.destination(&value).unwrap();
@@ -68,7 +85,7 @@ fn failed_grant_or_resume_updates_restore_memory_storage_and_startup() {
     storage.fail_write.store(true, Ordering::SeqCst);
     assert!(device.resume("127.0.0.1", "").is_err());
     assert!(!storage.startup.load(Ordering::SeqCst));
-    assert_eq!(device.snapshot().unwrap()["resume"], "");
+    assert_eq!(device.snapshot().unwrap().resume, "");
     assert_eq!(*storage.bytes.lock().unwrap(), before);
 
     storage.fail_write.store(false, Ordering::SeqCst);
@@ -80,9 +97,9 @@ fn failed_grant_or_resume_updates_restore_memory_storage_and_startup() {
     assert!(device.remember(&crypto::encode(&[3; 32]), 1, 1).is_err());
     assert!(storage.startup.load(Ordering::SeqCst));
     let snapshot = device.snapshot().unwrap();
-    assert_eq!(snapshot["resume"], "127.0.0.1");
-    assert_eq!(snapshot["devices"].as_object().unwrap().len(), 1);
-    assert!(snapshot["devices"].get(&code).is_some());
+    assert_eq!(snapshot.resume, "127.0.0.1");
+    assert_eq!(snapshot.devices.len(), 1);
+    assert!(snapshot.devices.contains_key(&code));
     assert_eq!(*storage.bytes.lock().unwrap(), before);
 
     storage.fail_write.store(false, Ordering::SeqCst);
@@ -93,10 +110,44 @@ fn failed_grant_or_resume_updates_restore_memory_storage_and_startup() {
     storage.fail_startup.store(false, Ordering::SeqCst);
     device.revoke(&code).unwrap();
     assert!(!storage.startup.load(Ordering::SeqCst));
-    assert!(
-        device.snapshot().unwrap()["devices"]
-            .as_object()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(device.snapshot().unwrap().devices.is_empty());
+}
+
+#[test]
+fn trusted_peers_revoke_and_expire_independently() {
+    use netgo_domain::{CAP_INPUT, CAP_VIEW};
+    let storage = Arc::new(Storage::default());
+    let device = Device::new(storage.clone()).unwrap();
+    let a = crypto::encode(&[2; 32]);
+    let b = crypto::encode(&[3; 32]);
+    let control = CAP_VIEW | CAP_INPUT;
+    assert!(device.resume(AUTO_ADDRESS, "").is_err());
+    let expires = device.remember(&a, CAP_VIEW, 30).unwrap();
+    assert!(device.resume(AUTO_ADDRESS, "192.0.2.1@29991").is_err());
+    device.resume(AUTO_ADDRESS, "").unwrap();
+    device.remember(&b, control, 1).unwrap();
+    let state = device.snapshot().unwrap();
+    assert_eq!(state.resume, AUTO_ADDRESS);
+    let stop_a = Arc::new(CancellationToken::new());
+    let stop_b = Arc::new(CancellationToken::new());
+    assert_eq!(state.devices[&a].expires, expires);
+    assert!(device.track_grant(&a, control, expires, &stop_a).is_err());
+    device.track_grant(&a, CAP_VIEW, expires, &stop_a).unwrap();
+    device
+        .track_grant(&b, CAP_VIEW, state.devices[&b].expires, &stop_b)
+        .unwrap();
+    storage.fail_write.store(true, Ordering::SeqCst);
+    assert!(device.revoke(&a).is_err());
+    assert!(!stop_a.is_cancelled());
+    storage.fail_write.store(false, Ordering::SeqCst);
+    device.revoke(&a).unwrap();
+    assert!(stop_a.is_cancelled());
+    assert!(device.track_grant(&a, CAP_VIEW, expires, &stop_a).is_err());
+    assert!(!stop_b.is_cancelled());
+    assert!(storage.startup.load(Ordering::SeqCst));
+    assert_eq!(device.snapshot().unwrap().resume, AUTO_ADDRESS);
+    assert!(device.expire(state.devices[&b].expires).unwrap());
+    assert!(stop_b.is_cancelled());
+    assert!(!storage.startup.load(Ordering::SeqCst));
+    assert!(device.snapshot().unwrap().resume.is_empty());
 }

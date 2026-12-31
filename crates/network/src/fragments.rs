@@ -30,8 +30,10 @@ pub(super) struct Fragments {
 
 fn checksum(header: &[u8]) -> u16 {
     let mut sum: u32 = header
-        .chunks_exact(2)
-        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]) as u32)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u32::from(u16::from_be_bytes(pair)))
         .sum();
     while sum >> 16 != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
@@ -166,7 +168,7 @@ mod tests {
         let length = packet.len() as u16;
         packet[2..4].copy_from_slice(&length.to_be_bytes());
         packet[4..6].copy_from_slice(&id.to_be_bytes());
-        let flags = offset as u16 / 8 | if more { 0x2000 } else { 0 };
+        let flags = (offset as u16 / 8) | if more { 0x2000 } else { 0 };
         packet[6..8].copy_from_slice(&flags.to_be_bytes());
         packet[8] = 64;
         packet[9] = 17;

@@ -1,6 +1,13 @@
 use super::*;
 use netgo_domain::media::PictureSettings;
 
+#[derive(Clone)]
+pub(super) struct RecentDirect {
+    pub invitation: String,
+    pub permissions: u32,
+    pub platform: String,
+}
+
 /// One viewing attempt's presentation. The memory-only target survives the
 /// terminal state; reconnect creates a new session and obtains fresh consent.
 #[derive(Default)]
@@ -79,6 +86,20 @@ impl Workspace {
             .as_ref()
             .map_or("", |target| target.platform.as_str())
     }
+    pub(super) fn remember_platform(&mut self, platform: &str) {
+        if let Some(target) = &mut self.view.target
+            && target.site.is_none()
+        {
+            platform.clone_into(&mut target.platform);
+            if let Some(entry) = self
+                .recent
+                .iter_mut()
+                .find(|r| r.invitation == target.invitation)
+            {
+                platform.clone_into(&mut entry.platform);
+            }
+        }
+    }
     pub(super) fn can_reconnect_view(&self) -> bool {
         self.viewer.is_none()
             && self.view.target.as_ref().is_some_and(|target| {
@@ -135,26 +156,30 @@ impl Workspace {
                         };
                         let changed = next.status != previous.status
                             || next.capabilities != previous.capabilities
-                            || next.input_error != previous.input_error
+                            || next.input != previous.input
                             || !events.is_empty();
-                        let refresh_device = !viewer
-                            && (next.status != previous.status
-                                || next.consent.as_ref().map(|v| v.0)
-                                    != previous.consent.as_ref().map(|v| v.0));
-                        let consent_requested = !viewer
-                            && next.consent.as_ref().map(|v| v.0)
-                                != previous.consent.as_ref().map(|v| v.0)
-                            && next.consent.is_some();
-                        if refresh_device {
-                            this.refresh_device_settings(cx);
-                        }
-                        if consent_requested {
-                            this.page = Page::Sharing;
-                            this.show_main(cx);
+                        if !viewer && !this.quitting {
+                            let consent_changed = next.consent.as_ref().map(|v| v.0)
+                                != previous.consent.as_ref().map(|v| v.0);
+                            let startup_failed = previous.status.is_empty()
+                                && next.finished
+                                && next.status != "remote_disconnected";
+                            if let Some(error) = next.consent_error
+                                && next.consent_error != previous.consent_error
+                            {
+                                this.message = human(error);
+                            }
+                            if consent_changed || next.status != previous.status {
+                                this.refresh_device_settings(cx);
+                            }
+                            if startup_failed || (consent_changed && next.consent.is_some()) {
+                                this.page = Page::Sharing;
+                                this.show_main(cx);
+                            }
                         }
                         if viewer {
                             if next.status == "remote_connected" && !next.finished {
-                                this.record_view();
+                                this.record_view(next.capabilities, cx);
                             }
                             if next.capabilities & CAP_VIEW == 0 {
                                 this.view.picture = PicturePresentation::default();
@@ -239,6 +264,9 @@ impl Workspace {
                 "input" if value["type"] == "text" => self.message = "文字已送达".into(),
                 "video.stats" => {
                     self.view.stats = value["summary"].as_str().unwrap_or_default().to_owned();
+                    if let Some(count) = value["recoveries"].as_u64().filter(|n| *n > 0) {
+                        self.view.stats.push_str(&format!(" · 解码恢复 {count} 次"));
+                    }
                 }
                 "file.list" if caps & CAP_DOWNLOAD != 0 => {
                     self.view.files = value["files"].as_array().cloned().unwrap_or_default();
@@ -275,6 +303,12 @@ impl Workspace {
             .as_ref()
             .and_then(|(id, _)| self.inventory.hosts.iter().find(|row| row.id == *id))
             .map(|row| row.platform.clone())
+            .or_else(|| {
+                self.recent
+                    .iter()
+                    .find(|entry| host.is_none() && entry.invitation == invitation)
+                    .map(|entry| entry.platform.clone())
+            })
             .unwrap_or_default();
         let site = host.map(|(host, _)| (self.selected.clone(), host));
         self.connect_view(
@@ -308,19 +342,36 @@ impl Workspace {
         }
         cx.notify();
     }
-    fn record_view(&mut self) {
-        if self.view.recorded {
+    fn record_view(&mut self, granted: u32, cx: &App) {
+        if granted & CAP_VIEW == 0 {
             return;
         }
-        let Some(target) = &self.view.target else {
+        let Some(target) = &mut self.view.target else {
             return;
         };
+        if self.view.recorded && target.caps & !granted == 0 {
+            return;
+        }
+        target.caps &= granted;
         if let Some((_, id)) = &target.site {
+            if self.view.recorded {
+                return;
+            }
             self.bookmarks.visited(target.account.clone(), id.clone());
             self.update_rows();
         } else {
-            self.recent.retain(|v| v != &target.invitation);
-            self.recent.insert(0, target.invitation.clone());
+            if self.invitation.read(cx).value().trim() == target.invitation {
+                self.requested &= granted;
+            }
+            self.recent.retain(|v| v.invitation != target.invitation);
+            self.recent.insert(
+                0,
+                RecentDirect {
+                    invitation: target.invitation.clone(),
+                    permissions: target.caps,
+                    platform: target.platform.clone(),
+                },
+            );
             self.recent.truncate(5);
         }
         self.view.recorded = true;

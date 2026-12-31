@@ -82,7 +82,7 @@ impl DeviceList {
         if let Some(&i) = self.rows.get(position) {
             let host = &self.hosts[i];
             if host.id != self.selected {
-                self.extras = CAP_ALL & !CAP_VIEW;
+                self.extras = DEFAULT_REMOTE_CAPS & !CAP_VIEW;
                 self.permissions_expanded = false;
                 self.details_expanded = false;
                 self.selected.clone_from(&host.id);
@@ -219,7 +219,7 @@ mod tests {
         list.move_selection(true);
         assert_eq!(
             list.extras,
-            super::CAP_ALL & !super::CAP_VIEW & list.selected_row().unwrap().capabilities
+            super::CAP_INPUT & list.selected_row().unwrap().capabilities
         );
         assert_eq!(list.selected, list.hosts[list.rows[1]].id);
         list.group = Group::Recent;

@@ -54,13 +54,13 @@ struct ClientStateTests {
         try await waitForPage()
         let host = directory.rows[0]
         directory.select(host)
-        precondition(directory.permissions == ClientContract.all & UInt32(host.capabilities))
+        precondition(directory.permissions == ClientContract.defaultPermissions & UInt32(host.capabilities))
         directory.permissions = ClientContract.view
         directory.select(host)
         precondition(directory.permissions == ClientContract.view && directory.readyCount == 1)
         directory.load(more: true)
         try await waitForPage()
-        precondition(directory.selection == nil && directory.permissions == ClientContract.all)
+        precondition(directory.selection == nil && directory.permissions == ClientContract.defaultPermissions)
         let granted = directory.rows[0]
         directory.toggleFavorite(granted)
         directory.visited(granted.id)

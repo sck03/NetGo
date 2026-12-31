@@ -150,6 +150,12 @@ def render_contract(headers=HEADERS):
                 versions.add(name)
         for name, fields in records.items():
             actual = TYPES[name]
+            # Define each raw callback once for both layout and signature checks.
+            for field, value in fields:
+                if value.startswith('Option<unsafe extern "C" fn('):
+                    lines.append(availability(name) + f'type Expected_{name}_{field} = {value};')
+            fields = [(field, f'Expected_{name}_{field}' if value.startswith('Option<unsafe extern "C" fn(') else value)
+                      for field, value in fields]
             lines.extend([availability(name) + '#[repr(C)]', f'struct Expected_{name} {{'])
             lines.extend(f'    {field}: {value},' for field, value in fields)
             lines.extend(['}', availability(name) + 'const _: () = {',

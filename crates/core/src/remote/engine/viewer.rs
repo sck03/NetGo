@@ -379,17 +379,12 @@ impl ControllerInput {
     }
 
     async fn send(&mut self, viewer: &Viewer, channels: &Channels, now: u64) -> Result<()> {
-        let Some(events) = viewer.options.input().take()? else {
-            return Ok(());
+        let events = match viewer.options.input().take()? {
+            None => return Ok(()),
+            Some(input::Submission::Receipts(reports)) => return viewer.receipts(&reports.into()),
+            Some(input::Submission::Events(events)) => events,
         };
-        // InputQueue validates events and size before admission.
-        if events[0]["action"] == "input" {
-            return viewer.receipts(&events);
-        }
-        if events
-            .as_array()
-            .is_some_and(|v| v.len() == 1 && v[0]["type"] == "release")
-        {
+        if events == [RemoteInput::Release] {
             return channels
                 .send_control(Message {
                     kind: wire::INPUT_RELEASE,
@@ -398,25 +393,29 @@ impl ControllerInput {
                 .await;
         }
         self.sequence += 1;
-        let host_now = self.clock.host_now(now);
-        let message = Message::json(
-            wire::INPUT,
-            &json!({
-                "sequence":self.sequence, "deadline_ms":host_now.saturating_add(input_budget(&events)), "events":events
-            }),
-        )?;
-        channels.send_control(message).await
+        let packet = input::Packet {
+            sequence: self.sequence,
+            deadline_ms: self
+                .clock
+                .host_now(now)
+                .saturating_add(input_budget(&events)),
+            events,
+        };
+        channels
+            .send_control(Message::json(wire::INPUT, &packet)?)
+            .await
     }
 }
 
-fn input_budget(events: &Value) -> u64 {
+fn input_budget(events: &[RemoteInput]) -> u64 {
     // Text injection yields every 16 Unicode scalars. Budget the whole batch,
     // including separate short texts, rather than timing every batch as a key.
     let slices: u64 = events
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|event| event["text"].as_str())
+        .iter()
+        .filter_map(|event| match event {
+            RemoteInput::Text { text, .. } => Some(text),
+            _ => None,
+        })
         .map(|text| text.chars().count().div_ceil(16) as u64)
         .sum();
     1000 + slices * 4
@@ -428,15 +427,25 @@ mod input_budget_tests {
 
     #[test]
     fn text_budget_covers_unicode_and_every_event_in_a_batch() {
-        let text = json!({"type":"text","text":"a".repeat(input::TEXT_LIMIT)});
-        assert_eq!(input_budget(&json!([text.clone()])), 3048);
-        assert_eq!(input_budget(&json!([text.clone(), text])), 5096);
+        let text = RemoteInput::Text {
+            text: "a".repeat(input::TEXT_LIMIT).into(),
+            id: None,
+        };
+        assert_eq!(input_budget(std::slice::from_ref(&text)), 3048);
+        assert_eq!(input_budget(&[text.clone(), text]), 5096);
         assert_eq!(
-            input_budget(&json!([{"type":"text","text":"😀".repeat(16)}])),
+            input_budget(&[RemoteInput::Text {
+                text: "😀".repeat(16).into(),
+                id: None
+            }]),
             1004
         );
         assert_eq!(
-            input_budget(&json!([{"type":"key","code":65,"down":true}])),
+            input_budget(&[RemoteInput::Key {
+                code: 65,
+                down: true,
+                extended: false
+            }]),
             1000
         );
     }

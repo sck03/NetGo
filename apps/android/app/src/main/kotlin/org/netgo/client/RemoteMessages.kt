@@ -23,6 +23,7 @@ internal object ClientContract {
     const val upload = 16
     const val download = 32
     const val all = 63
+    const val defaultPermissions = 3
     val knownStates = setOf("connected", "negotiating", "degraded", "configuring", "probing", "recovering", "authenticating", "disconnecting", "disconnected", "failed")
     val activeStates = setOf("connected", "negotiating", "degraded", "configuring", "recovering")
     val readyStates = setOf("connected", "degraded")

@@ -1,4 +1,5 @@
 use super::*;
+use netgo_core::remote::device::AUTO_ADDRESS;
 
 pub(super) type DeviceCompletion = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
 
@@ -78,7 +79,10 @@ impl Workspace {
                             errors.push(format!("无法更新设备设置：{error}"));
                         }
                         match snapshot {
-                            Ok(snapshot) => this.device_snapshot = snapshot,
+                            Ok(snapshot) => {
+                                this.device_snapshot = snapshot;
+                                this.schedule_grant_expiry(cx);
+                            }
                             Err(error) => errors.push(format!("无法读取设备设置：{error}")),
                         }
                         match startup {
@@ -87,31 +91,13 @@ impl Workspace {
                         }
                         if !errors.is_empty() {
                             this.message = errors.join("；");
-                        }
-                        if succeeded && !this.quitting {
+                        } else if succeeded && !this.quitting {
                             match action {
                                 DeviceSettingsAction::Initialize(resume) => {
-                                    if let Some(address) = this.device_snapshot["resume"]
-                                        .as_str()
-                                        .filter(|value| !value.is_empty())
-                                    {
-                                        let address = address.to_owned();
-                                        let bind = this.bind.clone();
-                                        let _ = this.main_window.update(cx, |_, window, cx| {
-                                            if bind.read(cx).value().is_empty() {
-                                                bind.update(cx, |state, cx| {
-                                                    state.set_value(address, window, cx)
-                                                });
-                                            }
-                                        });
-                                        if resume && this.sharing.is_none() {
-                                            this.page = Page::Sharing;
-                                            this.start_sharing(cx);
-                                        }
-                                    }
+                                    this.restore_sharing(resume, cx)
                                 }
-                                DeviceSettingsAction::Revoke(_) if !this.site_share => {
-                                    this.stop_sharing(cx);
+                                DeviceSettingsAction::Revoke(_) => {
+                                    this.message = "已撤销该设备的授权".into();
                                 }
                                 _ => {}
                             }
@@ -130,10 +116,64 @@ impl Workspace {
         cx.notify();
     }
 
+    fn schedule_grant_expiry(&mut self, cx: &mut Context<Self>) {
+        // Refresh at the first deadline, even with the settings page left open.
+        // Replacing the GPUI task cancels the previous timer on a grant change.
+        self.grant_expiry = self
+            .device_snapshot
+            .devices
+            .values()
+            .map(|v| v.expires)
+            .min()
+            .map(|deadline| {
+                let remaining = (deadline - netgo_domain::now().timestamp()).max(0);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(remaining as u64))
+                        .await;
+                    let _ = this.update(cx, |this, cx| this.refresh_device_settings(cx));
+                })
+            });
+    }
+
+    fn restore_sharing(&mut self, resume: bool, cx: &mut Context<Self>) {
+        let address = self.device_snapshot.resume.clone();
+        if address.is_empty()
+            || self.device_snapshot.devices.is_empty()
+            || self.sharing.is_some()
+            || self.site_share
+            || !self.bind.read(cx).value().is_empty()
+        {
+            return;
+        }
+        if address != AUTO_ADDRESS {
+            let bind = self.bind.clone();
+            if self
+                .main_window
+                .update(cx, |_, window, cx| {
+                    bind.update(cx, |state, cx| state.set_value(address, window, cx))
+                })
+                .is_err()
+            {
+                self.message = "未能恢复指定的本机地址，请重新选择共享地址".into();
+                self.show_main(cx);
+                return;
+            }
+        }
+        if resume && self.login_startup && self.share_settings.display == 0 {
+            self.page = Page::Sharing;
+            self.share_settings.allow_display_switch = false;
+            self.start_sharing(cx);
+            if self.sharing.is_none() {
+                self.show_main(cx);
+            }
+        }
+    }
+
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let snapshot = &self.device_snapshot;
-        let resume = snapshot["resume"].as_str().unwrap_or_default();
-        self.panel()
+        v_flex().gap_4()
+            .child(self.trusted_devices(cx))
+            .child(self.panel()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("外观"))
             .child(
                 h_flex().gap_2().children(
@@ -230,62 +270,80 @@ impl Workspace {
             .child(div().text_sm().text_color(rgb(self.colors().4)).child(
                 "后台运行时可通过系统托盘打开主窗口、停止共享或退出；托盘不可用时保留在任务栏。关闭此选项后，关闭主窗口会结束全部连接并退出。登录启动不会自动授权远程设备。",
             ))
-            .child(
-                Checkbox::new("resume-sharing")
-                    .label(if resume.is_empty() {
-                        "登录系统后恢复直连共享（需先授权可信设备）".to_owned()
-                    } else {
-                        format!("登录系统后恢复直连共享  {resume}")
-                    })
-                    .checked(!resume.is_empty())
+            )
+    }
+
+    fn trusted_devices(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let snapshot = &self.device_snapshot;
+        let enabled = !snapshot.resume.is_empty();
+        // Display handles are session-local. Never persist a non-default
+        // selection or the single-session permission to change displays.
+        let can_enable = !snapshot.devices.is_empty() && self.share_settings.display == 0;
+        let address = if enabled {
+            snapshot.resume.as_str()
+        } else {
+            ""
+        };
+        let mode = if address == AUTO_ADDRESS
+            || (!enabled && self.bind.read(cx).value().trim().is_empty())
+        {
+            "自动选择本机地址".to_owned()
+        } else if enabled {
+            format!("固定地址 {address}")
+        } else {
+            format!("固定地址 {}", self.bind.read(cx).value().trim())
+        };
+        let hint = if enabled && !self.login_startup {
+            "登录启动项不可用。请检查系统设置后重新启用登录恢复。"
+        } else if !enabled && snapshot.devices.is_empty() {
+            "开启直连共享，在首次请求中选择信任期限后，才能启用登录恢复。"
+        } else if !enabled && self.share_settings.display != 0 {
+            "指定屏幕仅本次有效。若要登录后自动共享，请先选择系统默认屏幕。"
+        } else {
+            "登录恢复只共享系统默认屏幕，仍遵循系统选屏与权限提示。关闭登录启动会同时关闭恢复。"
+        };
+        self.panel()
+            .child(h_flex().gap_2()
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("无人值守 · 直连"))
+                .child(Button::new("refresh-device-settings").ghost()
+                    .label(if self.device_pending { "正在更新…" } else { "刷新" })
                     .disabled(self.device_pending)
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        let address = if *checked {
-                            this.direct_address(cx)
-                        } else {
-                            Ok(String::new())
-                        };
-                        match address {
-                            Ok(address) => this.update_device_settings(DeviceSettingsAction::Resume(address), cx),
-                            Err(error) => {
-                                this.message = error;
-                                cx.notify();
-                            }
-                        }
-                    })),
-            )
-            .child(div().child(format!("本机设备码：{}", self.runtime.device_code())))
-            .child(Button::new("refresh-device-settings")
-                .ghost()
-                .label(if self.device_pending { "正在更新设备设置…" } else { "刷新设备设置" })
-                .disabled(self.device_pending)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_device_settings(cx))))
-            .child(
-                div()
-                    .text_sm()
-                    .child("可信设备授权可随时撤销。共享与观看可以分别停止。"),
-            )
-            .children(
-                snapshot["devices"]
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(code, grant)| {
-                        let id = code.clone();
-                        h_flex()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(format!("{} · 到期 {}", code, grant["expires"])),
-                            )
-                            .child(Button::new(id.clone()).label("撤销").disabled(self.device_pending).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.update_device_settings(DeviceSettingsAction::Revoke(id.clone()), cx);
-                                },
-                            )))
-                    }),
-            )
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_device_settings(cx))))
+                .child(Button::new("manage-sharing").label("管理共享")
+                    .on_click(cx.listener(|this, _, window, cx| this.navigate(Page::Sharing, window, cx)))))
+            .child(div().text_sm().child(format!("{}  ·  本机设备码 {}", self.share_label(), snapshot.host)))
+            .child(Checkbox::new("resume-sharing")
+                .label(format!("登录系统后恢复直连共享 · {mode}"))
+                .checked(enabled)
+                .disabled(self.device_pending || (!enabled && !can_enable))
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    let address = if !checked {
+                        String::new()
+                    } else if this.bind.read(cx).value().trim().is_empty() {
+                        AUTO_ADDRESS.to_owned()
+                    } else {
+                        this.value(&this.bind, cx).trim().to_owned()
+                    };
+                    this.update_device_settings(DeviceSettingsAction::Resume(address), cx);
+                })))
+            .child(div().text_sm().text_color(rgb(self.colors().4)).child(hint))
+            .when(!snapshot.devices.is_empty(), |panel| panel.child(div().text_sm().child(
+                "设备在有效期和授权范围内免确认。撤销会断开该设备的可信连接，最后一项授权失效后关闭登录恢复。"
+            )))
+            .children(snapshot.devices.iter().map(|(code, grant)| {
+                let id = code.clone();
+                let expiry = chrono::DateTime::from_timestamp(grant.expires, 0)
+                    .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_else(|| "时间无效".into());
+                h_flex().gap_3()
+                    .child(v_flex().flex_1().min_w_0().gap_1()
+                        .child(div().text_sm().child(code.clone()))
+                        .child(div().text_xs().text_color(rgb(self.colors().4))
+                            .child(format!("{}  ·  {expiry} 到期", devices::access_label(grant.caps)))))
+                    .child(Button::new(id.clone()).label("撤销").disabled(self.device_pending)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_device_settings(DeviceSettingsAction::Revoke(id.clone()), cx);
+                        })))
+            }))
     }
 }

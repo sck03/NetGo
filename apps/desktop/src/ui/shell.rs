@@ -20,7 +20,7 @@ impl Workspace {
         if self.page != page {
             self.page = page;
             self.message.clear();
-            if page == Page::Settings {
+            if matches!(page, Page::Settings | Page::Sharing) {
                 self.refresh_device_settings(cx);
             }
             cx.notify();

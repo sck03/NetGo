@@ -31,11 +31,11 @@ use gpui_kit::{
     *,
 };
 use netgo_domain::{
-    CAP_ALL, CAP_AUDIO, CAP_CLIPBOARD, CAP_DOWNLOAD, CAP_INPUT, CAP_UPLOAD, CAP_VIEW, HostStatus,
-    HostSummary, Profile,
+    CAP_ALL, CAP_AUDIO, CAP_CLIPBOARD, CAP_DOWNLOAD, CAP_INPUT, CAP_UPLOAD, CAP_VIEW,
+    DEFAULT_REMOTE_CAPS, HostStatus, HostSummary, Profile,
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 actions!(
     netgo,
     [
@@ -70,7 +70,7 @@ pub struct Workspace {
     site_share: bool,
     shared_address: String,
     expanded: bool,
-    recent: Vec<String>,
+    recent: Vec<viewer::RecentDirect>,
     bookmarks: bookmarks::Bookmarks,
     persistence: persistence::Persistence,
     inventory: inventory::DeviceList,
@@ -104,7 +104,8 @@ pub struct Workspace {
     main_window: AnyWindowHandle,
     tray: Option<crate::tray::Tray>,
     login_startup: bool,
-    device_snapshot: Value,
+    device_snapshot: netgo_core::remote::device::DeviceSnapshot,
+    grant_expiry: Option<Task<()>>,
     device_pending: bool,
     device_refresh_queued: bool,
     device_completion: Option<settings::DeviceCompletion>,
@@ -140,8 +141,10 @@ impl Workspace {
         .detach();
         let invitation = input_state(window, cx, "粘贴远程设备的邀请", false);
         cx.observe(&invitation, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&invitation, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. })
+        cx.subscribe(&invitation, |this, field, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.select_direct_permissions(field.read(cx).value().trim());
+            } else if matches!(event, InputEvent::PressEnter { .. })
                 && this.page == Page::Devices
                 && this.viewer.is_none()
                 && this.invitation_target(cx).is_some_and(|r| r.is_ok())
@@ -184,7 +187,7 @@ impl Workspace {
             password: input_state(window, cx, "密码", true),
             bind: input_state(window, cx, "留空自动选择本机地址", false),
             site_json: input_state(window, cx, "粘贴管理员提供的站点配置", false),
-            requested: CAP_ALL,
+            requested: DEFAULT_REMOTE_CAPS,
             internet: false,
             remember: false,
             unattended: false,
@@ -199,7 +202,8 @@ impl Workspace {
             main_window: window.window_handle(),
             tray: None,
             login_startup: false,
-            device_snapshot: Value::Null,
+            device_snapshot: Default::default(),
+            grant_expiry: None,
             device_pending: false,
             device_refresh_queued: false,
             device_completion: None,
@@ -385,6 +389,8 @@ pub fn human(code: &str) -> String {
         "platform_media_unavailable" => "媒体组件不可用，请重新安装客户端",
         "invalid_direct_invitation" => "邀请无效，请重新复制对方的邀请",
         "cannot_connect_this_device" => "请选择另一台远程设备",
+        "direct_device_limit" => "信任设备已达 12 台，本次连接已拒绝。请先在设置中撤销旧设备。",
+        "direct_storage_failed" => "未能保存设备信任，本次连接已拒绝。请检查本机存储后重试。",
         _ => code,
     }
     .into()

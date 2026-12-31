@@ -3,7 +3,7 @@ use super::*;
 use tokio::sync::Notify;
 
 struct Batch {
-    value: Value,
+    packet: input::Packet,
     generation: u64,
 }
 
@@ -72,14 +72,29 @@ impl HostInput {
         }
     }
 
-    pub(super) fn enqueue(&mut self, value: Value) -> Result<Option<Value>> {
-        let sequence = value["sequence"].as_u64().unwrap_or(0);
-        if sequence <= self.sequence || !input::valid_batch(&value["events"]) {
+    pub(super) fn enqueue(
+        &mut self,
+        packet: input::Packet,
+        interrupted: bool,
+    ) -> Result<Option<Value>> {
+        if packet.sequence <= self.sequence {
             return Err(Error::Invalid("remote_invalid_input"));
         }
-        self.sequence = sequence;
+        self.sequence = packet.sequence;
+        // Configuration rejects execution, but still consumes the sequence so
+        // a rejected batch cannot be replayed after the capture change completes.
+        if interrupted {
+            return Ok(Some(
+                packet
+                    .events
+                    .iter()
+                    .map(input::interrupted)
+                    .collect::<Vec<_>>()
+                    .into(),
+            ));
+        }
         match self.queue.try_send(Batch {
-            value,
+            packet,
             generation: self.generation.load(Ordering::Acquire),
         }) {
             Ok(()) => Ok(None),
@@ -88,13 +103,13 @@ impl HostInput {
                 // presses and release held input while keeping the video session.
                 self.release();
                 Ok(Some(
-                    batch.value["events"]
-                        .as_array()
-                        .expect("validated batch")
+                    batch
+                        .packet
+                        .events
                         .iter()
                         .map(|event| {
                             let mut receipt = input::receipt(event, Some("remote_input_full"));
-                            if event["type"] == "text" {
+                            if matches!(event, RemoteInput::Text { .. }) {
                                 receipt["processed"] = 0.into();
                             }
                             receipt
@@ -124,7 +139,7 @@ fn release_held(options: &dyn Sharer, gate: &Gate, replies: &mpsc::Sender<Messag
         return true;
     }
     // An injector which could not release ownership must not accept a new press.
-    let receipt = input::receipt(&json!({"type":"release"}), Some("remote_input_unavailable"));
+    let receipt = input::receipt(&RemoteInput::Release, Some("remote_input_unavailable"));
     if let Ok(message) = Message::json(wire::INPUT_RESULT, &json!([receipt])) {
         let _ = replies.try_send(message);
     }
@@ -139,21 +154,21 @@ async fn apply(
     batch: Batch,
     generation: Arc<AtomicU64>,
 ) -> Value {
-    let expires = batch.value["deadline_ms"].as_u64().unwrap_or(0);
+    let expires = batch.packet.deadline_ms;
     let current_gate = gate.clone();
     let allowed: Allowed = Arc::new(move || {
         current_gate.allows(CAP_INPUT)
             && generation.load(Ordering::Acquire) == batch.generation
             && crate::clock::millis() < expires
     });
-    let events = batch.value["events"].as_array().expect("validated batch");
+    let events = &batch.packet.events;
     let mut receipts = Vec::with_capacity(events.len());
     let mut failure = None;
     for event in events {
         if let Some(code) = failure {
             let mut receipt = input::receipt(event, Some(code));
             receipt["skipped"] = true.into();
-            if event["type"] == "text" {
+            if matches!(event, RemoteInput::Text { .. }) {
                 receipt["processed"] = 0.into();
             }
             receipts.push(receipt);
@@ -161,17 +176,12 @@ async fn apply(
         }
         let mut started = false;
         let mut ignored = false;
-        // Parse exactly once. Text is Arc-backed across all time slices.
-        let typed = serde_json::from_value::<RemoteInput>(event.clone());
         let error = loop {
             if !allowed() {
                 break Some("remote_input_interrupted");
             }
-            let Ok(action) = &typed else {
-                break Some("remote_invalid_input");
-            };
             started = true;
-            match tokio::task::block_in_place(|| options.apply(action, allowed.clone())) {
+            match tokio::task::block_in_place(|| options.apply(event, allowed.clone())) {
                 Ok(InputOutcome::Applied) => break None,
                 Ok(InputOutcome::Ignored) => {
                     ignored = true;
@@ -188,9 +198,9 @@ async fn apply(
                 Err(_) => break Some("remote_input_interrupted"),
             }
         };
-        let processed = if event["type"] == "text" {
+        let processed = if let RemoteInput::Text { text, .. } = event {
             if error.is_none() {
-                event["text"].as_str().map(|text| text.chars().count())
+                Some(text.chars().count())
             } else if !started {
                 Some(0)
             } else {
@@ -223,6 +233,14 @@ async fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn packet(sequence: u64, events: Value) -> input::Packet {
+        let encoded = serde_json::to_vec(
+            &json!({"sequence":sequence, "deadline_ms":u64::MAX,"events":events}),
+        )
+        .unwrap();
+        input::Packet::decode(&encoded).unwrap()
+    }
 
     #[derive(Default)]
     struct SlowInput {
@@ -305,7 +323,7 @@ mod tests {
             let gate = Gate::new(CancellationToken::new());
             gate.set(CAP_VIEW | CAP_INPUT, u64::MAX);
             let batch = Batch {
-                value: json!({"events":events,"deadline_ms":u64::MAX}),
+                packet: packet(1, events),
                 generation: 0,
             };
             let results = apply(&options, &gate, batch, Arc::new(AtomicU64::new(0))).await;
@@ -332,11 +350,10 @@ mod tests {
             let (replies, mut received) = mpsc::channel(1);
             let mut worker = HostInput::start(options.clone(), gate.clone(), replies);
             worker
-                .enqueue(json!({
-                    "sequence": 1,
-                    "deadline_ms": u64::MAX,
-                    "events": [{"type": "key", "code": 65, "down": true}]
-                }))
+                .enqueue(
+                    packet(1, json!([{"type": "key", "code": 65, "down": true}])),
+                    false,
+                )
                 .unwrap();
             let reply = tokio::time::timeout(Duration::from_secs(2), received.recv())
                 .await
@@ -359,22 +376,25 @@ mod tests {
         gate.set(CAP_VIEW | CAP_INPUT, u64::MAX);
         let (replies, mut received) = mpsc::channel(8);
         let mut worker = HostInput::start(options.clone(), gate.clone(), replies);
-        let batch =
-            |sequence, event| json!({"sequence":sequence,"deadline_ms":u64::MAX,"events":[event]});
+        let batch = |sequence, event: Value| packet(sequence, json!([event]));
         worker
-            .enqueue(batch(1, json!({"type":"text","text":"slow","id":1})))
+            .enqueue(batch(1, json!({"type":"text","text":"slow","id":1})), false)
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), options.started.notified())
             .await
             .unwrap();
         worker
-            .enqueue(batch(2, json!({"type":"key","code":65,"down":true})))
+            .enqueue(batch(2, json!({"type":"key","code":65,"down":true})), false)
             .unwrap();
         worker.release();
         worker
-            .enqueue(batch(3, json!({"type":"move","x":10,"y":20})))
+            .enqueue(batch(3, json!({"type":"move","x":10,"y":20})), false)
             .unwrap();
-        assert!(worker.enqueue(batch(3, json!({"type":"release"}))).is_err());
+        assert!(
+            worker
+                .enqueue(batch(3, json!({"type":"move","x":1,"y":2})), false)
+                .is_err()
+        );
         for interrupted in [true, true, false] {
             let reply = tokio::time::timeout(Duration::from_secs(2), received.recv())
                 .await
@@ -403,10 +423,9 @@ mod tests {
         gate.set(CAP_VIEW | CAP_INPUT, u64::MAX);
         let (replies, mut received) = mpsc::channel(16);
         let mut worker = HostInput::start(options.clone(), gate.clone(), replies);
-        let batch =
-            |sequence, event| json!({"sequence":sequence,"deadline_ms":u64::MAX,"events":[event]});
+        let batch = |sequence, event: Value| packet(sequence, json!([event]));
         worker
-            .enqueue(batch(1, json!({"type":"text","text":"slow","id":1})))
+            .enqueue(batch(1, json!({"type":"text","text":"slow","id":1})), false)
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), options.started.notified())
             .await
@@ -414,13 +433,19 @@ mod tests {
         for sequence in 2..=9 {
             assert!(
                 worker
-                    .enqueue(batch(sequence, json!({"type":"key","code":65,"down":true})))
+                    .enqueue(
+                        batch(sequence, json!({"type":"key","code":65,"down":true})),
+                        false,
+                    )
                     .unwrap()
                     .is_none()
             );
         }
         let rejected = worker
-            .enqueue(batch(10, json!({"type":"text","text":"retry","id":2})))
+            .enqueue(
+                batch(10, json!({"type":"text","text":"retry","id":2})),
+                false,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(rejected[0]["error"], "remote_input_full");
@@ -436,7 +461,7 @@ mod tests {
             );
         }
         worker
-            .enqueue(batch(11, json!({"type":"move","x":10,"y":20})))
+            .enqueue(batch(11, json!({"type":"move","x":10,"y":20})), false)
             .unwrap();
         let reply = tokio::time::timeout(Duration::from_secs(2), received.recv())
             .await

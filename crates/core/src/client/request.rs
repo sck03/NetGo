@@ -70,13 +70,13 @@ impl Drop for ConnectOptions {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ProfileInput {
-    Profile(Profile),
+    Profile(Box<Profile>),
     Text(String),
 }
 impl ProfileInput {
     pub(super) fn into_profile(self) -> Result<Profile> {
         match self {
-            Self::Profile(profile) => Ok(profile),
+            Self::Profile(profile) => Ok(*profile),
             Self::Text(raw) if raw.len() <= MAX_PROFILE => Ok(serde_json::from_str(&raw)?),
             Self::Text(_) => Err(Error::Invalid("profile_too_large")),
         }
@@ -126,7 +126,7 @@ impl ClientRequest {
     }
     pub fn import(profile: Profile, trusted: bool) -> Self {
         Self::Import {
-            profile: ProfileInput::Profile(profile),
+            profile: ProfileInput::Profile(Box::new(profile)),
             trusted,
         }
     }

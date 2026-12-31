@@ -58,20 +58,28 @@ impl RemotePlatform {
     }
 }
 
-fn chord(codes: &[u32]) -> Value {
-    let event = |code: u32, down| {
-        json!({"type":"key", "code":code, "down":down,
-            "extended":netgo_domain::input::EXTENDED_KEYS.contains(&code)})
+fn chord(codes: &[u32]) -> Vec<RemoteInput> {
+    let event = |code: u32, down| RemoteInput::Key {
+        code: code as u8,
+        down,
+        extended: netgo_domain::input::EXTENDED_KEYS.contains(&code),
     };
     codes
         .iter()
         .map(|&code| event(code, true))
         .chain(codes.iter().rev().map(|&code| event(code, false)))
-        .collect::<Vec<_>>()
-        .into()
+        .collect()
 }
 
 impl SessionWindow {
+    pub(in crate::ui) fn set_local_ime(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled != self.local_ime {
+            self.release();
+            self.local_ime = enabled;
+            cx.notify();
+        }
+    }
+
     pub(super) fn shortcut(&mut self, codes: &[u32]) {
         if self.image.is_none() || self.switching() || self.confirming_end {
             return;
@@ -155,6 +163,18 @@ impl SessionWindow {
                 ControlTab::Clipboard => self.tools(CAP_CLIPBOARD, cx).into_any_element(),
                 ControlTab::Keyboard => v_flex()
                     .gap_3()
+                    .child(Checkbox::new("local-ime")
+                        .label("使用本机输入法")
+                        .checked(self.local_ime)
+                        .on_click(cx.listener(|this, enabled, _, cx| {
+                            this.set_local_ime(*enabled, cx);
+                        })))
+                    .child(div().text_xs().child(if self.local_ime {
+                        "收起工具后，组词在本机进行，只发送确认的文字。快捷键仍交给远端。"
+                    } else {
+                        "按键交给远端输入法。也可用下方文字框发送中文。"
+                    }))
+                    .child(self.tools(CAP_INPUT, cx))
                     .child(div().text_sm().child("远端系统快捷键"))
                     .child(
                         h_flex().gap_2().flex_wrap().children(
@@ -173,6 +193,11 @@ impl SessionWindow {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.release();
                                         this.remote_platform = platform;
+                                        this.with_owner(cx, |owner, _| owner.remember_platform(match platform {
+                                            RemotePlatform::Windows => "windows",
+                                            RemotePlatform::Mac => "macos",
+                                            RemotePlatform::Linux => "linux",
+                                        }));
                                         cx.notify();
                                     }))
                             }),
@@ -197,10 +222,6 @@ impl SessionWindow {
                             },
                         ),
                     ))
-                    .child(div().text_xs().child(
-                        "中文等文字可在下方文字框用本机输入法编辑，再点击「发送文字」。",
-                    ))
-                    .child(self.tools(CAP_INPUT, cx))
                     .into_any_element(),
             })
     }
@@ -332,8 +353,13 @@ mod tests {
         ] {
             assert!(platform.shortcuts().any(|(_, codes)| *codes == [20]));
             for &(_, codes) in platform.shortcuts() {
-                let value = chord(codes);
-                assert!(netgo_core::remote::input::valid_batch(&value));
+                let actions = chord(codes);
+                let value = serde_json::to_value(&actions).unwrap();
+                assert!(
+                    netgo_core::remote::input::InputQueue::default()
+                        .submit(actions)
+                        .is_ok()
+                );
                 let events = value.as_array().unwrap();
                 assert_eq!(events.len(), codes.len() * 2);
                 for (index, code) in codes.iter().enumerate() {
@@ -344,8 +370,14 @@ mod tests {
                 }
             }
         }
-        assert_eq!(chord(&[91, 9])[0]["extended"], true);
-        assert_eq!(chord(&[20])[0]["extended"], false);
+        assert_eq!(
+            serde_json::to_value(chord(&[91, 9])).unwrap()[0]["extended"],
+            true
+        );
+        assert_eq!(
+            serde_json::to_value(chord(&[20])).unwrap()[0]["extended"],
+            false
+        );
         assert_eq!(RemotePlatform::from_name("macos"), RemotePlatform::Mac);
     }
 

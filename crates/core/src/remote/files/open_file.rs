@@ -23,13 +23,15 @@ pub(super) fn download(path: &Path) -> io::Result<File> {
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = options.open(path).map_err(|error| {
-        #[cfg(unix)]
+    let file = options.open(path);
+    #[cfg(unix)]
+    let file = file.map_err(|error| {
         if error.raw_os_error() == Some(libc::ELOOP) {
             return linked();
         }
         error
-    })?;
+    });
+    let file = file?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

@@ -19,6 +19,8 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private val wheelInput = RemoteWheel()
     private var pointX = 0.5f
     private var pointY = 0.5f
+    private var sentX = -1
+    private var sentY = -1
     private var lastX = 0f
     private var lastY = 0f
     private var moved = false
@@ -37,7 +39,8 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private var gesture = Gesture.PENDING
     private enum class Gesture { PENDING, SCROLL, VIEWPORT }
     private val buttonMap = listOf(MotionEvent.BUTTON_PRIMARY to 1, MotionEvent.BUTTON_SECONDARY to 2, MotionEvent.BUTTON_TERTIARY to 3)
-    private fun canInput() = view.isEnabled && state.ownsInput(this) && state.inputReady && state.remote?.presenting == true
+    private fun canInput() = view.isEnabled && view.hasWindowFocus() && state.ownsInput(this)
+        && state.inputReady && state.remote?.presenting == true
     private fun submit(events: JSONArray): Boolean {
         if (!canInput()) return false
         if (state.remote?.send(events) == true) return true
@@ -66,6 +69,8 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     fun cancelGesture() {
         view.removeCallbacks(hold)
         tracking = false
+        sentX = -1
+        sentY = -1
         buttons = 0; scrolling = false
         wheelInput.reset()
     }
@@ -76,18 +81,26 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         pointX = x.coerceIn(0f, 1f)
         pointY = y.coerceIn(0f, 1f)
     }
-    private fun location() = JSONObject().put("type", "move")
-        .put("x", (pointX * 65535).roundToInt()).put("y", (pointY * 65535).roundToInt())
+    private val x get() = (pointX * 65535).roundToInt()
+    private val y get() = (pointY * 65535).roundToInt()
+    private fun location() = JSONObject().put("type", "move").put("x", x).put("y", y)
+    private fun sendAtPointer(batch: JSONArray): Boolean {
+        if (!submit(batch)) return false
+        sentX = x
+        sentY = y
+        return true
+    }
     private fun button(code: Int, down: Boolean) =
         JSONObject().put("type", "button").put("button", code).put("down", down)
     // Position and transitions are one logical input. Never click at the previous
     // cursor position if a preceding move was rejected or coalesced.
     private fun pointer(next: Int = buttons): Boolean {
+        if (next == buttons && x == sentX && y == sentY) return true
         val batch = JSONArray().put(location())
         for ((mask, code) in buttonMap) {
             if ((buttons xor next) and mask != 0) batch.put(button(code, next and mask != 0))
         }
-        if (!submit(batch)) return false
+        if (!sendAtPointer(batch)) return false
         buttons = next
         return true
     }
@@ -99,7 +112,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         }
         axis(vertical, false)
         axis(horizontal, true)
-        if (batch.length() > 1) submit(batch)
+        if (batch.length() > 1) sendAtPointer(batch)
     }
     fun touch(event: MotionEvent): Boolean {
         if (!state.ownsInput(this) || state.remote?.presenting != true) return false
@@ -180,7 +193,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
                     else if (!moved && hypot(event.x - downX, event.y - downY) <= touchSlop) {
                         val code = if (state.rightClickPending) 2 else 1
                         state.rightClickPending = false
-                        if (submit(JSONArray().put(location()).put(button(code, true)).put(button(code, false)))) view.performClick()
+                        if (sendAtPointer(JSONArray().put(location()).put(button(code, true)).put(button(code, false)))) view.performClick()
                     }
                 }
                 tracking = false

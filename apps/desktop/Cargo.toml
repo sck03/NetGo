@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[[example]]
+name = "remote-pipeline"
+path = "../../tests/performance/pipeline.rs"
+test = false
+
 [dependencies]
 netgo-domain.workspace = true
 netgo-core.workspace = true

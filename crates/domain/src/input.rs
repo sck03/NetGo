@@ -9,7 +9,7 @@ pub const EXTENDED_KEYS: &[u32] = &[
 pub const MAC_UNSUPPORTED_KEYS: &[u32] = &[93, 108, 132, 133, 134, 135];
 
 #[derive(Debug, PartialEq, Clone, Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum RemoteInput {
     Move {
         x: u16,
@@ -32,10 +32,39 @@ pub enum RemoteInput {
     },
     Text {
         text: Arc<str>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "present_id",
+            skip_serializing_if = "Option::is_none"
+        )]
         id: Option<u64>,
     },
     Release,
+}
+
+// An omitted id is allowed for direct typing. An explicit null is not a receipt id.
+fn present_id<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(de).map(Some)
+}
+
+impl RemoteInput {
+    pub fn is_up(&self) -> bool {
+        matches!(
+            self,
+            Self::Button { down: false, .. } | Self::Key { down: false, .. }
+        )
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Move { .. } => "move",
+            Self::Wheel { .. } => "wheel",
+            Self::Button { .. } => "button",
+            Self::Key { .. } => "key",
+            Self::Text { .. } => "text",
+            Self::Release => "release",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

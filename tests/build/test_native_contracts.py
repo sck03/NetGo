@@ -67,7 +67,15 @@ class NativeContractsTest(unittest.TestCase):
     def test_generated_assertions_cover_layout_and_fields(self):
         source, exports = contracts.render_contract()
         self.assertIn('std::mem::offset_of!(crate::remote::callbacks::HostOptions, input)', source)
-        self.assertIn('let _: &Option<unsafe extern "C" fn(', source)
+        for header in contracts.HEADERS:
+            records, _ = contracts.parse_header(header.read_text(encoding='utf-8'))
+            for name, fields in records.items():
+                for field, signature in fields:
+                    if signature.startswith('Option<unsafe extern "C" fn('):
+                        alias = f'Expected_{name}_{field}'
+                        self.assertIn(f'type {alias} = {signature};', source)
+                        self.assertIn(f'    {field}: {alias},', source)
+                        self.assertIn(f'let _: &{alias} = &value.{field};', source)
         self.assertIn('ng_client_request', exports)
         self.assertEqual(source, contracts.GENERATED.read_text(encoding='utf-8'))
         self.assertEqual(contracts.check_jni(), [])

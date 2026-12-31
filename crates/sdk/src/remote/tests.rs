@@ -553,6 +553,23 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
     std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn input_motion_confirms_once_and_after_recovery_per_viewer() {
+    let input = super::ViewerInput::default();
+    let motion = json!({"action":"input", "type":"move", "done":true});
+    assert!(input.forward(&motion));
+    assert!(!input.forward(&motion));
+    assert!(input.forward(&json!({"action":"input","type":"key","done":true})));
+    assert!(input.forward(&json!({"action":"input","type":"text","id":9,"done":true})));
+    assert!(!input.forward(&motion));
+    assert!(input.forward(
+        &json!({"action":"input","type":"move","error":"remote_input_failed","done":true})
+    ));
+    assert!(input.forward(&motion));
+    assert!(!input.forward(&motion));
+    assert!(super::ViewerInput::default().forward(&motion));
+}
+
+#[test]
 fn input_validation_and_focus_release() {
     let queue = InputQueue::default();
     assert!(
@@ -564,9 +581,15 @@ fn input_validation_and_focus_release() {
         .push(json!({"type":"text","text":"draft","id":1}))
         .unwrap();
     queue.push(json!({"type":"release"})).unwrap();
-    let receipts = queue.take().unwrap().unwrap();
+    use netgo_core::remote::input::Submission;
+    let Some(Submission::Receipts(receipts)) = queue.take().unwrap() else {
+        panic!("expected interruption")
+    };
     assert_eq!(receipts[0]["error"], "remote_input_interrupted");
-    assert_eq!(queue.take().unwrap().unwrap()[0]["type"], "release");
+    assert_eq!(
+        queue.take().unwrap(),
+        Some(Submission::Events(vec![netgo_domain::RemoteInput::Release]))
+    );
 }
 
 #[tokio::test]

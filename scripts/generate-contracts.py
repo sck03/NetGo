@@ -239,6 +239,12 @@ def mobile(swift):
         decl = 'static let' if swift else 'const val'
         annotation = ': UInt32' if swift and (key in CAPS or key in CODECS) else ''
         lines.append(f'    {decl} {key}{annotation} = {value}')
+    default = re.search(r'pub const DEFAULT_REMOTE_CAPS: u32 = ([A-Z_| ]+);', DOMAIN)[1]
+    mask = 0
+    for flag in default.split('|'):
+        mask |= CAPS[flag.strip().removeprefix('CAP_').lower()]
+    lines.append(f'    static let defaultPermissions: UInt32 = {mask}' if swift
+                 else f'    const val defaultPermissions = {mask}')
     for flag in ('known', 'active', 'ready'):
         values = ', '.join(quoted(item['state']) for item in STATES if flag == 'known' or item[flag])
         lines.append(f'    static let {flag}States: Set<String> = [{values}]' if swift

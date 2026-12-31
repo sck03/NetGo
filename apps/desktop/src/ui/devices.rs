@@ -20,6 +20,14 @@ const EXTRA: [(u32, &str); 5] = [
 ];
 
 impl Workspace {
+    pub(super) fn select_direct_permissions(&mut self, invitation: &str) {
+        self.requested = self
+            .recent
+            .iter()
+            .find(|entry| entry.invitation == invitation)
+            .map_or(DEFAULT_REMOTE_CAPS, |entry| entry.permissions);
+    }
+
     fn permissions(&self, host: Option<u32>, cx: &mut Context<Self>) -> impl IntoElement {
         let requested = if host.is_some() {
             self.inventory.extras
@@ -238,7 +246,8 @@ impl Workspace {
                                     }),
                                 )),
                         )
-                        .children(self.recent.iter().enumerate().map(|(index, invitation)| {
+                        .children(self.recent.iter().enumerate().map(|(index, entry)| {
+                            let invitation = &entry.invitation;
                             let address = self
                                 .runtime
                                 .device
@@ -251,8 +260,15 @@ impl Workspace {
                                 .gap_3()
                                 .child(Icon::new(Symbol::Monitor))
                                 .child(div().flex_1().min_w_0().truncate().child(address))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(muted))
+                                        .child(access_label(entry.permissions)),
+                                )
                                 .child(Button::new(("recent", index)).label("填入邀请").on_click(
                                     cx.listener(move |this, _, window, cx| {
+                                        this.select_direct_permissions(&invitation);
                                         this.invitation.update(cx, |input, cx| {
                                             input.set_value(invitation.clone(), window, cx)
                                         });

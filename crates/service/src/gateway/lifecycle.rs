@@ -176,14 +176,13 @@ fn remove_routes(commands: &mut impl Commands) -> Result<()> {
     if routes(commands)?
         .iter()
         .any(|route| number(&route["protocol"]) == Some(PROTOCOL))
-    {
-        if let Err(error) = commands.run(
+        && let Err(error) = commands.run(
             "ip",
             &["-4", "route", "flush", "table", "51820", "protocol", "248"],
             None,
-        ) {
-            failure.get_or_insert(error);
-        }
+        )
+    {
+        failure.get_or_insert(error);
     }
     failure.map_or(Ok(()), Err)
 }

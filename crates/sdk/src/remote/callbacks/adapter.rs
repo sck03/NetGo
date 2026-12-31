@@ -3,7 +3,7 @@
 //! authorization callbacks are borrowed for one synchronous invocation only.
 use super::*;
 use crate::remote::{
-    input,
+    ViewerInput, input,
     ports::{Allowed, Controller, Endpoint, Sharer},
     wire,
 };
@@ -24,7 +24,13 @@ impl ClientOptions {
         let queue = unsafe { self.input_queue.as_ref() }
             .ok_or(Error::Invalid("remote_invalid_options"))?
             .clone();
-        Ok(Arc::new(Native(self, queue)))
+        Ok(Arc::new(Native(
+            self,
+            ViewerInput {
+                queue,
+                ..Default::default()
+            },
+        )))
     }
 }
 
@@ -74,9 +80,9 @@ macro_rules! endpoint {
 endpoint!(ClientOptions);
 endpoint!(HostOptions);
 
-impl Controller for Native<ClientOptions, input::InputQueue> {
+impl Controller for Native<ClientOptions, ViewerInput> {
     fn event(&self, value: &Value) {
-        if !input::visible_receipt(value) {
+        if !self.1.forward(value) {
             return;
         }
         if let Some(f) = self.0.event {
@@ -100,7 +106,7 @@ impl Controller for Native<ClientOptions, input::InputQueue> {
         Ok(signature)
     }
     fn input(&self) -> &input::InputQueue {
-        &self.1
+        &self.1.queue
     }
     fn supports_av1(&self) -> bool {
         self.0.supports_av1 == 1
