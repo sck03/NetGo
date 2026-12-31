@@ -122,6 +122,8 @@ python -B -m unittest discover -s tests/build
 
 停止客户端和构建任务后，先运行 `./scripts/clean-workspace.ps1 -AuditName local-build -IncludeTestData -IncludeToolchains` 查看范围。核对 `.cache/cleanup/local-build/cleanup-plan.json`，确认目录内仅有可重建文件，使用相同参数加 `-Apply` 执行。`-ReviewedPaths` 可显式选择已核对的生成目录或安装包，包含旧的解压目录、移动构建产物和版本化 ZIP。只有确认不再使用时才选择这些路径。删除依赖缓存后首次构建需要重新下载并编译。
 
+清理按实际占用判断 Rust 构建进程。其他项目的编译输出只有在绝对路径及进程树均能明确排除本项目、路径无链接时才放行；本项目、归属不明、相对输出或路径别名仍阻止删除。Windows CI 运行 `test_windows_*.py`，覆盖安装、发布包和清理保护。本地可只运行 `python -B -m unittest discover -s tests/build -p test_windows_cleanup.py` 复验清理边界。
+
 ## 远程键鼠输入探针
 
 [Windows 主机夹具](../tests/remote/input_probe_host.rs)和[无界面控制端](../tests/remote/input_probe_viewer.rs)通过真实直连链路测试定位、左右键、滚轮、F24、中文输入及 Shift 统一释放；控制端由 [core example](../crates/core/examples/remote-input-probe.rs) 启动，主机使用独立的 media 集成测试目标。请在专用、已解锁的 Windows 测试桌面运行，保持探针窗口可见；测试会移动指针并发送输入。每次使用新的项目内运行目录，避免读取旧邀请或旧结果。

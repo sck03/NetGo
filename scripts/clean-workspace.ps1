@@ -49,14 +49,53 @@ foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     $taskPlan += [PSCustomObject]@{Path=$taskPath;Relative=$taskNormalized;Bytes=$taskBytes}
 }
 $taskPlan=@($taskPlan|Where-Object {$taskCandidate=$_;-not @($taskPlan|Where-Object {$_.Path -ne $taskCandidate.Path -and $taskCandidate.Path.StartsWith($_.Path+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)}).Count})
+function Test-ExternalRustBuild($taskProcess, $taskProcesses, $taskRoot) {
+    $taskFamily=[Collections.Generic.HashSet[uint32]]::new()
+    [void]$taskFamily.Add($taskProcess.ProcessId)
+    do {
+        $taskAdded=$false
+        foreach($taskChild in $taskProcesses){
+            if($taskFamily.Contains($taskChild.ParentProcessId) -and $taskFamily.Add($taskChild.ProcessId)){$taskAdded=$true}
+        }
+    } while($taskAdded)
+    $taskCommands=@($taskProcesses|Where-Object {$taskFamily.Contains($_.ProcessId)}|ForEach-Object {($_.ExecutablePath+' '+$_.CommandLine).Replace('/','\')})
+    if($taskCommands|Where-Object {$_.IndexOf($taskRoot,[StringComparison]::OrdinalIgnoreCase) -ge 0}){return $false}
+    $taskOutputs=@(foreach($taskCommand in $taskCommands){
+        foreach($taskMatch in [regex]::Matches($taskCommand,'(?:^|\s)--out-dir(?:=|\s+)(?:"([^"]+)"|(\S+))')){
+            if($taskMatch.Groups[1].Success){$taskMatch.Groups[1].Value}else{$taskMatch.Groups[2].Value}
+        }
+    })
+    # Only an absolute compiler output can prove a foreign build. Unknown
+    # ownership keeps the conservative guard, including Cargo without children.
+    if(-not $taskOutputs.Count){return $false}
+    foreach($taskOutput in $taskOutputs){
+        if($taskOutput -notmatch '^(?:[a-zA-Z]:\\|\\\\[^\\]+\\[^\\]+\\)'){return $false}
+        try {$taskResolved=[IO.Path]::GetFullPath($taskOutput)}catch{return $false}
+        if($taskResolved.Equals($taskRoot,[StringComparison]::OrdinalIgnoreCase) -or
+           $taskResolved.StartsWith($taskRoot+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){return $false}
+        $taskAncestor=$taskResolved
+        try {
+            while($taskAncestor){
+                if((Test-Path -LiteralPath $taskAncestor) -and
+                   ((Get-Item -LiteralPath $taskAncestor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+                $taskAncestor=[IO.Path]::GetDirectoryName($taskAncestor)
+            }
+        }catch{return $false}
+    }
+    return $true
+}
 if($Apply){
     # Include arbitrary test executable names, not just known applications.
     $taskProcesses=@(Get-CimInstance Win32_Process|Where-Object {$_.ProcessId -ne $PID})
+    $taskRustBusy=@{}
+    foreach($taskProcess in $taskProcesses|Where-Object {$_.Name -match '^(cargo|rustc|rustup)[.]exe$'}){
+        $taskRustBusy[$taskProcess.ProcessId]=-not (Test-ExternalRustBuild $taskProcess $taskProcesses $taskRoot)
+    }
     foreach($taskItem in $taskPlan){foreach($taskProcess in $taskProcesses){
         $taskCommand=($taskProcess.ExecutablePath+' '+$taskProcess.CommandLine).Replace('/','\')
         # Cargo's target/registry paths are inherited through the environment and
-        # may be absent from its command line. Conservatively wait for builders.
-        $taskCargoBusy=$taskItem.Relative -match '^\.cache/toolchain(?:/|$)' -and $taskProcess.Name -match '^(cargo|rustc|rustup)[.]exe$'
+        # may be absent from its command line. Exclude proven foreign build trees.
+        $taskCargoBusy=$taskItem.Relative -match '^\.cache/toolchain(?:/|$)' -and $taskRustBusy[$taskProcess.ProcessId]
         if($taskCargoBusy -or $taskCommand.IndexOf($taskItem.Path.Replace('/','\'),[StringComparison]::OrdinalIgnoreCase) -ge 0){throw "In use: $($taskItem.Path), PID $($taskProcess.ProcessId)"}
     }}
     $taskPlan|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $taskAudit 'deletion-log.json') -Encoding utf8
