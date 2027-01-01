@@ -267,7 +267,7 @@ fn submit(
     id: i64,
     data: JByteArray,
     limit: usize,
-    send: impl FnOnce(&Session, Value) -> Result<()>,
+    send: impl FnOnce(&Session, &[u8]) -> Result<()>,
 ) -> bool {
     env.with_env(|env| -> JniResult<_> {
         let Some(session) = SESSIONS.get(id).filter(|v| v.callbacks.active()) else {
@@ -276,7 +276,7 @@ fn submit(
         let Some(bytes) = bounded_bytes(env, &data, limit)? else {
             return Ok(false);
         };
-        Ok(serde_json::from_slice(&bytes).is_ok_and(|value| send(&session, value).is_ok()))
+        Ok(send(&session, &bytes).is_ok())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -288,8 +288,12 @@ extern "system" fn Java_org_netgo_client_NativeRemote_inputNative(
     id: i64,
     data: JByteArray,
 ) -> bool {
-    submit(env, id, data, input::BATCH_LIMIT, |session, value| {
-        session.callbacks.input.queue.push(value)
+    submit(env, id, data, input::BATCH_LIMIT, |session, bytes| {
+        session
+            .callbacks
+            .input
+            .queue
+            .push(serde_json::from_slice(bytes)?)
     })
 }
 #[unsafe(no_mangle)]
@@ -299,8 +303,8 @@ extern "system" fn Java_org_netgo_client_NativeRemote_commandNative(
     id: i64,
     data: JByteArray,
 ) -> bool {
-    submit(env, id, data, MAX_CONTROL_BODY_BYTES, |session, value| {
-        session.viewer.command(value)
+    submit(env, id, data, MAX_CONTROL_BODY_BYTES, |session, bytes| {
+        session.viewer.command(serde_json::from_slice(bytes)?)
     })
 }
 

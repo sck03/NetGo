@@ -78,13 +78,15 @@ impl SiteLink {
         }))
     }
 
-    pub async fn run(self) {
+    pub async fn run(self, report: fn(&str)) {
         let mut backoff = 1;
+        report("正在连接中继");
         loop {
             let started = tokio::time::Instant::now();
-            if let Err(error) = self.session().await {
+            if let Err(error) = self.session(report).await {
                 tracing::warn!(%error,"paired relay unavailable");
             }
+            report("中继上行已断开，等待重试");
             if started.elapsed() >= KEEPALIVE {
                 backoff = 1;
             }
@@ -93,7 +95,7 @@ impl SiteLink {
         }
     }
 
-    pub(super) async fn session(&self) -> Result<()> {
+    pub(super) async fn session(&self, report: fn(&str)) -> Result<()> {
         let stream = timeout(HANDSHAKE, async {
             let tcp = TcpStream::connect(self.relay).await?;
             tcp.set_nodelay(true)?;
@@ -106,6 +108,7 @@ impl SiteLink {
         if stream.get_ref().1.alpn_protocol() != Some(ALPN) {
             return Err(Error::Protocol);
         }
+        report("中继上行 TLS 已连接");
         let (send, mut requests) = mpsc::channel(32);
         let mut tasks = JoinSet::new();
         let connection = http2::Builder::new(TokioExecutor::new())

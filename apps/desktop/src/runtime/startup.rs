@@ -9,6 +9,12 @@ struct Preferences {
     resume: bool,
 }
 
+impl Preferences {
+    fn enabled(self, require_resume: bool) -> bool {
+        self.resume || (self.launch && !require_resume)
+    }
+}
+
 pub(super) struct LoginStartup {
     root: PathBuf,
     edition: Edition,
@@ -31,7 +37,7 @@ impl LoginStartup {
         })
     }
 
-    pub fn enabled(&self) -> Result<bool> {
+    pub fn enabled(&self, require_resume: bool) -> Result<bool> {
         if self.smoke {
             return Ok(false);
         }
@@ -39,7 +45,7 @@ impl LoginStartup {
             .state
             .lock()
             .map_err(|_| Error::Invalid("direct_startup_failed"))?;
-        Ok((state.launch || state.resume) && self.read()? == Some(self.entry(state)?))
+        Ok(state.enabled(require_resume) && self.read()? == Some(self.entry(state)?))
     }
 
     pub fn set_launch(&self, enabled: bool) -> Result<()> {
@@ -68,7 +74,7 @@ impl LoginStartup {
             resume: resume.unwrap_or(state.resume),
         };
         let previous = self.read()?;
-        let desired = if next.launch || next.resume {
+        let desired = if next.enabled(false) {
             Some(self.entry(next)?)
         } else {
             None
@@ -108,7 +114,7 @@ impl LoginStartup {
             arguments.push("--remote-only".into());
         }
         if state.resume {
-            arguments.push("--resume-direct".into());
+            arguments.push("--resume-sharing".into());
         }
         Ok(arguments)
     }
@@ -274,6 +280,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ordinary_startup_never_authorizes_sharing_recovery() {
+        for launch in [true, false] {
+            for resume in [true, false] {
+                let state = Preferences { launch, resume };
+                assert_eq!(state.enabled(false), launch || resume);
+                assert_eq!(state.enabled(true), resume);
+            }
+        }
+    }
+
+    #[test]
     fn login_preserves_edition_and_resume_without_modifying_system_entries() {
         for (name, flag, expected) in [
             ("NetGo.exe", false, Edition::Full),
@@ -300,7 +317,7 @@ mod tests {
                 args.iter().any(|s| s == "--remote-only"),
                 expected == Edition::Remote
             );
-            assert!(args.iter().any(|s| s == "--resume-direct"));
+            assert!(args.iter().any(|s| s == "--resume-sharing"));
             assert!(args.iter().any(|s| s == "local data"));
         }
     }

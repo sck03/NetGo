@@ -107,15 +107,20 @@ fn saturation() -> Value {
         "coalesced_move_submissions":moves, "pending_moves_after_coalescing":1})
 }
 
-fn frame(marker: u8) -> Frame {
+fn frame(marker: u8, spare: Option<Vec<u8>>) -> Frame {
     Frame {
         width: WIDTH,
         height: HEIGHT,
-        bytes: vec![marker; (WIDTH * HEIGHT * 4) as usize],
+        bytes: if let Some(mut bytes) = spare {
+            bytes.fill(marker);
+            bytes
+        } else {
+            vec![marker; (WIDTH * HEIGHT * 4) as usize]
+        },
     }
 }
 
-fn video() -> Value {
+fn video(reuse: bool) -> Value {
     let frames = Arc::new(frames::Frames::default());
     let changed = frames.subscribe();
     frames.request_display(Some(2));
@@ -124,11 +129,19 @@ fn video() -> Value {
     let mut prepare_and_publish = Vec::with_capacity(FRAME_SAMPLES);
     let mut publish_only = Vec::with_capacity(FRAME_SAMPLES);
     let mut take = Vec::with_capacity(FRAME_SAMPLES / 3);
+    let mut spare: Option<Vec<u8>> = None;
+    let mut recycled = 0;
     for i in 0..FRAME_SAMPLES {
         let all = Instant::now();
-        let pixels = frame(i as u8);
+        recycled += usize::from(spare.is_some());
+        let pixels = frame(i as u8, spare.take());
         let start = Instant::now();
-        publish(pixels);
+        let previous = publish(pixels);
+        if reuse {
+            spare = previous;
+        } else {
+            drop(previous);
+        }
         publish_only.push(elapsed_ns(start));
         prepare_and_publish.push(elapsed_ns(all));
         if i % 3 == 2 {
@@ -142,7 +155,11 @@ fn video() -> Value {
     }
     let stalled = 120;
     for i in 0..stalled {
-        publish(frame(i as u8));
+        let pixels = frame(i as u8, spare.take());
+        let previous = publish(pixels);
+        if reuse {
+            spare = previous;
+        }
     }
     let start = Instant::now();
     let recovered = frames.take().unwrap();
@@ -151,13 +168,14 @@ fn video() -> Value {
     assert!(frames.take().is_none());
     drop(recovered);
     let next = frames.clone().decoder();
-    publish(frame(1));
+    publish(frame(1, None));
     assert!(frames.take().is_none());
-    next(frame(2));
+    next(frame(2, None));
     assert_eq!(frames.take().unwrap().bytes[0], 2);
     black_box(changed);
     json!({"width":WIDTH, "height":HEIGHT, "pixel_format":"BGRA8",
         "frame_bytes":WIDTH * HEIGHT * 4, "maximum_pending_frames":1,
+        "recycled_buffers":recycled, "new_buffers":FRAME_SAMPLES - recycled,
         "publish_to_consume_ratio":3, "superseded_frames":FRAME_SAMPLES - FRAME_SAMPLES / 3,
         "allocate_fill_publish":distribution(prepare_and_publish),
         "publish_including_replaced_buffer_drop":distribution(publish_only),
@@ -178,7 +196,8 @@ fn main() {
         "available_parallelism":std::thread::available_parallelism().map(|n| n.get()).ok(),
         "limits":"No socket, OS input injection, codec, color conversion, GPU upload, display presentation, mobile power or end-to-end latency is measured.",
         "phases":[run("typed_input_queue", || input(false)), run("json_input_boundary", || input(true)),
-            run("input_backpressure_and_recovery", saturation), run("latest_frame_handoff", video)]
+            run("input_backpressure_and_recovery", saturation), run("latest_frame_handoff", || video(false)),
+            run("latest_frame_reuse", || video(true))]
     });
     println!("{}", serde_json::to_string_pretty(&result).unwrap());
 }

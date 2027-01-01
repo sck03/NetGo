@@ -25,6 +25,8 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 mod authorization;
+mod command;
+pub use command::ViewerCommand;
 mod host;
 mod host_input;
 mod jobs;
@@ -164,9 +166,9 @@ pub fn video_dimensions(value: &Value) -> Result<(u32, u32, u32)> {
 
 fn request_capability(action: &str) -> Result<u32> {
     Ok(match action {
-        "upload" | "file.begin" | "file.write" | "file.commit" => CAP_UPLOAD,
-        "download" | "file.list" | "file.open" | "file.read" => CAP_DOWNLOAD,
-        "cancel" | "file.cancel" | "session.configure" => CAP_VIEW,
+        "file.begin" | "file.write" | "file.commit" => CAP_UPLOAD,
+        "file.list" | "file.open" | "file.read" => CAP_DOWNLOAD,
+        "file.cancel" => CAP_VIEW,
         "clipboard.get" | "clipboard.set" => CAP_CLIPBOARD,
         _ => return Err(Error::Invalid("remote_invalid_command")),
     })

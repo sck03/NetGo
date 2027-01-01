@@ -10,6 +10,31 @@ struct Args {
     #[arg(long, default_value = "/etc/netgo/site.json")]
     config: PathBuf,
 }
+
+fn report_uplink(status: &str) {
+    tracing::info!(status, "site uplink");
+    #[cfg(target_os = "linux")]
+    if let Some(path) = std::env::var_os("NOTIFY_SOCKET") {
+        use std::os::{
+            linux::net::SocketAddrExt,
+            unix::{
+                ffi::OsStrExt,
+                net::{SocketAddr, UnixDatagram},
+            },
+        };
+        let address = match path.as_bytes().strip_prefix(b"@") {
+            Some(name) => SocketAddr::from_abstract_name(name),
+            None => SocketAddr::from_pathname(path),
+        };
+        // Status reporting must never delay the relay or a shutdown.
+        if let (Ok(socket), Ok(address)) = (UnixDatagram::unbound(), address)
+            && socket.set_nonblocking(true).is_ok()
+        {
+            let _ = socket.send_to_addr(format!("STATUS={status}").as_bytes(), &address);
+        }
+    }
+}
+
 struct TlsListener {
     listener: TcpListener,
     acceptor: TlsAcceptor,
@@ -82,7 +107,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut link_stop = stop.subscribe();
     let uplink = tokio::spawn(async move {
         if let Some(link) = link {
-            tokio::select! {_=link_stop.changed()=>{}, _=link.run()=>{}}
+            tokio::select! {_=link_stop.changed()=>{}, _=link.run(report_uplink)=>{}}
+        } else {
+            report_uplink("未配置中继");
         }
     });
     let cleanup = service.clone();

@@ -5,8 +5,8 @@
   "Name": "Contract site",
   "Origin": "https://example.test:443",
   "Candidates": [
-    {"ID": "lan", "Address": "127.0.0.1:443", "Kind": "direct"},
-    {"ID": "vps", "Address": "vps.example:10443", "Kind": "auxiliary"}
+    {"ID": "lan", "Address": "127.0.0.1:443", "Kind": "direct", "StunPort": 18500},
+    {"ID": "vps", "Address": "vps.example:10443", "Kind": "auxiliary", "StunPort": 3478}
   ],
   "CA": "",
   "GatewayPeerID": "gateway",

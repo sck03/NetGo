@@ -1,11 +1,7 @@
 //! Live picture configuration is independent of file transfers and OS capture details.
 use super::*;
 
-pub(super) fn parse_config(mut value: Value) -> Result<PictureConfig> {
-    value
-        .as_object_mut()
-        .ok_or(Error::Protocol)?
-        .remove("action");
+pub(super) fn parse_config(value: Value) -> Result<PictureConfig> {
     let config: PictureConfig =
         serde_json::from_value(value).map_err(|_| Error::Invalid("remote_invalid_options"))?;
     config.validate()?;

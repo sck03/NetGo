@@ -51,11 +51,11 @@ async fn exercise() -> Result<()> {
     };
     for round in 0..2 {
         let client = site_link(&site)?;
-        let connection = workers.spawn(async move { client.session().await });
+        let connection = workers.spawn(async move { client.session(|_| {}).await });
         state.wait_for(Option::is_some).await.unwrap();
         if round == 0 {
             let unpaired = site_link(&SiteIdentity::generate()?)?;
-            assert!(unpaired.session().await.is_err());
+            assert!(unpaired.session(|_| {}).await.is_err());
             assert!(link.open("other.netgo:443").await.is_err());
         }
         tokio::try_join!(

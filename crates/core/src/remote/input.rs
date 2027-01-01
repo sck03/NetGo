@@ -396,4 +396,20 @@ mod tests {
         assert!(queue.take().unwrap().is_none());
         assert!(queue.push(json!([{"type":"release"},position(4)])).is_err());
     }
+
+    #[test]
+    fn toolbar_click_resends_the_position_discarded_by_release() {
+        let queue = InputQueue::default();
+        let position = json!({"type":"move","x":50123,"y":15234});
+        for button in [2, 3] {
+            queue.push(position.clone()).unwrap();
+            queue.push(json!({"type":"release"})).unwrap();
+            let click = json!([position,{"type":"button","button":button,"down":true},
+                {"type":"button","button":button,"down":false}]);
+            queue.push(click.clone()).unwrap();
+            assert_eq!(take(&queue), json!([{"type":"release"}]));
+            assert_eq!(take(&queue), click);
+            assert!(queue.take().unwrap().is_none());
+        }
+    }
 }

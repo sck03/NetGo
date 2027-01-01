@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 pub const MAX_FILE: u64 = 1024 * 1024 * 1024;
 pub const CHUNK: usize = 16 * 1024;
@@ -320,47 +320,5 @@ impl Files {
 
             _ => Err(Error::Invalid("remote_invalid_command")),
         }
-    }
-}
-pub fn command_valid(command: &Value) -> bool {
-    let action = command["action"].as_str().unwrap_or("");
-    match action {
-        "upload" | "download" => {
-            command["path"]
-                .as_str()
-                .is_some_and(|v| Path::new(v).is_absolute())
-                && command["name"].as_str().is_some_and(valid_name)
-        }
-        "clipboard.set" => command["text"]
-            .as_str()
-            .is_some_and(super::input::valid_text),
-        "file.list" => command
-            .get("after")
-            .is_none_or(|v| v.as_str().is_some_and(|s| s.is_empty() || valid_name(s))),
-        "clipboard.get" | "cancel" => true,
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-mod command_tests {
-    use super::*;
-
-    #[test]
-    fn clipboard_requires_nonempty_bounded_utf8() {
-        for text in [
-            "".to_owned(),
-            "a\0b".into(),
-            "é".repeat(super::super::input::TEXT_LIMIT / 2 + 1),
-        ] {
-            assert!(!command_valid(
-                &json!({"action":"clipboard.set","text":text})
-            ));
-        }
-        assert!(!command_valid(&json!({"action":"clipboard.set"})));
-        assert!(command_valid(
-            &json!({"action":"clipboard.set","text":"é".repeat(super::super::input::TEXT_LIMIT / 2)})
-        ));
-        assert!(command_valid(&json!({"action":"clipboard.get"})));
     }
 }

@@ -361,6 +361,7 @@ fn moving_cursor(codec: Codec) {
         format,
         Arc::new(move |frame| {
             let _ = tx.send(frame);
+            None
         }),
     )
     .unwrap();

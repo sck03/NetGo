@@ -57,7 +57,7 @@ impl Frames {
 
     /// Retire old pixels and bind the display marker to this decoder only.
     /// A decoder reset on the same stream keeps its display identity.
-    pub(super) fn decoder(self: Arc<Self>) -> impl Fn(Frame) {
+    pub(super) fn decoder(self: Arc<Self>) -> impl Fn(Frame) -> Option<Vec<u8>> {
         let (generation, retired) = {
             let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(id) = slot.marker.take() {
@@ -68,19 +68,19 @@ impl Frames {
         };
         drop(retired);
         move |frame| {
-            // Free superseded pixel buffers outside the handoff lock.
+            // Return only pixels superseded in this generation. A frame taken
+            // by GPUI has a different owner and is never available for reuse.
             let replaced = {
-                let Ok(mut slot) = self.pending.lock() else {
-                    return;
-                };
+                let mut slot = self.pending.lock().ok()?;
                 if slot.generation != generation {
-                    return;
+                    return None;
                 }
                 slot.frame.replace(frame)
             };
             if replaced.is_none() {
                 self.changed.send_replace(());
             }
+            replaced.map(|frame| frame.bytes)
         }
     }
 }
@@ -88,6 +88,30 @@ impl Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_replaced_pixels_return_to_the_current_decoder() {
+        let frames = Arc::new(Frames::default());
+        let send = frames.clone().decoder();
+        let frame = |v| Frame {
+            width: 1,
+            height: 1,
+            bytes: vec![v; 4],
+        };
+        let first = frame(1);
+        let ptr = first.bytes.as_ptr();
+        assert!(send(first).is_none());
+        let mut spare = send(frame(2)).unwrap();
+        assert_eq!(spare.as_ptr(), ptr);
+        let displayed = frames.take().unwrap();
+        spare.fill(9);
+        assert_eq!(displayed.bytes, [2; 4]);
+        assert!(send(frame(3)).is_none());
+        let replaced = frames.clone().decoder();
+        assert!(replaced(frame(4)).is_none());
+        assert!(send(frame(5)).is_none());
+        assert_eq!(frames.take().unwrap().bytes, [4; 4]);
+    }
 
     #[test]
     fn latest_frame_replaces_pending_pixels() {

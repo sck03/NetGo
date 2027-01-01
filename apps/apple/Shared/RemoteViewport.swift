@@ -60,19 +60,31 @@ struct RemotePointer {
     enum Action { case move, down, up, click }
     private(set) var position = CGPoint(x: 0.5, y: 0.5)
     private var last: CGPoint?
+    private var deduplicate = false
 
-    mutating func release() { last = nil }
+    mutating func release() { deduplicate = false }
 
-    mutating func send(_ point: CGPoint, button: Int, action: Action, following: [[String: Any]] = [], submit: ([[String: Any]]) -> Bool) -> Bool {
-        let location = CGPoint(x: (point.x * 65535).rounded(), y: (point.y * 65535).rounded())
-        if action == .move, following.isEmpty, last == location { return true }
+    func click(_ button: Int) -> [[String: Any]]? {
+        last.map { events(at: $0, button: button, action: .click) }
+    }
+
+    private func events(at location: CGPoint, button: Int, action: Action) -> [[String: Any]] {
         var batch: [[String: Any]] = [["type": "move", "x": Int(location.x), "y": Int(location.y)]]
         if action == .down || action == .click { batch.append(["type": "button", "button": button, "down": true]) }
         if action == .up || action == .click { batch.append(["type": "button", "button": button, "down": false]) }
+        return batch
+    }
+
+    mutating func send(_ point: CGPoint, button: Int, action: Action, following: [[String: Any]] = [], submit: ([[String: Any]]) -> Bool) -> Bool {
+        guard (0...1).contains(point.x), (0...1).contains(point.y) else { last = nil; return false }
+        let location = CGPoint(x: (point.x * 65535).rounded(), y: (point.y * 65535).rounded())
+        if deduplicate, action == .move, following.isEmpty, last == location { return true }
+        var batch = events(at: location, button: button, action: action)
         batch.append(contentsOf: following)
         guard submit(batch) else { last = nil; return false }
         position = point
         last = location
+        deduplicate = true
         return true
     }
 }

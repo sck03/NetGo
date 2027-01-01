@@ -32,9 +32,10 @@ private val panelWidth = Modifier.widthIn(max = 760.dp)
         select = false
     }
     LaunchedEffect(profiles) {
-        if (profiles.isNotEmpty() && profiles.none { it.first == site }) choose(profiles.first().first)
+        if (profiles.isNotEmpty() && profiles.none { it.id == site }) choose(profiles.first().id)
     }
-    RemoteCard(profiles.firstOrNull { it.first == site }?.second ?: "添加站点",
+    val selected = profiles.firstOrNull { it.id == site }
+    RemoteCard(selected?.name ?: "添加站点",
         siteStatus(state, error), panelWidth) {
         if (online == false) Text("系统网络不可用，等待 Wi-Fi 或蜂窝网络恢复")
         if (active) {
@@ -49,15 +50,16 @@ private val panelWidth = Modifier.widthIn(max = 760.dp)
                 OutlinedButton(onClick = { select = true }) { Text("切换站点") }
                 DropdownMenu(select, onDismissRequest = { select = false }) {
                     profiles.forEach { item ->
-                        DropdownMenuItem(text = { Text(item.second) }, onClick = { choose(item.first) })
+                        DropdownMenuItem(text = { Text(item.name) }, onClick = { choose(item.id) })
                     }
                 }
             }
             if (profiles.isEmpty()) Text("从管理员提供的 JSON 文件或文本开始，导入前请核对站点身份。")
+            if (selected?.requiresImport == true) Text("站点配置不可用，请从管理员处获取新配置并重新导入。")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { SiteImportButton { id -> choose(id) } }
         }
     }
-    if (!active && site.isNotEmpty()) key(site) {
+    if (!active && selected?.requiresImport == false) key(site) {
         SiteLogin(site, error == "session_conflict" && status.optString("site_id") == site, model.pending == null, connect)
     }
 }

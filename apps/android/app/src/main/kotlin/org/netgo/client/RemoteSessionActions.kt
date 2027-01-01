@@ -41,11 +41,12 @@ import androidx.compose.ui.unit.dp
         FilterChip(
             selected = state.rightClickPending, enabled = state.inputReady,
             onClick = {
-                val arm = !state.trackpad && !state.rightClickPending
-                state.releaseInput()
-                if (state.trackpad) {
-                    if (state.remote?.click(2) != true) viewerMessage.value = "右键尚未发送，请重试"
-                } else state.rightClickPending = arm
+                if (state.trackpad) state.clickAtPointer(2)
+                else {
+                    val arm = !state.rightClickPending
+                    state.releaseInput()
+                    state.rightClickPending = arm
+                }
             },
             label = { Text(if (state.rightClickPending) "取消右键" else "右键") },
             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)

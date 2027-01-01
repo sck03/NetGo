@@ -52,6 +52,7 @@ extension ClientModel {
         }
         if bits & ClientContract.input == 0 {
             inputConfirmed = false
+            viewer.input.invalidatePointer()
             viewer.input.cancelGesture()
             rightClickPending = false
             textInput.interrupt()
@@ -74,7 +75,7 @@ extension ClientModel {
         viewerSource = target.source
         viewerEnded = false
         viewingHost = target.source == .site ? target.host : nil
-        viewerMessage = "正在连接…"
+        viewerMessage = remoteAccessMessage("remote_connecting")
         viewer.control = target.control
         queue.begin(viewer.start(site: target.site, host: target.host,
                                  requestedCapabilities: target.permissions, direct: target.direct))
@@ -135,6 +136,7 @@ extension ClientModel {
         guard remoteVisible != visible else { return }
         remoteVisible = visible
         if !visible {
+            viewer.input.invalidatePointer()
             releaseInput()
             textInput.interrupt()
         }
@@ -202,6 +204,13 @@ extension ClientModel {
         viewer.input.release()
     }
 
+    func clickAtPointer(_ button: Int) {
+        rightClickPending = false
+        if !viewer.input.click(button) {
+            viewerMessage = "点击未发送，请先在画面上移动指针或轻点定位"
+        }
+    }
+
     func toggleSound() {
         guard remoteCapabilities & ClientContract.audio != 0 else { return }
         if audioUnavailable {
@@ -232,6 +241,7 @@ extension ClientModel {
         guard let picture, !picturePending, targetDisplay == nil, remoteCapabilities & ClientContract.view != 0 else { return }
         if let display {
             guard inputReady, picture.canSwitchDisplay, picture.display != display else { return }
+            viewer.input.invalidatePointer()
             releaseInput()
             targetDisplay = display
         }

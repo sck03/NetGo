@@ -12,12 +12,14 @@ import org.netgo.runtime.Client
 import org.netgo.runtime.RemoteActivity
 import java.util.concurrent.atomic.AtomicLong
 
+internal data class SiteChoice(val id: String, val name: String, val requiresImport: Boolean)
+
 object NetGoRuntime {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile var client: Client? = null
         private set
     val message = viewerMessage
-    val profiles = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    internal val profiles = MutableStateFlow<List<SiteChoice>>(emptyList())
     internal val directory = HostDirectory(scope) { path, active ->
         val site = selectedSite
         val version = epoch.get()
@@ -114,8 +116,11 @@ object NetGoRuntime {
     fun refreshProfiles(value: Client) {
         val data = JSONArray(value.profiles())
         if (client !== value) return
-        profiles.value = (0 until data.length()).map { data.getJSONObject(it).let { p -> p.getString("ID") to p.getString("Name") } }
-        if (selectedSite.isEmpty() && profiles.value.isNotEmpty()) selectedSite = profiles.value.first().first
+        profiles.value = (0 until data.length()).map { index ->
+            val profile = data.getJSONObject(index)
+            SiteChoice(profile.getString("ID"), profile.getString("Name"), profile.getBoolean("RequiresImport"))
+        }
+        if (selectedSite.isEmpty() && profiles.value.isNotEmpty()) selectedSite = profiles.value.first().id
     }
     // Only the controller decides whether an import needs explicit approval.
     suspend fun importProfile(text: String, approved: Boolean): Boolean = withContext(Dispatchers.IO) {

@@ -56,6 +56,11 @@ pub trait Sharer: Endpoint {
         None
     }
     fn unattended(&self) -> bool;
+    /// Opaque SDK callbacks can also decide programmatically. Only adapters
+    /// that actually prompt the operator may advertise a pending decision.
+    fn interactive_consent(&self) -> bool {
+        false
+    }
     fn consent(&self, peer: &str, caps: u32, remaining_ms: u32, expires: Option<&mut i64>) -> u32;
     fn prefer_av1(&self) -> bool;
     fn open(&self, caps: u32, codec: Codec) -> Result<(u32, u32, u32)>;

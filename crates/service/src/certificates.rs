@@ -227,11 +227,7 @@ pub async fn provision(
     config.tls_key = private_key;
     config.site.origin = format!("https://{domain}:{}", config.listen.port());
     config.site.ca = String::new();
-    config.site.config_revision = config
-        .site
-        .config_revision
-        .checked_add(1)
-        .ok_or(Error::Invalid("configuration_revision_overflow"))?;
+    config.site.bump_revision()?;
     renewal.certificate_sha256 = crypto::hash(chain.as_bytes());
     // Publish provenance first: an interrupted config write must not leave a new
     // certificate scheduled for renewal against the previous ACME environment.

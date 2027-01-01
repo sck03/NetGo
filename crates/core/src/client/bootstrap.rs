@@ -14,6 +14,7 @@ pub(super) struct Login {
     remember: bool,
     #[serde(default)]
     trust: String,
+    binding: String,
 }
 
 impl Drop for Login {
@@ -31,6 +32,7 @@ impl From<ConnectOptions> for Login {
             replace: options.replace,
             remember: options.remember,
             trust: String::new(),
+            binding: String::new(),
         }
     }
 }
@@ -42,7 +44,80 @@ fn profile_trust(profile: &Profile) -> String {
     ))
 }
 
+#[test]
+fn saved_host_binding_distinguishes_accounts_keys_sites_and_network_policy() {
+    let mut profile: Profile =
+        serde_json::from_str(include_str!("../../../../tests/contracts/profiles.json")).unwrap();
+    let key = SigningKey::from_bytes(&[12; 32]);
+    let mut login = Login::from(ConnectOptions::default());
+    login.remember = true;
+    login
+        .bind_host(&profile, "account", "device", &key)
+        .unwrap();
+    login.remember = false;
+    assert!(login.check_binding("").is_err());
+    login
+        .bind_host(&profile, "account", "device", &key)
+        .unwrap();
+    assert!(login.bind_host(&profile, "other", "device", &key).is_err());
+    assert!(login.bind_host(&profile, "account", "other", &key).is_err());
+    assert!(
+        login
+            .bind_host(
+                &profile,
+                "account",
+                "device",
+                &SigningKey::from_bytes(&[13; 32])
+            )
+            .is_err()
+    );
+    login.internet = true;
+    assert!(
+        login
+            .bind_host(&profile, "account", "device", &key)
+            .is_err()
+    );
+    login.internet = false;
+    profile.ca = "changed".into();
+    assert!(
+        login
+            .bind_host(&profile, "account", "device", &key)
+            .is_err()
+    );
+}
+
 impl Login {
+    pub(super) fn check_binding(&self, expected: &str) -> Result<()> {
+        if expected.is_empty() || self.binding != expected {
+            return Err(Error::Invalid("sharing_identity_changed"));
+        }
+        Ok(())
+    }
+
+    fn bind_host(
+        &mut self,
+        profile: &Profile,
+        user: &str,
+        device: &str,
+        key: &SigningKey,
+    ) -> Result<()> {
+        if self.remember || !self.binding.is_empty() {
+            let digest = crypto::hash(serde_json::to_vec(&(
+                profile_trust(profile),
+                user,
+                device,
+                key.verifying_key().to_bytes(),
+                self.internet,
+            ))?);
+            if self.remember {
+                self.binding = digest;
+            } else {
+                self.check_binding(&digest)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn restore(vault: &dyn Vault, profile: &Profile) -> Result<Self> {
         let bytes = Zeroizing::new(
             vault
@@ -58,13 +133,13 @@ impl Login {
         Ok(saved)
     }
 
-    fn save(mut self, vault: &dyn Vault, profile: &Profile) -> Result<()> {
+    fn save(mut self, vault: &dyn Vault, profile: &Profile) -> Result<String> {
         if self.remember {
             self.trust = profile_trust(profile);
             let data = Zeroizing::new(serde_json::to_vec(&self)?);
             vault.write(&format!("remember:{}", profile.id), &data)?;
         }
-        Ok(())
+        Ok(std::mem::take(&mut self.binding))
     }
 
     async fn authenticate(
@@ -92,7 +167,7 @@ impl Login {
     }
 
     pub async fn run(
-        self,
+        mut self,
         client: &Client,
         generation: u64,
         profile: Profile,
@@ -126,9 +201,10 @@ impl Login {
             } = self
                 .authenticate(&profile, &transport, &network, &key)
                 .await?;
+            self.bind_host(&profile, &user.id, &device_id, &key)?;
             transport.credentials(token, key.clone()).await;
             client.update(generation, "configuring", "");
-            let endpoints = network.endpoints(transport.address().ip()).await?;
+            let endpoints = network.endpoints(transport.stun_address()).await?;
             let peer = transport
                 .call(
                     "PUT",
@@ -196,9 +272,15 @@ impl Login {
             if *stop.borrow() {
                 return Ok(());
             }
-            self.save(client.vault.as_ref(), &profile)?;
+            let binding = self.save(client.vault.as_ref(), &profile)?;
             if !client
-                .publish(&connection, &session.lease, profile.origin, user.name)
+                .publish(
+                    &connection,
+                    &session.lease,
+                    profile.origin,
+                    user.name,
+                    binding,
+                )
                 .await
             {
                 return Ok(());
@@ -245,6 +327,7 @@ impl Client {
         lease: &Lease,
         origin: String,
         user_name: String,
+        host_binding: String,
     ) -> bool {
         let mut current = self.connection.lock().await;
         self.status.send_if_modified(|status| {
@@ -260,6 +343,7 @@ impl Client {
             status.control = origin;
             status.control_candidate = connection.transport.address().to_string();
             status.user_name = user_name;
+            status.host_binding = host_binding;
             status.data = DataStatus {
                 state: "negotiating".into(),
                 ip: lease.ip.clone(),

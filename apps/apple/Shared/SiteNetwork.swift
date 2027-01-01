@@ -47,6 +47,8 @@ struct SiteNetwork: View {
                     }
                     Button("断开站点网络", role: .destructive) { model.disconnect() }
                 }
+            } else if model.sites.contains(where: { $0.id == model.selected && $0.requiresImport }) {
+                Section { Text("站点配置不可用，请从管理员处获取新配置并重新导入。") }
             } else if !model.sites.isEmpty {
                 Section("连接账号") {
                     TextField("账号", text: $model.alias).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()

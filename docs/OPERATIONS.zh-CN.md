@@ -1,6 +1,6 @@
 # 部署与运维
 
-NetGo 0.5.0 使用站点 API 4、数据库 schema 13、远控协议 10。首次部署使用全新数据目录。升级开发环境时先核对各包 `BUILDINFO.json` 的提交和版本，停止旧服务并单独保留原配置、密钥和数据库快照。站点、helper、中继、后台服务与客户端应配套更新。旧 schema 不提供就地迁移，旧备份只能配合对应版本恢复。
+NetGo 0.5.0 使用站点 API 4、数据库 schema 13、远控协议 11。首次部署使用全新数据目录。升级开发环境时先核对各包 `BUILDINFO.json` 的提交和版本，停止旧服务并单独保留原配置、密钥和数据库快照。站点、helper、中继、后台服务与客户端应配套更新。旧 schema 不提供就地迁移，旧备份只能配合对应版本恢复。
 
 控制请求正文须在 5 秒内读完，每次最多 64 KiB。服务同时接纳最多 128 个控制请求、16 个阻塞业务任务，密码类任务最多 2 个。容量错误 `control_capacity_exceeded` 或 `authentication_capacity_exceeded` 返回 503 和 Retry-After，应短暂退避；正文读取超时返回 408。客户端断开不会撤回已经执行的写事务，重试前先查询实际状态，并继续使用已有的幂等操作键。
 
@@ -8,7 +8,11 @@ NetGo 0.5.0 使用站点 API 4、数据库 schema 13、远控协议 10。首次�
 
 ## 安装站点
 
-Linux 站点包含 netgo-server、netgo-helper、netgoctl、netgo-ddns 和 netgo-dns-hook。需要 systemd、iproute2、nftables 与可用的 /dev/net/tun。从新构建包运行 `sudo sh install-server.sh`，然后运行 `sudo ng` 进入配置菜单。HTTP 服务以 netgo 用户运行，helper 以特权身份运行；配置、密钥与数据库分离，数据在 `/var/lib/netgo`，配置在 `/etc/netgo`，helper socket 在 `/run/netgo`。
+一台 Linux VPS 可以直接部署 `linux-server`，运行 `netgo-server` 和 `netgo-helper`，同时承担账号、管理台和站点网关。只有需要中继时才加装 `vps` 包中的 `netgo-relay`。两种角色可以同机，也可以把站点放在局域网，让它主动连接公网中继。单装中继无法创建账号或提供互联网出口。
+
+安装站点需要 systemd、iproute2、nftables 及可用的 `/dev/net/tun`。解压对应架构的包后执行 `sudo sh install-server.sh`，再运行 `sudo ng`。菜单 1 用本机可绑定的 IP、真实网卡名和 LAN 网段初始化，设置首位管理员 `admin` 的密码。密码不足 12 字节或输入中断时，重新选 1 补建，不用删除配置。已有用户时不会重置账号。启动后的开机自启选项输入 `y` 才会开启，回车保留原设置。
+
+管理服务以 `netgo` 用户运行，特权 helper 只负责网络。系统服务使用 `/etc/netgo/site.json`，站点库位于 `/var/lib/netgo/netgo.sqlite`，helper socket 在 `/run/netgo`。自定义目录初始化仅写入指定目录，菜单不会用该配置启动系统服务。示例中的 IP、网卡、网段和导出路径需替换为实际值。
 
 启动前由管理员明确启用 IPv4 转发：`sudo sysctl -w net.ipv4.ip_forward=1`，并按发行版网络配置方式持久化。helper 检查该前置条件，不修改或恢复宿主机共享的 sysctl，避免影响其他 VPN 或容器服务。
 
@@ -16,15 +20,19 @@ Linux 站点包含 netgo-server、netgo-helper、netgoctl、netgo-ddns 和 netgo
 sudo ng init --host 192.168.1.10 --lan-interface eth0 --lan-cidr 192.168.1.0/24
 sudo ng admin --alias admin
 sudo ng service start
+sudo ng service enable
+sudo ng service status
 sudo ng export --output /path/to/netgo-site.json
 sudo ng doctor
 ```
+
+`start` 立即启动，`enable` 设置下次开机自启。`disable` 取消自启，`stop` 停止当前服务。菜单 12、13、14 分别用于启用自启、关闭自启和停止。`restart` 用于加载变更。`status` 显示 `ActiveState`、`SubState`、`UnitFileState`，站点另外报告 IPv4 转发及 `netgo-server` 的中继上行状态 `StatusText`。未配对时显示「未配置中继」属于正常状态。DDNS 仅在有配置时随站点启动。
 
 ## 默认端口
 
 | 接收端 | 协议与端口 | 用途 |
 | --- | --- | --- |
-| 站点 | TCP 10443、UDP 18500 | HTTPS 管理与控制、WireGuard 网关 |
+| 站点 | TCP 10443、UDP 18500 | HTTPS 管理与控制、WireGuard 网关和直连入口的 STUN 地址探测 |
 | 共享桌面 | TCP 29990、TCP 29991 | 前者供站点内授权访问，后者供独立直连 |
 | VPS | TCP 27000 | 站点发起的双向 TLS 上行，建议限制来源 |
 | VPS | TCP 24443、TCP 28443 | 分别接收站点 HTTPS 和客户端中继连接 |
@@ -33,16 +41,37 @@ sudo ng doctor
 
 按实际路径开放入站规则。共用 443 仍需上行端口和 STUN。VPS 地址必须能在中继主机上绑定，443 不能同时被其他服务占用。
 
+每个候选的 `Address` 是 TCP 控制入口，`StunPort` 是同一 IP 上的 UDP 探测端口，取值为 1 至 65535。切换候选时两者一起更新。站点初始化使用网关端口，配对产生的 `vps` 入口默认使用 3478。旧配置缺少 `StunPort` 时会被拒绝，需使用当前版本生成并重新导出。该字段不修改网关监听、隧道 MTU 或防火墙规则。
+
+客户端会隔离无法使用的已存站点，其他有效站点仍可连接。原文件中的站点 ID 与修订号仍可核对时，管理员可提供同 ID、更高 `ConfigRevision` 的新配置。用户核对来源与证书后确认替换。修订号回退、同号异内容、缺失身份或修订号时拒绝覆盖。旧站点服务本身若缺字段，请先保留原配置、密钥和数据库，再按当前版本初始化，不要把旧版 JSON 直接用于新服务。
+
+已有其他可达的站点入口时，可以使用下列命令增改或移除直连候选。省略 `--stun-port` 时使用站点网关端口。保留至少一个直连入口，配对入口通过 `ng pair` 管理。变更后重新导出并分发给客户端。
+
+```sh
+sudo ng candidate --id wan --address vpn.example.org:10443 --stun-port 18500
+sudo ng export --output /path/to/updated-site.json
+# 后续不再使用该入口时才执行下一行，并重新导出
+sudo ng candidate --id wan --remove
+```
+
 ## 直连授权与无人值守
 
 独立直连使用共享电脑的 TCP 29991。两端先确认路由可达，入站规则仅允许需要连接的来源。共享地址可自动选择，也可填写对方可达的固定本机 IP。多网卡、网络地址改变或邀请中的地址不可达时，重新选择地址并复制新邀请。直连不提供自动 NAT 穿透。
 
+如已有受管理的端口映射，分别填写固定本机 IP 和对方连接的 `IP:端口`，IPv6 使用 `[地址]:端口`。开启后核对「本机监听」和「对方连接」，确认无误再复制邀请。程序只更新邀请，不修改路由器、防火墙或监听端口。避免向公网直接开放桌面端口。
+
 1. 控制端提交邀请，默认申请观看和键鼠。音频、剪贴板、上传与下载按需勾选。
 2. 共享端核对请求设备，选择仅允许观看、本次允许全部，或信任 1、7、30 天。仅观看不能操作键鼠，本次许可不会保存信任。信任成功保存后，该设备可在有效期限和权限内直接连接。
-3. 需要登录后恢复共享时，在共享电脑的托盘或「偏好设置」开启当前用户登录启动，再开启恢复直连共享。至少保留一项有效可信设备授权。恢复共享使用系统默认屏幕，不保留上次的切屏许可。
+3. 选择系统默认屏幕，在偏好设置打开「登录系统后恢复直连共享」。至少保留一项有效可信设备授权，程序会登记当前用户的登录启动项。切屏许可只在本次共享有效。
 4. 在「偏好设置」修改或撤销可信设备。撤销、权限修改或到期会结束依赖该信任的连接，最后一项有效信任失效时关闭恢复共享。授权保存失败时按界面提示重试，不能将失败视为已经记住。
 
-登录启动本身不授权远程设备。录屏、辅助功能、系统门户、登录、解锁和 UAC 等仍遵循操作系统权限。站点授权用户的免确认选项单独设置，仅影响站点共享。
+### 通过站点恢复共享
+
+完整版连接站点时勾选「记住登录」，等待网关就绪。在「共享本机」选择站点、系统默认屏幕，按需开启「允许站点已授权的用户免确认连接」。开启共享并确认就绪后，勾选「登录系统后连接此站点并恢复共享」。恢复会沿用当时的免确认选择，站点仍按当前权限审批。要改变恢复方式或免确认选择，请先关闭原有恢复，再按新选择开启。
+
+直连与站点恢复互斥。普通登录启动不会授权共享。两种方式都只恢复默认屏幕，保留系统选屏、录屏和输入授权边界。登录前或锁屏时不能控制电脑。Windows 提权窗口可能无法接收输入，macOS 屏幕录制和辅助功能分别授权，Wayland 可能再次请求门户选屏。
+
+锁屏期间每 5 秒检查一次桌面状态。地址、端口或网络临时不可用时最多重试 7 次，间隔为 1、2、5、10、20、40、60 秒，持续就绪 30 秒后恢复重试额度。账号、设备身份或站点信任发生变化时，需手动核对后重新登录。租约撤销、替换或到期时停止自动连接，不会顶替其他网络会话。「停止本次恢复」和「停止共享」保留下次登录设置。关闭登录启动会同时关闭恢复。
 
 默认关闭主窗口会收起到托盘并继续共享，Linux 或托盘不可用时最小化到任务栏。通过托盘可返回主窗口或停止共享。显式退出和停止共享都会结束共享，关闭「关闭主窗口时保留后台运行」后，关闭主窗口也会退出。
 
@@ -58,12 +87,12 @@ VPS 安装包只提供中继与 VPS 管理功能。默认配置位于 `/etc/netg
 
 1. 在站点执行 `sudo ng pair --host <VPS_IP> --output /path/to/pair.zip`。共用 443 时加 `--shared443`。输出必须是新文件。站点保留 `uplink.json`，同时更新 `site.json` 的候选地址、证书和修订号。
 2. 经可信渠道把配对包交给 VPS 管理员。ZIP 仅含 `relay.json`、`tls.crt`、`tls.key`，包含私钥。不要发给客户端，也不要把站点上行私钥复制到 VPS。
-3. 在 VPS 解压对应版本的发布包，运行 `sudo sh install-vps.sh`、`sudo ngv import-vps --input /path/to/pair.zip`，再运行 `sudo ngv service restart`。
+3. 在 VPS 解压对应架构的中继包，依次运行 `sudo sh install-vps.sh`、`sudo ngv import-vps --input /path/to/pair.zip`、`sudo ngv service start`。需要开机运行时再执行 `sudo ngv service enable`，用 `sudo ngv service status` 核对。更新已运行的中继时使用 `sudo ngv service restart`。
 4. 在站点运行 `sudo ng service restart` 和 `sudo ng export --output /path/to/new-site.json`。让客户端核对新配置并重新导入。重新配对时一并更新两端，旧凭据不能与新配置混用。
 
 上行使用双向认证的 TLS 1.3 和 HTTP/2 CONNECT，只连接站点的控制服务和 WireGuard 网关。中继断开后站点按 1 至 30 秒退避重试。排查时分别查看 `journalctl -u netgo-server` 和 `journalctl -u netgo-relay`，先确认 TCP 27000 的可达性、系统时间和配对身份，再检查客户端入口。
 
-当前每个站点最多配置一个中继；多个中继的导入会被拒绝，不提供仅客户端切换而站点上行未切换的伪容灾。
+每个站点可配对一个中继，再次配对会替换原入口。重配后同时更新站点、中继与客户端。若原站点信任信息或登录绑定失效，请核对站点和证书摘要，再重新登录和设置恢复。
 
 ## 网络与会话
 

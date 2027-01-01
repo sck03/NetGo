@@ -101,7 +101,7 @@ impl Player {
         height: u32,
         fps: u32,
         codec: Codec,
-        output: impl Fn(Frame) + Send + Sync + 'static,
+        output: impl Fn(Frame) -> Option<Vec<u8>> + Send + Sync + 'static,
     ) -> Result<Self> {
         if !netgo_domain::media::valid_format(width, height, fps) {
             return Err(Error::Invalid("remote_invalid_format"));
@@ -115,13 +115,17 @@ impl Player {
         };
         let live = Arc::new(AtomicBool::new(true));
         let active = live.clone();
+        let frame_bytes = (width * height * 4) as usize;
         let sink: Sink = Arc::new(move |frame| {
             if active.load(Ordering::Acquire)
                 && frame.width == width
                 && frame.height == height
-                && frame.bytes.len() == (width * height * 4) as usize
+                && frame.bytes.len() == frame_bytes
             {
-                output(frame);
+                output(frame)
+                    .filter(|buf| buf.len() == frame_bytes && buf.capacity() == frame_bytes)
+            } else {
+                None
             }
         });
         let (tx, rx) = mpsc::sync_channel::<Video>(3);

@@ -220,8 +220,7 @@ impl Sqlite {
             connection: Mutex::new(connection),
         })
     }
-    /// Inspect restored data without initializing or migrating an empty file.
-    pub fn validate_snapshot(path: &Path) -> Result<()> {
+    fn existing(path: &Path) -> Result<Connection> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(sql_error)?;
         let version: u32 = db
@@ -233,6 +232,19 @@ impl Sqlite {
         if version != SCHEMA || app_id != 0x4e475233 {
             return Err(Error::Schema);
         }
+        Ok(db)
+    }
+
+    /// Service startup must not create a new database after a failed install.
+    pub fn has_users(path: &Path) -> Result<bool> {
+        Self::existing(path)?
+            .query_row("SELECT EXISTS(SELECT 1 FROM users)", [], |row| row.get(0))
+            .map_err(sql_error)
+    }
+
+    /// Inspect restored data without initializing or migrating an empty file.
+    pub fn validate_snapshot(path: &Path) -> Result<()> {
+        let db = Self::existing(path)?;
         db.query_row(
             "SELECT revision FROM metadata WHERE id=1 AND revision>=0",
             [],
@@ -556,6 +568,22 @@ mod tests {
         assert_eq!(resource["name"], "first");
     }
     #[test]
+    fn startup_probe_never_initializes_or_overwrites_the_database() {
+        let file = path("bootstrap");
+        assert!(Sqlite::has_users(&file).is_err());
+        assert!(!file.exists());
+        let store = Sqlite::open(&file).unwrap();
+        assert!(!Sqlite::has_users(&file).unwrap());
+        transaction(&store, true, |unit| {
+            unit.put(Kind::User, "admin", &serde_json::json!({"id":"admin"}))
+        })
+        .unwrap();
+        assert!(Sqlite::has_users(&file).unwrap());
+        drop(store);
+        assert!(Sqlite::has_users(&file).unwrap());
+    }
+
+    #[test]
     fn incompatible_database_is_rejected_before_mutation() {
         let file = path("old");
         let database = Connection::open(&file).unwrap();
@@ -564,6 +592,7 @@ mod tests {
             .unwrap();
         drop(database);
         let before = std::fs::read(&file).unwrap();
+        assert!(matches!(Sqlite::has_users(&file), Err(Error::Schema)));
         assert!(matches!(Sqlite::open(&file), Err(Error::Schema)));
         assert_eq!(std::fs::read(&file).unwrap(), before);
     }

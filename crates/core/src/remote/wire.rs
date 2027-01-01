@@ -41,6 +41,8 @@ pub const DECODER_READY: u32 = 19;
 pub const PERMISSIONS: u32 = 20;
 pub const SETTINGS: u32 = 21;
 pub const CONFIGURE: u32 = 22;
+/// Empty, once per handshake, before the host opens an interactive prompt.
+pub const CONSENT_PENDING: u32 = 23;
 pub use netgo_domain::media::MAX_PICTURE;
 // Bound the non-preemptible part of a picture before rechecking control traffic.
 pub const FRAGMENT_BYTES: usize = 16 * 1024;
@@ -275,7 +277,15 @@ impl Listener {
             .map_err(|e| Error::Transport(e.to_string()))?;
         tls.alpn_protocols.push(MAGIC.to_vec());
         Ok(Self {
-            listener: TcpListener::bind(address).await?,
+            listener: TcpListener::bind(address)
+                .await
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::AddrNotAvailable => {
+                        Error::Unavailable("sharing_address_unavailable")
+                    }
+                    std::io::ErrorKind::AddrInUse => Error::Unavailable("remote_listen_failed"),
+                    _ => error.into(),
+                })?,
             acceptor: TlsAcceptor::from(Arc::new(tls)),
         })
     }
@@ -375,7 +385,7 @@ pub async fn receive<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message> {
     .map_err(|_| Error::Unavailable("remote_transport_timeout"))?
 }
 fn validate(kind: u32, length: usize) -> Result<()> {
-    if !(HELLO..=CONFIGURE).contains(&kind)
+    if !(HELLO..=CONSENT_PENDING).contains(&kind)
         || (kind == PERMISSIONS && length != 4)
         || (kind == DECODER_READY && length != 1)
         || (matches!(kind, FILE_WRITE | FILE_DATA)
@@ -383,7 +393,7 @@ fn validate(kind: u32, length: usize) -> Result<()> {
         || kind == CAPTURE_VIDEO
         || length > 65536
         || (kind == AUDIO && (!(4..=3840).contains(&length) || !length.is_multiple_of(4)))
-        || (kind == KEYFRAME && length != 0)
+        || (matches!(kind, KEYFRAME | CONSENT_PENDING) && length != 0)
         || (kind == FRAGMENT && !(9..=FRAGMENT_BYTES + 8).contains(&length))
     {
         return Err(Error::Invalid("remote_invalid_message"));
@@ -679,6 +689,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_fragment_is_rejected_before_reading_its_body() {
         for (kind, length) in [
+            (CONSENT_PENDING, 1),
             (FRAGMENT, FRAGMENT_BYTES + 9),
             (FILE_DATA, 3 + FILE_METADATA + super::super::files::CHUNK),
         ] {

@@ -63,6 +63,13 @@ jobs:
       - run: npm ci --ignore-scripts && npm test && npm run build
       - run: cargo fmt --all --check
       - run: cargo test --locked -p netgo-domain -p netgo-platform -p netgo-store -p netgo-network -p netgo-core -p netgo-sdk -p netgo-service --lib
+      - name: Exercise the public host API from a C client
+        run: |
+          cargo build --locked -p netgo-sdk --lib
+          mkdir -p .cache/tests/sdk
+          gcc -std=c11 -UNDEBUG -Wall -Wextra -Werror -Icrates/sdk/include tests/remote/host_lifecycle.c \
+            -L"$CARGO_TARGET_DIR/debug" -Wl,-rpath,"$CARGO_TARGET_DIR/debug" -lnetgo_sdk -o .cache/tests/sdk/host
+          timeout 20s .cache/tests/sdk/host
       - run: python3 -B scripts/generate-contracts.py --check
       - run: python3 -B -m unittest discover -s tests/build
   linux-server:

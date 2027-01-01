@@ -88,7 +88,7 @@ impl Session {
         }
 
         let endpoints = if probe {
-            Some(network.endpoints(transport.address().ip()).await?)
+            Some(network.endpoints(transport.stun_address()).await?)
         } else {
             None
         };

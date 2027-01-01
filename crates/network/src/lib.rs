@@ -160,20 +160,22 @@ impl Network {
     pub fn public_key(&self) -> String {
         public_key(self.secret)
     }
-    pub async fn endpoints(&self, target: IpAddr) -> Result<Vec<String>> {
-        let route = std::net::UdpSocket::bind(if target.is_ipv4() {
+    pub async fn endpoints(&self, server: SocketAddr) -> Result<Vec<String>> {
+        if server.port() == 0 || server.ip().is_unspecified() || server.ip().is_multicast() {
+            return Err(Error::Invalid("invalid_candidate"));
+        }
+        let route = std::net::UdpSocket::bind(if server.is_ipv4() {
             "0.0.0.0:0"
         } else {
             "[::]:0"
         })?;
-        route.connect(SocketAddr::new(target, 18500))?;
+        route.connect(server)?;
         let mut endpoints = vec![
             SocketAddr::new(route.local_addr()?.ip(), self.socket.local_addr()?.port()).to_string(),
         ];
         let transaction = netgo_domain::crypto::random_bytes::<12>();
         let mut request = vec![0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42];
         request.extend_from_slice(&transaction);
-        let server = SocketAddr::new(target, 18500);
         if self.stop.is_some() {
             let (tx, rx) = tokio::sync::oneshot::channel();
             self.probes

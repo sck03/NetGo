@@ -45,9 +45,14 @@ internal class RemoteSessionState(
         currentOwner?.cancelGesture()
         rightClickPending = false
     }
-    fun releaseInput() {
+    fun releaseInput(): Boolean {
         cancelGesture()
-        remote?.releaseInput()
+        return remote?.releaseInput() == true
+    }
+    fun clickAtPointer(button: Int) {
+        if (currentOwner?.clickFromTools(button) != true) {
+            viewerMessage.value = "点击未发送，请先在画面上移动指针或轻点定位"
+        }
     }
     fun toggleSound() {
         if (capabilities and ClientContract.audio == 0) return
@@ -89,6 +94,8 @@ internal class RemoteSessionState(
     private var started = false
     var phase by mutableStateOf(RemotePhase.CONNECTING)
         private set
+    var connectionMessage by mutableStateOf(remoteAccessMessage("remote_connecting"))
+        private set
     val finished get() = phase == RemotePhase.ENDED || phase == RemotePhase.FAILED
     var endReason by mutableStateOf("")
         private set
@@ -107,6 +114,7 @@ internal class RemoteSessionState(
             started = true
             val session = NativeRemote(site, host, Surface(output), control, requested)
             remote = session
+            session.connecting = { if (remote === session && !finished) connectionMessage = it }
             session.videoSizeChanged = { videoRatio = it }
             session.firstFrame = { source ->
                 if (targetDisplay == null || targetDisplay == source) {
@@ -127,7 +135,8 @@ internal class RemoteSessionState(
                 if (it and ClientContract.download == 0) { files = emptyList(); nextAfter = ""; listing = false }
                 if (it and ClientContract.input == 0) {
                     inputConfirmed = false
-                    cancelGesture()
+                    currentOwner?.invalidatePointer()
+                    rightClickPending = false
                     textInput.interrupt()
                 }
                 if (it and ClientContract.view == 0) {
@@ -158,7 +167,7 @@ internal class RemoteSessionState(
 
     fun detach(owner: RemoteInput) {
         if (!ownsInput(owner)) return
-        releaseInput()
+        owner.invalidatePointer()
         presentationOwner = null
         remote?.presenting = false
         releaseTextureIfUnused()
@@ -167,7 +176,8 @@ internal class RemoteSessionState(
     fun setForeground(value: Boolean) {
         foreground = value
         if (!value) {
-            releaseInput()
+            currentOwner?.invalidatePointer()
+            rightClickPending = false
             textInput.interrupt()
         }
         remote?.presenting = value && currentOwner != null
@@ -266,7 +276,7 @@ internal class RemoteSessionState(
         if (picturePending || switching || capabilities and ClientContract.view == 0 ||
             (display != null && (!inputReady || !current.canSwitchDisplay || display == current.display))) return
         if (display != null) {
-            releaseInput()
+            currentOwner?.invalidatePointer()
             targetDisplay = display
             remote?.inputReady = false
         }
@@ -283,7 +293,9 @@ internal class RemoteSessionState(
 
     fun cancelTransfer(id: Long? = null) {
         if (id == null) transfers.cancelPreparation()
-        remote?.command(JSONObject().put("action", "cancel").put("transfer_id", id))
+        val request = JSONObject().put("action", "cancel")
+        if (id != null) request.put("transfer_id", id)
+        remote?.command(request)
     }
 
     private fun releaseTextureIfUnused() {

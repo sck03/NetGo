@@ -10,6 +10,7 @@ mod inventory;
 mod loopback;
 mod persistence;
 mod preferences;
+mod recovery;
 mod session;
 mod settings;
 mod sharing;
@@ -30,11 +31,12 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+use netgo_core::remote::engine::ViewerCommand;
 use netgo_domain::{
     CAP_ALL, CAP_AUDIO, CAP_CLIPBOARD, CAP_DOWNLOAD, CAP_INPUT, CAP_UPLOAD, CAP_VIEW,
     DEFAULT_REMOTE_CAPS, HostStatus, HostSummary, Profile,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 actions!(
     netgo,
@@ -69,6 +71,12 @@ pub struct Workspace {
     review: Option<Profile>,
     site_share: bool,
     shared_address: String,
+    shared_mapping: String,
+    site_resume: Option<netgo_core::remote::recovery::SiteResume>,
+    recovery: netgo_core::remote::recovery::Recovery,
+    recovery_task: Option<Task<()>>,
+    recovery_note: String,
+    restored: bool,
     expanded: bool,
     recent: Vec<viewer::RecentDirect>,
     bookmarks: bookmarks::Bookmarks,
@@ -88,6 +96,7 @@ pub struct Workspace {
     alias: Entity<InputState>,
     password: Entity<InputState>,
     bind: Entity<InputState>,
+    mapping: Entity<InputState>,
     site_json: Entity<InputState>,
     requested: u32,
     internet: bool,
@@ -176,6 +185,12 @@ impl Workspace {
             review: None,
             site_share: false,
             shared_address: String::new(),
+            shared_mapping: String::new(),
+            site_resume: None,
+            recovery: Default::default(),
+            recovery_task: None,
+            recovery_note: String::new(),
+            restored: false,
             expanded: false,
             recent: vec![],
             quitting: false,
@@ -185,7 +200,8 @@ impl Workspace {
             invitation,
             alias: input_state(window, cx, "账号", false),
             password: input_state(window, cx, "密码", true),
-            bind: input_state(window, cx, "留空自动选择本机地址", false),
+            bind: input_state(window, cx, "本机监听 IP，留空自动选择", false),
+            mapping: input_state(window, cx, "已有映射时填写，例如 192.0.2.88:45202", false),
             site_json: input_state(window, cx, "粘贴管理员提供的站点配置", false),
             requested: DEFAULT_REMOTE_CAPS,
             internet: false,
@@ -264,6 +280,7 @@ impl Workspace {
             return;
         }
         self.quitting = true;
+        self.cancel_recovery();
         self.inventory.cancel();
         let sessions = [self.viewer.take(), self.sharing.take()];
         if sessions[0].is_some() {

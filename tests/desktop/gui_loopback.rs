@@ -245,7 +245,9 @@ fn gpui_loopback() {
     let viewer = runtime.view(&invitation, None, REQUEST).unwrap();
     loop {
         let state = host.context.state.borrow().clone();
-        if let Some((id, code, caps, _)) = state.consent {
+        if let Some((id, code, caps, _)) = state.consent
+            && viewer.context.state.borrow().status == "remote_waiting_consent"
+        {
             assert_eq!(code, runtime.device.identity.code.to_str().unwrap());
             assert_eq!(caps, REQUEST);
             host.context.decide(id, REQUEST, 0);

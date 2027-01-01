@@ -55,7 +55,7 @@ impl Workspace {
                                 this.set_status(value, cx);
                             }
                             _ if !this.service_down => {
-                                this.service_lost();
+                                this.service_lost(cx);
                                 cx.notify();
                             }
                             _ => {}
@@ -69,7 +69,7 @@ impl Workspace {
         })
         .detach();
     }
-    fn stop_site_sessions(&mut self) {
+    fn stop_site_sessions(&mut self, cx: &mut Context<Self>) {
         if self
             .viewer
             .as_ref()
@@ -84,18 +84,20 @@ impl Workspace {
         {
             self.sharing.take();
             self.sharing_state = SessionState::default();
+            self.retry_sharing("remote_site_disconnected", cx);
+            self.sync_tray();
         }
         self.unattended = false;
     }
-    fn service_lost(&mut self) {
+    fn service_lost(&mut self, cx: &mut Context<Self>) {
         self.service_down = true;
         self.reset_hosts();
         self.site_status = Status::default();
-        self.stop_site_sessions();
+        self.stop_site_sessions(cx);
     }
     fn set_status(&mut self, value: Value, cx: &mut Context<Self>) {
         let Ok(status) = serde_json::from_value::<Status>(value) else {
-            self.service_lost();
+            self.service_lost(cx);
             self.site_error = "站点状态格式无效".into();
             cx.notify();
             return;
@@ -106,7 +108,7 @@ impl Workspace {
             && !status.site_id.is_empty()
             && status.site_id != self.selected
         {
-            self.select_site(status.site_id.clone());
+            self.select_site(status.site_id.clone(), cx);
         }
         let previous = std::mem::replace(&mut self.site_status, status);
         let current = &self.site_status;
@@ -125,7 +127,7 @@ impl Workspace {
             || previous.data.total_rx != current.data.total_rx
             || previous.data.total_tx != current.data.total_tx;
         if replaced || (previous.remote_active && !current.remote_active) {
-            self.stop_site_sessions();
+            self.stop_site_sessions(cx);
             self.reset_hosts();
         } else if !self.site_connected() {
             self.inventory.cancel();
@@ -151,6 +153,18 @@ impl Workspace {
         if self.pending {
             return;
         }
+        let restoring = matches!(&request, ClientRequest::RestoreSharing { .. });
+        if matches!(
+            &request,
+            ClientRequest::Connect { .. }
+                | ClientRequest::Restore { .. }
+                | ClientRequest::Disconnect
+                | ClientRequest::Forget { .. }
+                | ClientRequest::Import { .. }
+        ) {
+            self.cancel_site_recovery();
+        }
+        let ticket = self.recovery.ticket();
         self.site_revision += 1;
         self.pending = true;
         self.site_error.clear();
@@ -162,6 +176,10 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.pending = false;
+                if this.quitting || (restoring && !this.recovery.current(ticket)) {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(Ok(value)) => {
                         this.service_down = false;
@@ -169,7 +187,13 @@ impl Workspace {
                     }
                     Ok(Err(error)) => {
                         if error.to_string() == "network_service_unavailable" {
-                            this.service_lost();
+                            this.service_lost(cx);
+                        } else if restoring && !matches!(error, netgo_domain::Error::Conflict) {
+                            this.cancel_site_recovery();
+                            this.recovery_note =
+                                format!("站点恢复已停止 · {}", human(&error.to_string()));
+                            this.sync_tray();
+                            this.show_main(cx);
                         }
                         this.site_error = human(&error.to_string());
                     }
@@ -193,7 +217,7 @@ impl Workspace {
                             .or_else(|| this.profiles.first())
                             .map(|p| p.id.clone())
                             .unwrap_or_default();
-                        this.select_site(id);
+                        this.select_site(id, cx);
                     }
                     if this.site_connected() {
                         this.load_hosts(false, cx);
@@ -265,6 +289,20 @@ impl Workspace {
             this.set_status(value, cx);
         });
     }
+    pub(super) fn restore_site_login(
+        &mut self,
+        choice: netgo_core::remote::recovery::SiteResume,
+        cx: &mut Context<Self>,
+    ) {
+        self.request(
+            ClientRequest::RestoreSharing {
+                site: choice.site,
+                binding: choice.binding,
+            },
+            cx,
+            Self::set_status,
+        );
+    }
     fn start_service(&mut self, cx: &mut Context<Self>) {
         let service = self.runtime.clone();
         self.site_revision += 1;
@@ -300,7 +338,7 @@ impl Workspace {
         self.request(request, cx, move |this, _, cx| {
             this.review = None;
             this.show_import = false;
-            this.select_site(id);
+            this.select_site(id, cx);
             this.load_profiles(cx);
         });
     }
@@ -309,10 +347,15 @@ impl Workspace {
             input.update(cx, |field, cx| field.set_value("", window, cx));
         }
     }
-    fn select_site(&mut self, id: String) {
+    pub(super) fn select_site(&mut self, id: String, cx: &mut Context<Self>) {
         self.site_revision += 1;
         if self.selected != id {
-            self.stop_site_sessions();
+            // Profile discovery may select a default before the saved target
+            // has been read. Only invalidate an already armed site here.
+            if self.recovery.target().is_some() {
+                self.cancel_site_recovery();
+            }
+            self.stop_site_sessions(cx);
         }
         self.site_error.clear();
         self.reset_hosts();

@@ -68,7 +68,7 @@ struct Args {
     #[arg(long)]
     smoke: bool,
     #[arg(long)]
-    resume_direct: bool,
+    resume_sharing: bool,
     #[arg(long)]
     background: bool,
 }
@@ -189,7 +189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cx,
             move |window, cx| {
                 cx.new(|cx| {
-                    ui::Workspace::new(runtime, args.resume_direct, args.background, window, cx)
+                    ui::Workspace::new(runtime, args.resume_sharing, args.background, window, cx)
                 })
             },
         );

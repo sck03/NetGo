@@ -23,15 +23,24 @@ pub enum ClientRequest {
     Restore {
         site: String,
     },
+    /// Automatic host recovery must never displace an interactive connection.
+    RestoreSharing {
+        site: String,
+        binding: String,
+    },
     Disconnect,
     Forget {
         site: String,
     },
     RemoteContext {
         site: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
     },
     RemoteCommand {
         site: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
         method: String,
         path: String,
         #[serde(default, deserialize_with = "control_body")]
@@ -41,6 +50,8 @@ pub enum ClientRequest {
     },
     SignPossession {
         site: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
         message: String,
     },
     NetworkChanged {
@@ -93,6 +104,7 @@ impl ClientRequest {
                     | "import"
                     | "connect"
                     | "restore"
+                    | "restore_sharing"
                     | "disconnect"
                     | "forget"
                     | "remote_context"

@@ -359,6 +359,10 @@ mod tests {
         let target = root.join("relay-restored");
         let config: RelayConfig = read_config(&restore(&zip, &target).unwrap()).unwrap();
         assert_eq!(config.key, target.join("tls.key"));
+        let paired = operations::load(&site_config).unwrap().site;
+        assert_eq!(paired.candidates[0].stun_port, original.gateway_port());
+        assert_eq!(paired.candidates[1].stun_port, config.stun.port());
+        assert_eq!(paired.candidates[1].address, "192.0.2.1:24443");
 
         let incomplete = root.join("incomplete.zip");
         fs::remove_file(copy.join(crate::relay::IDENTITY)).unwrap();

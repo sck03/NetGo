@@ -29,14 +29,13 @@ struct RemoteSessionActions: View {
                 .accessibilityValue(trackpad ? "触控板" : "直接触控")
                 .accessibilityHint(trackpad ? "切换到直接触控" : "切换到触控板")
             Button(model.rightClickPending ? "取消右键" : "右键") {
-                let arm = !trackpad && !model.rightClickPending
-                model.releaseInput()
                 if trackpad {
-                    if !model.viewer.input.send([["type": "button", "button": 2, "down": true],
-                                            ["type": "button", "button": 2, "down": false]]) {
-                        model.viewerMessage = "右键尚未发送，请重试"
-                    }
-                } else { model.rightClickPending = arm }
+                    model.clickAtPointer(2)
+                } else {
+                    let arm = !model.rightClickPending
+                    model.releaseInput()
+                    model.rightClickPending = arm
+                }
             }.frame(minWidth: 44, minHeight: 44).disabled(!model.inputReady)
         }
         Button("适应屏幕", action: onFit).frame(minHeight: 44)

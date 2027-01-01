@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 struct CaptureAdapter {
     inner: Arc<dyn Sharer>,
+    interactive: bool,
     settings: Mutex<PictureSettings>,
 }
 
-pub(super) fn adapter(inner: Arc<dyn Sharer>) -> Arc<dyn Sharer> {
+pub(super) fn adapter(inner: Arc<dyn Sharer>, interactive: bool) -> Arc<dyn Sharer> {
     Arc::new(CaptureAdapter {
         inner,
+        interactive,
         settings: Mutex::new(PictureSettings {
             quality: 2,
             active_quality: 2,
@@ -44,6 +46,9 @@ impl Endpoint for CaptureAdapter {
     }
 }
 impl Sharer for CaptureAdapter {
+    fn interactive_consent(&self) -> bool {
+        self.interactive
+    }
     fn unattended(&self) -> bool {
         self.inner.unattended()
     }
@@ -108,7 +113,10 @@ pub(super) async fn exercise(viewer: &Viewer, context: &Context) {
     })
     .await;
     viewer
-        .command(json!({"action":"session.configure", "quality":3}))
+        .command(ViewerCommand::Configure(PictureConfig {
+            quality: Some(3),
+            display: None,
+        }))
         .unwrap();
     wait(|| {
         context
@@ -121,7 +129,10 @@ pub(super) async fn exercise(viewer: &Viewer, context: &Context) {
     .await;
     // A stale or forged display id is rejected by the host before reaching capture.
     viewer
-        .command(json!({"action":"session.configure", "display":999}))
+        .command(ViewerCommand::Configure(PictureConfig {
+            quality: None,
+            display: Some(999),
+        }))
         .unwrap();
     wait(|| {
         context
@@ -133,7 +144,10 @@ pub(super) async fn exercise(viewer: &Viewer, context: &Context) {
     })
     .await;
     viewer
-        .command(json!({"action":"session.configure", "quality":4}))
+        .command(ViewerCommand::Configure(PictureConfig {
+            quality: Some(4),
+            display: None,
+        }))
         .unwrap();
     wait(|| {
         context.events.lock().unwrap().iter().any(|v| {

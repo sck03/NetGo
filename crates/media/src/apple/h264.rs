@@ -279,7 +279,7 @@ impl Decoder {
                     && let Some(frame) =
                         unsafe { image.as_ref() }.and_then(|i| buffers::bgra(i, format))
                 {
-                    sink(frame);
+                    drop(sink(frame));
                 } else {
                     error.store(true, std::sync::atomic::Ordering::Release);
                 }

@@ -12,7 +12,7 @@ import re
 import struct
 import zipfile
 
-from build_config import version
+from build_config import model_contract, version
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMON_FILES = {
@@ -117,7 +117,7 @@ def verify_archive(path: Path, *, remote: bool, selected_version: str, commit: s
         metadata = json.loads(archive.read(files['BUILDINFO.json']), object_pairs_hook=json_object)
         expected = {
             'target': 'windows', 'version': selected_version, 'arch': 'amd64', 'backend': 'Rust',
-            'protocol': 4, 'schema': 13, 'remote_wire_version': 10, 'source_commit': commit,
+            **model_contract(), 'source_commit': commit,
         }
         if not isinstance(metadata, dict):
             raise ValueError(f'{path.name}: BUILDINFO must be a JSON object')

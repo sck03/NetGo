@@ -30,6 +30,26 @@ impl DeviceStore for Storage {
 }
 
 #[test]
+fn existing_mapping_changes_only_the_invitation_address() {
+    let host = Identity::new([11; 32]);
+    let viewer = Identity::new([12; 32]);
+    let fixed = local_address("192.0.2.4").unwrap();
+    assert!(local_address("0.0.0.0").is_err());
+    assert!(local_address("invalid").is_err());
+    for value in ["192.0.2.10:45202", "[2001:db8::9]:45202"] {
+        let mapping = mapping_from_socket(value).unwrap();
+        assert_eq!(mapping_socket(&mapping).unwrap().to_string(), value);
+        let invite = invitation(&host, &fixed, 29991, &mapping).unwrap();
+        let (address, key) = viewer.destination(&invite).unwrap();
+        assert_eq!(address.to_string(), value);
+        assert_eq!(key, host.key.verifying_key().to_bytes());
+    }
+    for invalid in ["0.0.0.0:20", "[::]:80", "192.0.2.1:0", "host:80"] {
+        assert!(mapping_from_socket(invalid).is_err());
+    }
+}
+
+#[test]
 fn invitations_reject_self_malformed_and_oversize_before_connecting() {
     let local = Identity::new([1; 32]);
     let peer = Identity::new([2; 32]);

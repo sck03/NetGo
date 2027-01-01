@@ -44,14 +44,20 @@ impl Workspace {
     pub(super) fn sync_tray(&mut self) {
         let copy = self.can_copy_invitation();
         if let Some(tray) = &mut self.tray {
-            tray.sync(self.sharing.is_some(), copy, self.login_startup);
+            tray.sync(
+                self.sharing.is_some() || self.recovery_task.is_some(),
+                copy,
+                self.login_startup,
+            );
         }
     }
 
     pub(super) fn stop_sharing(&mut self, cx: &mut Context<Self>) {
+        self.cancel_recovery();
         self.sharing.take();
         self.sharing_state = SessionState::default();
         self.unattended = false;
+        self.message = "已停止本次共享和重试。登录恢复设置保持不变。".into();
         self.sync_tray();
         cx.notify();
     }

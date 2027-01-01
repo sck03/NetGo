@@ -12,6 +12,58 @@ use tokio_util::sync::CancellationToken;
 /// Explicit opt-in to selecting the local interface again after login.
 pub const AUTO_ADDRESS: &str = "auto";
 
+/// A fixed interface is never substituted with an automatic or wildcard bind.
+/// UDP connect asks the OS for the route without sending a datagram.
+pub fn local_address(choice: &str) -> Result<String> {
+    let ip = if choice == AUTO_ADDRESS {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+        socket
+            .connect("192.0.2.1:9")
+            .and_then(|_| socket.local_addr())
+            .map_err(|_| Error::Unavailable("sharing_address_unavailable"))?
+            .ip()
+    } else {
+        choice
+            .parse()
+            .map_err(|_| Error::Invalid("numeric_direct_address_required"))?
+    };
+    if !direct_ip(ip) {
+        return Err(Error::Invalid("numeric_direct_address_required"));
+    }
+    Ok(ip.to_string())
+}
+
+/// The native API separates address and port with '@'. Present ordinary
+/// socket addresses in the desktop form, including bracketed IPv6.
+pub fn mapping_from_socket(value: &str) -> Result<String> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    let socket: std::net::SocketAddr = value
+        .parse()
+        .map_err(|_| Error::Invalid("invalid_direct_mapping"))?;
+    if !direct_ip(socket.ip()) || socket.port() == 0 {
+        return Err(Error::Invalid("invalid_direct_mapping"));
+    }
+    Ok(format!("{}@{}", socket.ip(), socket.port()))
+}
+
+pub fn mapping_socket(value: &str) -> Result<std::net::SocketAddr> {
+    let invalid = || Error::Invalid("invalid_direct_mapping");
+    let (host, port) = value.rsplit_once('@').ok_or_else(invalid)?;
+    let socket = std::net::SocketAddr::new(
+        host.parse().map_err(|_| invalid())?,
+        port.parse().map_err(|_| invalid())?,
+    );
+    if !direct_ip(socket.ip()) {
+        return Err(invalid());
+    }
+    if socket.port() == 0 {
+        return Err(Error::Invalid("invalid_direct_port"));
+    }
+    Ok(socket)
+}
+
 /// A direct invitation names one interface. A wildcard must never turn a
 /// saved share into a listener on every network after login.
 pub(super) fn direct_ip(address: std::net::IpAddr) -> bool {
@@ -331,19 +383,7 @@ pub fn invitation(identity: &Identity, address: &str, port: u16, mapping: &str) 
         return Err(Error::Invalid("numeric_direct_address_required"));
     }
     if !mapping.is_empty() {
-        let (address, port) = mapping
-            .rsplit_once('@')
-            .ok_or(Error::Invalid("invalid_direct_mapping"))?;
-        endpoint = std::net::SocketAddr::new(
-            address
-                .parse()
-                .map_err(|_| Error::Invalid("invalid_direct_mapping"))?,
-            port.parse()
-                .map_err(|_| Error::Invalid("invalid_direct_mapping"))?,
-        );
-        if !direct_ip(endpoint.ip()) {
-            return Err(Error::Invalid("invalid_direct_mapping"));
-        }
+        endpoint = mapping_socket(mapping)?;
     }
     if endpoint.port() == 0 {
         return Err(Error::Invalid("invalid_direct_port"));

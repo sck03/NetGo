@@ -149,8 +149,10 @@ impl Workspace {
     }
 
     fn local_device(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let sharing = self.sharing.is_some();
-        let detail = if self.sharing_state.capturing {
+        let sharing = self.sharing.is_some() || self.recovery_task.is_some();
+        let detail = if self.recovery_task.is_some() {
+            self.recovery_note.as_str()
+        } else if self.sharing_state.capturing {
             "对方正在接收画面，可随时停止共享。"
         } else if self.sharing_state.consent.is_some() {
             "请先核对连接方和请求权限。"
@@ -184,7 +186,7 @@ impl Workspace {
                     .text_sm()
                     .text_color(rgb(self.colors().4))
                     .flex_1()
-                    .child(detail),
+                    .child(detail.to_owned()),
             )
             .child(
                 h_flex()

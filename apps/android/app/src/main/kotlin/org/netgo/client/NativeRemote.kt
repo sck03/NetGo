@@ -17,6 +17,7 @@ class NativeRemote internal constructor(private val site: String, private val ho
 	@Volatile var presenting = true
         set(value) { field = value; if (value) decoder?.resumePresentation() }
     var capabilitiesChanged: ((Int) -> Unit)? = null
+    var connecting: ((String) -> Unit)? = null
     var firstFrame: ((Long?) -> Unit)? = null
     private var display: Long? = null
     @Volatile var inputReady = false
@@ -52,7 +53,7 @@ class NativeRemote internal constructor(private val site: String, private val ho
                 capabilities = narrowed
                 if (narrowed and ClientContract.input == 0) inputReady = false
                 if (narrowed and ClientContract.audio == 0) closeAudio()
-                main.post { if (active) capabilitiesChanged?.invoke(narrowed) }
+                main.post { if (active) capabilitiesChanged?.invoke(capabilities) }
                 return
             }
             val completion = value.optBoolean("done") && value.optString("action") in listOf("upload", "download")
@@ -73,7 +74,7 @@ class NativeRemote internal constructor(private val site: String, private val ho
     private fun sendInput(value: String, release: Boolean = false): Boolean =
         active && (release || (presenting && inputReady)) && capabilities and ClientContract.input != 0 &&
             handle != 0L && inputNative(handle, value.toByteArray(Charsets.UTF_8))
-    fun releaseInput() { sendInput("""{"type":"release"}""", release = true) }
+    fun releaseInput(): Boolean = sendInput("""{"type":"release"}""", release = true)
     fun send(value: JSONObject): Boolean = sendInput(value.toString())
     fun send(batch: JSONArray): Boolean = sendInput(batch.toString())
     fun key(vararg codes: Int): Boolean {
@@ -83,7 +84,6 @@ class NativeRemote internal constructor(private val site: String, private val ho
         for (code in codes.reversed()) batch.put(event(code, false))
         return sendInput(batch.toString())
     }
-    fun click(button: Int): Boolean = sendInput(JSONArray().put(JSONObject().put("type", "button").put("button", button).put("down", true)).put(JSONObject().put("type", "button").put("button", button).put("down", false)).toString())
     fun wheel(delta: Int, horizontal: Boolean = false): Boolean = send(JSONObject().put("type", "wheel").put("delta", delta.coerceIn(-1200, 1200)).put("horizontal", horizontal))
     fun stop() { active = false; if (handle != 0L) cancelNative(handle); current.compareAndSet(this, null) }
     // The native core owns retry policy. Preserve terminal authorization errors
@@ -103,13 +103,19 @@ class NativeRemote internal constructor(private val site: String, private val ho
             width * height > ClientContract.maxVideoPixels || fps !in 1..ClientContract.maxVideoFps) false else {
             closeVideo()
             val source = display
-            decoder = RemoteVideo(surface, width, height, fps, codec, { active && presenting }) { rendered ->
+            val video = RemoteVideo(surface, width, height, fps, codec, { active && presenting }) { rendered ->
                 main.post { if (active && decoder === rendered) firstFrame?.invoke(source) }
             }
+            decoder = video
             if (caps and ClientContract.audio == 0) closeAudio()
             videoAspectRatio = width.toFloat() / height
             capabilities = caps
-            main.post { if (active) { videoSizeChanged?.invoke(videoAspectRatio); capabilitiesChanged?.invoke(caps) } }
+            main.post {
+                if (active && decoder === video) {
+                    videoSizeChanged?.invoke(videoAspectRatio)
+                    capabilitiesChanged?.invoke(capabilities)
+                }
+            }
             true
         }
     } catch (_: Exception) { closeVideo(); false }
@@ -143,7 +149,9 @@ class NativeRemote internal constructor(private val site: String, private val ho
         if (!active) return
         val message = remoteAccessMessage(code)
         when (code) {
-            "remote_connected", "remote_waiting_consent", "remote_closed", "remote_disconnected" -> Unit
+            "remote_connecting", "remote_authorizing", "remote_waiting_consent" ->
+                main.post { if (active) connecting?.invoke(message) }
+            "remote_connected", "remote_closed", "remote_disconnected" -> Unit
             else -> if (failure == null) failure = if (message == code) remoteAccessMessage("remote_failed") else message
         }
         viewerMessage.value = failure ?: (message +

@@ -41,7 +41,7 @@ class WindowsPackages(unittest.TestCase):
                 members[name] = pe()
         members['BUILDINFO.json'] = json.dumps({
             'target': 'windows', 'version': VERSION, 'arch': 'amd64', 'backend': 'Rust',
-            'protocol': 4, 'schema': 13, 'remote_wire_version': 10, 'source_commit': COMMIT,
+            'protocol': 4, 'schema': 13, 'remote_wire_version': 11, 'source_commit': COMMIT,
         }).encode()
         return members
 
@@ -133,7 +133,7 @@ class WindowsPackages(unittest.TestCase):
 
     def test_buildinfo_contract_and_expected_commit_are_checked(self):
         for key, wrong in [('target', 'linux-client'), ('version', '0.4.0'), ('arch', 'arm64'),
-                           ('backend', 'Go'), ('protocol', 3), ('schema', 12), ('remote_wire_version', 9),
+                           ('backend', 'Go'), ('protocol', 3), ('schema', 12), ('remote_wire_version', 10),
                            ('source_commit', 'cd' * 20)]:
             with self.subTest(key=key):
                 members = self.members()

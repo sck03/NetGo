@@ -172,7 +172,9 @@ impl Workspace {
                             if consent_changed || next.status != previous.status {
                                 this.refresh_device_settings(cx);
                             }
-                            if startup_failed || (consent_changed && next.consent.is_some()) {
+                            if (startup_failed && this.recovery.target().is_none())
+                                || (consent_changed && next.consent.is_some())
+                            {
                                 this.page = Page::Sharing;
                                 this.show_main(cx);
                             }
@@ -202,6 +204,7 @@ impl Workspace {
                                 this.sharing.take();
                                 this.sharing_state = SessionState::default();
                                 this.unattended = false;
+                                this.retry_sharing(&next.status, cx);
                             }
                             this.sync_tray();
                             cx.notify();
@@ -211,6 +214,13 @@ impl Workspace {
                             this.viewer_state = next;
                         } else {
                             this.sharing_state = next;
+                            if this.share_ready() {
+                                this.recovery.ready();
+                                if this.restored {
+                                    this.recovery_note =
+                                        "已恢复共享 · 仅默认屏幕，未授权切屏".into();
+                                }
+                            }
                         }
                         if !viewer || changed {
                             this.sync_tray();
@@ -323,10 +333,14 @@ impl Workspace {
         );
     }
     fn connect_view(&mut self, target: ViewTarget, cx: &mut Context<Self>) {
-        match self
-            .runtime
-            .view(&target.invitation, target.site.clone(), target.caps)
-        {
+        match self.runtime.view(
+            &target.invitation,
+            target
+                .site
+                .clone()
+                .map(|(site, host)| (site, host, self.site_status.generation)),
+            target.caps,
+        ) {
             Ok(job) => {
                 self.view.target = Some(target);
                 self.watch(job, true, cx);
@@ -376,7 +390,7 @@ impl Workspace {
         }
         self.view.recorded = true;
     }
-    pub(super) fn command(&mut self, request: Value, cx: &mut Context<Self>) {
+    pub(super) fn command(&mut self, request: ViewerCommand, cx: &mut Context<Self>) {
         if let Some(job) = &self.viewer
             && let Err(err) = job.command(request)
         {
@@ -398,10 +412,8 @@ impl Workspace {
             return;
         };
         let Some(job) = &self.viewer else { return };
-        let mut request = json!({"action":"session.configure"});
-        if let Some(quality) = quality {
-            request["quality"] = quality.into();
-        }
+        let request =
+            ViewerCommand::Configure(netgo_domain::media::PictureConfig { quality, display });
         if let Some(display) = display {
             if !settings.can_switch_display
                 || display == settings.display
@@ -409,7 +421,6 @@ impl Workspace {
             {
                 return;
             }
-            request["display"] = display.into();
             job.context.frames.request_display(Some(display));
         }
         match job.command(request) {

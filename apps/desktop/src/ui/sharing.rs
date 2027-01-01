@@ -1,20 +1,22 @@
 use super::*;
-use std::net::UdpSocket;
+use netgo_core::remote::{device, recovery::SiteResume};
 
 impl Workspace {
-    pub(super) fn direct_address(&self, cx: &App) -> Result<String, String> {
+    pub(super) fn bind_choice(&self, cx: &App) -> String {
         let address = self.value(&self.bind, cx);
-        if !address.trim().is_empty() {
-            return Ok(address.trim().into());
+        if address.trim().is_empty() {
+            device::AUTO_ADDRESS.into()
+        } else {
+            address.trim().into()
         }
-        // Ask the OS for the preferred interface. UDP connect sends no datagram.
-        UdpSocket::bind("0.0.0.0:0")
-            .and_then(|socket| {
-                socket.connect("192.0.2.1:9")?;
-                socket.local_addr()
-            })
-            .map(|a| a.ip().to_string())
-            .map_err(|_| "无法自动选择地址，请填写本机 IP".into())
+    }
+
+    pub(super) fn direct_mapping(&self, cx: &App) -> netgo_domain::Result<String> {
+        let mapping = self.value(&self.mapping, cx);
+        if !mapping.trim().is_empty() && self.bind_choice(cx) == device::AUTO_ADDRESS {
+            return Err(netgo_domain::Error::Invalid("sharing_mapping_needs_bind"));
+        }
+        device::mapping_from_socket(mapping.trim())
     }
 
     pub(super) fn share_ready(&self) -> bool {
@@ -29,7 +31,9 @@ impl Workspace {
     }
 
     pub(super) fn share_label(&self) -> &'static str {
-        if self.sharing.is_none() {
+        if self.recovery_task.is_some() {
+            "共享已暂停，等待恢复"
+        } else if self.sharing.is_none() {
             "本机未共享"
         } else if self.sharing_state.capturing {
             "正在共享本机画面"
@@ -50,7 +54,7 @@ impl Workspace {
             &self.runtime.device.identity,
             &self.shared_address,
             29991,
-            "",
+            &self.shared_mapping,
         ) {
             Ok(invitation) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(invitation));
@@ -65,40 +69,42 @@ impl Workspace {
         if self.sharing.is_some() {
             return;
         }
-        let site = self.site_share.then(|| self.selected.clone());
-        let address = if self.site_share {
+        self.cancel_recovery();
+        match self.open_sharing(cx) {
+            Ok(()) => self.arm_active_share(cx),
+            Err(error) => self.message = human(&error.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_sharing(&mut self, cx: &mut Context<Self>) -> netgo_domain::Result<()> {
+        let site = self
+            .site_share
+            .then(|| (self.selected.clone(), self.site_status.generation));
+        let (address, mapping) = if self.site_share {
             if !self.site_connected() {
-                self.message = "请先连接站点".into();
-                cx.notify();
-                return;
+                return Err(netgo_domain::Error::Unavailable("remote_site_disconnected"));
             }
-            String::new()
+            (String::new(), String::new())
         } else {
-            match self.direct_address(cx) {
-                Ok(address) => address,
-                Err(err) => {
-                    self.message = err;
-                    cx.notify();
-                    return;
-                }
-            }
+            (
+                device::local_address(&self.bind_choice(cx))?,
+                self.direct_mapping(cx)?,
+            )
         };
-        match self.runtime.share(
+        let job = self.runtime.share(
             &address,
             site,
             CAP_ALL,
             self.site_share && self.unattended,
             self.share_settings,
-        ) {
-            Ok(job) => {
-                self.share_settings.allow_display_switch = false;
-                self.shared_address = address;
-                self.watch(job, false, cx);
-                self.message.clear();
-            }
-            Err(err) => self.message = human(&err.to_string()),
-        }
-        cx.notify();
+        )?;
+        self.share_settings.allow_display_switch = false;
+        self.shared_address = address;
+        self.shared_mapping = mapping;
+        self.watch(job, false, cx);
+        self.message.clear();
+        Ok(())
     }
 
     pub(super) fn consent(
@@ -256,7 +262,7 @@ impl Workspace {
 
     pub(super) fn sharing_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, _, _, _, muted) = self.colors();
-        let active = self.sharing.is_some();
+        let active = self.sharing.is_some() || self.recovery_task.is_some();
         v_flex()
             .gap_5()
             .child(
@@ -271,6 +277,7 @@ impl Workspace {
                                 "选择共享方式"
                             }),
                     )
+                    .when(!self.recovery_note.is_empty(), |v| v.child(div().text_sm().child(self.recovery_note.clone())))
                     .when(!self.runtime.remote_only() && !active, |v| {
                         v.child(h_flex().gap_2().children(
                             [(false, "直连邀请"), (true, "通过站点")].into_iter().map(
@@ -279,6 +286,7 @@ impl Workspace {
                                         .label(label)
                                         .when(self.site_share == site, |b| b.primary())
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.cancel_recovery();
                                             this.site_share = site;
                                             this.unattended = false;
                                             cx.notify();
@@ -300,6 +308,10 @@ impl Workspace {
                     })
                     .when(!self.site_share && !active, |v| {
                         v.child(Input::new(&self.bind))
+                            .child(div().text_sm().child("对方连接地址（可选）"))
+                            .child(Input::new(&self.mapping))
+                            .child(div().text_sm().text_color(rgb(muted)).child(
+                                "只修改邀请内容，不会创建端口转发。使用已有映射时请固定本机 IP。"))
                     })
                     .when(self.site_share && !active, |v| {
                         v.child(
@@ -316,14 +328,18 @@ impl Workspace {
                         div()
                             .text_sm()
                             .text_color(rgb(muted))
-                            .child(if self.site_share {
+                            .child(if self.recovery_task.is_some() {
+                                "停止本次恢复不会修改下次登录设置。".into()
+                            } else if self.site_share {
                                 if self.site_connected() {
                                     format!("当前站点  {}", self.selected)
                                 } else {
                                     "请先连接站点网络。".into()
                                 }
                             } else if active {
-                                format!("本机地址  {}   ·   29991", self.shared_address)
+                                let local = self.shared_address.parse().map(|ip| std::net::SocketAddr::new(ip, 29991).to_string()).unwrap_or_default();
+                                let remote = device::mapping_socket(&self.shared_mapping).map_or_else(|_| local.clone(), |a| a.to_string());
+                                format!("本机监听  {local}   ·   对方连接  {remote}")
                             } else {
                                 "开启后可复制邀请。请仅发送给认识的人。".into()
                             }),
@@ -360,7 +376,7 @@ impl Workspace {
                                 )
                             })
                             .when(active, |v| {
-                                v.child(Button::new("stop").danger().label("停止共享").on_click(
+                                v.child(Button::new("stop").danger().label(if self.recovery_task.is_some() { "停止本次恢复" } else { "停止共享" }).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.stop_sharing(cx);
                                     }),
@@ -368,6 +384,7 @@ impl Workspace {
                             }),
                     ),
             )
+            .when(self.site_share, |page| page.child(self.site_recovery_panel(cx)))
             .when(!self.site_share, |page| {
                 let count = self.device_snapshot.devices.len();
                 page.child(self.panel()
@@ -383,5 +400,64 @@ impl Workspace {
                         "已开启登录恢复。停止共享会立即断开连接，下次登录仍会恢复。"
                     })))
             })
+    }
+
+    pub(super) fn site_recovery_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let saved = self.site_resume.as_ref();
+        let can_enable = self.site_share
+            && self.share_ready()
+            && self.site_connected()
+            && !self.site_status.host_binding.is_empty()
+            && self.share_settings.display == 0
+            && self.device_snapshot.resume.is_empty();
+        let hint = if let Some(choice) = saved {
+            let mode = if choice.unattended {
+                "按站点授权免确认"
+            } else {
+                "每次确认"
+            };
+            format!(
+                "站点 {} · {mode} · 仅系统默认屏幕。停止本次共享不影响下次登录。",
+                choice.site
+            )
+        } else if !self.device_snapshot.resume.is_empty() {
+            "如要改为站点恢复，请先关闭直连登录恢复。".into()
+        } else if !can_enable {
+            "连接站点时选择“记住登录”，再使用默认屏幕开启站点共享。".into()
+        } else if self.unattended {
+            "恢复时沿用本次免确认选择，仍须通过站点授权。只共享默认屏幕，不保留切屏许可。".into()
+        } else {
+            "恢复后每次连接仍需确认。只共享默认屏幕，不保留切屏许可。".into()
+        };
+        self.panel()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("通过站点恢复共享"),
+            )
+            .child(
+                Checkbox::new("site-resume")
+                    .label("登录系统后连接此站点并恢复共享")
+                    .checked(saved.is_some())
+                    .disabled(self.device_pending || (saved.is_none() && !can_enable))
+                    .on_click(cx.listener(|this, enabled, _, cx| {
+                        if !*enabled {
+                            this.set_site_resume(None, cx);
+                        } else if this.site_share
+                            && this.share_ready()
+                            && this.site_connected()
+                            && this.share_settings.display == 0
+                        {
+                            match SiteResume::new(&this.site_status, this.unattended) {
+                                Ok(choice) => this.set_site_resume(Some(choice), cx),
+                                Err(error) => {
+                                    this.message = human(&error.to_string());
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    })),
+            )
+            .child(div().text_sm().text_color(rgb(self.colors().4)).child(hint))
     }
 }

@@ -160,22 +160,31 @@ impl Progress<'_> {
 
     fn execute(&mut self, rpc: &Rpc) -> Result<Value> {
         let command = &self.job.command;
-        let action = command["action"].as_str().unwrap_or("");
         if self.job.stop.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        if !rpc.gate.allows(request_capability(action)?) {
+        if !rpc.gate.allows(command.required()) {
             return Err(Error::Forbidden);
         }
-        if !matches!(action, "upload" | "download") {
-            let response = rpc.call(command.clone(), &self.job.stop)?;
-            if action == "clipboard.get" {
+        let call = |request| rpc.call(request, &self.job.stop);
+        let upload = match command {
+            ViewerCommand::GetClipboard {} => {
+                let response = call(json!({"action":command.action()}))?;
                 input::clipboard_text(response["text"].as_str())?;
+                return Ok(response);
             }
-            return Ok(response);
-        }
+            ViewerCommand::SetClipboard { text } => {
+                return call(json!({"action":command.action(),"text":text}));
+            }
+            ViewerCommand::List { after } => {
+                return call(json!({"action":command.action(),"after":after}));
+            }
+            ViewerCommand::Upload { .. } => true,
+            ViewerCommand::Download { .. } => false,
+            _ => return Err(Error::Invalid("remote_invalid_command")),
+        };
         let token = crypto::id();
-        let result = self.transfer(rpc, action == "upload", &token);
+        let result = self.transfer(rpc, upload, &token);
         if result.is_err() && !rpc.gate.stop.is_cancelled() {
             // The token is allocated locally, even an unacknowledged open can be undone.
             let _ = rpc.call(
@@ -189,12 +198,10 @@ impl Progress<'_> {
 
     fn transfer(&mut self, rpc: &Rpc, upload: bool, token: &str) -> Result<()> {
         let job = self.job;
-        let name = &job.command["name"];
-        let path = PathBuf::from(
-            job.command["path"]
-                .as_str()
-                .ok_or(Error::Invalid("remote_invalid_path"))?,
-        );
+        let (path, remote_name) = job
+            .command
+            .transfer()
+            .ok_or(Error::Invalid("remote_invalid_path"))?;
         let mut local = Files::new(
             path.parent()
                 .ok_or(Error::Invalid("remote_invalid_path"))?
@@ -212,9 +219,6 @@ impl Progress<'_> {
         };
         let call = |meta| rpc.call(meta, &job.stop);
         let open = |name: &str| json!({"action":"file.open","token":token,"name":name});
-        let remote_name = name
-            .as_str()
-            .ok_or(Error::Invalid("remote_invalid_file_name"))?;
         let info = if upload {
             local.execute(&open(local_name), allowed)?
         } else {

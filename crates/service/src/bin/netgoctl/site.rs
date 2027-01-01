@@ -51,8 +51,11 @@ pub(super) enum Command {
     Candidate {
         #[arg(long)]
         id: String,
-        #[arg(long)]
-        address: String,
+        #[arg(long, required_unless_present = "remove", conflicts_with = "remove")]
+        address: Option<String>,
+        /// UDP discovery port on this entry. Defaults to the site gateway port.
+        #[arg(long, conflicts_with = "remove")]
+        stun_port: Option<u16>,
         #[arg(long)]
         remove: bool,
     },
@@ -77,11 +80,33 @@ pub(super) enum Command {
     AcmeRenew,
 }
 
-pub(super) fn password() -> Result<String, Box<dyn std::error::Error>> {
+pub(super) fn configure(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if !path.try_exists()? {
+        let root = path.parent().ok_or("无效配置目录")?;
+        if path != root.join("site.json") {
+            return Err("首次配置请指定名为 site.json 的文件".into());
+        }
+        let host = super::line("本站可绑定的 IP")?;
+        let interface = super::line("LAN 网卡名称")?;
+        let cidr = super::line("LAN 网段，例如 192.168.1.0/24")?;
+        operations::initialize(root, &host, 10443, "NetGo", &interface, &cidr)?;
+    }
+    let service = operations::service(operations::load(path)?)?;
+    if service.needs_initial_admin()? {
+        println!("站点已配置，尚无账号。请为首位管理员 admin 设置密码，未完成可再次选择 1 继续。");
+        service.initialize_admin("admin", &password()?)?;
+        println!("已创建管理员 admin。");
+    }
+    Ok(())
+}
+
+fn password() -> Result<String, Box<dyn std::error::Error>> {
     if let Ok(password) = std::env::var("NETGO_PASSWORD") {
         return Ok(password);
     }
-    Ok(rpassword::prompt_password("密码（至少 12 个字符）：")?)
+    Ok(rpassword::prompt_password(
+        "密码（UTF-8 编码后 12 至 1024 字节）：",
+    )?)
 }
 
 pub(super) fn run(command: Command, config_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -162,29 +187,28 @@ pub(super) fn run(command: Command, config_path: &Path) -> Result<(), Box<dyn st
             } else {
                 config.bypass.dns.clone()
             };
-            config.site.config_revision += 1;
+            config.site.bump_revision()?;
             netgo_service::deployment::write_config(config_path, &config)?;
             println!("旁路由配置已更新，请重启服务并重新导出站点");
         }
         Command::Candidate {
             id,
             address,
+            stun_port,
             remove,
         } => {
             let mut config = operations::load(config_path)?;
-            config
-                .site
-                .candidates
-                .retain(|candidate| candidate.id != id);
-            if !remove {
-                config.site.candidates.push(netgo_domain::Candidate {
-                    id,
-                    address,
-                    kind: "direct".into(),
-                });
-            }
-            config.site.config_revision += 1;
+            let endpoint = if remove {
+                None
+            } else {
+                Some((
+                    address.ok_or("请指定控制入口地址")?,
+                    stun_port.unwrap_or_else(|| config.gateway_port()),
+                ))
+            };
+            config.site.edit_direct(id, endpoint)?;
             netgo_service::deployment::write_config(config_path, &config)?;
+            println!("已保存直连入口，请重新导出客户端站点配置。");
         }
         Command::Certificate { certificate, key } => {
             let mut config = operations::load(config_path)?;
@@ -192,7 +216,7 @@ pub(super) fn run(command: Command, config_path: &Path) -> Result<(), Box<dyn st
             config.tls_certificate = certificate;
             config.tls_key = key;
             config.site.ca = pem;
-            config.site.config_revision += 1;
+            config.site.bump_revision()?;
             netgo_service::deployment::write_config(config_path, &config)?;
         }
     }

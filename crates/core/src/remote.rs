@@ -4,4 +4,5 @@ pub mod engine;
 pub mod files;
 pub mod input;
 pub mod ports;
+pub mod recovery;
 pub mod wire;

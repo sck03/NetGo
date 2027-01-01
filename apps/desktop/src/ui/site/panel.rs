@@ -133,12 +133,14 @@ impl Workspace {
 
     fn profile_review(&self, profile: &Profile, cx: &mut Context<Self>) -> Div {
         let digest = netgo_domain::crypto::hash(profile.ca.as_bytes());
-        let changed = self
-            .profiles
-            .iter()
-            .any(|p| p.id == profile.id && (p.ca_digest != digest || p.origin != profile.origin));
+        let previous = self.profiles.iter().find(|p| p.id == profile.id);
+        let changed = previous.is_some_and(|p| {
+            p.requires_import || p.ca_digest != digest || p.origin != profile.origin
+        });
         self.panel()
-            .child(if changed {
+            .child(if previous.is_some_and(|p| p.requires_import) {
+                "原配置不可用，请核对站点和证书后导入更高修订号的配置"
+            } else if changed {
                 "站点地址或证书已变化，请先向管理员核对"
             } else {
                 "确认站点来源"
@@ -180,8 +182,9 @@ impl Workspace {
                     .label(profile.name.clone())
                     .when(selected, |button| button.primary())
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.cancel_site_recovery();
                         this.reset_credentials(window, cx);
-                        this.select_site(id.clone());
+                        this.select_site(id.clone(), cx);
                         cx.notify();
                     }))
             }))
@@ -189,6 +192,8 @@ impl Workspace {
 
     fn connection_panel(&self, running: bool, cx: &mut Context<Self>) -> Div {
         let (_, _, _, _, muted) = self.colors();
+        let profile = self.profiles.iter().find(|p| p.id == self.selected);
+        let usable = profile.is_some_and(|p| !p.requires_import);
         let status = &self.site_status;
         let data = &status.data;
         let label = if status.site_id == self.selected {
@@ -217,19 +222,17 @@ impl Workspace {
                             .child(label),
                     ),
             )
-            .when_some(
-                self.profiles.iter().find(|p| p.id == self.selected),
-                |row, profile| {
-                    row.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(muted))
-                            .child(profile.origin.clone()),
-                    )
-                },
-            )
-            .when(!running, |v| v.child(self.login_fields(cx)))
-            .child(self.connection_actions(running, cx))
+            .when_some(profile, |row, profile| {
+                row.child(div().text_sm().text_color(rgb(muted)).child(
+                    if profile.requires_import {
+                        human("invalid_profile")
+                    } else {
+                        profile.origin.clone()
+                    },
+                ))
+            })
+            .when(!running && usable, |v| v.child(self.login_fields(cx)))
+            .child(self.connection_actions(running, usable, cx))
             .when(self.site_connected(), |v| {
                 v.child(
                     h_flex()
@@ -307,7 +310,7 @@ impl Workspace {
             })
     }
 
-    fn connection_actions(&self, running: bool, cx: &mut Context<Self>) -> Div {
+    fn connection_actions(&self, running: bool, usable: bool, cx: &mut Context<Self>) -> Div {
         let disabled = self.pending || self.service_down;
         let cleanup_pending = self.site_status.error == "engine_cleanup_failed";
         h_flex()
@@ -318,7 +321,7 @@ impl Workspace {
                     Button::new("login")
                         .primary()
                         .label("连接")
-                        .disabled(disabled)
+                        .disabled(disabled || !usable)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.connect_site(cx);
                             this.password
@@ -328,7 +331,7 @@ impl Workspace {
                 .child(
                     Button::new("restore")
                         .label("恢复登录")
-                        .disabled(disabled)
+                        .disabled(disabled || !usable)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.request(
                                 ClientRequest::Restore {
@@ -350,8 +353,15 @@ impl Workspace {
                                     site: this.selected.clone(),
                                 },
                                 cx,
-                                |this, _, _| {
+                                |this, _, cx| {
                                     this.remember = false;
+                                    if this
+                                        .site_resume
+                                        .as_ref()
+                                        .is_some_and(|s| s.site == this.selected)
+                                    {
+                                        this.set_site_resume(None, cx);
+                                    }
                                     this.message = "已清除该站点的登录记录".into();
                                 },
                             );
@@ -376,8 +386,12 @@ impl Workspace {
                 Button::new("admin")
                     .ghost()
                     .label("打开管理台")
+                    .disabled(!usable)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(profile) = this.profiles.iter().find(|p| p.id == this.selected)
+                        if let Some(profile) = this
+                            .profiles
+                            .iter()
+                            .find(|p| p.id == this.selected && !p.requires_import)
                         {
                             cx.open_url(&profile.origin);
                         }

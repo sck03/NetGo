@@ -2,12 +2,21 @@
 struct RemoteInputFocusTests {
     @MainActor final class Surface: RemoteGestureOwner {
         var holding = true
+        var located = true
         func cancelGesture() { holding = false }
+        func invalidatePointer() { located = false }
+        func pointerClick(_ button: Int) -> [[String: Any]]? {
+            located ? [["type": "move"], ["type": "button", "button": button]] : nil
+        }
     }
 
     @MainActor static func main() {
         var events = [String]()
         let input = RemoteInputFocus { event in
+            if let batch = event as? [[String: Any]] {
+                events.append(contentsOf: batch.compactMap { $0["type"] as? String })
+                return true
+            }
             guard let fields = event as? [String: String], let kind = fields["type"] else { return false }
             events.append(kind)
             return true
@@ -39,6 +48,12 @@ struct RemoteInputFocusTests {
 
         var transient: Surface? = Surface()
         input.attach(transient!)
+        events.removeAll()
+        precondition(input.click(2))
+        precondition(events == ["release", "move", "button"])
+        input.invalidatePointer()
+        precondition(!input.click(2))
+        precondition(events.last == "release")
         transient = nil
         precondition(!input.send(tap))
     }

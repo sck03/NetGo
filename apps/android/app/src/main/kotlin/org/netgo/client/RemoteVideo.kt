@@ -21,11 +21,14 @@ internal class RemoteVideo(
     companion object {
         private val decoders by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS) }
         // The current handshake carries one AV1 flag, not a size/rate range.
-        // Require a useful real-time hardware configuration before advertising it;
-        // the received configuration is checked again before allocating a decoder.
+        // A phone can handle a smaller stream without supporting 1080p60.
+        // Always probe the negotiated format again before decoder allocation.
         val supportsAv1 by lazy {
             runCatching {
-                hardwareDecoder(av1Format(1920, 1080, 60), 1920, 1080, 60) != null
+                listOf(Triple(1920, 1080, 60), Triple(1920, 1080, 30), Triple(1280, 720, 30))
+                    .any { (width, height, fps) ->
+                        hardwareDecoder(av1Format(width, height, fps), width, height, fps) != null
+                    }
             }.getOrDefault(false)
         }
 

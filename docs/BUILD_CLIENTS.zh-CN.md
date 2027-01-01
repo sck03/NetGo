@@ -61,7 +61,7 @@ Windows 解压包可以直接运行，也可以在包目录执行 `./install-cli
 | Windows | Windows Graphics Capture、D3D11、Media Foundation、WASAPI 和 libaom。Windows N 系统需要可用的媒体功能 |
 | macOS | ScreenCaptureKit、VideoToolbox、Core Media、AudioToolbox 和 libaom。按需授予屏幕录制与辅助功能权限 |
 | Linux | X11 使用 ximagesrc 与 XTest。Wayland 使用桌面门户和 PipeWire。音频采集使用 PulseAudio 兼容的默认监听源 |
-| Android | Rust JNI 和 MediaCodec，arm64 APK 只需要项目的 `libnetgo_sdk.so`。AV1 仅报告至少支持 1080p60 的硬件解码器，并再次校验实际配置；H.264 沿用系统解码器选择 |
+| Android | Rust JNI 和 MediaCodec，arm64 APK 只需要项目的 `libnetgo_sdk.so`。AV1 硬件探测覆盖 1080p60、1080p30、720p30，创建时复核实际尺寸和帧率。H.264 优先硬件，保留系统解码器回退 |
 | iOS | SwiftUI 经 C ABI 与 Rust SDK 连接，AV1 仅在系统提供硬件解码时启用 |
 
 Linux 预编译包基于 Ubuntu 24.04。安装发行版的 GStreamer base、good、bad、ugly 及 libav 插件组，按桌面环境补充 PipeWire、portal 后端和 PulseAudio 插件。用 `gst-inspect-1.0` 逐个核验。H.264 需要 h264parse、解码器和 vah264enc、nvh264enc、x264enc、openh264enc 之一。AV1 需要 av1parse，共享端尝试 vaav1enc、nvav1enc、av1enc，观看端需 dav1ddec、av1dec、avdec_av1、vaav1dec 或 nvav1dec。插件可用性及许可取决于发行版。Windows 与 macOS 的 AV1 通过 libaom-sys 构建，发布包从同一版本源码复制 LICENSE 和 PATENTS。
@@ -83,6 +83,8 @@ Windows CI 在上传前运行 `python -B scripts/verify-windows-packages.py --ve
 ## 定向验证与清理
 
 GitHub Actions 先用 GCC 和 G++ 独立编译各个公开的 C11 和 C++20 头文件，检查 SDK 导出、ABI 断言生成物、JNI 参数和返回类型、伴生对象作用域及管理台路由。SDK 的实际 C ABI 签名与布局由 Rust 编译器检查；iOS 专属入口还需 iOS 目标编译。随后检查格式、核心库、生成契约和构建资源，运行 Web 测试和生产构建。Android 执行 full 与 remote 两个 flavor 的 Debug 单元测试，检查完整版主机契约的 JUnit 报告。iOS 任务使用 Swift 编译并运行主机清单、连接状态、隧道生命周期和下载任务测试。
+
+[主机 C 调用测试](../tests/remote/host_lifecycle.c)链接实际的 Rust 动态库。它通过模拟控制回调取得本机地址，注册后在就绪回调中取消，确认回收时已注销，再销毁句柄。需要本机回环 TCP 29990 可用。该用例验证外部调用和生命周期，不调用操作系统采集或输入。共享检查任务会在 Linux 运行该用例。
 
 Apple 下载存储的独立测试注入文件名校验接口，无需链接 SDK；正式应用由 `ClientModel` 注入 Rust ABI 校验器。文件名规则本身由 SDK 的 ABI 边界测试验证，core 仅测试安全的业务接口。Android 的纯逻辑滚轮测试包含小数余量、双轴隔离、非有限值和单次裁剪；Android / Swift 快捷键测试覆盖远端系统识别、组合键差异与反序释放。按改动范围选择定向测试即可，不要求每次重新构建全部发行包。
 

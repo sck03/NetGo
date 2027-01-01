@@ -36,6 +36,9 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
         let changed = self.trackpad != trackpad || self.zoom != zoom || inputEnabled != input ||
             pointerSensitivity != pointer || scrollSensitivity != scroll
         guard changed || pictureSize != picture else { return }
+        if self.trackpad != trackpad || self.zoom != zoom || RemoteViewport.remaps(pictureSize, picture) {
+            invalidatePointer()
+        }
         if changed { releaseInput() }
         self.trackpad = trackpad
         pointerSensitivity = pointer
@@ -61,7 +64,7 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
         wheel.allowedTouchTypes = []
         wheel.cancelsTouchesInView = false
         addGestureRecognizer(wheel)
-        NotificationCenter.default.addObserver(self, selector: #selector(releaseInput),
+        NotificationCenter.default.addObserver(self, selector: #selector(suspendInput),
                                                name: UIApplication.willResignActiveNotification, object: nil)
     }
     required init?(coder: NSCoder) { return nil }
@@ -73,7 +76,7 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
         if bounds.size != layoutSize || picture != pictureSize {
             // Rotation, split view and a remote display switch invalidate any
             // held pointer coordinates without requiring a new media session.
-            if bounds.size != layoutSize || RemoteViewport.remaps(pictureSize, picture) { releaseInput() }
+            if bounds.size != layoutSize || RemoteViewport.remaps(pictureSize, picture) { suspendInput() }
             layoutSize = bounds.size
             pictureSize = picture
             offset = viewport.translation
@@ -81,7 +84,7 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
     }
 
     @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
-        if gesture.state == .began { releaseInput(); pinchStart = zoom }
+        if gesture.state == .began { suspendInput(); pinchStart = zoom }
         guard gesture.state == .changed, gesture.scale.isFinite else { return }
         let next = min(4, max(1, pinchStart * gesture.scale))
         let ratio = next / zoom
@@ -98,7 +101,21 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
         Array(event?.allTouches ?? []).filter { $0.view === self && $0.phase != .ended && $0.phase != .cancelled }
     }
 
-    @objc private func releaseInput() {
+    func invalidatePointer() { cursor = RemotePointer() }
+
+    func pointerClick(_ button: Int) -> [[String: Any]]? {
+        guard window?.windowScene?.activationState == .foregroundActive,
+              layoutSize == bounds.size, let viewer, viewer.input.owns(self),
+              !RemoteViewport.remaps(pictureSize, viewer.pictureSize) else { return nil }
+        return cursor.click(button)
+    }
+
+    @objc private func suspendInput() {
+        invalidatePointer()
+        releaseInput()
+    }
+
+    private func releaseInput() {
         if acceptsInput { viewer?.input.release() } else { cancelGesture() }
     }
 
@@ -174,6 +191,7 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
                 delta.y += (point.y - previous.y) / 2
             }
             if zoom > 1 {
+                invalidatePointer()
                 offset.x += delta.x
                 offset.y += delta.y
                 offset = viewport.translation
@@ -224,7 +242,7 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { releaseInput() }
     override func resignFirstResponder() -> Bool { releaseInput(); return super.resignFirstResponder() }
-    override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { releaseInput() } }
+    override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { suspendInput() } }
 
     @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
         if primary == nil, gesture.state == .began || gesture.state == .changed {

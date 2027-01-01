@@ -181,8 +181,8 @@ import org.json.JSONObject
             CircularProgressIndicator()
             Text(when {
                 state.switching -> "正在切换屏幕"
-                state.phase == RemotePhase.CONNECTING -> "正在连接，请等待远端确认"
-                else -> "正在加载画面"
+                state.phase == RemotePhase.CONNECTING -> state.connectionMessage
+                else -> "已连接，正在等待首帧"
             }, color = Color.White, style = MaterialTheme.typography.bodyMedium)
         }
     }

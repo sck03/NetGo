@@ -139,6 +139,7 @@ pub(super) struct Decoder {
     context: Context,
     config: Box<aom_codec_dec_cfg_t>,
     sink: Sink,
+    spare: Option<Vec<u8>>,
 }
 impl Decoder {
     pub fn new(format: Format, sink: Sink) -> Result<Self> {
@@ -165,6 +166,7 @@ impl Decoder {
                 context: Context(raw),
                 config,
                 sink,
+                spare: None,
             })
         }
     }
@@ -209,7 +211,10 @@ impl Decoder {
                 width,
                 height,
             };
-            let mut bytes = vec![0; (width * height * 4) as usize];
+            let mut bytes = self
+                .spare
+                .take()
+                .unwrap_or_else(|| vec![0; (width * height * 4) as usize]);
             yuv::yuv420_to_bgra(
                 &planar,
                 &mut bytes,
@@ -218,7 +223,7 @@ impl Decoder {
                 YuvStandardMatrix::Bt709,
             )
             .map_err(|_| decode_error())?;
-            (self.sink)(Frame {
+            self.spare = (self.sink)(Frame {
                 width,
                 height,
                 bytes,
@@ -254,6 +259,7 @@ mod tests {
                 "missing or duplicated marker: {marks:?}"
             );
             positions.lock().unwrap().push(marks[0]);
+            Some(frame.bytes)
         });
         let mut decoder = Decoder::new(format, sink.clone())?;
         let mut image = vec![128; 640 * 360 * 3 / 2];

@@ -1,12 +1,13 @@
 //! Owned installation, backups and VPS pairing. Existing data is preserved by default.
 use crate::{operations, relay::RelayConfig};
 use netgo_domain::{crypto, *};
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::process::Command;
 mod archive;
+mod systemd;
 pub use archive::{VPS, backup, import_vps, restore};
+pub use systemd::service;
 fn archive_error(error: impl std::fmt::Display) -> Error {
     Error::Platform(error.to_string())
 }
@@ -34,18 +35,14 @@ pub fn pair(
     let site_key = crypto::encode(signing.verifying_key().as_bytes());
     let relay = RelayConfig {
         listen: std::net::SocketAddr::new(host, port),
-        stun: std::net::SocketAddr::new(host, 3478),
+        stun: std::net::SocketAddr::new(host, netgo_domain::RELAY_STUN_PORT),
         client_certificate: client.certificate.clone(),
         certificate: "/etc/netgo-vps/tls.crt".into(),
         key: "/etc/netgo-vps/tls.key".into(),
         site_id: config.site.id.clone(),
         site_key,
     };
-    config.site.config_revision = config
-        .site
-        .config_revision
-        .checked_add(1)
-        .ok_or(Error::Invalid("configuration_revision_overflow"))?;
+    config.site.bump_revision()?;
     config
         .site
         .candidates
@@ -54,6 +51,7 @@ pub fn pair(
         id: "vps".into(),
         address: std::net::SocketAddr::new(host, if shared443 { 443 } else { 24443 }).to_string(),
         kind: "auxiliary".into(),
+        stun_port: relay.stun.port(),
     });
     config.site.relays = vec![RelayEndpoint {
         address: relay_address,
@@ -77,10 +75,14 @@ pub fn pair(
     )?;
     write_config(config_path, &config)
 }
+#[cfg(target_os = "linux")]
 fn checked(command: &str, args: &[&str]) -> Result<()> {
     let status = Command::new(command).args(args).status()?;
     if !status.success() {
-        return Err(Error::Platform(format!("{command} failed")));
+        return Err(Error::Platform(format!(
+            "{command} {} failed ({status})",
+            args.join(" ")
+        )));
     }
     Ok(())
 }
@@ -157,27 +159,8 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
         };
         std::fs::create_dir_all(data)?;
         checked("chown", &["netgo:netgo", data])?;
-        checked("chmod", &["750", data, config])?;
-        checked("chgrp", &["netgo", config])?;
-        for entry in std::fs::read_dir(config)? {
-            let path = entry?.path();
-            if path.is_file() && !path.is_symlink() {
-                checked(
-                    "chgrp",
-                    &[
-                        "netgo",
-                        path.to_str().ok_or(Error::Invalid("invalid_config_path"))?,
-                    ],
-                )?;
-                checked(
-                    "chmod",
-                    &[
-                        "640",
-                        path.to_str().ok_or(Error::Invalid("invalid_config_path"))?,
-                    ],
-                )?;
-            }
-        }
+        checked("chmod", &["750", data])?;
+        prepare_config(Path::new(config))?;
         let units = if vps {
             vec![(
                 "netgo-relay",
@@ -228,18 +211,35 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
             } else {
                 "User=netgo\nGroup=netgo\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\n"
             };
+            let notify = if name == "netgo-server" {
+                "NotifyAccess=main\n"
+            } else {
+                ""
+            };
             let unit = format!(
-                "[Unit]\nDescription=NetGo Rust {name}\nAfter=network-online.target\nWants=network-online.target\n{condition}{dependencies}[Service]\n{privileges}ExecStart={command}\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nUMask=0027\nReadWritePaths={data}\n[Install]\nWantedBy=multi-user.target\n"
+                "[Unit]\nDescription=NetGo Rust {name}\nAfter=network-online.target\nWants=network-online.target\n{condition}{dependencies}[Service]\n{privileges}{notify}ExecStart={command}\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nUMask=0027\nReadWritePaths={data}\n[Install]\nWantedBy=multi-user.target\n"
             );
             operations::private_write(
                 &PathBuf::from(format!("/etc/systemd/system/{name}.service")),
                 unit.as_bytes(),
             )?;
         }
+        if !vps {
+            let service = format!(
+                "[Unit]\nDescription=NetGo ACME renewal\nConditionPathExists={config}/acme-renewal.json\n[Service]\nType=oneshot\nExecStart={}/netgoctl acme-renew\n",
+                destination.display()
+            );
+            operations::private_write(
+                Path::new("/etc/systemd/system/netgo-acme.service"),
+                service.as_bytes(),
+            )?;
+            operations::private_write(
+                Path::new("/etc/systemd/system/netgo-acme.timer"),
+                b"[Unit]\nDescription=NetGo certificate maintenance\n[Timer]\nOnCalendar=daily\nRandomizedDelaySec=1h\nPersistent=true\n[Install]\nWantedBy=timers.target\n",
+            )?;
+        }
         checked("systemctl", &["daemon-reload"])?;
         if !vps {
-            for(name,text)in[("netgo-acme.service",format!("[Unit]\nDescription=NetGo ACME renewal\nConditionPathExists=/etc/netgo/acme-renewal.json\n[Service]\nType=oneshot\nExecStart={}/netgoctl acme-renew\n",destination.display())),("netgo-acme.timer","[Unit]\nDescription=NetGo certificate maintenance\n[Timer]\nOnCalendar=daily\nRandomizedDelaySec=1h\nPersistent=true\n[Install]\nWantedBy=timers.target\n".into())]{operations::private_write(&PathBuf::from(format!("/etc/systemd/system/{name}")),text.as_bytes())?;}
-            checked("systemctl", &["daemon-reload"])?;
             checked("systemctl", &["enable", "--now", "netgo-acme.timer"])?;
         }
         let link = if vps {
@@ -253,73 +253,69 @@ pub fn install(source: &Path, vps: bool, plan: bool) -> Result<serde_json::Value
         Ok(value)
     }
 }
-pub fn service(action: &str, vps: bool) -> Result<()> {
-    if !["start", "stop", "restart", "status"].contains(&action) {
-        return Err(Error::Invalid("invalid_service_action"));
+#[cfg(target_os = "linux")]
+fn prepare_config(root: &Path) -> Result<()> {
+    if root.is_symlink() {
+        return Err(Error::Invalid("invalid_configuration_path"));
     }
-    #[cfg(target_os = "linux")]
-    if ["start", "restart"].contains(&action) && unsafe { libc::geteuid() } == 0 {
-        let root = Path::new(if vps { "/etc/netgo-vps" } else { "/etc/netgo" });
-        if root.is_dir() {
-            checked("chgrp", &["netgo", root.to_str().unwrap()])?;
-            checked("chmod", &["750", root.to_str().unwrap()])?;
-            for file in std::fs::read_dir(root)? {
-                let path = file?.path();
-                if path.is_file() && !path.is_symlink() {
-                    checked(
-                        "chgrp",
-                        &[
-                            "netgo",
-                            path.to_str()
-                                .ok_or(Error::Invalid("invalid_configuration_path"))?,
-                        ],
-                    )?;
-                    checked("chmod", &["640", path.to_str().unwrap()])?;
-                }
-            }
-        }
-        if !vps && root.join("site.json").is_file() {
-            let config = operations::load(&root.join("site.json"))?;
-            let parent = config
-                .database
-                .parent()
-                .ok_or(Error::Invalid("invalid_database_path"))?;
-            std::fs::create_dir_all(parent)?;
-            checked(
-                "chown",
-                &[
-                    "netgo:netgo",
-                    parent
-                        .to_str()
-                        .ok_or(Error::Invalid("invalid_database_path"))?,
-                ],
-            )?;
-            checked("chmod", &["750", parent.to_str().unwrap()])?;
-            for path in [
-                config.database.clone(),
-                PathBuf::from(format!("{}-wal", config.database.display())),
-                PathBuf::from(format!("{}-shm", config.database.display())),
-            ] {
-                if path.is_file() && !path.is_symlink() {
-                    checked("chown", &["netgo:netgo", path.to_str().unwrap()])?;
-                    checked("chmod", &["660", path.to_str().unwrap()])?;
-                }
-            }
-        }
-    }
-    let mut units = if vps {
-        vec!["netgo-relay"]
-    } else {
-        vec!["netgo-helper", "netgo-server"]
+    let permissions = |path: &Path, mode: &str| {
+        let name = path
+            .to_str()
+            .ok_or(Error::Invalid("invalid_configuration_path"))?;
+        checked("chgrp", &["netgo", name])?;
+        checked("chmod", &[mode, name])
     };
-    if !vps && Path::new("/etc/netgo/ddns.json").is_file() {
-        units.push("netgo-ddns");
+    permissions(root, "750")?;
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            permissions(&entry.path(), "640")?;
+        }
     }
-    if action == "stop" {
-        units.reverse();
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_service(vps: bool) -> Result<()> {
+    let root = Path::new(if vps { "/etc/netgo-vps" } else { "/etc/netgo" });
+    let path = root.join(if vps { "relay.json" } else { "site.json" });
+    if !path.is_file() || path.is_symlink() || root.is_symlink() {
+        return Err(Error::Invalid("service_not_configured"));
     }
-    for unit in units {
-        checked("systemctl", &[action, unit])?;
+    let privileged = unsafe { libc::geteuid() } == 0;
+    if privileged {
+        prepare_config(root)?;
+    }
+    if vps {
+        return Ok(());
+    }
+
+    let database = operations::load(&path)?.database;
+    // Only the installed unit's ReadWritePaths is managed by netgoctl.
+    let data = Path::new("/var/lib/netgo");
+    if database.parent() != Some(data) || data.is_symlink() || database.is_symlink() {
+        return Err(Error::Invalid("invalid_database_path"));
+    }
+    if !database.is_file() || !netgo_store::Sqlite::has_users(&database)? {
+        return Err(Error::Platform(
+            "尚未创建管理员，请运行 sudo ng 并选择 1 完成首次配置".into(),
+        ));
+    }
+    if privileged {
+        let name = database
+            .to_str()
+            .ok_or(Error::Invalid("invalid_database_path"))?;
+        for file in [
+            name.to_owned(),
+            format!("{name}-wal"),
+            format!("{name}-shm"),
+        ] {
+            let path = Path::new(&file);
+            if path.is_file() && !path.is_symlink() {
+                checked("chown", &["netgo:netgo", &file])?;
+                checked("chmod", &["600", &file])?;
+            }
+        }
     }
     Ok(())
 }

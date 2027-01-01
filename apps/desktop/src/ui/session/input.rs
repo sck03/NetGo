@@ -235,8 +235,9 @@ impl SessionWindow {
                             this.with_owner(cx, |owner, cx| {
                                 use netgo_core::remote::input::{TEXT_LIMIT, valid_text};
                                 match text {
-                                    Some(text) if valid_text(&text) => owner
-                                        .command(json!({"action":"clipboard.set","text":text}), cx),
+                                    Some(text) if valid_text(&text) => {
+                                        owner.command(ViewerCommand::SetClipboard { text }, cx)
+                                    }
                                     Some(text) if text.len() > TEXT_LIMIT => {
                                         owner.message = human("remote_clipboard_too_large")
                                     }
@@ -254,7 +255,7 @@ impl SessionWindow {
                         .label("获取剪贴板")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.with_owner(cx, |owner, cx| {
-                                owner.command(json!({"action":"clipboard.get"}), cx)
+                                owner.command(ViewerCommand::GetClipboard {}, cx)
                             });
                         })),
                 )

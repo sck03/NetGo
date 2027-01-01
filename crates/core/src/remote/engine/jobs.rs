@@ -19,16 +19,16 @@ pub(super) struct Jobs(Mutex<Queue>);
 
 pub(super) struct Job {
     pub id: u64,
-    pub command: Value,
+    pub command: ViewerCommand,
     pub stop: CancellationToken,
 }
 
 impl Job {
     pub fn event(&self, mut data: Value) -> Value {
-        data["action"] = self.command["action"].clone();
-        if self.command["path"].is_string() {
-            data["path"] = self.command["path"].clone();
-            data["name"] = self.command["name"].clone();
+        data["action"] = self.command.action().into();
+        if let Some((path, name)) = self.command.transfer() {
+            data["path"] = json!(path);
+            data["name"] = name.into();
             data["transfer_id"] = self.id.into();
         }
         data
@@ -36,15 +36,10 @@ impl Job {
 }
 
 impl Jobs {
-    pub fn submit(&self, command: Value) -> Result<()> {
-        let action = command["action"].as_str().unwrap_or("");
-        let required = request_capability(action)?;
+    pub fn submit(&self, command: ViewerCommand) -> Result<()> {
         let mut queue = self.0.lock().map_err(|_| Error::Cancelled)?;
-        if command["action"] == "cancel" {
-            if let Some(id) = command.get("transfer_id") {
-                let id = id
-                    .as_u64()
-                    .ok_or(Error::Invalid("remote_invalid_command"))?;
+        if let ViewerCommand::Cancel { transfer_id } = command {
+            if let Some(id) = transfer_id {
                 if let Some(job) = queue.running.get(&id).filter(|job| job.transfer) {
                     job.stop.cancel();
                 }
@@ -64,8 +59,8 @@ impl Jobs {
         queue.running.insert(
             id,
             Pending {
-                required,
-                transfer: matches!(action, "upload" | "download"),
+                required: command.required(),
+                transfer: command.transfer().is_some(),
                 stop: stop.clone(),
             },
         );
@@ -99,7 +94,7 @@ impl Jobs {
             else {
                 break;
             };
-            let start = job.command["path"].is_string().then(|| {
+            let start = job.command.transfer().map(|_| {
                 let mut data = json!(transfers::TransferProgress::default());
                 data["done"] = false.into();
                 data["queued"] = true.into();
@@ -144,12 +139,30 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ViewerCommand::*;
+
+    fn download() -> ViewerCommand {
+        Download {
+            path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test"),
+            name: "test".into(),
+        }
+    }
 
     #[test]
     fn revocation_only_interrupts_affected_commands() {
         let jobs = Jobs::default();
-        for action in ["upload", "download", "file.list", "clipboard.get"] {
-            jobs.submit(json!({"action":action})).unwrap();
+        for command in [
+            Upload {
+                path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test"),
+                name: "test".into(),
+            },
+            download(),
+            List {
+                after: String::new(),
+            },
+            GetClipboard {},
+        ] {
+            jobs.submit(command).unwrap();
         }
         jobs.restrict(CAP_VIEW | CAP_DOWNLOAD).unwrap();
         let queue = jobs.0.lock().unwrap();
@@ -165,17 +178,19 @@ mod tests {
     fn cancellation_includes_queued_transfers_without_poisoning_the_next() {
         let jobs = Jobs::default();
         for _ in 0..2 {
-            jobs.submit(json!({"action":"download"})).unwrap();
+            jobs.submit(download()).unwrap();
         }
-        jobs.submit(json!({"action":"cancel","transfer_id":2}))
-            .unwrap();
+        jobs.submit(Cancel {
+            transfer_id: Some(2),
+        })
+        .unwrap();
         {
             let queue = jobs.0.lock().unwrap();
             assert!(!queue.pending[0].stop.is_cancelled());
             assert!(queue.pending[1].stop.is_cancelled());
         }
-        jobs.submit(json!({"action":"cancel"})).unwrap();
-        jobs.submit(json!({"action":"upload"})).unwrap();
+        jobs.submit(Cancel { transfer_id: None }).unwrap();
+        jobs.submit(download()).unwrap();
         let queue = jobs.0.lock().unwrap();
         assert!(queue.pending[0].stop.is_cancelled());
         assert!(!queue.pending[2].stop.is_cancelled());

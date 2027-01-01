@@ -54,6 +54,8 @@ enum Command {
         plan: bool,
     },
     Service {
+        /// Start/stop now or change autostart independently using enable/disable.
+        #[arg(value_parser = ["start", "stop", "restart", "status", "enable", "disable"])]
         action: String,
         #[arg(long)]
         vps: bool,
@@ -105,7 +107,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::ImportVps { input, root } => {
             netgo_service::deployment::import_vps(&input, &root)?;
-            println!("VPS 配置已导入，请重启中继服务。");
+            println!(
+                "配置已导入。首次运行请用 ngv service start，再用 ngv service enable 开启自启。更新配置请重启中继。"
+            );
         }
     }
     Ok(())
@@ -131,7 +135,7 @@ fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
             );
         }
         println!(
-            "6) 诊断\n7) 备份\n8) 重启服务\n9) 卸载（保留数据）\n10) 更新程序\n11) 从备份恢复到新目录\n0) 退出"
+            "6) 诊断\n7) 备份\n8) 重启服务\n9) 卸载（保留数据）\n10) 更新程序\n11) 从备份恢复到新目录\n12) 开启开机自启\n13) 关闭开机自启\n14) 停止服务\n0) 退出"
         );
         let choice = line("选择")?;
         let operation = (|| -> Result<(), Box<dyn std::error::Error>> {
@@ -139,17 +143,24 @@ fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
                 "0" => return Ok(()),
                 "1" => {
                     #[cfg(feature = "site")]
-                    if !config_path.exists() {
-                        let host = line("LAN 服务端 IP")?;
-                        let interface = line("LAN 网卡名称")?;
-                        let cidr = line("LAN 网段，例如 192.168.1.0/24")?;
-                        let root = config_path.parent().ok_or("无效配置目录")?;
-                        let path =
-                            operations::initialize(root, &host, 10443, "NetGo", &interface, &cidr)?;
-                        let service = operations::service(operations::load(&path)?)?;
-                        service.initialize_admin("admin", &site::password()?)?;
+                    site::configure(config_path)?;
+                    if !config_path.is_file() {
+                        return Err("请先选择 3 导入中继配置".into());
                     }
+                    if config_path != std::path::Path::new(DEFAULT_CONFIG) {
+                        println!(
+                            "已配置 {}。系统服务只读取 {DEFAULT_CONFIG}，本次未启动。",
+                            config_path.display()
+                        );
+                        return Ok(());
+                    }
+                    let enable =
+                        line("启动后同时开启开机自启？输入 y 开启，回车保留现有设置 [y/N]")?;
                     netgo_service::deployment::service("start", vps)?;
+                    if enable.eq_ignore_ascii_case("y") {
+                        netgo_service::deployment::service("enable", vps)?;
+                    }
+                    netgo_service::deployment::service("status", vps)?;
                 }
                 "2" => netgo_service::deployment::service("status", vps)?,
                 "3" if vps => {
@@ -157,7 +168,7 @@ fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
                         &PathBuf::from(line("配对包路径")?),
                         config_path.parent().ok_or("无效配置目录")?,
                     )?;
-                    println!("请重启中继服务以应用新配置。");
+                    println!("首次运行请选择 1 启动并设置自启，更新配置请选择 8 重启。");
                 }
                 #[cfg(feature = "site")]
                 "3" => {
@@ -187,6 +198,9 @@ fn menu(config_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
                     &PathBuf::from(line("备份输出路径")?),
                 )?,
                 "8" => netgo_service::deployment::service("restart", vps)?,
+                "12" => netgo_service::deployment::service("enable", vps)?,
+                "13" => netgo_service::deployment::service("disable", vps)?,
+                "14" => netgo_service::deployment::service("stop", vps)?,
                 "10" => {
                     let source = PathBuf::from(line("新构建包目录")?);
                     netgo_service::deployment::service("stop", vps)?;
@@ -257,5 +271,13 @@ mod tests {
         assert_eq!(parse("acme-renew").is_ok(), !VPS);
         assert!(Args::try_parse_from(["netgoctl", "backup", "--output", "backup.zip"]).is_ok());
         assert!(Args::try_parse_from(["netgoctl", "import-vps", "--input", "pair.zip"]).is_ok());
+        for action in ["enable", "disable", "start", "status"] {
+            assert!(Args::try_parse_from(["netgoctl", "service", action]).is_ok());
+        }
+        assert!(Args::try_parse_from(["netgoctl", "service", "unknown"]).is_err());
+        assert_eq!(
+            Args::try_parse_from(["netgoctl", "candidate", "--id", "wan", "--remove"]).is_ok(),
+            !VPS
+        );
     }
 }

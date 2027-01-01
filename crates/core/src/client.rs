@@ -1,6 +1,7 @@
 //! One connection owner and generation fence shared by all platform frontends.
 mod bootstrap;
 mod maintenance;
+mod profiles;
 mod request;
 use crate::{
     http::Transport,
@@ -20,15 +21,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct ProfileSummary {
-    #[serde(rename = "ID")]
-    pub id: String,
-    pub name: String,
-    pub origin: String,
-    pub ca_digest: String,
-}
+pub use profiles::ProfileSummary;
 
 pub const MAX_PROFILE: usize = 1024 * 1024;
 
@@ -80,6 +73,8 @@ pub struct Status {
     pub lease: Option<Lease>,
     pub path: String,
     pub user_name: String,
+    /// Non-secret identity digest, only for sessions with a saved login.
+    pub host_binding: String,
     pub control: String,
     pub control_candidate: String,
     pub data: DataStatus,
@@ -110,6 +105,7 @@ impl Default for Status {
             lease: None,
             path: String::new(),
             user_name: String::new(),
+            host_binding: String::new(),
             control: String::new(),
             control_candidate: String::new(),
             data: DataStatus::default(),
@@ -121,6 +117,7 @@ impl Default for Status {
 }
 impl Status {
     fn clear_session(&mut self) {
+        self.host_binding.clear();
         self.lease = None;
         self.path.clear();
         self.control.clear();
@@ -210,43 +207,6 @@ impl Client {
         status.remote_flags();
         status
     }
-    pub fn profiles(&self) -> Result<Vec<ProfileSummary>> {
-        let mut profiles = Vec::new();
-        for file in std::fs::read_dir(self.root.join("profiles"))? {
-            let file = file?;
-            if file.path().extension().is_some_and(|v| v == "json") {
-                let profile: Profile = serde_json::from_slice(&std::fs::read(file.path())?)?;
-                profile.validate()?;
-                profiles.push(ProfileSummary {
-                    id: profile.id,
-                    name: profile.name,
-                    origin: profile.origin,
-                    ca_digest: crypto::hash(profile.ca),
-                });
-            }
-        }
-        profiles.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(profiles)
-    }
-    pub async fn import(&self, profile: Profile, trusted: bool) -> Result<()> {
-        let _operation = self.operation.lock().await;
-        let encoded = encode_profile(&profile)?;
-        if !["disconnected", "failed"].contains(&self.status().state.as_str()) {
-            return Err(Error::Invalid("disconnect_before_import"));
-        }
-        let file = self
-            .root
-            .join("profiles")
-            .join(format!("{}.json", profile.id));
-        if file.exists() {
-            let previous: Profile = serde_json::from_slice(&std::fs::read(&file)?)?;
-            profile.validate_update(&previous, trusted)?;
-        }
-        atomic_write(&file, &encoded)?;
-        self.status
-            .send_modify(|status| status.profiles_revision += 1);
-        Ok(())
-    }
     async fn stop_owner(&self) -> Result<()> {
         let mut slot = self.owner.lock().await;
         // A previously failed worker has already reported its error through
@@ -332,25 +292,31 @@ impl Client {
         });
         result
     }
-    async fn connect(self: &Arc<Self>, site: &str, login: Option<Login>) -> Result<()> {
+    async fn connect(
+        self: &Arc<Self>,
+        site: &str,
+        login: Option<Login>,
+        binding: Option<&str>,
+    ) -> Result<()> {
         let cancellation = self
             .cancellations
             .load(std::sync::atomic::Ordering::Acquire);
         let _operation = self.operation.lock().await;
-        if !valid_id(site) {
-            return Err(Error::Invalid("invalid_profile"));
-        }
-        let profile: Profile = serde_json::from_slice(&std::fs::read(
-            self.root.join("profiles").join(format!("{site}.json")),
-        )?)?;
-        profile.validate()?;
-        if profile.id != site {
-            return Err(Error::Invalid("invalid_profile"));
-        }
+        let profile = self.load_profile(site)?;
         let login = match login {
             Some(login) => login,
             None => Login::restore(self.vault.as_ref(), &profile)?,
         };
+        if let Some(binding) = binding {
+            use crate::remote::recovery::{SiteResume, SiteStep};
+            login.check_binding(binding)?;
+            match SiteResume::step(site, binding, &self.status()) {
+                SiteStep::Login => {}
+                SiteStep::Ready => return Ok(()),
+                SiteStep::Wait => return Err(Error::Conflict),
+                SiteStep::Stop(reason) => return Err(Error::Invalid(reason)),
+            }
+        }
         self.stop_owner().await?;
         let mut slot = self.owner.lock().await;
         if self
@@ -440,6 +406,7 @@ impl Client {
     async fn remote_snapshot<T>(
         &self,
         site: &str,
+        generation: Option<u64>,
         starting: bool,
         snapshot: impl FnOnce(&Lease) -> T,
     ) -> Result<(Arc<Connection>, T)> {
@@ -454,6 +421,7 @@ impl Client {
         if connection.site != site
             || status.site_id != site
             || status.generation != connection.generation
+            || generation.is_some_and(|expected| expected != connection.generation)
             || *connection.stop.borrow()
             || access == RemoteAccess::Idle
             || (starting && access != RemoteAccess::Ready)
@@ -470,8 +438,10 @@ impl Client {
             .ok_or(Error::Unavailable("session_ended"))?;
         Ok((connection, snapshot(lease)))
     }
-    pub async fn remote_context(&self, site: &str) -> Result<Value> {
-        let (connection, lease) = self.remote_snapshot(site, false, Lease::clone).await?;
+    pub async fn remote_context(&self, site: &str, generation: Option<u64>) -> Result<Value> {
+        let (connection, lease) = self
+            .remote_snapshot(site, generation, false, Lease::clone)
+            .await?;
         Ok(json!({
             "site_id":site,"user_id":connection.user,"device_id":connection.device,
             "public_key":crypto::encode(connection.key.verifying_key().as_bytes()),
@@ -481,6 +451,7 @@ impl Client {
     pub async fn remote_command(
         &self,
         site: &str,
+        generation: Option<u64>,
         method: &str,
         path: &str,
         body: Option<Value>,
@@ -493,15 +464,24 @@ impl Client {
             (method, path),
             ("POST", "/netgo/v4/remote/sessions") | ("PUT", "/netgo/v4/remote/host")
         );
-        let (connection, _) = self.remote_snapshot(site, starting, |_| ()).await?;
+        let (connection, _) = self
+            .remote_snapshot(site, generation, starting, |_| ())
+            .await?;
         let mut stop = connection.stop.clone();
         tokio::select! {_=stop.changed()=>Err(Error::Cancelled),result=connection.transport.call(method,path,body,idempotency)=>result}
     }
-    pub async fn sign_possession(&self, site: &str, message: &[u8]) -> Result<Vec<u8>> {
+    pub async fn sign_possession(
+        &self,
+        site: &str,
+        generation: Option<u64>,
+        message: &[u8],
+    ) -> Result<Vec<u8>> {
         if message.len() != 123 || !message.starts_with(b"NetGo remote possession v1\0") {
             return Err(Error::Invalid("remote_invalid_proof"));
         }
-        let (connection, _) = self.remote_snapshot(site, false, |_| ()).await?;
+        let (connection, _) = self
+            .remote_snapshot(site, generation, false, |_| ())
+            .await?;
         crypto::decode(&crypto::sign(&connection.key, message))
     }
     pub fn cancel(&self) {
@@ -551,11 +531,15 @@ impl Client {
                 Ok(json!({"imported":true}))
             }
             ClientRequest::Connect { site, options } => {
-                self.connect(&site, Some(options.into())).await?;
+                self.connect(&site, Some(options.into()), None).await?;
                 Ok(serde_json::to_value(self.status())?)
             }
             ClientRequest::Restore { site } => {
-                self.connect(&site, None).await?;
+                self.connect(&site, None, None).await?;
+                Ok(serde_json::to_value(self.status())?)
+            }
+            ClientRequest::RestoreSharing { site, binding } => {
+                self.connect(&site, None, Some(&binding)).await?;
                 Ok(serde_json::to_value(self.status())?)
             }
             ClientRequest::Disconnect => {
@@ -578,19 +562,26 @@ impl Client {
                 Ok(json!({"forgotten":true}))
             }
 
-            ClientRequest::RemoteContext { site } => self.remote_context(&site).await,
+            ClientRequest::RemoteContext { site, generation } => {
+                self.remote_context(&site, generation).await
+            }
             ClientRequest::RemoteCommand {
                 site,
+                generation,
                 method,
                 path,
                 body,
                 idempotency,
             } => {
-                self.remote_command(&site, &method, &path, body, &idempotency)
+                self.remote_command(&site, generation, &method, &path, body, &idempotency)
                     .await
             }
-            ClientRequest::SignPossession { site, message } => Ok(
-                json!({"signature":crypto::encode(&self.sign_possession(&site,&crypto::decode(&message)?).await?)}),
+            ClientRequest::SignPossession {
+                site,
+                generation,
+                message,
+            } => Ok(
+                json!({"signature":crypto::encode(&self.sign_possession(&site,generation,&crypto::decode(&message)?).await?)}),
             ),
             ClientRequest::NetworkChanged { available } => {
                 self.network_changed(available).await;

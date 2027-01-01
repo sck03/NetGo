@@ -34,8 +34,8 @@ import androidx.compose.ui.unit.dp
         if (remote == null || !action(remote)) viewerMessage.value = "操作尚未发送，请重试"
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled = enabled, onClick = { submit { it.click(2) } }) { Text("右键") }
-        OutlinedButton(enabled = enabled, onClick = { submit { it.click(3) } }) { Text("中键") }
+        OutlinedButton(enabled = enabled, onClick = { state.clickAtPointer(2) }) { Text("右键") }
+        OutlinedButton(enabled = enabled, onClick = { state.clickAtPointer(3) }) { Text("中键") }
         OutlinedButton(enabled = enabled, onClick = { submit { it.wheel(120) } }) { Text("向上滚动") }
         OutlinedButton(enabled = enabled, onClick = { submit { it.wheel(-120) } }) { Text("向下滚动") }
         Box {

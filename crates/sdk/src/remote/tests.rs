@@ -1,7 +1,7 @@
 use super::{
     callbacks::{ClientOptions, HostOptions},
     device::Identity,
-    engine::{Host, HostMode, Viewer, ViewerMode},
+    engine::{Host, HostMode, Viewer, ViewerCommand, ViewerMode},
     input::InputQueue,
 };
 use netgo_core::{clock, runtime};
@@ -21,6 +21,7 @@ const H264_IDR: &[u8] = &[0, 0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 1, 0x65, 1, 2, 
 struct Context {
     alive: AtomicBool,
     ready: AtomicBool,
+    statuses: Mutex<Vec<String>>,
     frames: AtomicU32,
     opened: AtomicU32,
     closed: AtomicU32,
@@ -38,6 +39,7 @@ impl Context {
         Box::new(Self {
             alive: AtomicBool::new(true),
             ready: AtomicBool::new(false),
+            statuses: Mutex::default(),
             frames: AtomicU32::new(0),
             opened: AtomicU32::new(0),
             closed: AtomicU32::new(0),
@@ -142,6 +144,11 @@ unsafe extern "C" fn close(pointer: *mut c_void) {
 }
 unsafe extern "C" fn status(pointer: *mut c_void, code: *const c_char) {
     let code = unsafe { CStr::from_ptr(code) }.to_str().unwrap();
+    unsafe { context(pointer) }
+        .statuses
+        .lock()
+        .unwrap()
+        .push(code.to_owned());
     if code == "remote_host_ready" || code == "remote_connected" {
         unsafe { context(pointer) }
             .ready
@@ -402,7 +409,7 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let identity = Identity::new([1; 32]);
     let host = Host::new(
-        picture::adapter(unsafe { host_opts.adapter() }.unwrap()),
+        picture::adapter(unsafe { host_opts.adapter() }.unwrap(), exchange),
         HostMode::Direct {
             identity: identity.clone(),
             endpoint: address,
@@ -425,6 +432,12 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
     let worker = viewer.clone();
     let viewer_task = runtime().spawn(async move { worker.run().await });
     wait(|| viewer_context.frames.load(Ordering::SeqCst) >= 3).await;
+    let mut expected = vec!["remote_connecting", "remote_authorizing"];
+    if exchange {
+        expected.push("remote_waiting_consent");
+    }
+    expected.push("remote_connected");
+    assert_eq!(*viewer_context.statuses.lock().unwrap(), expected);
     if exchange {
         tokio::time::timeout(
             Duration::from_millis(750),
@@ -467,7 +480,10 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
         let bytes: Vec<_> = (0..327697).map(|i| (i % 251) as u8).collect();
         std::fs::write(&source, &bytes).unwrap();
         viewer
-            .command(json!({"action":"upload","name":"shared.bin","path":source}))
+            .command(ViewerCommand::Upload {
+                name: "shared.bin".into(),
+                path: source.clone(),
+            })
             .unwrap();
         wait(|| {
             viewer_context
@@ -486,7 +502,10 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
         // the four available host slots. Each attempt uses a different transfer ID.
         for attempt in 1..=5 {
             viewer
-                .command(json!({"action":"download","name":"shared.bin","path":source}))
+                .command(ViewerCommand::Download {
+                    name: "shared.bin".into(),
+                    path: source.clone(),
+                })
                 .unwrap();
             wait(|| {
                 viewer_context
@@ -513,7 +532,10 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
         }
         let target = root.join("received.bin");
         viewer
-            .command(json!({"action":"download","name":"shared.bin","path":target}))
+            .command(ViewerCommand::Download {
+                name: "shared.bin".into(),
+                path: target.clone(),
+            })
             .unwrap();
         wait(|| {
             viewer_context
@@ -527,7 +549,10 @@ async fn direct_session(supports: bool, encoder_fails: bool, decoder_fails: bool
         assert_eq!(std::fs::read(&target).unwrap(), bytes);
         std::fs::write(root.join("empty"), []).unwrap();
         viewer
-            .command(json!({"action":"upload","name":"empty","path":root.join("empty")}))
+            .command(ViewerCommand::Upload {
+                name: "empty".into(),
+                path: root.join("empty"),
+            })
             .unwrap();
         wait(|| host_directory.join("empty").exists()).await;
         assert_eq!(

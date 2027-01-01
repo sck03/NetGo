@@ -1,5 +1,7 @@
 @MainActor protocol RemoteGestureOwner: AnyObject {
     func cancelGesture()
+    func invalidatePointer()
+    func pointerClick(_ button: Int) -> [[String: Any]]?
 }
 
 /// The active surface owns gestures. Keyboard and toolbar events share its
@@ -14,21 +16,30 @@
     func owns(_ view: RemoteGestureOwner) -> Bool { owner === view }
 
     func attach(_ view: RemoteGestureOwner) {
-        if owner != nil && !owns(view) { release() }
+        if owner != nil && !owns(view) { invalidatePointer(); release() }
         owner = view
     }
 
     func detach(_ view: RemoteGestureOwner) {
         guard owns(view) else { return }
+        invalidatePointer()
         release()
         owner = nil
     }
 
     func cancelGesture() { owner?.cancelGesture() }
+    func invalidatePointer() { owner?.invalidatePointer() }
 
-    func release() {
+    @discardableResult func release() -> Bool {
         cancelGesture()
-        _ = submit(["type": "release"])
+        return submit(["type": "release"])
+    }
+
+    func click(_ button: Int) -> Bool {
+        guard let surface = owner, ready?() == true else { return false }
+        let batch = surface.pointerClick(button)
+        guard release(), owns(surface), let batch else { return false }
+        return send(batch)
     }
 
     func send(_ event: Any) -> Bool {

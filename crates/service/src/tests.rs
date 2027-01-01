@@ -16,7 +16,7 @@ impl crate::gateway::Gateway for Gate {
         Ok(())
     }
 }
-pub(crate) fn setup() -> Service {
+fn empty_site() -> Service {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../.cache/tests/rust-rewrite/service")
         .join(crypto::id());
@@ -32,6 +32,7 @@ pub(crate) fn setup() -> Service {
                 id: "lan".into(),
                 address: "127.0.0.1:10443".into(),
                 kind: "direct".into(),
+                stun_port: GATEWAY_PORT,
             }],
             ca: String::new(),
             gateway_ip: "100.96.0.1".into(),
@@ -54,18 +55,37 @@ pub(crate) fn setup() -> Service {
         lease_seconds: 30,
         bypass: Bypass::default(),
     };
-    let service = Service {
+    Service {
         repository: Arc::new(Sqlite::open(&config.database).unwrap()),
         config: Arc::new(config),
         signing_key: Arc::new(SigningKey::from_bytes(&[4; 32])),
         gate: Arc::new(Gate),
         started: std::time::Instant::now(),
         metrics: Arc::new(crate::metrics::Metrics::default()),
-    };
+    }
+}
+pub(crate) fn setup() -> Service {
+    let service = empty_site();
     service
         .initialize_admin("admin", "test-password-strong")
         .unwrap();
     service
+}
+#[test]
+fn interrupted_admin_setup_can_resume_without_resetting_an_account() {
+    let service = empty_site();
+    assert!(service.initialize_admin("admin", "short").is_err());
+    assert!(service.needs_initial_admin().unwrap());
+    let reopened = crate::operations::service((*service.config).clone()).unwrap();
+    reopened
+        .initialize_admin("admin", "test-password-strong")
+        .unwrap();
+    assert!(!service.needs_initial_admin().unwrap());
+    assert!(matches!(
+        service.initialize_admin("admin", "replacement-password"),
+        Err(Error::Invalid("administrator_already_initialized"))
+    ));
+    login(&service, &SigningKey::from_bytes(&[7; 32]));
 }
 fn login(service: &Service, key: &SigningKey) -> Value {
     login_type(service, key, "admin")

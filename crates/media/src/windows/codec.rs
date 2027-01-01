@@ -241,6 +241,7 @@ impl Drop for Transform {
 pub(super) struct Decoder {
     codec: Transform,
     sink: Sink,
+    spare: Option<Vec<u8>>,
     stride: u32,
     rows: u32,
     events: Option<IMFMediaEventGenerator>,
@@ -269,6 +270,7 @@ impl Decoder {
         Ok(Self {
             codec,
             sink,
+            spare: None,
             stride: format.width,
             rows: format.height,
             events,
@@ -304,7 +306,7 @@ impl Decoder {
         }
         Err(E_FAIL.into())
     }
-    fn frame(&self, data: &[u8]) -> WinResult<()> {
+    fn frame(&mut self, data: &[u8]) -> WinResult<()> {
         let (width, height, _) = self.codec.format.dimensions();
         let split = (self.stride * self.rows) as usize;
         if data.len() < split + (self.stride * height.div_ceil(2)) as usize {
@@ -319,7 +321,10 @@ impl Decoder {
             width,
             height,
         };
-        let mut bytes = vec![0; (width * height * 4) as usize];
+        let mut bytes = self
+            .spare
+            .take()
+            .unwrap_or_else(|| vec![0; (width * height * 4) as usize]);
         yuv::yuv_nv12_to_bgra(
             &image,
             &mut bytes,
@@ -329,7 +334,7 @@ impl Decoder {
             YuvConversionMode::Balanced,
         )
         .map_err(|_| E_FAIL)?;
-        (self.sink)(Frame {
+        self.spare = (self.sink)(Frame {
             width,
             height,
             bytes,
@@ -614,6 +619,7 @@ mod tests {
                     "missing or duplicated marker: {marks:?}"
                 );
                 seen.lock().unwrap().push(marks[0]);
+                Some(frame.bytes)
             }),
         )?;
         let mut image = vec![128; 640 * 360 * 3 / 2];

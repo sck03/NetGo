@@ -18,6 +18,9 @@ use windows::{
 pub fn supports_av1() -> bool {
     true
 }
+pub fn check_desktop() -> Result<()> {
+    require_active(Desktop::unlocked())
+}
 
 struct Runtime;
 impl Runtime {
@@ -52,9 +55,10 @@ pub(super) struct Host {
 }
 impl Host {
     pub fn prepare(mut caps: u32, id: u64, quality: u32, allowed: &Allowed) -> Result<(Self, u32)> {
-        if !allowed() || !Desktop::unlocked() {
-            return Err(capture_error());
+        if !allowed() {
+            return Err(Error::Cancelled);
         }
+        check_desktop()?;
         let runtime = Runtime::start().map_err(|_| capture_error())?;
         let display = Desktop::find(id)?;
         if caps & CAP_AUDIO != 0 && audio::Recorder::new().is_err() {
@@ -78,11 +82,7 @@ impl Host {
         Desktop::unlocked()
     }
     pub fn check_active(&self) -> Result<()> {
-        if self.active() {
-            Ok(())
-        } else {
-            Err(Error::Cancelled)
-        }
+        require_active(self.active())
     }
     pub fn display(&self) -> Display {
         self.display

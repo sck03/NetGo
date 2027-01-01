@@ -195,11 +195,11 @@ mod linux {
             if self.running() {
                 return;
             }
-            if self.network.is_some() || self.owned {
-                if let Err(error) = self.stop() {
-                    eprintln!("gateway cleanup: {error:?}");
-                    return;
-                }
+            if (self.network.is_some() || self.owned)
+                && let Err(error) = self.stop()
+            {
+                eprintln!("gateway cleanup: {error:?}");
+                return;
             }
             if Instant::now() < self.retry_at {
                 return;
@@ -249,10 +249,11 @@ mod linux {
             }
             match serde_json::from_str::<HelperRequest>(&line)? {
                 HelperRequest::Apply { policy } => self.apply(*policy).inspect_err(|_| {
-                    if !self.applied && self.clear().is_err() {
-                        if let Err(error) = self.stop() {
-                            eprintln!("gateway stop: {error:?}");
-                        }
+                    if !self.applied
+                        && self.clear().is_err()
+                        && let Err(error) = self.stop()
+                    {
+                        eprintln!("gateway stop: {error:?}");
                     }
                 }),
                 HelperRequest::Clear => self.clear().inspect_err(|_| {

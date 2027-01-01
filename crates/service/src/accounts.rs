@@ -43,14 +43,23 @@ fn protect_admin(unit: &dyn UnitOfWork, user: &User) -> Result<()> {
     }
     Ok(())
 }
+fn accounts_empty(unit: &dyn UnitOfWork) -> Result<bool> {
+    Ok(list::<User>(unit, Kind::User, None, "", 1)?.is_empty())
+}
 impl Service {
+    /// The installer can resume after the configuration has been written.
+    /// The write transaction below repeats the check in case another installer won.
+    pub fn needs_initial_admin(&self) -> Result<bool> {
+        transaction(self.repository.as_ref(), false, |unit| accounts_empty(unit))
+    }
+
     pub fn initialize_admin(&self, alias: &str, password: &str) -> Result<()> {
         if password.len() < 12 || password.len() > 1024 {
             return Err(Error::Invalid("password_length"));
         }
         let hash = password_hash(password)?;
         transaction(self.repository.as_ref(), true, |unit| {
-            if !list::<User>(unit, Kind::User, None, "", 1)?.is_empty() {
+            if !accounts_empty(unit)? {
                 return Err(Error::Invalid("administrator_already_initialized"));
             }
             let user = User {

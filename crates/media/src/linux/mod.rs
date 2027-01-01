@@ -80,6 +80,18 @@ fn unavailable<T>(_: T) -> Error {
     capture_error()
 }
 
+fn active_login() -> Result<(Runtime, Login)> {
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    let login = runtime.block_on(Login::connect())?;
+    require_active(login.active(&runtime))?;
+    Ok((runtime, login))
+}
+
+/// Check login1 on a blocking worker, without requesting a portal grant.
+pub fn check_desktop() -> Result<()> {
+    active_login().map(|_| ())
+}
+
 pub(super) struct Host {
     encoder: Option<Encoder>,
     audio: Option<Recorder>,
@@ -95,11 +107,7 @@ impl Host {
             return Err(Error::Cancelled);
         }
         gstreamer::init().map_err(unavailable)?;
-        let runtime = Builder::new_current_thread().enable_all().build()?;
-        let login = runtime.block_on(Login::connect())?;
-        if !login.active(&runtime) {
-            return Err(capture_error());
-        }
+        let (runtime, login) = active_login()?;
         let input = caps & CAP_INPUT != 0;
         let desktop = if wayland() {
             if id != 0 {
@@ -137,9 +145,7 @@ impl Host {
         self.check_active().is_ok()
     }
     pub fn check_active(&self) -> Result<()> {
-        if !self.login.active(&self.runtime) {
-            return Err(Error::Cancelled);
-        }
+        require_active(self.login.active(&self.runtime))?;
         match &self.desktop {
             Desktop::Wayland(grant) if !grant.active() => Err(capture_error()),
             Desktop::Wayland(_) => Ok(()),

@@ -3,7 +3,7 @@ import Foundation
 
 enum ClientContract {
     static let protocolVersion = 4
-    static let remoteWireVersion = 10
+    static let remoteWireVersion = 11
     static let maxHostSearchChars = 64
     static let maxRequestBytes = 65536
     static let maxProfileBytes = 1048576
@@ -182,8 +182,10 @@ func remoteAccessMessage(_ code: String) -> String {
     case "invalid_relay_endpoint": return "中继地址或证书配置无效，请重新导出站点配置"
     case "control_timeout": return "站点响应超时，请检查网络和站点入口"
     case "engine_cleanup_failed": return "连接清理未完成，系统网络设置可能尚未恢复，请重试断开"
+    case "remote_connecting": return "正在联系远程电脑…"
+    case "remote_authorizing": return "正在核对连接权限…"
+    case "remote_waiting_consent": return "正在等待对方允许连接…"
     case "remote_connected": return "远程桌面已连接"
-    case "remote_waiting_consent": return "等待主机确认…"
     case "remote_invalid_invitation": return "邀请无效，请核对地址、端口和对方设备码"
     case "remote_host_identity_failed": return "对方设备身份不符，请重新核对邀请"
     case "remote_connect_failed": return "无法连接主机，请确认已开启共享且地址和端口可达"
@@ -194,6 +196,18 @@ func remoteAccessMessage(_ code: String) -> String {
     case "remote_client_failed": return "无法启动远程桌面，请检查连接设置"
     case "remote_host_failed": return "无法启动桌面共享，请检查本机地址与权限"
     case "remote_capture_unavailable": return "无法采集桌面，请检查屏幕录制权限和桌面状态"
+    case "remote_desktop_locked": return "当前桌面不可用，请登录并解锁这台电脑"
+    case "remote_listen_failed": return "共享端口已被占用，请关闭使用该端口的程序"
+    case "sharing_address_unavailable": return "本机地址暂不可用，请检查网卡和地址"
+    case "sharing_mapping_needs_bind": return "使用已有映射时，请先填写本机监听 IP"
+    case "sharing_saved_login_required": return "请勾选记住登录，连接站点后再设置恢复"
+    case "sharing_identity_changed": return "站点、账号或设备身份已变更，请重新登录并设置恢复"
+    case "sharing_site_changed": return "已切换站点，本次不再自动恢复共享"
+    case "sharing_login_failed": return "站点登录未成功，请在站点页检查账号、网络和授权"
+    case "sharing_waiting_network": return "正在等待站点网络就绪"
+    case "sharing_resume_conflict": return "只能恢复一种共享方式，请先关闭原有的登录恢复"
+    case "sharing_resume_cancelled": return "恢复条件已改变，本次已取消自动共享"
+    case "invalid_direct_mapping": return "请填写已有的对方连接地址和端口，例如 192.0.2.88:45202"
     case "remote_display_changed": return "主机显示器配置已变化，共享已停止。请在主机重新选择屏幕后开启共享并重新连接"
     case "remote_closed": return "连接已关闭"
     case "remote_disconnected": return "远程桌面已结束"

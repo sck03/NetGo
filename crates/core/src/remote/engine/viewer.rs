@@ -19,31 +19,21 @@ impl Viewer {
             gate,
         }))
     }
-    pub fn command(&self, value: Value) -> Result<()> {
-        if value["action"] == "session.configure" {
-            let config = picture::parse_config(value)?;
-            if !self.gate.allows(picture::required(config)) {
-                return Err(Error::Forbidden);
-            }
+    pub fn command(&self, command: ViewerCommand) -> Result<()> {
+        command.validate()?;
+        if !self.gate.allows(command.required()) {
+            return Err(Error::Forbidden);
+        }
+        if let ViewerCommand::Configure(config) = command {
             let mut pending = self.configure.lock().map_err(|_| Error::Cancelled)?;
             if pending.is_some() {
                 return Err(Error::Capacity("remote_command_busy"));
             }
             *pending = Some(config);
             drop(pending);
-            self.commands.notify_one();
-            return Ok(());
+        } else {
+            self.jobs.submit(command)?;
         }
-        if !files::command_valid(&value) {
-            return Err(Error::Invalid("remote_invalid_command"));
-        }
-        let action = value["action"].as_str().unwrap_or("");
-        let required = request_capability(action)?;
-        if !self.gate.allows(required) {
-            return Err(Error::Forbidden);
-        }
-
-        self.jobs.submit(value)?;
         self.commands.notify_one();
         Ok(())
     }

@@ -154,6 +154,7 @@ impl Workspace {
         };
         let request = ClientRequest::RemoteCommand {
             site: self.selected.clone(),
+            generation: Some(self.site_status.generation),
             method: "GET".into(),
             path,
             body: None,

@@ -23,7 +23,7 @@ impl Viewer {
         viewer::InputClock,
         VideoFormat,
     )> {
-        self.options.status("remote_waiting_consent");
+        self.options.status("remote_connecting");
         let mut authorization = None;
         let mut until = u64::MAX;
         let (endpoint, host_key, identity) = match &self.mode {
@@ -64,6 +64,7 @@ impl Viewer {
         )
         .await
         .map_err(|_| Error::Unavailable("remote_connect_failed"))??;
+        self.options.status("remote_authorizing");
         let mut allow_av1 = self.options.supports_av1();
         let mut hello = json!({"wire_version":REMOTE_WIRE_VERSION,"capabilities":self.options.capabilities(),
             "supports_av1":allow_av1});
@@ -92,11 +93,30 @@ impl Viewer {
             let signature = tokio::task::block_in_place(|| self.options.sign(&message))?;
             wire::send(&mut connection.stream,&Message::json(wire::PROOF,&json!({"challenge":crypto::encode(&challenge),"channel":crypto::encode(&connection.channel),"signature":crypto::encode(&signature)}))?).await?;
         }
+        // A progress notification must never renew the authorization budget.
+        let deadline = tokio::time::Instant::now() + remaining(until, 35)?;
+        let mut first = true;
+        let mut waiting = false;
         loop {
-            let accepted =
-                tokio::time::timeout(remaining(until, 35)?, wire::receive(&mut connection.stream))
-                    .await
-                    .map_err(|_| Error::Unavailable("remote_consent_timeout"))??;
+            let accepted = tokio::time::timeout_at(deadline, wire::receive(&mut connection.stream))
+                .await
+                .map_err(|_| {
+                    Error::Unavailable(if waiting {
+                        "remote_consent_timeout"
+                    } else {
+                        "remote_handshake_timeout"
+                    })
+                })??;
+            if accepted.kind == wire::CONSENT_PENDING {
+                if !first {
+                    return Err(Error::Protocol);
+                }
+                first = false;
+                waiting = true;
+                self.options.status("remote_waiting_consent");
+                continue;
+            }
+            first = false;
             if accepted.kind == wire::CLOSE {
                 return Err(match accepted.value()?["error"].as_str() {
                     Some("remote_consent_denied") => Error::Unavailable("remote_consent_denied"),
@@ -110,6 +130,7 @@ impl Viewer {
             if accepted.kind != wire::ACCEPTED {
                 return Err(Error::Forbidden);
             }
+            waiting = false;
             let received_at = crate::clock::millis();
             let accepted = accepted.value()?;
             let input_clock = viewer::InputClock::new(
@@ -170,6 +191,21 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 }
 
 impl Host {
+    async fn announce_prompt(&self, connection: &mut wire::Connection) -> Result<()> {
+        self.options.check_active()?;
+        if self.options.interactive_consent() {
+            wire::send(
+                &mut connection.stream,
+                &Message {
+                    kind: wire::CONSENT_PENDING,
+                    body: Vec::new(),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     fn confirm(
         &self,
         label: &str,
@@ -231,15 +267,23 @@ impl Host {
                 if !capabilities_valid(offered) {
                     return Err(Error::Forbidden);
                 }
-                let mut expires = 0i64;
                 let peer = crypto::encode(&connection.peer);
-                let caps = self.confirm(
-                    &peer,
-                    offered,
-                    crate::clock::millis() + 30_000,
-                    Some(&mut expires),
-                    reservation,
-                )?;
+                let grant = self
+                    .options
+                    .direct_device()
+                    .map(|device| device.permits(&peer, offered, now().timestamp()))
+                    .transpose()?
+                    .flatten();
+                let (caps, expires) = if let Some(expires) = grant {
+                    (offered, expires)
+                } else {
+                    let until = crate::clock::millis() + 30_000;
+                    self.announce_prompt(connection).await?;
+                    let mut expires = 0;
+                    let caps =
+                        self.confirm(&peer, offered, until, Some(&mut expires), reservation)?;
+                    (caps, expires)
+                };
                 let deadline = if expires == 0 {
                     u64::MAX
                 } else {
@@ -329,6 +373,7 @@ impl Host {
                 // must never extend a ticket by the amount of time spent in it.
                 let until = deadline(&accepted, requested_at)?;
                 let caps = if accepted.session.require_consent || !self.options.unattended() {
+                    self.announce_prompt(connection).await?;
                     self.confirm(
                         &accepted.controller_label,
                         offered,

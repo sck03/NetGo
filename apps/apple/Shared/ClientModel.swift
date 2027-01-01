@@ -103,10 +103,13 @@ import NetGoApple
         let ids = defaults.dictionary(forKey: "siteImportIDs") ?? [:]
         let trusted = Set(defaults.stringArray(forKey: "trustedSites") ?? [])
         sites = (defaults.stringArray(forKey: "sites") ?? []).compactMap { raw in
-            guard let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String:Any],
+            let data = Data(raw.utf8)
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
                   let id = object["ID"] as? String else { return nil }
-            return SiteItem(id: id, name: object["Name"] as? String ?? id, raw: raw,
-                            importID: ids[id] as? String ?? UUID().uuidString, trusted: trusted.contains(id))
+            let usable = Self.validProfile(data)
+            return SiteItem(id: id, name: usable ? (object["Name"] as? String ?? id) : id, raw: raw,
+                            importID: ids[id] as? String ?? UUID().uuidString, trusted: trusted.contains(id),
+                            requiresImport: !usable)
         }
         let saved = defaults.string(forKey: "remoteSite")
         selected = sites.first { $0.id == saved }?.id ?? sites.first?.id ?? ""

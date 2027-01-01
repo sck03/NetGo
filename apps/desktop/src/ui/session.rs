@@ -404,7 +404,9 @@ impl Render for SessionWindow {
         let (bg, surface, _, fg, muted) = owner.colors();
         let input_error = caps & CAP_INPUT != 0 && !state.input.failures.is_empty();
         let failures = state.input.failures.clone();
-        let input_status = if caps & CAP_INPUT == 0 {
+        let input_status = if self.image.is_none() && !self.switching() {
+            "正在等待首帧"
+        } else if caps & CAP_INPUT == 0 {
             "仅观看"
         } else if self.switching() {
             "正在切换屏幕 · 收到新画面后恢复操控"
@@ -418,8 +420,6 @@ impl Render for SessionWindow {
             "输入未生效 · 请查看下方提示"
         } else if !self.focus.is_focused(window) {
             "键鼠已授权 · 点击画面开始操控"
-        } else if self.image.is_none() {
-            "键鼠已授权 · 等待远程画面"
         } else if !state.input.confirmed {
             "键鼠已授权 · 等待首次操作"
         } else if self.local_ime {

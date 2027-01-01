@@ -15,6 +15,10 @@ pub fn supports_av1() -> bool {
     true
 }
 
+pub fn check_desktop() -> Result<()> {
+    require_active(desktop::active())
+}
+
 pub(super) struct Host {
     display: Display,
     quality: u32,
@@ -24,10 +28,8 @@ pub(super) struct Host {
 
 impl Host {
     pub fn prepare(mut caps: u32, id: u64, quality: u32, allowed: &Allowed) -> Result<(Self, u32)> {
-        if !allowed()
-            || !desktop::active()
-            || !(CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess())
-        {
+        check_desktop()?;
+        if !allowed() || !(CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()) {
             return Err(capture_error());
         }
         let display = desktop::select(id)?;
@@ -53,9 +55,8 @@ impl Host {
         self.check_active().is_ok()
     }
     pub fn check_active(&self) -> Result<()> {
-        if !desktop::active() {
-            Err(Error::Cancelled)
-        } else if desktop::select(self.display.id).ok() != Some(self.display) {
+        check_desktop()?;
+        if desktop::select(self.display.id).ok() != Some(self.display) {
             Err(Error::Unavailable("remote_display_changed"))
         } else {
             Ok(())

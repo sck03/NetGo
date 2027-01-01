@@ -6,6 +6,7 @@ struct SiteItem: Identifiable, Equatable {
     let raw: String
     let importID: String
     var trusted = false
+    var requiresImport = false
 
     static func sameAuthority(_ old: [String: Any], _ next: [String: Any]) -> Bool {
         old["Origin"] as? String == next["Origin"] as? String &&

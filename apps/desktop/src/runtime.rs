@@ -86,6 +86,7 @@ impl SessionState {
 }
 mod callbacks;
 mod platform;
+mod recovery;
 mod startup;
 
 use callbacks::Adapter;
@@ -103,7 +104,7 @@ pub struct Runtime {
     pub root: PathBuf,
     agent: Option<AgentClient>,
     pub device: Arc<Device>,
-    _store: Arc<DeviceStore>,
+    store: Arc<DeviceStore>,
 }
 impl Runtime {
     pub fn new(root: PathBuf, edition: Edition, smoke: bool) -> Result<Arc<Self>> {
@@ -126,7 +127,7 @@ impl Runtime {
             }),
             root,
             device,
-            _store: store,
+            store,
         }))
     }
     pub fn remote_only(&self) -> bool {
@@ -143,23 +144,24 @@ impl Runtime {
         self.network_agent()?.execute_request(request).await
     }
     pub fn login_startup_enabled(&self) -> Result<bool> {
-        self._store.startup.enabled()
+        self.store.startup.enabled(false)
     }
     pub fn set_login_startup(&self, enabled: bool) -> Result<()> {
-        let previous = self._store.startup.launch_requested()?;
-        self._store.startup.set_launch(enabled)?;
-        if !enabled && let Err(error) = self.device.resume("", "") {
+        let previous = self.store.startup.launch_requested()?;
+        self.store.startup.set_launch(enabled)?;
+        if !enabled && let Err(error) = self.disable_resume() {
             // Restore the ordinary launch preference if persisting resume fails.
-            self._store.startup.set_launch(previous)?;
+            self.store.startup.set_launch(previous)?;
             return Err(error);
         }
         Ok(())
     }
-    pub fn context(self: &Arc<Self>, site: Option<String>) -> Arc<Context> {
+    pub fn context(self: &Arc<Self>, site: Option<(String, u64)>) -> Arc<Context> {
         let (state, _) = watch::channel(SessionState::default());
         Arc::new(Context {
             runtime: self.clone(),
-            site,
+            site_generation: site.as_ref().map(|v| v.1),
+            site: site.map(|v| v.0),
             stop: AtomicBool::new(false),
             state,
             frames: Arc::new(Frames::default()),
@@ -175,12 +177,12 @@ impl Runtime {
     pub fn view(
         self: &Arc<Self>,
         invitation: &str,
-        site: Option<(String, String)>,
+        site: Option<(String, String, u64)>,
         caps: u32,
     ) -> Result<RemoteJob> {
-        let context = self.context(site.as_ref().map(|v| v.0.clone()));
+        let context = self.context(site.as_ref().map(|v| (v.0.clone(), v.2)));
         let options = Arc::new(Adapter::viewer(context.clone(), caps));
-        let mode = if let Some((site, host)) = site {
+        let mode = if let Some((site, host, _)) = site {
             ViewerMode::Site { site, host }
         } else {
             ViewerMode::direct(self.device.identity.clone(), invitation)?
@@ -205,13 +207,13 @@ impl Runtime {
     pub fn share(
         self: &Arc<Self>,
         address: &str,
-        site: Option<String>,
+        site: Option<(String, u64)>,
         caps: u32,
         unattended: bool,
         settings: ShareSettings,
     ) -> Result<RemoteJob> {
         let context = self.context(site.clone());
-        let mode = if let Some(site) = site {
+        let mode = if let Some((site, _)) = site {
             HostMode::Site {
                 site,
                 name: hostname(),
@@ -276,6 +278,7 @@ struct AccessRequest {
 pub struct Context {
     runtime: Arc<Runtime>,
     pub site: Option<String>,
+    site_generation: Option<u64>,
     pub stop: AtomicBool,
     pub state: watch::Sender<SessionState>,
     pub frames: Arc<Frames>,
@@ -385,7 +388,7 @@ impl RemoteJob {
             let _ = thread.join();
         }
     }
-    pub fn command(&self, request: Value) -> Result<()> {
+    pub fn command(&self, request: netgo_core::remote::engine::ViewerCommand) -> Result<()> {
         match &self.owner {
             Owner::Viewer(viewer) => viewer.command(request),
             _ => Err(Error::Invalid("viewer_required")),

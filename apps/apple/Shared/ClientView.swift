@@ -134,7 +134,7 @@ private struct ClientImport: ViewModifier {
                 else { model.message = error.localizedDescription }
             }
         }
-        .alert(model.trustChanged ? "站点地址或证书已变更" : "核对站点配置", isPresented: $model.confirmTrust) {
+        .alert(model.trustChanged ? "请重新核对站点地址和证书" : "核对站点配置", isPresented: $model.confirmTrust) {
             Button("取消",role:.cancel) { model.cancelImport() }
             Button(model.trustChanged ? "信任并更新" : "确认导入") { model.approveImport() }
         } message: { Text((model.trustChanged ? "请先向管理员核实地址与指纹。\n\n" : "") + model.importSummary) }

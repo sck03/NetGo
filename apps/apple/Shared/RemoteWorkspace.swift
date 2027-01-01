@@ -176,7 +176,9 @@ struct RemoteSessionView: View {
             if !model.viewerEnded && (!model.hasFrame || model.targetDisplay != nil) {
                 VStack(spacing: 12) {
                     ProgressView().tint(.white)
-                    Text(model.targetDisplay == nil ? "正在等待远程画面" : "正在切换屏幕").font(.headline)
+                    Text(model.targetDisplay != nil ? "正在切换屏幕" :
+                         model.remoteCapabilities == 0 ? model.viewerMessage : "已连接，正在等待首帧")
+                        .font(.headline)
                 }.foregroundStyle(.white.opacity(0.8)).allowsHitTesting(false)
             }
         }

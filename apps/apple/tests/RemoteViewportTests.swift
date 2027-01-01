@@ -25,15 +25,20 @@ struct RemoteViewportTests {
         precondition(frame.normalized(.zero, clamp: true) == nil)
 
         var cursor = RemotePointer()
+        precondition(cursor.click(2) == nil)
         var batches = [[[String: Any]]]()
         func send(_ events: [[String: Any]]) -> Bool { batches.append(events); return true }
         precondition(cursor.send(middle, button: 1, action: .move, submit: send))
         precondition(cursor.send(middle, button: 1, action: .move, submit: send))
         precondition(batches.count == 1 && batches[0][0]["x"] as? Int == 32768)
+        cursor.release()
+        let click = cursor.click(2)!
+        precondition(click.count == 3 && click[0]["x"] as? Int == 32768 && click[1]["button"] as? Int == 2)
         precondition(cursor.send(middle, button: 2, action: .click, submit: send))
         precondition(batches.count == 2 && batches[1].count == 3)
         precondition(batches[1][1]["down"] as? Bool == true && batches[1][2]["down"] as? Bool == false)
         precondition(!cursor.send(.zero, button: 1, action: .down, submit: { _ in false }))
+        precondition(cursor.click(2) == nil)
         precondition(cursor.position == middle)
         cursor.release()
         precondition(cursor.send(middle, button: 1, action: .up, submit: send))

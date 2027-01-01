@@ -29,10 +29,12 @@ the reported peak belongs to the process lifetime rather than the current phase.
 Windows CPU accounting has a coarser resolution than the operation timer; ratios
 for short phases can exceed 100% and should not be read as a CPU utilization claim.
 
-The frame test has a deterministic 3:1 producer/consumer ratio; it does not pace at
-a video frame rate. Its allocation/fill/publish measurement is a synthetic memory
-load. It does not measure a codec, color conversion, network, operating-system
-input injection, GPU upload or presentation. Queue latency is not end-to-end input
-latency; taking a frame is not displaying it. Actual frame-time percentiles and
-mobile power/thermal behavior require a real target and a controlled streaming
-workload.
+The frame probe runs two 600-frame phases in a fixed order. Both use a 3:1
+producer/consumer ratio, followed by a pause in consumption for 120 frames.
+The baseline allocates every frame. The second phase can reuse one buffer
+returned when a pending frame was replaced. Compare allocation counts and
+fill/publish percentiles across runs on the same machine. Each run shares one
+process and its lifetime peak. The probe has no frame pacing and excludes
+codecs, color conversion, network transport, OS input, GPU upload and display.
+Measure end-to-end latency, presented frame intervals and mobile power on real
+devices under a controlled streaming workload.

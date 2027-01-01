@@ -3,6 +3,12 @@ import CryptoKit
 import NetGoApple
 
 extension ClientModel {
+    static func validProfile(_ data: Data) -> Bool {
+        data.count <= ClientContract.maxProfileBytes && data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            ng_profile_validate(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count) == 0
+        }
+    }
+
     func importSite(from url: URL) {
         importGeneration &+= 1
         let version = importGeneration
@@ -35,10 +41,7 @@ extension ClientModel {
         importGeneration &+= 1
         guard !connected else { message = "请先断开站点连接"; return }
         guard data.count <= ClientContract.maxProfileBytes else { message = "站点配置不能超过 1 MiB"; return }
-        let valid = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-            ng_profile_validate(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count) == 0
-        }
-        guard valid, let raw = String(data: data, encoding: .utf8),
+        guard Self.validProfile(data), let raw = String(data: data, encoding: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = object["ID"] as? String, !id.isEmpty,
               let name = object["Name"] as? String, !name.isEmpty,
@@ -55,7 +58,7 @@ extension ClientModel {
             guard revision != oldRevision || NSDictionary(dictionary: old).isEqual(to: object) else {
                 message = "同一版本的配置内容不一致"; return
             }
-            changed = !SiteItem.sameAuthority(old, object) || previous.trusted
+            changed = previous.requiresImport || !SiteItem.sameAuthority(old, object) || previous.trusted
         }
         let digest = SHA256.hash(data: Data(ca.utf8)).map { String(format: "%02x", $0) }.joined()
         trustChanged = changed
@@ -91,6 +94,7 @@ extension ClientModel {
 
     func connect(restore: Bool = false) {
         guard !connected, !forgetting, let site = sites.first(where: { $0.id == selected }) else { return }
+        guard !site.requiresImport else { message = "站点配置不可用，请重新导入"; return }
         guard restore || (!alias.isEmpty && !password.isEmpty) else { message = "请填写账号和密码"; return }
         guard let connectAction else { message = "系统隧道尚未就绪"; return }
         let login = SiteLogin(site: site, alias: restore ? "" : alias, password: restore ? "" : password,

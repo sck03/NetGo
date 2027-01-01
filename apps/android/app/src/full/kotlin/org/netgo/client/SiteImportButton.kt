@@ -91,7 +91,7 @@ private fun readProfile(stream: InputStream): String {
     }
     pending?.let { item ->
         AlertDialog(onDismissRequest = { pending = null },
-            title = { Text(if (item.changed) "站点地址或证书已变更" else "核对站点配置") },
+            title = { Text(if (item.changed) "请重新核对站点地址和证书" else "核对站点配置") },
             text = { Text(if (item.changed) "请向管理员核实新的地址和证书指纹。\n\n${item.details}" else item.details) },
             confirmButton = { TextButton(onClick = {
                 pending = null

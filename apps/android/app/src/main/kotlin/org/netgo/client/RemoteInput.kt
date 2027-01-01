@@ -21,6 +21,9 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private var pointY = 0.5f
     private var sentX = -1
     private var sentY = -1
+    // Cancelling a gesture clears move deduplication. An overlay may still
+    // click the last accepted position until the surface or display changes.
+    private var deduplicate = false
     private var lastX = 0f
     private var lastY = 0f
     private var moved = false
@@ -56,7 +59,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     }
     fun setTrackpad(enabled: Boolean) {
         if (pad == enabled) return
-        release()
+        invalidatePointer()
         pad = enabled
     }
     fun setSensitivity(pointer: Float, scroll: Float) {
@@ -66,11 +69,17 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     fun release() {
         if (state.ownsInput(this)) state.releaseInput() else cancelGesture()
     }
+    fun invalidatePointer() {
+        sentX = -1
+        sentY = -1
+        pointX = 0.5f
+        pointY = 0.5f
+        release()
+    }
     fun cancelGesture() {
         view.removeCallbacks(hold)
         tracking = false
-        sentX = -1
-        sentY = -1
+        deduplicate = false
         buttons = 0; scrolling = false
         wheelInput.reset()
     }
@@ -85,17 +94,29 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private val y get() = (pointY * 65535).roundToInt()
     private fun location() = JSONObject().put("type", "move").put("x", x).put("y", y)
     private fun sendAtPointer(batch: JSONArray): Boolean {
+        sentX = -1
+        sentY = -1
         if (!submit(batch)) return false
+        deduplicate = true
         sentX = x
         sentY = y
         return true
     }
     private fun button(code: Int, down: Boolean) =
         JSONObject().put("type", "button").put("button", code).put("down", down)
+    private fun click(code: Int) = JSONArray().put(location()).put(button(code, true)).put(button(code, false))
+    fun clickFromTools(code: Int): Boolean {
+        if (!state.ownsInput(this)) return false
+        val session = state.remote ?: return false
+        val batch = if (sentX == x && sentY == y) click(code) else null
+        if (!state.releaseInput() || batch == null || !view.isAttachedToWindow || !view.hasWindowFocus() ||
+            !state.ownsInput(this) || state.remote !== session || !state.inputReady) return false
+        return session.send(batch)
+    }
     // Position and transitions are one logical input. Never click at the previous
     // cursor position if a preceding move was rejected or coalesced.
     private fun pointer(next: Int = buttons): Boolean {
-        if (next == buttons && x == sentX && y == sentY) return true
+        if (deduplicate && next == buttons && x == sentX && y == sentY) return true
         val batch = JSONArray().put(location())
         for ((mask, code) in buttonMap) {
             if ((buttons xor next) and mask != 0) batch.put(button(code, next and mask != 0))
@@ -139,7 +160,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
                     gesture = if (viewport.scale > 1.01f) Gesture.VIEWPORT else Gesture.SCROLL
                 }
                 when (gesture) {
-                    Gesture.VIEWPORT -> { viewport.zoom(nextSpan / span, x, y); viewport.pan(x - scrollX, y - scrollY) }
+                    Gesture.VIEWPORT -> { sentX = -1; sentY = -1; viewport.zoom(nextSpan / span, x, y); viewport.pan(x - scrollX, y - scrollY) }
                     Gesture.SCROLL -> if (canInput()) {
                         val scale = 3f / view.resources.displayMetrics.density
                         if (!pad) position(viewport.x(initialX), viewport.y(initialY))
@@ -193,7 +214,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
                     else if (!moved && hypot(event.x - downX, event.y - downY) <= touchSlop) {
                         val code = if (state.rightClickPending) 2 else 1
                         state.rightClickPending = false
-                        if (sendAtPointer(JSONArray().put(location()).put(button(code, true)).put(button(code, false)))) view.performClick()
+                        if (sendAtPointer(click(code))) view.performClick()
                     }
                 }
                 tracking = false

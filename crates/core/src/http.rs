@@ -58,9 +58,17 @@ pub(crate) struct Dialer {
     factory: Arc<dyn crate::network::TunFactory>,
 }
 
+/// Publish both ports together. Switching only the TCP socket leaves renewal
+/// probing the previous entry, even when the gateway and relay share one IP.
+#[derive(Clone, Copy)]
+struct Endpoint {
+    control: SocketAddr,
+    stun_port: u16,
+}
+
 pub(crate) struct Transport {
     dialer: Arc<Dialer>,
-    address: std::sync::RwLock<SocketAddr>,
+    endpoint: std::sync::RwLock<Endpoint>,
     pool: Mutex<Pool>,
     slots: Semaphore,
     clock: std::sync::Mutex<(i64, u64)>,
@@ -130,7 +138,10 @@ impl Dialer {
                     .await
                     .map_err(|e| Error::Transport(e.to_string()))?;
                 for address in addresses {
-                    let transport = dialer.at(address);
+                    let transport = dialer.at(Endpoint {
+                        control: address,
+                        stun_port: candidate.stun_port,
+                    });
                     if let Ok(Ok(health)) = tokio::time::timeout(
                         Duration::from_secs(3),
                         transport.call("GET", "/netgo/v4/health", None, ""),
@@ -156,10 +167,10 @@ impl Dialer {
         Err(Error::Unavailable("control_unavailable"))
     }
 
-    fn at(self: &Arc<Self>, address: SocketAddr) -> Arc<Transport> {
+    fn at(self: &Arc<Self>, endpoint: Endpoint) -> Arc<Transport> {
         Arc::new(Transport {
             dialer: self.clone(),
-            address: std::sync::RwLock::new(address),
+            endpoint: std::sync::RwLock::new(endpoint),
             pool: Mutex::new(Pool::default()),
             slots: Semaphore::new(MAX_CONNECTIONS),
             clock: std::sync::Mutex::new((now().timestamp(), crate::clock::millis())),
@@ -334,11 +345,22 @@ impl Transport {
             return Err(Error::Cancelled);
         }
         pool.invalidate();
-        *self.address.write().unwrap_or_else(|e| e.into_inner()) = selected.address();
+        *self.endpoint.write().unwrap_or_else(|e| e.into_inner()) = selected.selected_endpoint();
         self.anchor(selected.server_now().timestamp());
         Ok(())
     }
+    fn selected_endpoint(&self) -> Endpoint {
+        *self.endpoint.read().unwrap_or_else(|e| e.into_inner())
+    }
     pub fn address(&self) -> SocketAddr {
-        *self.address.read().unwrap_or_else(|e| e.into_inner())
+        self.selected_endpoint().control
+    }
+    pub fn stun_address(&self) -> SocketAddr {
+        let Endpoint {
+            mut control,
+            stun_port,
+        } = self.selected_endpoint();
+        control.set_port(stun_port);
+        control
     }
 }

@@ -13,7 +13,13 @@ mod platform;
 mod player;
 mod share;
 mod worker;
-pub use platform::{displays, supports_av1};
+pub use platform::{check_desktop, displays, supports_av1};
+
+fn require_active(active: bool) -> Result<()> {
+    active
+        .then_some(())
+        .ok_or(Error::Unavailable("remote_desktop_locked"))
+}
 pub use player::{AudioOutput, Player};
 pub use share::Share;
 
@@ -24,7 +30,8 @@ impl Drop for WorkerGuard {
     }
 }
 pub type Allowed = Arc<dyn Fn() -> bool + Send + Sync>;
-type Sink = Arc<dyn Fn(Frame) + Send + Sync>;
+/// A sink may return an owned, superseded buffer to the same decoder.
+type Sink = Arc<dyn Fn(Frame) -> Option<Vec<u8>> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Display {

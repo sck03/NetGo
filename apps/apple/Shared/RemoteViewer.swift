@@ -69,7 +69,7 @@ final class RemoteViewer {
     private func status(_ code: String) {
         let message = remoteAccessMessage(code)
         switch code {
-        case "remote_connected", "remote_waiting_consent": break
+        case "remote_connecting", "remote_authorizing", "remote_waiting_consent", "remote_connected": break
         case "remote_closed", "remote_disconnected": endMessage = message
         default:
             if terminalStatus == nil {

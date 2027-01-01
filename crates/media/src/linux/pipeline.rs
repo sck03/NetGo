@@ -266,7 +266,7 @@ impl Viewer {
             gstreamer_app::AppSinkCallbacks::builder()
                 .new_sample(move |output| {
                     let sample = output.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    sink(frame(&sample, format).ok_or(gst::FlowError::Error)?);
+                    drop(sink(frame(&sample, format).ok_or(gst::FlowError::Error)?));
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
@@ -415,6 +415,7 @@ mod tests {
             format,
             Arc::new(move |frame| {
                 let _ = tx.send(frame);
+                None
             }),
         )
         .unwrap();

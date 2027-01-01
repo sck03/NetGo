@@ -111,10 +111,14 @@ impl Endpoint for Adapter {
             .as_ref()
             .ok_or(Error::Unavailable("remote_site_disconnected"))?;
         let request = if method == "CONTEXT" {
-            ClientRequest::RemoteContext { site: site.clone() }
+            ClientRequest::RemoteContext {
+                site: site.clone(),
+                generation: self.context.site_generation,
+            }
         } else {
             ClientRequest::RemoteCommand {
                 site: site.clone(),
+                generation: self.context.site_generation,
                 method: method.into(),
                 path: path.into(),
                 body,
@@ -138,6 +142,7 @@ impl Controller for Adapter {
             .ok_or(Error::Unavailable("remote_site_disconnected"))?;
         let value = self.request(ClientRequest::SignPossession {
             site,
+            generation: self.context.site_generation,
             message: crypto::encode(message),
         })?;
         crypto::fixed::<64>(value["signature"].as_str().unwrap_or(""))
@@ -263,6 +268,9 @@ impl Sharer for Adapter {
     fn unattended(&self) -> bool {
         self.unattended
     }
+    fn interactive_consent(&self) -> bool {
+        true
+    }
     fn prefer_av1(&self) -> bool {
         self.prefer_av1
     }
@@ -341,19 +349,6 @@ impl Sharer for Adapter {
     }
     fn consent(&self, code: &str, caps: u32, remaining_ms: u32, expires: Option<&mut i64>) -> u32 {
         let context = &self.context;
-        if context.site.is_none()
-            && expires.is_some()
-            && let Ok(Some(until)) =
-                context
-                    .runtime
-                    .device
-                    .permits(code, caps, netgo_domain::now().timestamp())
-        {
-            if let Some(expires) = expires {
-                *expires = until;
-            }
-            return caps;
-        }
         let request_id = {
             let Ok(mut access) = context.access.lock() else {
                 return 0;

@@ -1,5 +1,6 @@
 use super::*;
 use netgo_core::remote::device::AUTO_ADDRESS;
+use netgo_core::remote::recovery::SiteResume;
 
 pub(super) type DeviceCompletion = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
 
@@ -8,7 +9,8 @@ enum DeviceSettingsAction {
     Refresh,
     Initialize(bool),
     LoginStartup(bool),
-    Resume(String),
+    Resume(String, String),
+    SiteResume(Option<SiteResume>),
     Revoke(String),
 }
 
@@ -25,6 +27,10 @@ impl Workspace {
         self.update_device_settings(DeviceSettingsAction::LoginStartup(enabled), cx);
     }
 
+    pub(super) fn set_site_resume(&mut self, choice: Option<SiteResume>, cx: &mut Context<Self>) {
+        self.update_device_settings(DeviceSettingsAction::SiteResume(choice), cx);
+    }
+
     fn update_device_settings(&mut self, action: DeviceSettingsAction, cx: &mut Context<Self>) {
         if self.quitting {
             return;
@@ -39,6 +45,7 @@ impl Workspace {
             return;
         }
         self.device_pending = true;
+        let ticket = self.recovery.ticket();
         let runtime = self.runtime.clone();
         let operation = action.clone();
         let (completed, completion) = tokio::sync::watch::channel(None);
@@ -46,7 +53,12 @@ impl Workspace {
         let task = netgo_core::runtime().spawn_blocking(move || {
             let result = match operation {
                 DeviceSettingsAction::LoginStartup(enabled) => runtime.set_login_startup(enabled),
-                DeviceSettingsAction::Resume(address) => runtime.device.resume(&address, ""),
+                DeviceSettingsAction::Resume(address, mapping) => {
+                    runtime.set_direct_resume(&address, &mapping)
+                }
+                DeviceSettingsAction::SiteResume(choice) => {
+                    runtime.set_site_resume(choice.as_ref())
+                }
                 DeviceSettingsAction::Revoke(id) => runtime.device.revoke(&id),
                 DeviceSettingsAction::Refresh | DeviceSettingsAction::Initialize(_) => Ok(()),
             }
@@ -60,19 +72,20 @@ impl Workspace {
             let startup = runtime
                 .login_startup_enabled()
                 .map_err(|error| human(&error.to_string()));
-            (result, snapshot, startup)
+            let site = runtime.site_resume().map_err(|e| human(&e.to_string()));
+            (result, snapshot, startup, site)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             completed.send_replace(Some(match &result {
-                Ok((operation, _, _)) => operation.clone(),
+                Ok((operation, _, _, _)) => operation.clone(),
                 Err(error) => Err(error.to_string()),
             }));
             let _ = this.update(cx, |this, cx| {
                 this.device_pending = false;
                 this.device_completion = None;
                 match result {
-                    Ok((operation, snapshot, startup)) => {
+                    Ok((operation, snapshot, startup, site)) => {
                         let succeeded = operation.is_ok();
                         let mut errors = Vec::new();
                         if let Err(error) = operation {
@@ -89,12 +102,25 @@ impl Workspace {
                             Ok(startup) => this.login_startup = startup,
                             Err(error) => errors.push(format!("无法读取登录启动设置：{error}")),
                         }
+                        match site {
+                            Ok(choice) => this.site_resume = choice,
+                            Err(error) => errors.push(format!("无法读取站点恢复设置：{error}")),
+                        }
+                        this.reconcile_recovery(cx);
                         if !errors.is_empty() {
                             this.message = errors.join("；");
                         } else if succeeded && !this.quitting {
                             match action {
-                                DeviceSettingsAction::Initialize(resume) => {
+                                DeviceSettingsAction::Initialize(resume)
+                                    if ticket == this.recovery.ticket() =>
+                                {
                                     this.restore_sharing(resume, cx)
+                                }
+                                DeviceSettingsAction::Resume(..)
+                                | DeviceSettingsAction::SiteResume(_) => {
+                                    if this.sharing.is_some() {
+                                        this.arm_active_share(cx);
+                                    }
                                 }
                                 DeviceSettingsAction::Revoke(_) => {
                                     this.message = "已撤销该设备的授权".into();
@@ -136,43 +162,10 @@ impl Workspace {
             });
     }
 
-    fn restore_sharing(&mut self, resume: bool, cx: &mut Context<Self>) {
-        let address = self.device_snapshot.resume.clone();
-        if address.is_empty()
-            || self.device_snapshot.devices.is_empty()
-            || self.sharing.is_some()
-            || self.site_share
-            || !self.bind.read(cx).value().is_empty()
-        {
-            return;
-        }
-        if address != AUTO_ADDRESS {
-            let bind = self.bind.clone();
-            if self
-                .main_window
-                .update(cx, |_, window, cx| {
-                    bind.update(cx, |state, cx| state.set_value(address, window, cx))
-                })
-                .is_err()
-            {
-                self.message = "未能恢复指定的本机地址，请重新选择共享地址".into();
-                self.show_main(cx);
-                return;
-            }
-        }
-        if resume && self.login_startup && self.share_settings.display == 0 {
-            self.page = Page::Sharing;
-            self.share_settings.allow_display_switch = false;
-            self.start_sharing(cx);
-            if self.sharing.is_none() {
-                self.show_main(cx);
-            }
-        }
-    }
-
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex().gap_4()
             .child(self.trusted_devices(cx))
+            .when(!self.runtime.remote_only(), |v| v.child(self.site_recovery_panel(cx)))
             .child(self.panel()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("外观"))
             .child(
@@ -278,7 +271,9 @@ impl Workspace {
         let enabled = !snapshot.resume.is_empty();
         // Display handles are session-local. Never persist a non-default
         // selection or the single-session permission to change displays.
-        let can_enable = !snapshot.devices.is_empty() && self.share_settings.display == 0;
+        let can_enable = !snapshot.devices.is_empty()
+            && self.share_settings.display == 0
+            && self.site_resume.is_none();
         let address = if enabled {
             snapshot.resume.as_str()
         } else {
@@ -295,6 +290,8 @@ impl Workspace {
         };
         let hint = if enabled && !self.login_startup {
             "登录启动项不可用。请检查系统设置后重新启用登录恢复。"
+        } else if self.site_resume.is_some() {
+            "已选择通过站点恢复。如要改为直连，请先关闭站点恢复。"
         } else if !enabled && snapshot.devices.is_empty() {
             "开启直连共享，在首次请求中选择信任期限后，才能启用登录恢复。"
         } else if !enabled && self.share_settings.display != 0 {
@@ -324,7 +321,13 @@ impl Workspace {
                     } else {
                         this.value(&this.bind, cx).trim().to_owned()
                     };
-                    this.update_device_settings(DeviceSettingsAction::Resume(address), cx);
+                    let mapping = if *checked {
+                        match this.direct_mapping(cx) {
+                            Ok(mapping) => mapping,
+                            Err(error) => { this.message = human(&error.to_string()); cx.notify(); return; }
+                        }
+                    } else { String::new() };
+                    this.update_device_settings(DeviceSettingsAction::Resume(address, mapping), cx);
                 })))
             .child(div().text_sm().text_color(rgb(self.colors().4)).child(hint))
             .when(!snapshot.devices.is_empty(), |panel| panel.child(div().text_sm().child(

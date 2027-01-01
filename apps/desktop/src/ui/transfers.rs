@@ -4,11 +4,7 @@ impl Workspace {
     pub(super) fn transfer(&mut self, upload: bool, name: Option<String>, cx: &mut Context<Self>) {
         let Some(job) = &self.viewer else { return };
         let expected = Arc::downgrade(&job.context);
-        let (action, required) = if upload {
-            ("upload", CAP_UPLOAD)
-        } else {
-            ("download", CAP_DOWNLOAD)
-        };
+        let required = if upload { CAP_UPLOAD } else { CAP_DOWNLOAD };
         cx.spawn(async move |this, cx| {
             let dialog = rfd::AsyncFileDialog::new();
             let file = if upload {
@@ -21,14 +17,25 @@ impl Workspace {
                     .await
             };
             let Some(file) = file else { return };
-            let path = file.path();
+            let path = file.path().to_owned();
             let selected = name.unwrap_or_else(|| file.file_name());
             let _ = this.update(cx, |this, cx| {
                 if this.viewer_state.capabilities & required != 0
                     && let Some(job) = &this.viewer
                     && std::ptr::eq(Arc::as_ptr(&job.context), expected.as_ptr())
                 {
-                    this.command(json!({"action":action,"path":path,"name":selected}), cx);
+                    let request = if upload {
+                        ViewerCommand::Upload {
+                            path,
+                            name: selected,
+                        }
+                    } else {
+                        ViewerCommand::Download {
+                            path,
+                            name: selected,
+                        }
+                    };
+                    this.command(request, cx);
                 }
             });
         })
@@ -60,7 +67,12 @@ impl Workspace {
                             .label("远程文件首页")
                             .disabled(self.viewer_state.capabilities & CAP_DOWNLOAD == 0)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.command(json!({"action":"file.list"}), cx)
+                                this.command(
+                                    ViewerCommand::List {
+                                        after: String::new(),
+                                    },
+                                    cx,
+                                )
                             })),
                     )
                     .child(
@@ -68,7 +80,7 @@ impl Workspace {
                             .label("取消全部")
                             .disabled(self.viewer.is_none() || ongoing == 0)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.command(json!({"action":"cancel"}), cx)
+                                this.command(ViewerCommand::Cancel { transfer_id: None }, cx)
                             })),
                     ),
             )
@@ -154,7 +166,9 @@ impl Workspace {
                                         .label("取消")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.command(
-                                                json!({"action":"cancel","transfer_id":id}),
+                                                ViewerCommand::Cancel {
+                                                    transfer_id: Some(id),
+                                                },
                                                 cx,
                                             )
                                         })),
@@ -234,7 +248,9 @@ impl Workspace {
                         .label("下一页文件")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.command(
-                                json!({"action":"file.list","after":this.view.next_file}),
+                                ViewerCommand::List {
+                                    after: this.view.next_file.clone(),
+                                },
                                 cx,
                             )
                         })),
