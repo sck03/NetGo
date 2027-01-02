@@ -3,6 +3,24 @@ use super::*;
 
 impl Viewer {
     pub fn new(options: Arc<dyn Controller>, mode: ViewerMode) -> Result<Arc<Self>> {
+        Self::with_access(options, mode, &[])
+    }
+
+    /// The caller owns the original input. This copy is consumed once, on connect.
+    pub fn with_access(
+        options: Arc<dyn Controller>,
+        mode: ViewerMode,
+        password: &[u8],
+    ) -> Result<Arc<Self>> {
+        if password.len() > crate::remote::device::MAX_ACCESS_PASSWORD_BYTES {
+            return Err(Error::Invalid("remote_password_too_long"));
+        }
+        if !password.is_empty()
+            && (!matches!(mode, ViewerMode::Direct { .. })
+                || std::str::from_utf8(password).is_err())
+        {
+            return Err(Error::Invalid("remote_invalid_options"));
+        }
         if !capabilities_valid(options.capabilities()) {
             return Err(Error::Invalid("remote_invalid_options"));
         }
@@ -10,6 +28,10 @@ impl Viewer {
         let gate = Gate::new(stop.clone());
         Ok(Arc::new(Self {
             options,
+            access: Mutex::new(
+                (!password.is_empty()).then(|| zeroize::Zeroizing::new(password.to_vec())),
+            ),
+            feedback: Mutex::default(),
             mode,
             stop,
             running: AtomicBool::new(false),
@@ -81,7 +103,7 @@ impl Viewer {
                 let requested_at = crate::clock::millis();
                 let fresh: Authorization = serde_json::from_value(options.control(
                     "POST",
-                    &format!("/netgo/v4/remote/sessions/{}/renew", old.id),
+                    &format!("/netgo/v5/remote/sessions/{}/renew", old.id),
                     Some(json!({"sequence":old.sequence})),
                     "",
                 )?)?;
@@ -257,6 +279,8 @@ impl Viewer {
             let effective = self.gate.caps.load(Ordering::Acquire);
             if effective & CAP_INPUT == 0 {
                 self.options.input().clear();
+                *self.feedback.lock().map_err(|_| Error::Cancelled)? =
+                    input::InputFeedback::default();
             }
             self.jobs.restrict(effective)?;
             self.options
@@ -288,12 +312,37 @@ impl Viewer {
         Ok(format)
     }
 
+    /// Local backpressure and remote failures share one ledger. An unrelated
+    /// successful receipt cannot erase a rejected click or text submission.
+    pub fn input_rejected(&self, kind: &'static str, error: &Error) {
+        if self.gate.allows(CAP_INPUT)
+            && let Ok(mut feedback) = self.feedback.lock()
+            && feedback.update(&json!({"action":"input","type":kind,"error":error.to_string()}))
+        {
+            let snapshot = feedback.clone();
+            drop(feedback);
+            self.options.feedback(&snapshot);
+        }
+    }
+
     fn receipts(&self, value: &Value) -> Result<()> {
         let events = value.as_array().ok_or(Error::Protocol)?;
+        let mut changed = false;
+        let mut feedback = self.feedback.lock().map_err(|_| Error::Cancelled)?;
         for event in events {
             if event["action"] != "input" || event["done"] != true {
                 return Err(Error::Protocol);
             }
+            if self.gate.allows(CAP_INPUT) {
+                changed |= feedback.update(event);
+            }
+        }
+        let snapshot = changed.then(|| feedback.clone());
+        drop(feedback);
+        if let Some(snapshot) = snapshot {
+            self.options.feedback(&snapshot);
+        }
+        for event in events {
             self.options.event(event);
         }
         Ok(())

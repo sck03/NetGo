@@ -19,9 +19,9 @@ static int32_t control(void *ctx, const char *method, const char *path,
     if (!strcmp(method, "CONTEXT")) {
         reply = "{\"lease\":{\"ip\":\"127.0.0.1\"},\"device_id\":\"local-test\"}";
     } else if (!strcmp(method, "POST")) {
-        assert(!strcmp(path, "/netgo/v4/remote/host/heartbeat"));
+        assert(!strcmp(path, "/netgo/v5/remote/host/heartbeat"));
     } else {
-        assert(!strcmp(path, "/netgo/v4/remote/host"));
+        assert(!strcmp(path, "/netgo/v5/remote/host"));
         assert(strstr(body, "\"id\":\"local-test\"") && strstr(body, "\"boot\":"));
         if (!strcmp(method, "PUT")) {
             assert(strstr(body, "\"require_consent\":true"));

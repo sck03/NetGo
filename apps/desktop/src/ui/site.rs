@@ -44,11 +44,9 @@ impl Workspace {
                         }
                         match result {
                             Ok(Ok(value)) => {
-                                let recovered = this.service_down;
-                                this.service_down = false;
                                 let changed = value["profiles_revision"].as_u64()
                                     != Some(this.site_status.profiles_revision);
-                                if recovered || changed {
+                                if this.service_down || changed {
                                     this.site_error.clear();
                                     this.load_profiles(cx);
                                 }
@@ -103,6 +101,7 @@ impl Workspace {
             return;
         };
         let connected = self.site_connected();
+        let recovered = std::mem::take(&mut self.service_down);
         // The agent may have kept a different site connected while the UI was closed.
         if !matches!(status.state.as_str(), "disconnected" | "failed")
             && !status.site_id.is_empty()
@@ -132,7 +131,17 @@ impl Workspace {
         } else if !self.site_connected() {
             self.inventory.cancel();
         }
-        if self.site_connected() && (replaced || !connected) && !self.pending {
+        self.observe_path(cx);
+        let ready = self.site_connected() && (replaced || !connected);
+        if (recovered || ready)
+            && matches!(
+                self.recovery.target(),
+                Some(netgo_core::remote::recovery::Target::Site(_))
+            )
+        {
+            self.wake_recovery(cx);
+        }
+        if ready && !self.pending {
             self.load_hosts(false, cx);
         }
         if previous.state != self.site_status.state
@@ -154,6 +163,7 @@ impl Workspace {
             return;
         }
         let restoring = matches!(&request, ClientRequest::RestoreSharing { .. });
+        let discovering = matches!(&request, ClientRequest::Profiles);
         if matches!(
             &request,
             ClientRequest::Connect { .. }
@@ -182,13 +192,26 @@ impl Workspace {
                 }
                 match result {
                     Ok(Ok(value)) => {
-                        this.service_down = false;
+                        let recovered = std::mem::take(&mut this.service_down);
                         apply(this, value, cx);
+                        if recovered
+                            && discovering
+                            && this.recovery.current(ticket)
+                            && matches!(
+                                this.recovery.target(),
+                                Some(netgo_core::remote::recovery::Target::Site(_))
+                            )
+                        {
+                            this.wake_recovery(cx);
+                        }
                     }
                     Ok(Err(error)) => {
                         if error.to_string() == "network_service_unavailable" {
                             this.service_lost(cx);
-                        } else if restoring && !matches!(error, netgo_domain::Error::Conflict) {
+                        } else if restoring
+                            && !matches!(error, netgo_domain::Error::Conflict)
+                            && !netgo_core::remote::recovery::retryable(&error.to_string())
+                        {
                             this.cancel_site_recovery();
                             this.recovery_note =
                                 format!("站点恢复已停止 · {}", human(&error.to_string()));
@@ -304,6 +327,9 @@ impl Workspace {
         );
     }
     fn start_service(&mut self, cx: &mut Context<Self>) {
+        if self.pending || self.quitting || !self.service_down {
+            return;
+        }
         let service = self.runtime.clone();
         self.site_revision += 1;
         self.pending = true;
@@ -314,6 +340,9 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.pending = false;
+                if this.quitting {
+                    return;
+                }
                 match result {
                     Ok(Ok(())) => this.load_profiles(cx),
                     Ok(Err(err)) => this.site_error = human(&err.to_string()),

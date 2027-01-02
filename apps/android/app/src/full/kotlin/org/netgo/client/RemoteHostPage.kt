@@ -3,7 +3,6 @@ package org.netgo.client
 import org.json.JSONException
 import org.json.JSONObject
 
-import java.net.URLEncoder
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -25,7 +24,7 @@ internal fun JSONObject.directoryAccess(): DirectoryAccess? {
 data class RemoteHost(
     val id: String, val name: String, val status: String, val capabilities: Int,
     val desktopScope: String = "", val connectError: String = "", val requireConsent: Boolean? = null,
-    val platform: String = "", val grantRevision: Long? = null, val expiresAt: String = ""
+    val platform: String = "", val grantRevision: Long? = null, val expiresAt: String = "", val lastSeen: String = ""
 ) {
     private val consent get() = when (requireConsent) { true -> "需本机确认"; false -> "授权免确认"; null -> "确认方式未知" }
     val ready get() = status == "ready" && capabilities and ClientContract.view != 0 && connectError.isEmpty()
@@ -40,6 +39,10 @@ data class RemoteHost(
             Instant.parse(expiresAt).atZone(ZoneId.systemDefault()).format(expiryFormat) + " 到期"
         }.getOrDefault("有效期未知")
     }
+
+    val lastSeenLabel get() = runCatching {
+        Instant.parse(lastSeen).atZone(ZoneId.systemDefault()).format(expiryFormat)
+    }.getOrDefault("未知")
 
     private companion object {
         val expiryFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
@@ -56,21 +59,7 @@ class RemoteHostPage private constructor(private val changes: List<RemoteHost>, 
     }
 
     companion object {
-        private val cursor = Regex("[A-Za-z0-9_-]{1,128}")
-
-        fun path(after: String, search: String): String {
-            check(after.isEmpty() || cursor.matches(after)) { "remote_invalid_page" }
-            val text = search.trim()
-            check(text.codePointCount(0, text.length) <= ClientContract.maxHostSearchChars &&
-                text.none { it.isISOControl() || it == '\uFFFD' } &&
-                text.toByteArray().decodeToString() == text) { "remote_invalid_search" }
-            val params = buildList {
-                if (after.isNotEmpty()) add("after=$after")
-                if (text.isNotEmpty()) add("q=" + URLEncoder.encode(text, "UTF-8"))
-            }
-            return "/netgo/v${ClientContract.protocolVersion}/remote" +
-                if (params.isEmpty()) "" else params.joinToString("&", prefix = "?")
-        }
+        private val cursor = Regex("[A-Za-z0-9_-]{1,${ClientContract.maxRemoteIdBytes}}")
 
         private fun JSONObject.text(key: String, fallback: String = ""): String {
             val value = opt(key) ?: return fallback
@@ -84,7 +73,7 @@ class RemoteHostPage private constructor(private val changes: List<RemoteHost>, 
             val next = page.opt("next_after")
             check(next is String && (next.isEmpty() || (next > after && cursor.matches(next)))) { "remote_invalid_page" }
             val data = page.getJSONArray("hosts")
-            check(data.length() <= 50) { "remote_invalid_page" }
+            check(data.length() <= ClientContract.hostPageSize) { "remote_invalid_page" }
             val hosts = (0 until data.length()).map { index ->
                 val host = data.getJSONObject(index)
                 val id = host.opt("id")
@@ -92,10 +81,10 @@ class RemoteHostPage private constructor(private val changes: List<RemoteHost>, 
                 check(id is String && cursor.matches(id) && caps is Number && (caps is Int || caps is Long) &&
                     caps.toLong() in 0L..0xffffffffL) { "remote_invalid_page" }
                 val revision = host.opt("grant_revision")
-                check(revision == null || revision is Int || revision is Long) { "remote_invalid_page" }
+                check(revision == null || (revision is Int && revision >= 0) || (revision is Long && revision >= 0)) { "remote_invalid_page" }
                 RemoteHost(id, host.text("name", id), host.text("status"), caps.toInt(),
                     host.text("desktop_scope"), host.text("connect_error"), host.opt("require_consent") as? Boolean,
-                    host.text("platform"), (revision as? Number)?.toLong(), host.text("expires_at"))
+                    host.text("platform"), (revision as? Number)?.toLong(), host.text("expires_at"), host.text("last_seen"))
             }
             RemoteHostPage(hosts, next)
         } catch (error: JSONException) {

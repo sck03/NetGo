@@ -27,6 +27,7 @@ pub(super) struct ViewerPresentation {
 #[derive(Clone, PartialEq, Eq)]
 struct ViewTarget {
     invitation: String,
+    used_password: bool,
     site: Option<(String, String)>,
     caps: u32,
     platform: String,
@@ -114,7 +115,21 @@ impl Workspace {
             return;
         }
         if let Some(target) = self.view.target.clone() {
-            self.connect_view(target, cx);
+            if target.used_password {
+                self.page = Page::Devices;
+                self.direct_secret = None;
+                self.message = "请核对设备码并重新输入本次访问密码。".into();
+                let input = self.invitation.clone();
+                let _ = self.main_window.update(cx, |_, window, cx| {
+                    input.update(cx, |field, cx| {
+                        field.set_value(target.invitation, window, cx)
+                    });
+                });
+                self.show_main(cx);
+                cx.notify();
+            } else {
+                self.connect_view(target, &[], cx);
+            }
         }
     }
     pub(super) fn watch(&mut self, job: RemoteJob, viewer: bool, cx: &mut Context<Self>) {
@@ -321,18 +336,36 @@ impl Workspace {
             })
             .unwrap_or_default();
         let site = host.map(|(host, _)| (self.selected.clone(), host));
+        if site.is_none()
+            && self.direct_secret.as_ref().is_some_and(|input| {
+                input.read(cx).value().len() > netgo_core::remote::device::MAX_ACCESS_PASSWORD_BYTES
+            })
+        {
+            self.message = human("remote_password_too_long");
+            cx.notify();
+            return;
+        }
+        let password = zeroize::Zeroizing::new(
+            self.direct_secret
+                .take()
+                .filter(|_| site.is_none())
+                .map(|input| self.value(&input, cx))
+                .unwrap_or_default(),
+        );
         self.connect_view(
             ViewTarget {
                 invitation,
+                used_password: !password.is_empty(),
                 site,
                 caps,
                 platform,
                 account: self.bookmark_account(),
             },
+            password.as_bytes(),
             cx,
         );
     }
-    fn connect_view(&mut self, target: ViewTarget, cx: &mut Context<Self>) {
+    fn connect_view(&mut self, target: ViewTarget, password: &[u8], cx: &mut Context<Self>) {
         match self.runtime.view(
             &target.invitation,
             target
@@ -340,6 +373,7 @@ impl Workspace {
                 .clone()
                 .map(|(site, host)| (site, host, self.site_status.generation)),
             target.caps,
+            password,
         ) {
             Ok(job) => {
                 self.view.target = Some(target);
@@ -415,7 +449,9 @@ impl Workspace {
         let request =
             ViewerCommand::Configure(netgo_domain::media::PictureConfig { quality, display });
         if let Some(display) = display {
-            if !settings.can_switch_display
+            if self.viewer_state.capabilities & CAP_INPUT == 0
+                || !settings.can_switch_display
+                || !settings.displays.iter().any(|screen| screen.id == display)
                 || display == settings.display
                 || job.context.frames.switching()
             {
@@ -446,6 +482,7 @@ mod tests {
         let mut view = ViewerPresentation {
             target: Some(ViewTarget {
                 invitation: "memory-only".into(),
+                used_password: false,
                 site: None,
                 caps: CAP_VIEW,
                 platform: "windows".into(),

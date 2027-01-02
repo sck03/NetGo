@@ -23,6 +23,7 @@ private class SiteClient(private val site: String, private val client: Client) :
 }
 
 internal class SiteViewModel : ClientViewModel() {
+    override val message = NetGoRuntime.message
     var pending by mutableStateOf<ConnectionRequest?>(null)
     private var access: DirectoryAccess? = null
     private val recent = mutableStateMapOf<String, List<String>>()
@@ -61,7 +62,7 @@ internal class SiteViewModel : ClientViewModel() {
         val inventory = NetGoRuntime.directory.inventory.value
         if (inventory.loading || inventory.error.isNotEmpty() || host !in inventory.hosts ||
             !host.ready || permissions and host.capabilities != permissions) {
-            viewerMessage.value = "主机权限已变化，请重新选择。"
+            message.value = "主机权限已变化，请重新选择。"
             return
         }
         access = target

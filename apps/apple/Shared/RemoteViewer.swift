@@ -1,6 +1,21 @@
 import Foundation
 import NetGoApple
 
+// Owned by the serial start operation. No credentials in the retry target.
+private final class AccessBytes: @unchecked Sendable {
+    private var data: Data
+    init(_ value: String) { data = Data(value.utf8) }
+    private func clear() { data.resetBytes(in: data.startIndex..<data.endIndex) }
+    deinit { clear() }
+    func consume(_ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
+        guard !data.isEmpty else { return body(nil, 0) }
+        defer { clear() }
+        return data.withUnsafeBytes { bytes in
+            body(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+        }
+    }
+}
+
 final class RemoteViewer {
     var drained: (@MainActor (UInt64) -> Void)?
     var ended: (@MainActor (String) -> Void)?
@@ -79,8 +94,9 @@ final class RemoteViewer {
         report(terminalStatus ?? message)
     }
 
-    func start(site: String, host: String, requestedCapabilities: UInt32, direct: DirectDevice? = nil) -> UInt64 {
+    func start(site: String, host: String, requestedCapabilities: UInt32, direct: DirectDevice? = nil, password: String = "") -> UInt64 {
         stop()
+        let access = AccessBytes(password)
         let selectedControl = control
         let requested = lock.withLock { generation }
         queue.async { [self] in
@@ -184,7 +200,11 @@ final class RemoteViewer {
             var created: OpaquePointer?
             let result: Int32
             if let direct {
-                result = host.withCString { ng_direct_client_create(&options, direct.identity, $0, &created) }
+                result = host.withCString { invitation in
+                    access.consume { bytes, count in
+                        ng_direct_client_create(&options, direct.identity, invitation, bytes, count, &created)
+                    }
+                }
             } else { result = ng_remote_client_create(&options, &created) }
             if result == 0, let created = created {
                 lock.lock(); client = created; if !running { ng_remote_client_cancel(created) }; lock.unlock()

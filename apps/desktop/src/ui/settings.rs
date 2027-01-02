@@ -1,10 +1,11 @@
 use super::*;
 use netgo_core::remote::device::AUTO_ADDRESS;
 use netgo_core::remote::recovery::SiteResume;
+mod access;
+pub(super) use access::AccessDraft;
 
 pub(super) type DeviceCompletion = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
 
-#[derive(Clone)]
 enum DeviceSettingsAction {
     Refresh,
     Initialize(bool),
@@ -12,6 +13,9 @@ enum DeviceSettingsAction {
     Resume(String, String),
     SiteResume(Option<SiteResume>),
     Revoke(String),
+    Edit(String, u32, Option<u32>),
+    Password(zeroize::Zeroizing<String>, u32),
+    DisablePassword,
 }
 
 impl Workspace {
@@ -47,19 +51,25 @@ impl Workspace {
         self.device_pending = true;
         let ticket = self.recovery.ticket();
         let runtime = self.runtime.clone();
-        let operation = action.clone();
         let (completed, completion) = tokio::sync::watch::channel(None);
         self.device_completion = Some(completion);
         let task = netgo_core::runtime().spawn_blocking(move || {
-            let result = match operation {
-                DeviceSettingsAction::LoginStartup(enabled) => runtime.set_login_startup(enabled),
+            let result = match &action {
+                DeviceSettingsAction::LoginStartup(enabled) => runtime.set_login_startup(*enabled),
                 DeviceSettingsAction::Resume(address, mapping) => {
-                    runtime.set_direct_resume(&address, &mapping)
+                    runtime.set_direct_resume(address, mapping)
                 }
                 DeviceSettingsAction::SiteResume(choice) => {
                     runtime.set_site_resume(choice.as_ref())
                 }
-                DeviceSettingsAction::Revoke(id) => runtime.device.revoke(&id),
+                DeviceSettingsAction::Revoke(id) => runtime.device.revoke(id),
+                DeviceSettingsAction::Edit(id, caps, days) => {
+                    runtime.device.edit_grant(id, *caps, *days)
+                }
+                DeviceSettingsAction::Password(password, caps) => {
+                    runtime.device.set_access_password(password, *caps)
+                }
+                DeviceSettingsAction::DisablePassword => runtime.device.disable_access_password(),
                 DeviceSettingsAction::Refresh | DeviceSettingsAction::Initialize(_) => Ok(()),
             }
             .map_err(|error| human(&error.to_string()));
@@ -73,19 +83,19 @@ impl Workspace {
                 .login_startup_enabled()
                 .map_err(|error| human(&error.to_string()));
             let site = runtime.site_resume().map_err(|e| human(&e.to_string()));
-            (result, snapshot, startup, site)
+            (result, snapshot, startup, site, action)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             completed.send_replace(Some(match &result {
-                Ok((operation, _, _, _)) => operation.clone(),
+                Ok((operation, ..)) => operation.clone(),
                 Err(error) => Err(error.to_string()),
             }));
             let _ = this.update(cx, |this, cx| {
                 this.device_pending = false;
                 this.device_completion = None;
                 match result {
-                    Ok((operation, snapshot, startup, site)) => {
+                    Ok((operation, snapshot, startup, site, action)) => {
                         let succeeded = operation.is_ok();
                         let mut errors = Vec::new();
                         if let Err(error) = operation {
@@ -124,6 +134,16 @@ impl Workspace {
                                 }
                                 DeviceSettingsAction::Revoke(_) => {
                                     this.message = "已撤销该设备的授权".into();
+                                }
+                                DeviceSettingsAction::Edit(..) => {
+                                    this.message = "可信设备授权已更新".into()
+                                }
+                                DeviceSettingsAction::Password(..) => {
+                                    this.message =
+                                        "访问密码与权限已保存，请将密码与邀请分开发送。".into()
+                                }
+                                DeviceSettingsAction::DisablePassword => {
+                                    this.message = "已关闭密码访问并终止相应连接。".into()
                                 }
                                 _ => {}
                             }
@@ -271,9 +291,8 @@ impl Workspace {
         let enabled = !snapshot.resume.is_empty();
         // Display handles are session-local. Never persist a non-default
         // selection or the single-session permission to change displays.
-        let can_enable = !snapshot.devices.is_empty()
-            && self.share_settings.display == 0
-            && self.site_resume.is_none();
+        let can_enable =
+            snapshot.unattended() && self.share_settings.display == 0 && self.site_resume.is_none();
         let address = if enabled {
             snapshot.resume.as_str()
         } else {
@@ -292,61 +311,140 @@ impl Workspace {
             "登录启动项不可用。请检查系统设置后重新启用登录恢复。"
         } else if self.site_resume.is_some() {
             "已选择通过站点恢复。如要改为直连，请先关闭站点恢复。"
-        } else if !enabled && snapshot.devices.is_empty() {
-            "开启直连共享，在首次请求中选择信任期限后，才能启用登录恢复。"
+        } else if !enabled && !snapshot.unattended() {
+            "请先设置访问密码，或在首次连接确认时信任一台设备。"
         } else if !enabled && self.share_settings.display != 0 {
             "指定屏幕仅本次有效。若要登录后自动共享，请先选择系统默认屏幕。"
         } else {
             "登录恢复只共享系统默认屏幕，仍遵循系统选屏与权限提示。关闭登录启动会同时关闭恢复。"
         };
         self.panel()
-            .child(h_flex().gap_2()
-                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("无人值守 · 直连"))
-                .child(Button::new("refresh-device-settings").ghost()
-                    .label(if self.device_pending { "正在更新…" } else { "刷新" })
-                    .disabled(self.device_pending)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_device_settings(cx))))
-                .child(Button::new("manage-sharing").label("管理共享")
-                    .on_click(cx.listener(|this, _, window, cx| this.navigate(Page::Sharing, window, cx)))))
-            .child(div().text_sm().child(format!("{}  ·  本机设备码 {}", self.share_label(), snapshot.host)))
-            .child(Checkbox::new("resume-sharing")
-                .label(format!("登录系统后恢复直连共享 · {mode}"))
-                .checked(enabled)
-                .disabled(self.device_pending || (!enabled && !can_enable))
-                .on_click(cx.listener(|this, checked, _, cx| {
-                    let address = if !checked {
-                        String::new()
-                    } else if this.bind.read(cx).value().trim().is_empty() {
-                        AUTO_ADDRESS.to_owned()
-                    } else {
-                        this.value(&this.bind, cx).trim().to_owned()
-                    };
-                    let mapping = if *checked {
-                        match this.direct_mapping(cx) {
-                            Ok(mapping) => mapping,
-                            Err(error) => { this.message = human(&error.to_string()); cx.notify(); return; }
-                        }
-                    } else { String::new() };
-                    this.update_device_settings(DeviceSettingsAction::Resume(address, mapping), cx);
-                })))
-            .child(div().text_sm().text_color(rgb(self.colors().4)).child(hint))
-            .when(!snapshot.devices.is_empty(), |panel| panel.child(div().text_sm().child(
-                "设备在有效期和授权范围内免确认。撤销会断开该设备的可信连接，最后一项授权失效后关闭登录恢复。"
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("无人值守 · 直连"),
+                    )
+                    .child(
+                        Button::new("refresh-device-settings")
+                            .ghost()
+                            .label(if self.device_pending {
+                                "正在更新…"
+                            } else {
+                                "刷新"
+                            })
+                            .disabled(self.device_pending)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.refresh_device_settings(cx)),
+                            ),
+                    )
+                    .child(Button::new("manage-sharing").label("管理共享").on_click(
+                        cx.listener(|this, _, window, cx| this.navigate(Page::Sharing, window, cx)),
+                    )),
+            )
+            .child(div().text_sm().child(format!(
+                "{}  ·  本机设备码 {}",
+                self.share_label(),
+                snapshot.host
             )))
+            .child(
+                Checkbox::new("resume-sharing")
+                    .label(format!("登录系统后恢复直连共享 · {mode}"))
+                    .checked(enabled)
+                    .disabled(self.device_pending || (!enabled && !can_enable))
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        let address = if !checked {
+                            String::new()
+                        } else if this.bind.read(cx).value().trim().is_empty() {
+                            AUTO_ADDRESS.to_owned()
+                        } else {
+                            this.value(&this.bind, cx).trim().to_owned()
+                        };
+                        let mapping = if *checked {
+                            match this.direct_mapping(cx) {
+                                Ok(mapping) => mapping,
+                                Err(error) => {
+                                    this.message = human(&error.to_string());
+                                    cx.notify();
+                                    return;
+                                }
+                            }
+                        } else {
+                            String::new()
+                        };
+                        this.update_device_settings(
+                            DeviceSettingsAction::Resume(address, mapping),
+                            cx,
+                        );
+                    })),
+            )
+            .child(div().text_sm().text_color(rgb(self.colors().4)).child(hint))
+            .child(self.password_access(cx))
+            .when_some(snapshot.last_access.as_ref(), |panel, last| {
+                panel.child(self.last_access(last))
+            })
+            .when(!snapshot.devices.is_empty(), |panel| {
+                panel.child(div().text_sm().child(
+                    "修改或撤销会终止该设备的可信连接。最后一项无人值守授权失效时关闭登录恢复。",
+                ))
+            })
             .children(snapshot.devices.iter().map(|(code, grant)| {
                 let id = code.clone();
+                let edit = code.clone();
+                let caps = grant.caps;
                 let expiry = chrono::DateTime::from_timestamp(grant.expires, 0)
-                    .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    })
                     .unwrap_or_else(|| "时间无效".into());
-                h_flex().gap_3()
-                    .child(v_flex().flex_1().min_w_0().gap_1()
-                        .child(div().text_sm().child(code.clone()))
-                        .child(div().text_xs().text_color(rgb(self.colors().4))
-                            .child(format!("{}  ·  {expiry} 到期", devices::access_label(grant.caps)))))
-                    .child(Button::new(id.clone()).label("撤销").disabled(self.device_pending)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_device_settings(DeviceSettingsAction::Revoke(id.clone()), cx);
-                        })))
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(div().text_sm().child(code.clone()))
+                                    .child(div().text_xs().text_color(rgb(self.colors().4)).child(
+                                        format!(
+                                            "{}  ·  {expiry} 到期",
+                                            devices::access_label(grant.caps)
+                                        ),
+                                    )),
+                            )
+                            .child(
+                                Button::new(format!("edit-{id}"))
+                                    .label("编辑")
+                                    .disabled(self.device_pending)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.access.edit(&edit, caps);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new(id.clone())
+                                    .label("撤销")
+                                    .disabled(self.device_pending)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.access = Default::default();
+                                        this.update_device_settings(
+                                            DeviceSettingsAction::Revoke(id.clone()),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                    .when(self.access.editing(code), |v| {
+                        v.child(self.grant_editor(code, caps, cx))
+                    })
             }))
     }
 }

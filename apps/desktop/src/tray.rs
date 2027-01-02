@@ -151,6 +151,14 @@ pub fn hide(window: &gpui_kit::Window, available: bool) {
     window.minimize_window();
 }
 
+pub fn show(handle: gpui_kit::AnyWindowHandle, cx: &mut gpui_kit::App) {
+    let _ = handle.update(cx, |_, window, _cx| {
+        restore(window);
+        #[cfg(not(windows))]
+        _cx.activate(true);
+    });
+}
+
 pub fn restore(window: &gpui_kit::Window) {
     #[cfg(target_os = "macos")]
     if let Some(native) = cocoa_window(window) {

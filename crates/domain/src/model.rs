@@ -179,9 +179,18 @@ pub enum RemotePhase {
     Closed,
 }
 
+/// The decision actually made by the host, independent of the policy floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteApproval {
+    Manual,
+    Automatic,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteActivation {
+    pub approval: RemoteApproval,
     pub boot: String,
     pub sequence: u64,
     pub capabilities: u32,
@@ -204,6 +213,7 @@ pub struct RemoteSession {
     /// Ticket ceiling while pending, actual approved permissions after activation.
     pub capabilities: u32,
     pub require_consent: bool,
+    pub approval: Option<RemoteApproval>,
     pub created_at: DateTime<Utc>,
     pub activated_at: DateTime<Utc>,
     pub closed_at: DateTime<Utc>,
@@ -227,6 +237,7 @@ impl RemoteSession {
 
     pub fn activate(&mut self, approval: RemoteActivation, at: DateTime<Utc>) -> Result<()> {
         if self.state != RemotePhase::Confirming
+            || (self.require_consent && approval.approval != RemoteApproval::Manual)
             || approval.boot != self.host_boot
             || approval.sequence != self.sequence
             || self.expires_at <= at
@@ -236,6 +247,7 @@ impl RemoteSession {
             return Err(Error::Forbidden);
         }
         self.capabilities = approval.capabilities;
+        self.approval = Some(approval.approval);
         self.activated_at = at;
         self.state = RemotePhase::Active;
         Ok(())

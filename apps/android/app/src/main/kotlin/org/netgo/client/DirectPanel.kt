@@ -5,20 +5,34 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
-@Composable internal fun InvitationCard(model: ClientViewModel, onConnect: (DirectRequest) -> Unit) {
+internal fun accessPasswordTooLong(text: CharSequence): Boolean {
+    val limit = ClientContract.maxAccessPasswordBytes
+    if (text.length <= limit / 3) return false
+    if (text.length > limit) return true
+    val bytes = text.toString().encodeToByteArray()
+    bytes.fill(0)
+    return bytes.size > limit
+}
+
+@Composable internal fun InvitationCard(model: ClientViewModel, onConnect: (DirectRequest, ByteArray) -> Unit) {
     RemoteCard("连接远程电脑") { DirectPanel(model, onConnect) }
 }
 
-@Composable private fun DirectPanel(model: ClientViewModel, onConnect: (DirectRequest) -> Unit) {
+@Composable private fun DirectPanel(model: ClientViewModel, onConnect: (DirectRequest, ByteArray) -> Unit) {
     val context = LocalContext.current
     val identityReady by DirectIdentityStore.ready.collectAsState()
     val identityLoading by DirectIdentityStore.loading.collectAsState()
@@ -29,10 +43,17 @@ import kotlinx.coroutines.launch
     }
     val request = model.directDraft
     val invite = request.invite
+    val password = remember(invite) { TextFieldState() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { password.clearText() }
+    val tooLong by remember(password) { derivedStateOf { accessPasswordTooLong(password.text) } }
     val idle = model.remote == null && model.pendingDirect == null
     val address = remember(invite, identityReady) { if (!identityReady || invite.isEmpty()) null else NativeRemote.invitationAddressNative(invite) }
     fun connect() {
-        if (idle && address != null) onConnect(request)
+        if (idle && address != null && !tooLong) {
+            val secret = password.text.toString().encodeToByteArray()
+            password.clearText()
+            onConnect(request, secret)
+        }
     }
     OutlinedTextField(value = invite, enabled = idle, singleLine = true, modifier = Modifier.fillMaxWidth(),
         isError = identityReady && invite.isNotEmpty() && address == null,
@@ -61,9 +82,15 @@ import kotlinx.coroutines.launch
         address == null -> Text("邀请无效，请粘贴另一台设备的完整邀请。", color = MaterialTheme.colorScheme.error)
         else -> {
             Text("连接目标  $address", style = MaterialTheme.typography.titleMedium)
+            Text("请核对设备码  ${invite.substringAfterLast('@').take(12)}…", style = MaterialTheme.typography.bodySmall)
+            OutlinedSecureTextField(state = password, enabled = idle, isError = tooLong, modifier = Modifier.fillMaxWidth(),
+                label = { Text("访问密码（可选，仅本次连接）") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+                onKeyboardAction = { connect() })
+            if (tooLong) Text(remoteAccessMessage("remote_password_too_long"), color = MaterialTheme.colorScheme.error)
             ViewerPermissions(request.capabilities, idle) { model.editDirect(request.copy(capabilities = it)) }
             if (model.directPermissionDenied) Text(localNetworkPermissionDenied, color = MaterialTheme.colorScheme.error)
-            Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = idle, onClick = { connect() }) {
+            Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = idle && !tooLong, onClick = { connect() }) {
                 Text(if (idle) "连接远程桌面" else "等待授权")
             }
         }

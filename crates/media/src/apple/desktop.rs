@@ -82,7 +82,10 @@ impl Controls {
             ..Self::default()
         }
     }
-    fn post(&self, event: &CGEvent) {
+    fn post(&self, event: &CGEvent) -> Result<()> {
+        if !input_allowed() {
+            return Err(Error::Unavailable("remote_input_denied"));
+        }
         let mut flags = CGEventFlags::empty();
         for (pair, mask) in self.modifiers.as_chunks::<2>().0.iter().zip([
             CGEventFlags::MaskCommand,
@@ -96,6 +99,7 @@ impl Controls {
         }
         CGEvent::set_flags(Some(event), flags);
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
+        Ok(())
     }
 }
 
@@ -182,8 +186,7 @@ impl Injector for Host {
             _ => return Err(unsupported()),
         }
         .ok_or_else(unsupported)?;
-        s.post(&event);
-        Ok(())
+        s.post(&event)
     }
     fn character(&mut self, ch: char) -> Result<()> {
         let mut buffer = [0; 2];
@@ -198,7 +201,7 @@ impl Injector for Host {
                     units.as_ptr(),
                 );
             }
-            self.controls.post(&event);
+            self.controls.post(&event)?;
         }
         Ok(())
     }

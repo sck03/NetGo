@@ -75,6 +75,7 @@ import NetGoApple
         let control: RemoteRequest?
         let direct: DirectDevice?
         var platform = RemotePlatform.windows
+        var usedPassword = false
     }
     var viewerTarget: ViewerTarget?
     @Published var viewerSource: ViewerSource?
@@ -90,6 +91,7 @@ import NetGoApple
     @Published var targetDisplay: UInt64?
     @Published var hasFrame = false
     @Published var inputConfirmed = false
+    @Published var inputFailure = ""
     @Published var remoteVisible = false
     @Published var rightClickPending = false
     @Published var muted = false

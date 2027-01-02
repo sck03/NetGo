@@ -18,6 +18,8 @@ impl Workspace {
     }
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
+            self.direct_secret = None;
+            self.access = Default::default();
             self.page = page;
             self.message.clear();
             if matches!(page, Page::Settings | Page::Sharing) {
@@ -177,13 +179,15 @@ impl Render for Workspace {
             self.host_filter
                 .update(cx, |field, cx| field.set_value("", window, cx));
         }
+        if self.page != Page::Devices {
+            self.direct_secret = None;
+        }
+        if self.page != Page::Settings {
+            self.access = Default::default();
+        }
         let (bg, _, border, fg, muted) = self.colors();
         let (title, body) = match self.page {
-            Page::Devices => (
-                "设备与连接",
-                self.devices(window.viewport_size().width < px(944.), cx)
-                    .into_any_element(),
-            ),
+            Page::Devices => ("设备与连接", self.devices(window, cx).into_any_element()),
             Page::Sharing => ("共享本机", self.sharing_page(cx).into_any_element()),
             Page::Site => ("站点网络", self.site(cx).into_any_element()),
             Page::Transfers => ("文件传输", self.transfers(cx).into_any_element()),

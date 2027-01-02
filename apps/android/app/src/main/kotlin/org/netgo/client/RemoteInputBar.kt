@@ -31,13 +31,13 @@ import androidx.compose.ui.unit.dp
     val remote = state.remote
     val enabled = state.inputReady
     fun submit(action: (NativeRemote) -> Boolean) {
-        if (remote == null || !action(remote)) viewerMessage.value = "操作尚未发送，请重试"
+        if (remote == null || !action(remote)) state.viewerMessage.value = "操作尚未发送，请重试"
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(enabled = enabled, onClick = { state.clickAtPointer(2) }) { Text("右键") }
         OutlinedButton(enabled = enabled, onClick = { state.clickAtPointer(3) }) { Text("中键") }
-        OutlinedButton(enabled = enabled, onClick = { submit { it.wheel(120) } }) { Text("向上滚动") }
-        OutlinedButton(enabled = enabled, onClick = { submit { it.wheel(-120) } }) { Text("向下滚动") }
+        OutlinedButton(enabled = enabled, onClick = { state.scrollAtPointer(120) }) { Text("向上滚动") }
+        OutlinedButton(enabled = enabled, onClick = { state.scrollAtPointer(-120) }) { Text("向下滚动") }
         Box {
             OutlinedButton(enabled = enabled, onClick = { keys = true }) { Text("按键与快捷键") }
             DropdownMenu(expanded = keys && enabled, onDismissRequest = { keys = false }) {

@@ -2,6 +2,7 @@
     func cancelGesture()
     func invalidatePointer()
     func pointerClick(_ button: Int) -> [[String: Any]]?
+    func pointerWheel(_ delta: Int) -> [[String: Any]]?
 }
 
 /// The active surface owns gestures. Keyboard and toolbar events share its
@@ -36,8 +37,16 @@
     }
 
     func click(_ button: Int) -> Bool {
+        atPointer { $0.pointerClick(button) }
+    }
+
+    func wheel(_ delta: Int) -> Bool {
+        atPointer { $0.pointerWheel(delta) }
+    }
+
+    private func atPointer(_ build: (RemoteGestureOwner) -> [[String: Any]]?) -> Bool {
         guard let surface = owner, ready?() == true else { return false }
-        let batch = surface.pointerClick(button)
+        let batch = build(surface)
         guard release(), owns(surface), let batch else { return false }
         return send(batch)
     }

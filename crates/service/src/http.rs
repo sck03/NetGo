@@ -25,7 +25,7 @@ static PROTOCOL_HEADER: std::sync::LazyLock<header::HeaderValue> =
 
 pub fn router(service: Service) -> Router {
     Router::new()
-        .route("/netgo/v4/{*path}", any(api))
+        .route("/netgo/v5/{*path}", any(api))
         .fallback(web)
         .with_state(admission::Boundary {
             service,
@@ -91,7 +91,7 @@ async fn api(State(boundary): State<admission::Boundary>, request: Request<Body>
     let path = parts
         .uri
         .path()
-        .strip_prefix("/netgo/v4/")
+        .strip_prefix("/netgo/v5/")
         .unwrap_or("")
         .to_owned();
     if (path == "remote" || path.starts_with("remote/"))

@@ -1,4 +1,10 @@
 //! Owner-scoped desktop IPC. The privileged agent exposes only finite client operations.
+#[cfg(unix)]
+mod local;
+#[cfg(windows)]
+pub mod system;
+#[cfg(test)]
+mod tests;
 use crate::{
     Client,
     client::{ClientRequest, MAX_ENVELOPE, check_request},
@@ -6,12 +12,9 @@ use crate::{
 };
 use netgo_domain::{Error, Result, crypto};
 use serde_json::{Value, json};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::PathBuf, sync::Arc};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-pub fn endpoint(root: &Path) -> String {
+pub fn endpoint(root: &std::path::Path) -> String {
     #[cfg(windows)]
     {
         format!(
@@ -30,6 +33,28 @@ pub struct AgentClient {
     pub token_file: PathBuf,
 }
 impl AgentClient {
+    pub fn desktop(root: &std::path::Path, _isolated: bool) -> Result<Self> {
+        #[cfg(windows)]
+        if !_isolated && let Some(service) = system::Installation::discover()? {
+            return Ok(service.client());
+        }
+        Ok(Self {
+            endpoint: endpoint(root),
+            token_file: root.join("agent.token"),
+        })
+    }
+
+    pub fn managed(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.endpoint == system::ENDPOINT
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub async fn execute_request(&self, request: ClientRequest) -> Result<Value> {
         self.execute(serde_json::to_value(request)?).await
     }
@@ -39,8 +64,12 @@ impl AgentClient {
         #[cfg(unix)]
         let stream = tokio::net::UnixStream::connect(&self.endpoint).await;
         #[cfg(windows)]
-        let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(&self.endpoint);
+        let stream = system::connect(&self.endpoint).await;
         let stream = stream.map_err(|_| Error::Unavailable("network_service_unavailable"))?;
+        #[cfg(windows)]
+        if self.managed() {
+            system::verify_server(&stream)?;
+        }
         exchange(stream, json!({"token":token,"request":request})).await
     }
 }
@@ -50,13 +79,15 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<Value> {
     let bytes = serde_json::to_vec(&request)?;
     check_request(&request["request"], bytes.len())?;
-    stream.write_all(&bytes).await?;
-    stream.write_all(b"\n").await?;
     let mut line = String::new();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(25),
-        BufReader::new(stream).take(1_048_577).read_line(&mut line),
-    )
+    tokio::time::timeout(std::time::Duration::from_secs(25), async {
+        stream.write_all(&bytes).await?;
+        stream.write_all(b"\n").await?;
+        BufReader::new(stream)
+            .take(1_048_577)
+            .read_line(&mut line)
+            .await
+    })
     .await
     .map_err(|_| Error::Unavailable("network_service_timeout"))??;
     if line.len() > 1_048_577 || !line.ends_with('\n') {
@@ -102,95 +133,100 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     if bytes.len() > 1_048_576 {
         return Err(Error::Invalid("response_too_large"));
     }
-    writer.write_all(&bytes).await?;
-    writer.write_all(b"\n").await?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        writer.write_all(&bytes).await?;
+        writer.write_all(b"\n").await
+    })
+    .await
+    .map_err(|_| Error::Cancelled)??;
     Ok(())
 }
-pub async fn run(
-    client: Arc<Client>,
-    endpoint: &str,
-    token_file: &Path,
-    owner_uid: Option<u32>,
-) -> Result<()> {
+/// A desktop agent serves one local owner. Service and interactive starts use
+/// the same shutdown path, including failed readiness and IPC accept errors.
+pub struct AgentServer {
+    pub endpoint: String,
+    pub token_file: PathBuf,
+    pub owner_uid: Option<u32>,
     #[cfg(windows)]
-    let mut server = tokio::net::windows::named_pipe::ServerOptions::new()
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .create(endpoint)?;
-    #[cfg(unix)]
-    {
-        if Path::new(endpoint).exists() {
-            if tokio::net::UnixStream::connect(endpoint).await.is_ok() {
-                return Err(Error::Invalid("network_service_already_running"));
+    pub owner: Option<system::Owner>,
+}
+
+impl AgentServer {
+    pub async fn run(
+        self,
+        client: Arc<Client>,
+        shutdown: impl Future<Output = ()>,
+        ready: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        #[cfg(windows)]
+        let owner_sid = self.owner.as_ref().map(|v| v.sid.as_str());
+        #[cfg(windows)]
+        let mut server = system::listen(&self.endpoint, owner_sid, true)?;
+        #[cfg(unix)]
+        let (listener, _socket, owner) = local::listen(&self.endpoint, self.owner_uid).await?;
+
+        let token = Arc::new(crypto::id());
+        atomic_write(&self.token_file, token.as_bytes())?;
+        let mut requests = tokio::task::JoinSet::new();
+        tokio::pin!(shutdown);
+        let result: Result<()> = async {
+            #[cfg(unix)]
+            if let Some(owner) = self.owner_uid {
+                local::assign(&self.token_file, owner)?;
             }
-            std::fs::remove_file(endpoint)?;
-        }
-    }
-    let token = Arc::new(crypto::id());
-    atomic_write(token_file, token.as_bytes())?;
-    let mut requests = tokio::task::JoinSet::new();
-    let shutdown = tokio::signal::ctrl_c();
-    tokio::pin!(shutdown);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Some(owner) = owner_uid {
-            use std::os::unix::ffi::OsStrExt;
-            let path = std::ffi::CString::new(token_file.as_os_str().as_bytes())
-                .map_err(|_| Error::Invalid("invalid_token_path"))?;
-            // SAFETY: a valid NUL-terminated path is passed to chown.
-            if unsafe { libc::chown(path.as_ptr(), owner, !0) } != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-        }
-        let socket = PathBuf::from(endpoint);
-        let listener = tokio::net::UnixListener::bind(&socket)?;
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-        if let Some(owner) = owner_uid {
-            use std::os::unix::ffi::OsStrExt;
-            let path = std::ffi::CString::new(socket.as_os_str().as_bytes())
-                .map_err(|_| Error::Invalid("invalid_socket_path"))?;
-            if unsafe { libc::chown(path.as_ptr(), owner, !0) } != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-        }
-        // SAFETY: getuid takes no arguments and returns the current process UID.
-        let owner = owner_uid.unwrap_or_else(|| unsafe { libc::getuid() });
-        loop {
-            tokio::select! {
-                _ = &mut shutdown => break,
-                _ = requests.join_next(), if !requests.is_empty() => {}
-                incoming = listener.accept() => {
-                    let (stream, _) = incoming?;
-                    if stream.peer_cred()?.uid() == owner {
-                        requests.spawn(serve(stream, client.clone(), token.clone()));
+            ready()?;
+            loop {
+                // Keep the next accept pending at the OS when at capacity.
+                #[cfg(windows)]
+                let accept = server.connect();
+                #[cfg(unix)]
+                let accept = listener.accept();
+                let session_lost = async {
+                    #[cfg(windows)]
+                    if let Some(owner) = &self.owner {
+                        return owner.session.lost().await;
+                    }
+                    std::future::pending::<()>().await
+                };
+                tokio::select! {
+                    biased;
+                    _ = &mut shutdown => return Ok(()),
+                    _ = session_lost => {
+                        #[cfg(windows)]
+                        if let Some(owner) = &self.owner {
+                            requests.shutdown().await;
+                            client.end_login_session().await?;
+                            owner.session.reset();
+                        }
+                    }
+                    _ = requests.join_next(), if !requests.is_empty() => {}
+                    incoming = accept, if requests.len() < 32 => {
+                        #[cfg(unix)]
+                        let connected = {
+                            let (stream, _) = incoming?;
+                            if stream.peer_cred()?.uid() != owner { continue; }
+                            stream
+                        };
+                        #[cfg(windows)]
+                        let connected = {
+                            incoming?;
+                            let connected = server;
+                            server = system::listen(&self.endpoint, owner_sid, false)?;
+                            if self.owner.as_ref().is_some_and(|v| !v.accepts(&connected)) { continue; }
+                            connected
+                        };
+                        requests.spawn(serve(connected, client.clone(), token.clone()));
                     }
                 }
             }
-        }
+        }.await;
+        client.cancel();
         requests.shutdown().await;
+        // The listener drops on return. Do not unlink a successor's token.
+        if std::fs::read(&self.token_file).is_ok_and(|value| value == token.as_bytes()) {
+            let _ = std::fs::remove_file(&self.token_file);
+        }
         client.disconnect().await?;
-        std::fs::remove_file(socket)?;
-        Ok(())
-    }
-    #[cfg(windows)]
-    {
-        let _ = owner_uid;
-        loop {
-            tokio::select! {
-                _ = &mut shutdown => break,
-                _ = requests.join_next(), if !requests.is_empty() => {}
-                result = server.connect() => {
-                    result?;
-                    let connected = server;
-                    server = tokio::net::windows::named_pipe::ServerOptions::new()
-                        .reject_remote_clients(true)
-                        .create(endpoint)?;
-                    requests.spawn(serve(connected, client.clone(), token.clone()));
-                }
-            }
-        }
-        requests.shutdown().await;
-        client.disconnect().await
+        result
     }
 }

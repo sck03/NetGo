@@ -28,6 +28,8 @@ internal class RemoteDownloads private constructor(context: Context) {
     private val reserved = mutableSetOf<File>()
     private val entries = MutableStateFlow<List<RemoteDownload>>(emptyList())
     val items = entries.asStateFlow()
+    private val message = MutableStateFlow("")
+    val notice = message.asStateFlow()
     private val working = MutableStateFlow(false)
     val busy = working.asStateFlow()
     private val initialized = scope.async {
@@ -44,7 +46,7 @@ internal class RemoteDownloads private constructor(context: Context) {
 
     init {
         initialized.invokeOnCompletion { error ->
-            if (error != null) viewerMessage.value = "无法读取下载记录，请检查应用存储空间"
+            if (error != null) message.value = "无法读取下载记录，请检查应用存储空间"
         }
     }
 
@@ -115,7 +117,7 @@ internal class RemoteDownloads private constructor(context: Context) {
                     else file.parentFile?.let { removeTree(it) }
                     refresh()
                 }
-            } catch (_: Exception) { viewerMessage.value = "无法保存下载记录，请检查存储空间" }
+            } catch (_: Exception) { message.value = "无法保存下载记录，请检查存储空间" }
         }
     }
 
@@ -139,10 +141,10 @@ internal class RemoteDownloads private constructor(context: Context) {
                 ready()
                 mutex.withLock {
                     check(entries.value.any { it.file == file } && owned(file.parentFile!!))
-                    viewerMessage.value = action()
+                    message.value = action()
                     refresh()
                 }
-            } catch (_: Exception) { viewerMessage.value = "文件操作失败，原文件保留时可重试" }
+            } catch (_: Exception) { message.value = "文件操作失败，原文件保留时可重试" }
             finally { working.value = false }
         }
     }

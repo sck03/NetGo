@@ -26,17 +26,20 @@ open class ViewerActivity : ComponentActivity(), DocumentPicker {
         model.finishDirectPermission(this, granted)
     }
 
-    internal fun connectDirect(request: DirectRequest) {
-        if (model.remote != null || model.pendingDirect != null || request != model.directDraft) return
-        val address = NativeRemote.invitationAddressNative(request.invite) ?: return
+    internal fun connectDirect(request: DirectRequest, secret: ByteArray) {
+        val address = NativeRemote.invitationAddressNative(request.invite)
+        if (address == null) {
+            secret.fill(0)
+            return
+        }
+        if (!model.beginDirect(request, secret)) return
         if (mustAskForLocalNetwork(this, address)) {
-            model.pendingDirect = request
             try {
                 directPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
             } catch (_: IllegalStateException) {
                 model.finishDirectPermission(this, false)
             }
-        } else model.openDirect(this, request)
+        } else model.finishDirectPermission(this, true)
     }
 
     private val lifecycleHandler = Handler(Looper.getMainLooper())
@@ -46,6 +49,7 @@ open class ViewerActivity : ComponentActivity(), DocumentPicker {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                 clearPickerTimeout()
+                model.cancelDirectPermission()
                 model.remote?.stopForBackground()
             }
         }
@@ -94,6 +98,7 @@ open class ViewerActivity : ComponentActivity(), DocumentPicker {
         super.onPause()
     }
     override fun onStop() {
+        if (!isChangingConfigurations) model.cancelDirectPermission()
         // We cannot observe Home pressed from the external picker. Bound that
         // exception to two minutes; screen-off still stops it immediately.
         if (documentPickerActive) schedulePickerTimeout()

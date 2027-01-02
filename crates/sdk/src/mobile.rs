@@ -10,7 +10,8 @@ pub(super) fn storage_account(scope: &str) -> std::ffi::CString {
     if let Some(site) = scope.strip_prefix("remember:") {
         return crate::remote::callbacks::cstring(&format!("login_{site}"));
     }
-    crate::remote::callbacks::cstring(&format!("key_{}", crypto::challenge(scope)))
+    std::ffi::CString::new(format!("key_{}", crypto::challenge(scope)))
+        .expect("encoded key identifier")
 }
 
 /// The caller keeps any native activity reference alive for this synchronous operation.

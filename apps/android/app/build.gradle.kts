@@ -5,7 +5,6 @@ plugins {
 
 android {
   namespace = "org.netgo.client"
-  sourceSets.getByName("main").jniLibs.directories += rootProject.file("../../.cache/toolchain/android-jni").path
   sourceSets.getByName("test").resources.directories += rootProject.file("../../tests/contracts").path
   sourceSets.getByName("test").resources.directories += rootProject.file("../../assets").path
   compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -27,6 +26,11 @@ android {
       dimension = "edition"
       applicationId = "org.netgo.remote"
     }
+  }
+
+  for (flavor in productFlavors) {
+    sourceSets.getByName(flavor.name).jniLibs.directories +=
+      rootProject.file("../../.cache/toolchain/android-jni/${flavor.name}").path
   }
 
   buildTypes {

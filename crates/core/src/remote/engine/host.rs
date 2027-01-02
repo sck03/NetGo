@@ -1,7 +1,7 @@
 //! A single capture owner. Only explicit shutdown can interrupt an accepted handshake.
 use super::*;
 
-const HOST_PATH: &str = "/netgo/v4/remote/host";
+const HOST_PATH: &str = "/netgo/v5/remote/host";
 
 struct SiteRegistration {
     options: Arc<dyn Sharer>,
@@ -16,7 +16,7 @@ impl SiteRegistration {
             options
                 .control(
                     "POST",
-                    "/netgo/v4/remote/host/heartbeat",
+                    "/netgo/v5/remote/host/heartbeat",
                     Some(identity.clone()),
                     "",
                 )
@@ -84,7 +84,8 @@ impl Host {
         };
         // Drop the heartbeat worker and listener before disabling this exact boot.
         let mut registration = None;
-        let listener = wire::Listener::bind(endpoint, &identity.key, site.is_none()).await?;
+        let listener =
+            Arc::new(wire::Listener::bind(endpoint, &identity.key, site.is_none()).await?);
         if let Some((id, name, platform)) = site {
             self.options.control(
                 "PUT",
@@ -118,7 +119,18 @@ impl Host {
                 }
             };
             let result = match accepted {
-                Ok(connection) => self.session(connection, &boot).await,
+                Ok(connection) => {
+                    // Consent may block in a native dialog. Keep a single independent
+                    // responder and never race a second controller for capture.
+                    let active = Arc::new(AtomicBool::new(false));
+                    let mut busy = tokio::task::JoinSet::new();
+                    if matches!(self.mode, HostMode::Direct { .. }) {
+                        busy.spawn(report_busy(listener.clone(), active.clone()));
+                    }
+                    let result = self.session(connection, &boot, &active).await;
+                    busy.shutdown().await;
+                    result
+                }
                 Err(error) => {
                     // Avoid spinning on persistent listener errors.
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -135,7 +147,12 @@ impl Host {
         }
     }
 
-    async fn session(&self, mut connection: wire::Connection, boot: &str) -> Result<()> {
+    async fn session(
+        &self,
+        mut connection: wire::Connection,
+        boot: &str,
+        active: &AtomicBool,
+    ) -> Result<()> {
         let mut reservation = Reservation::new(self.options.as_ref());
         let negotiated = tokio::select! {
             _ = self.stop.cancelled() => return Ok(()),
@@ -147,7 +164,12 @@ impl Host {
                 reservation.close();
                 if matches!(
                     error,
-                    Error::Unavailable("remote_consent_denied" | "remote_consent_timeout")
+                    Error::Unavailable(
+                        "remote_consent_denied"
+                            | "remote_consent_timeout"
+                            | "remote_password_failed"
+                            | "remote_password_limited"
+                    )
                 ) {
                     reject(&mut connection, &error).await;
                 }
@@ -180,6 +202,7 @@ impl Host {
                 return Err(Error::Cancelled);
             }
             self.activate(&mut auth, &gate)?;
+            active.store(true, Ordering::Release);
             reservation.reason = "host_closed";
             self.media_session(connection, gate.clone(), auth, format, boot)
                 .await
@@ -269,7 +292,7 @@ impl Host {
                 let requested_at = crate::clock::millis();
                 let current: Authorization = serde_json::from_value(options.control(
                     "GET",
-                    &format!("/netgo/v4/remote/sessions/{id}"),
+                    &format!("/netgo/v5/remote/sessions/{id}"),
                     None,
                     "",
                 )?)?;
@@ -318,17 +341,9 @@ impl Host {
                                 || fresh.session.capabilities & !previous.session.capabilities != 0 {
                                 break Err(Error::Forbidden);
                             }
-                            let had_input = gate.allows(CAP_INPUT);
-                            let changed = gate.renew(fresh.session.capabilities, until)?;
+                            self.update_permissions(&gate, &inputs, &channels, &mut settings,
+                                fresh.session.capabilities, until).await?;
                             auth = Some(fresh);
-                            if changed {
-                                if had_input && !gate.allows(CAP_INPUT) {
-                                    inputs.release();
-                                }
-                                let caps = gate.caps.load(Ordering::Acquire);
-                                channels.send_control(Message { kind: wire::PERMISSIONS, body: caps.to_be_bytes().to_vec() }).await?;
-                                settings = picture::send(self.options.as_ref(), &gate, &channels).await?;
-                            }
                         }
                         Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => break Err(Error::Forbidden),
                         Err(_) => {}
@@ -411,6 +426,11 @@ impl Host {
                     } => {
                         self.options.check_active()?;
                         if !gate.allows(CAP_VIEW) { break Err(Error::Cancelled); }
+                        let available = self.options.capabilities();
+                        if gate.caps.load(Ordering::Acquire) & !available != 0 {
+                            self.update_permissions(&gate, &inputs, &channels, &mut settings,
+                                available, gate.deadline.load(Ordering::Acquire)).await?;
+                        }
                         if crate::clock::millis().saturating_sub(last_rx) > 15000 {
                             break Err(Error::Unavailable("remote_heartbeat_timeout"));
                         }
@@ -472,7 +492,11 @@ impl Host {
         // Layout invalidation is local: the capture owner has already stopped.
         // Flush its reason before interrupting a possibly partial media frame.
         // Permission loss still revokes the gate immediately below.
-        if reason == Some("remote_display_changed") && gate.allows(CAP_VIEW) {
+        if matches!(
+            reason,
+            Some("remote_display_changed" | "remote_screen_denied" | "remote_desktop_locked")
+        ) && gate.allows(CAP_VIEW)
+        {
             channels.close(reason).await;
         }
         gate.set(0, 0);
@@ -486,6 +510,34 @@ impl Host {
         let _ = tokio::task::block_in_place(|| worker.join());
         drop(monitor);
         result
+    }
+
+    /// Apply site and local revocations in the same order. Invalidate input
+    /// before waiting for the control channel, even under backpressure.
+    async fn update_permissions(
+        &self,
+        gate: &Gate,
+        inputs: &host_input::HostInput,
+        channels: &Channels,
+        settings: &mut Option<PictureSettings>,
+        available: u32,
+        until: u64,
+    ) -> Result<()> {
+        let had_input = gate.allows(CAP_INPUT);
+        if gate.renew(available, until)? {
+            if had_input && !gate.allows(CAP_INPUT) {
+                inputs.release();
+            }
+            let caps = gate.caps.load(Ordering::Acquire);
+            channels
+                .send_control(Message {
+                    kind: wire::PERMISSIONS,
+                    body: caps.to_be_bytes().to_vec(),
+                })
+                .await?;
+            *settings = picture::send(self.options.as_ref(), gate, channels).await?;
+        }
+        Ok(())
     }
 
     fn keyframe(&self, gate: &Gate) {
@@ -563,6 +615,33 @@ async fn enqueue_command(
                 .await
         }
         Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Err(Error::Cancelled),
+    }
+}
+
+async fn report_busy(listener: Arc<wire::Listener>, active: Arc<AtomicBool>) {
+    loop {
+        let Ok(mut connection) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let hello = tokio::time::timeout(
+            Duration::from_secs(2),
+            wire::receive(&mut connection.stream),
+        )
+        .await;
+        if let Ok(Ok(message)) = hello
+            && message.kind == wire::HELLO
+            && message
+                .value()
+                .is_ok_and(|v| v["wire_version"] == REMOTE_WIRE_VERSION)
+        {
+            let status = if active.load(Ordering::Acquire) {
+                "remote_host_busy"
+            } else {
+                "remote_host_approving"
+            };
+            reject(&mut connection, &Error::Unavailable(status)).await;
+        }
     }
 }
 

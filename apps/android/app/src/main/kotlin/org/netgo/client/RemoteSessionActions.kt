@@ -52,6 +52,13 @@ import androidx.compose.ui.unit.dp
             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         )
     }
+    val picture = state.picture
+    if (input && picture?.canSwitchDisplay == true && picture.displays.size > 1) {
+        val current = picture.displays.indexOfFirst { it.id == picture.display }
+        if (current >= 0) TextButton(enabled = state.inputReady && !state.picturePending, onClick = {
+            state.configurePicture(display = picture.displays[(current + 1) % picture.displays.size].id)
+        }) { Text("切屏 ${current + 1}/${picture.displays.size}") }
+    }
     TextButton(onClick = onFit) { Text("适应屏幕") }
     if (state.capabilities and ClientContract.audio != 0) {
         TextButton(onClick = state::toggleSound) {
@@ -66,7 +73,7 @@ import androidx.compose.ui.unit.dp
         for (shortcut in state.keyboardPlatform.quickActions) {
             TextButton(enabled = state.inputReady, onClick = {
                 state.releaseInput()
-                if (state.remote?.key(*shortcut.codes.toIntArray()) != true) viewerMessage.value = "快捷键尚未发送，请重试"
+                if (state.remote?.key(*shortcut.codes.toIntArray()) != true) state.viewerMessage.value = "快捷键尚未发送，请重试"
             }) { Text(shortcut.label.substringBefore(" · ")) }
         }
     }

@@ -4,9 +4,12 @@ package org.netgo.client
 import org.json.JSONObject
 
 internal object ClientContract {
-    const val protocolVersion = 4
-    const val remoteWireVersion = 11
+    const val protocolVersion = 5
+    const val remoteWireVersion = 12
+    const val maxAccessPasswordBytes = 256
     const val maxHostSearchChars = 64
+    const val hostPageSize = 50
+    const val maxRemoteIdBytes = 128
     const val maxRequestBytes = 65536
     const val maxProfileBytes = 1048576
     const val maxFileBytes = 1073741824
@@ -199,6 +202,12 @@ fun remoteAccessMessage(code: String): String = when (code) {
     "remote_connecting" -> "正在联系远程电脑…"
     "remote_authorizing" -> "正在核对连接权限…"
     "remote_waiting_consent" -> "正在等待对方允许连接…"
+    "remote_host_approving" -> "主机正在处理另一项连接申请，请稍后再试"
+    "remote_password_failed" -> "访问密码不正确或主机未启用密码访问，请核对后再试"
+    "remote_password_limited" -> "访问密码尝试过于频繁，请稍后再试"
+    "remote_password_weak" -> "访问密码至少 12 个字符，包含至少 6 个不同字符，最多 256 字节，不能含首尾空格或控制符"
+    "remote_password_too_long" -> "访问密码超过 256 个 UTF-8 字节，请缩短后重试"
+    "direct_grants_incompatible" -> "本机授权记录不兼容，已保留原记录，请在新数据目录重新授权"
     "remote_connected" -> "远程桌面已连接"
     "remote_invalid_invitation" -> "邀请无效，请核对地址、端口和对方设备码"
     "remote_host_identity_failed" -> "对方设备身份不符，请重新核对邀请"
@@ -211,6 +220,14 @@ fun remoteAccessMessage(code: String): String = when (code) {
     "remote_host_failed" -> "无法启动桌面共享，请检查本机地址与权限"
     "remote_capture_unavailable" -> "无法采集桌面，请检查屏幕录制权限和桌面状态"
     "remote_desktop_locked" -> "当前桌面不可用，请登录并解锁这台电脑"
+    "remote_screen_denied" -> "系统已停止允许录屏，请在本机重新授权后开启共享"
+    "remote_input_revoked" -> "键鼠权限已撤回，当前仅可观看。请检查被控端授权后重新连接。"
+    "input_kind_move" -> "指针"
+    "input_kind_button" -> "鼠标按键"
+    "input_kind_wheel" -> "滚轮"
+    "input_kind_key" -> "键盘"
+    "input_kind_text" -> "文字"
+    "input_kind_release" -> "释放按键"
     "remote_listen_failed" -> "共享端口已被占用，请关闭使用该端口的程序"
     "sharing_address_unavailable" -> "本机地址暂不可用，请检查网卡和地址"
     "sharing_mapping_needs_bind" -> "使用已有映射时，请先填写本机监听 IP"

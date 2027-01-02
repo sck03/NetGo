@@ -2,7 +2,7 @@ import { RemoteCapability as cap, type RemotePhase, type LiveSession, type Histo
 
 export { cap }
 export const sessionStates: Record<RemotePhase, string> = {
-  issued: '等待主机接入', confirming: '等待主机确认', active: '已连接', closed: '已结束',
+  issued: '等待主机接入', confirming: '主机处理中', active: '已连接', closed: '已结束',
 }
 export const remotePermissions = [
   { bit: cap.view, name: '观看' }, { bit: cap.input, name: '键鼠输入' }, { bit: cap.audio, name: '音频' },
@@ -16,14 +16,15 @@ export function sessionPermissions(access: LiveSession | HistorySession) {
   const history = 'close_reason' in access
   // The host confirms the final subset at activation. An unactivated ticket
   // is never evidence that the requested permissions were granted.
-  const confirmation = access.activated_at
-    ? new Date(access.activated_at).toLocaleString()
-    : !history ? '尚未确认' : access.close_reason === 'declined' ? '已拒绝'
-      : access.close_reason === 'consent_timeout' ? '确认超时' : '无确认记录'
+  const approval = access.activated_at
+    ? access.approval === 'manual' ? '现场批准' : access.approval === 'automatic' ? '自动放行' : '无记录'
+    : history ? '未批准' : '尚未批准'
   return [
     ['申请', permissionLabel(access.requested_capabilities)],
     ['策略上限', permissionLabel(access.policy_capabilities)],
-    ['主机确认', confirmation],
+    ['确认策略', access.require_consent ? '必须现场确认' : '允许免确认'],
+    ['主机上报', approval],
+    ['激活时间', access.activated_at ? new Date(access.activated_at).toLocaleString() : '未激活'],
     [history ? '当时生效' : '生效权限', access.activated_at ? permissionLabel(access.capabilities) : '未生效'],
   ]
 }

@@ -42,6 +42,7 @@ extension ClientModel {
                 viewerTarget = target
             }
         }
+        let lostInput = remoteCapabilities & ClientContract.input != 0 && bits & ClientContract.view != 0
         transfers.update(bits)
         recordDirect()
         if bits & ClientContract.download == 0 { queue.clearFiles() }
@@ -52,6 +53,8 @@ extension ClientModel {
         }
         if bits & ClientContract.input == 0 {
             inputConfirmed = false
+            inputFailure = ""
+            if lostInput { viewerMessage = remoteAccessMessage("remote_input_revoked") }
             viewer.input.invalidatePointer()
             viewer.input.cancelGesture()
             rightClickPending = false
@@ -68,7 +71,7 @@ extension ClientModel {
            recent.permissions == entry.permissions, recent.platform == entry.platform { return }
         recentDirect = [entry] + recentDirect.filter { $0.invite != entry.invite }.prefix(4)
     }
-    private func beginViewing(_ target: ViewerTarget) {
+    private func beginViewing(_ target: ViewerTarget, password: String = "") {
         updatePermissions(0)
         viewerTarget = target
         keyboardPlatform = target.platform
@@ -78,15 +81,16 @@ extension ClientModel {
         viewerMessage = remoteAccessMessage("remote_connecting")
         viewer.control = target.control
         queue.begin(viewer.start(site: target.site, host: target.host,
-                                 requestedCapabilities: target.permissions, direct: target.direct))
+                                 requestedCapabilities: target.permissions, direct: target.direct, password: password))
     }
-    func viewDirect() {
+    func viewDirect(password: String) {
         let value = directDraft.invite
         guard !viewing, directDevice.destination(value) != nil else {
             message = "请粘贴完整直连邀请"; return
         }
         beginViewing(.init(source: .direct, site: "", host: value, permissions: directDraft.permissions,
-                           control: nil, direct: directDevice, platform: directDraft.platform))
+                           control: nil, direct: directDevice, platform: directDraft.platform,
+                           usedPassword: !password.isEmpty), password: password)
         directDraft = DirectRequest()
     }
     func stopViewer() {
@@ -125,6 +129,10 @@ extension ClientModel {
             }
             beginViewing(.init(source: .site, site: target.site, host: target.host,
                                permissions: target.permissions, control: request, direct: nil, platform: keyboardPlatform))
+        } else if target.usedPassword {
+            stopViewer()
+            directDraft = DirectRequest(invite: target.host, permissions: target.permissions, platform: keyboardPlatform)
+            viewerMessage = "请核对设备码并重新输入访问密码。"
         } else {
             var retry = target
             retry.platform = keyboardPlatform
@@ -164,16 +172,18 @@ extension ClientModel {
             videoStats = (value["summary"] as? String ?? "") + (recoveries > 0 ? " · 解码恢复 \(recoveries) 次" : "")
             return
         }
+        if action == "session.input" {
+            guard remoteCapabilities & ClientContract.input != 0,
+                  let feedback = value["feedback"] as? [String: Any],
+                  let failures = feedback["failures"] as? [String: String] else { return }
+            inputConfirmed = feedback["confirmed"] as? Bool == true
+            inputFailure = failures.sorted { $0.key < $1.key }.map {
+                remoteAccessMessage("input_kind_" + $0.key) + " " + remoteAccessMessage($0.value)
+            }.joined(separator: " · ")
+            return
+        }
         if action == "input" {
-            if !inputConfirmed, remoteCapabilities & ClientContract.input != 0,
-               value["type"] as? String != "release", value["done"] as? Bool == true,
-               value["error"] == nil, value["ignored"] as? Bool != true, value["skipped"] as? Bool != true {
-                inputConfirmed = true
-            }
             if value["type"] as? String == "text", value["id"] != nil { textInput.receive(value) }
-            else if let error = value["error"] as? String, value["skipped"] as? Bool != true {
-                viewerMessage = remoteAccessMessage(error)
-            }
             return
         }
         if action == "session.configure", value["error"] != nil { picturePending = false; targetDisplay = nil }
@@ -208,6 +218,13 @@ extension ClientModel {
         rightClickPending = false
         if !viewer.input.click(button) {
             viewerMessage = "点击未发送，请先在画面上移动指针或轻点定位"
+        }
+    }
+
+    func scrollAtPointer(_ delta: Int) {
+        rightClickPending = false
+        if !viewer.input.wheel(delta) {
+            viewerMessage = "滚动未发送，请先在画面上移动指针或轻点定位"
         }
     }
 

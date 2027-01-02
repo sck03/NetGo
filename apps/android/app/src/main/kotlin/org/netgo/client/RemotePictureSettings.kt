@@ -28,7 +28,7 @@ internal typealias RemotePicture = PictureSettings
         }
         if (settings?.quality == 0) Text("自动调节 · 当前${pictureQualityLabels.getOrNull(settings.activeQuality) ?: "均衡"}",
             style = MaterialTheme.typography.labelSmall)
-        if (settings?.canSwitchDisplay == true && state.capabilities and ClientContract.input != 0) {
+        if (settings?.canSwitchDisplay == true && settings.displays.size > 1 && state.capabilities and ClientContract.input != 0) {
             OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !state.picturePending && state.inputReady,
                 onClick = { displayMenu = true }) { Text(if (state.switching) "正在切换屏幕…" else "当前屏幕 · ${settings.displays.indexOfFirst { it.id == settings.display } + 1}") }
             DropdownMenu(expanded = displayMenu, onDismissRequest = { displayMenu = false }) {

@@ -230,7 +230,7 @@ impl Service {
                     self.delete_device_in(unit, &device.id)?;
                 }
             }
-            Self::delete_owned(unit, Kind::Grant, id)?;
+            unit.delete_owned(Kind::Grant, id)?;
             unit.delete(Kind::User, id)?;
             unit.remove_secret(&format!("password:{id}"))?;
             Self::audit(unit, &actor.user.id, "user.delete", id)?;

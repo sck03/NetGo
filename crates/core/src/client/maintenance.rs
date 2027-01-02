@@ -47,7 +47,7 @@ impl Session {
     pub async fn plan(&self, transport: &Transport) -> Result<NetworkPlan> {
         self.decode(
             transport
-                .call("GET", "/netgo/v4/network/peers", None, "")
+                .call("GET", "/netgo/v5/network/peers", None, "")
                 .await?,
         )
     }
@@ -65,7 +65,7 @@ impl Session {
             let fresh = transport
                 .call(
                     "POST",
-                    "/netgo/v4/auth/refresh",
+                    "/netgo/v5/auth/refresh",
                     Some(json!({"refresh_token":self.refresh})),
                     "",
                 )
@@ -108,7 +108,7 @@ impl Session {
         let response = transport
             .call(
                 "POST",
-                &format!("/netgo/v4/sessions/{}/renew", self.lease.id),
+                &format!("/netgo/v5/sessions/{}/renew", self.lease.id),
                 Some(serde_json::to_value(request)?),
                 "",
             )

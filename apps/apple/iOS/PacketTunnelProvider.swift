@@ -164,7 +164,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         guard let id = message["id"] as? String, UUID(uuidString: id) != nil,
               let operation = message["operation"] as? String,
-              ["status", "remote_context", "remote_command", "sign_possession"].contains(operation) else {
+              ["status", "remote_context", "remote_inventory", "remote_command", "sign_possession"].contains(operation) else {
             completionHandler?(Data("{\"error\":\"invalid_request\"}".utf8)); return
         }
         requests.submit(id: id, { [weak self] active in self?.bridge.message(messageData, active: active) }, completion: completionHandler)

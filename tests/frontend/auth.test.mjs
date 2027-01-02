@@ -8,13 +8,13 @@ import { readFileSync } from 'node:fs'
 const enc = new TextEncoder()
 const unb64 = s => Buffer.from(s, 'base64url')
 const sha = s => createHash('sha256').update(s).digest('hex')
-const health = { protocol: 4, site_id: 'site', server_unix: Math.floor(Date.now()/1000), capabilities: ['native-auth-v1','device-signature-v1','leases-v1','profile-revision-v1','admin-v1','diagnostics-v1'] }
+const health = { protocol: 5, site_id: 'site', server_unix: Math.floor(Date.now()/1000), capabilities: ['native-auth-v1','device-signature-v1','leases-v1','profile-revision-v1','admin-v1','diagnostics-v1'] }
 test('a committed policy edit preserves its token and schedules reconciliation only', async t => {
   const pending = []
   const session = new AdminSession(() => {}, revision => pending.push(revision))
   const result = {id: 'nas', edit_token: 'saved'}
   const response = t.mock.method(globalThis, 'fetch', async () => Response.json({pending_revision: 12, result}, {status: 202}))
-  assert.deepEqual(await session.request('/netgo/v4/admin/resources/nas', 'PUT', {}), result)
+  assert.deepEqual(await session.request('/netgo/v5/admin/resources/nas', 'PUT', {}), result)
   assert.deepEqual(pending, [12])
   assert.equal(response.mock.callCount(), 1)
 })
@@ -33,7 +33,7 @@ test('search proof uses the URL actually sent for punctuation, Chinese and space
     await search('', q, new AbortController().signal)
     assert.equal(new URL(fixture.paths.at(-1), 'https://localhost').searchParams.get('q'), q)
   }
-  await session.request("/netgo/v4/admin/users/choices?q=O'Neil")
+  await session.request("/netgo/v5/admin/users/choices?q=O'Neil")
   assert.match(fixture.paths.at(-1), /O%27Neil/)
 })
 
@@ -55,7 +55,7 @@ test('an account deadline does not rotate once per management request', async t 
   }
   const session = new AdminSession()
   await session.login('site','admin','password')
-  for (let i=0;i<20;i++) await session.request('/netgo/v4/admin/state')
+  for (let i=0;i<20;i++) await session.request('/netgo/v5/admin/state')
   assert.equal(fixture.paths.filter(p=>p.endsWith('/refresh')).length,1)
   assert.equal(fixture.paths.filter(p=>p.endsWith('/admin/state')).length,20)
 })
@@ -77,23 +77,23 @@ test('rate limited rotation honors Retry-After and fences business reads', async
   }
   const session = new AdminSession()
   await session.login('site','admin','password')
-  await assert.rejects(session.request('/netgo/v4/admin/state'), e=>e.code==='rate_limited')
+  await assert.rejects(session.request('/netgo/v5/admin/state'), e=>e.code==='rate_limited')
   clock = 9999
-  await assert.rejects(session.request('/netgo/v4/admin/state'), e=>e.code==='rate_limited')
+  await assert.rejects(session.request('/netgo/v5/admin/state'), e=>e.code==='rate_limited')
   assert.equal(attempts,1);assert.equal(reads,0)
   clock = 10000
-  await session.request('/netgo/v4/admin/state')
+  await session.request('/netgo/v5/admin/state')
   assert.equal(attempts,2);assert.equal(reads,1)
 })
 test('page cancellation aborts fetch without clearing the management identity', async t => {
   server(t)
   const session = new AdminSession()
   await session.login('site', 'admin', 'password')
-  await session.request('/netgo/v4/admin/state')
+  await session.request('/netgo/v5/admin/state')
   const started = Promise.withResolvers()
   globalThis.fetch = (_, options) => { started.resolve(); return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), {once:true})) }
   const controller = new AbortController()
-  const pending = session.request('/netgo/v4/admin/state', 'GET', undefined, controller.signal)
+  const pending = session.request('/netgo/v5/admin/state', 'GET', undefined, controller.signal)
   await started.promise
   controller.abort()
   await assert.rejects(pending, {name:'AbortError'})
@@ -109,7 +109,7 @@ for (const endpoint of ['/complete', '/admin/state']) test(`current 401 from ${e
     : upstream(path, options)
   const session = new AdminSession()
   const login = session.login('site','admin','password')
-  const request = endpoint === '/complete' ? login : login.then(() => session.request('/netgo/v4/admin/state'))
+  const request = endpoint === '/complete' ? login : login.then(() => session.request('/netgo/v5/admin/state'))
   await assert.rejects(request, e => e.code === 'unauthorized' && e.status === 401 && e.retryAfter === 2000 && /身份验证/.test(e.message))
   assert.equal(session.active,false)
 })
@@ -124,7 +124,7 @@ function server(t, role = 'admin', clockOffset = 0) {
     paths.push(path)
     assert.equal(options.redirect, 'error')
     assert.equal(options.cache, 'no-store')
-    assert.equal(options.headers['X-NetGo-Protocol'], '4')
+    assert.equal(options.headers['X-NetGo-Protocol'], '5')
     if (path.endsWith('/health')) { serverUnix = Math.floor((wallNow() + clockOffset) / 1000); return new Response(JSON.stringify({ ...health, server_unix: serverUnix })) }
     const body = options.body || '', data = body ? JSON.parse(body) : {}
     if (path.endsWith('/transactions')) {
@@ -161,7 +161,7 @@ test('trusted server time signs requests despite skew and later client clock cha
     const wallNow = Date.now
     t.after(() => { Date.now = wallNow })
     Date.now = () => wallNow() + 86400000
-    await session.request('/netgo/v4/admin/state')
+    await session.request('/netgo/v5/admin/state')
     assert(fixture.refreshed())
   })
 })
@@ -170,9 +170,9 @@ test('management login proves PKCE/key ownership and refresh signs the old token
   const fixture = server(t)
   const session = new AdminSession()
   await session.login('site', 'admin', 'test-password')
-  await session.request('/netgo/v4/admin/state')
+  await session.request('/netgo/v5/admin/state')
   assert(fixture.refreshed())
-  assert(fixture.paths.includes('/netgo/v4/admin/state'))
+  assert(fixture.paths.includes('/netgo/v5/admin/state'))
 })
 
 test('ordinary users cannot retain an administrator session', async t => {
@@ -184,7 +184,7 @@ test('concurrent management requests share one refresh of the rotating credentia
   const fixture = server(t)
   const session = new AdminSession()
   await session.login('site', 'admin', 'test-password')
-  await Promise.all(Array.from({ length: 20 }, () => session.request('/netgo/v4/admin/state')))
+  await Promise.all(Array.from({ length: 20 }, () => session.request('/netgo/v5/admin/state')))
   assert.equal(fixture.paths.filter(path => path.endsWith('/refresh')).length, 1)
   assert.equal(fixture.paths.filter(path => path.endsWith('/admin/state')).length, 20)
   assert(session.active)
@@ -203,7 +203,7 @@ test('logout aborts a pending refresh and cannot revive the management session',
     entered()
     return new Promise(resolve => { release = resolve })
   }
-  const pending = session.request('/netgo/v4/admin/state')
+  const pending = session.request('/netgo/v5/admin/state')
   await started
   session.logout()
   assert(signal.aborted)
@@ -235,7 +235,7 @@ test('incompatible servers cannot receive administrator passwords', async t => {
   globalThis.fetch = async path => { paths.push(path); return new Response(JSON.stringify({ ...health, capabilities: ['native-auth-v1'] })) }
   t.after(() => { globalThis.fetch = original })
   await assert.rejects(new AdminSession().login('site','admin','secret'), /不兼容/)
-  assert.deepEqual(paths, ['/netgo/v4/health'])
+  assert.deepEqual(paths, ['/netgo/v5/health'])
   assert.throws(() => validateHealth({ ...health, protocol: 2 }, 'site'), /不兼容/)
   assert.throws(() => validateHealth(health, 'another'), /身份/)
 })
@@ -257,10 +257,10 @@ test('rotation waits for an in-flight mutation and blocks later requests', async
  t.after(()=>Object.defineProperty(globalThis,'performance',{configurable:true,value:original}))
  const session=new AdminSession()
  await session.login('site','admin','password')
- const slow=session.request('/netgo/v4/admin/slow','POST',{name:'new account'})
+ const slow=session.request('/netgo/v5/admin/slow','POST',{name:'new account'})
  await started;clock=2000
- const fresh=session.request('/netgo/v4/admin/state')
- const later=session.request('/netgo/v4/admin/state')
+ const fresh=session.request('/netgo/v5/admin/state')
+ const later=session.request('/netgo/v5/admin/state')
  await new Promise(setImmediate)
  assert.equal(fixture.refreshed(),false)
  assert.equal(fixture.paths.filter(p=>p.endsWith('/state')).length,0)
@@ -285,8 +285,8 @@ test('rejected credentials cancel a queued rotation without a deadlock', async t
  Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>clock}})
  t.after(()=>Object.defineProperty(globalThis,'performance',{configurable:true,value:original}))
  const session=new AdminSession();await session.login('site','admin','password')
- const slow=session.request('/netgo/v4/admin/slow');const rejected=assert.rejects(slow,e=>e.code==='unauthorized' && e.status===401);await slowStarted;clock=2000
- const fresh=assert.rejects(session.request('/netgo/v4/admin/state'),/取消/)
+ const slow=session.request('/netgo/v5/admin/slow');const rejected=assert.rejects(slow,e=>e.code==='unauthorized' && e.status===401);await slowStarted;clock=2000
+ const fresh=assert.rejects(session.request('/netgo/v5/admin/state'),/取消/)
  rejectOld(new Response(JSON.stringify({error:'unauthorized'}),{status:401}))
  await Promise.all([fresh,rejected])
  assert.equal(fixture.refreshed(),false)

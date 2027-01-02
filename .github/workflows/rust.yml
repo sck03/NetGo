@@ -234,6 +234,7 @@ jobs:
           export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
           export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
           cargo check --locked --jobs 2 -p netgo-sdk --target aarch64-linux-android
+          cargo check --locked --jobs 2 -p netgo-sdk --target aarch64-linux-android --no-default-features
       - if: github.event_name != 'pull_request'
         run: python3 -B scripts/build-rust.py --target android --arch arm64
       - name: Verify Android inventory and status contracts
@@ -250,7 +251,7 @@ jobs:
   ios:
     needs: native-changes
     if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'ios' || (github.event_name == 'pull_request' && needs.native-changes.outputs.apple == 'true')
-    runs-on: macos-26-intel
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7.0.1
       - run: mkdir -p .cache/toolchain/tmp

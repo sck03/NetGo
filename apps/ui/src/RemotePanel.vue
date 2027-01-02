@@ -10,7 +10,7 @@ import RemoteGrants from './RemoteGrants.vue'
 import RemoteHostDirectory from './RemoteHostDirectory.vue'
 import type { RemoteHost as Host, RemoteInventory, AdminRequest } from '../../../packages/ui/contracts'
 const props = defineProps<{ request: AdminRequest; openLive?: boolean }>()
-const inventory = ref<RemoteInventory>({ hosts: [], sessions: [], users: {}, next_after: '', server_unix_ms: 0 })
+const inventory = ref<RemoteInventory>({ hosts: [], sessions: [], next_after: '', server_unix_ms: 0 })
 const panes = { hosts: '远程主机', grants: '访问授权', live: '活动会话', history: '历史记录' } as const
 const pane = ref<keyof typeof panes>(props.openLive ? 'live' : 'hosts')
 const openedGrants = ref(false)
@@ -102,7 +102,7 @@ onUnmounted(() => { alive = false; query.invalidate(); clearTimeout(searchTimer)
     <section class="card"><span>本页会话</span><strong>{{ loaded ? activeSessions.length : '—' }}</strong></section>
   </div>
   <section v-if="pane === 'hosts'" class="card" :aria-busy="loading">
-    <div class="panel-heading"><div><h3>远程主机</h3><p>桌面权限需要单独授予。这里只管理站点授权。独立直连由被控端在本机确认，不经过站点。</p></div><small class="muted" v-if="updated">更新于 {{ updated }}</small></div>
+    <div class="panel-heading"><div><h3>远程主机</h3><p>这里只管理站点授权。直连的现场确认、可信设备和访问密码由被控电脑单独管理。</p></div><small class="muted" v-if="updated">更新于 {{ updated }}</small></div>
     <div class="filter-bar"><label class="search-field">查找电脑<input v-model="search" type="search" maxlength="128" placeholder="搜索所有电脑的名称或系统"></label><label>本页状态<select v-model="statusFilter"><option value="all">全部状态</option><option value="ready">主机就绪</option><option value="busy">正在使用</option><option value="offline">主机失联</option><option value="vpn_disconnected">VPN 未连接</option><option value="disabled">共享已关闭</option></select></label></div>
     <RemoteHostDirectory :hosts="filteredHosts" @manage="chooseHost" />
     <div v-if="!filteredHosts.length" class="empty"><strong>{{ !loaded ? (loadError ? '暂时无法读取主机' : '正在读取主机…') : (search.trim() || inventory.hosts.length) ? '没有匹配的电脑' : '还没有共享的电脑' }}</strong><p v-if="loaded && !inventory.hosts.length && !search.trim()">在目标电脑连接站点网络，进入「共享本机」，选择「通过站点」并点击「开启共享」，然后刷新此页。</p></div>

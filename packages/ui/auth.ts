@@ -45,7 +45,7 @@ export class AdminSession {
   private async send<T = unknown>(path: string, method: string, input?: unknown, signal?: AbortSignal, generation = this.generation): Promise<T> {
     signal?.throwIfAborted()
     const url = new URL(path, globalThis.location?.origin ?? 'https://localhost')
-    if (!path.startsWith('/netgo/v4/') || !url.pathname.startsWith('/netgo/v4/') || /[#\r\n]/.test(path)) throw Error('无效的管理请求')
+    if (!path.startsWith('/netgo/v5/') || !url.pathname.startsWith('/netgo/v5/') || /[#\r\n]/.test(path)) throw Error('无效的管理请求')
     // Use the serialized request target for both proof and transport.
     path = url.pathname + url.search
     if (generation !== this.generation) throw Error('管理登录已取消')
@@ -100,7 +100,7 @@ export class AdminSession {
     // before rotation, keeping new requests behind the same barrier.
     const pending = Promise.allSettled([...this.requests]).then(() => {
       if (generation !== this.generation) throw Error('管理登录已取消')
-      return this.send<LoginResponse>('/netgo/v4/auth/refresh', 'POST', { refresh_token: refreshToken })
+      return this.send<LoginResponse>('/netgo/v5/auth/refresh', 'POST', { refresh_token: refreshToken })
     }).then(fresh => {
       if (generation !== this.generation) throw Error('管理登录已取消')
       this.token = fresh.token
@@ -146,7 +146,7 @@ export class AdminSession {
     this.logout()
     const generation = this.generation
     const send = <T = unknown>(path: string, method: string, input?: unknown) => this.send<T>(path, method, input, undefined, generation)
-    const health = await send<Health>('/netgo/v4/health', 'GET')
+    const health = await send<Health>('/netgo/v5/health', 'GET')
     siteID = validateHealth(health, siteID)
     if (generation !== this.generation) throw Error('管理登录已取消')
     this.serverTime = health.server_unix * 1000; this.observedAt = performance.now()
@@ -157,12 +157,12 @@ export class AdminSession {
     const publicKey = b64(new Uint8Array(await crypto.subtle.exportKey('raw', key.publicKey)))
     const begin = { client_type:'admin',site_id: siteID, public_key: publicKey, wireguard_key: btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))), challenge: b64(await digest(verifier)) }
     try {
-      const tx = await send<{ id: string; nonce: string }>('/netgo/v4/auth/transactions', 'POST', begin)
+      const tx = await send<{ id: string; nonce: string }>('/netgo/v5/auth/transactions', 'POST', begin)
       const proof = ['netgo-native-v1', siteID, tx.id, tx.nonce].join('\n')
       const sign = async (s: string) => b64(new Uint8Array(await crypto.subtle.sign('Ed25519', key.privateKey, enc.encode(s))))
-      await send('/netgo/v4/auth/transactions/' + tx.id + '/complete', 'POST', { Alias: alias, Password: password, Signature: await sign(proof) })
+      await send('/netgo/v5/auth/transactions/' + tx.id + '/complete', 'POST', { Alias: alias, Password: password, Signature: await sign(proof) })
       password = ''
-      const result = await send<LoginResponse>('/netgo/v4/auth/transactions/' + tx.id + '/exchange', 'POST', { Verifier: verifier, Signature: await sign(proof + '\nexchange\n' + verifier) })
+      const result = await send<LoginResponse>('/netgo/v5/auth/transactions/' + tx.id + '/exchange', 'POST', { Verifier: verifier, Signature: await sign(proof + '\nexchange\n' + verifier) })
       if (generation !== this.generation) throw Error('管理登录已取消')
       if (result.user.role !== 'admin') throw Error('此账号没有管理权限')
       this.token = result.token

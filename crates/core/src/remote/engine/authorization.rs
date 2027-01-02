@@ -24,6 +24,7 @@ impl Viewer {
         VideoFormat,
     )> {
         self.options.status("remote_connecting");
+        let mut access = self.access.lock().map_err(|_| Error::Cancelled)?.take();
         let mut authorization = None;
         let mut until = u64::MAX;
         let (endpoint, host_key, identity) = match &self.mode {
@@ -37,7 +38,7 @@ impl Viewer {
                 let requested_at = crate::clock::millis();
                 let auth: Authorization = serde_json::from_value(self.options.control(
                     "POST",
-                    "/netgo/v4/remote/sessions",
+                    "/netgo/v5/remote/sessions",
                     Some(json!({"host_id":host,"capabilities":self.options.capabilities()})),
                     &crypto::id(),
                 )?)?;
@@ -70,6 +71,8 @@ impl Viewer {
             "supports_av1":allow_av1});
         if let Some(auth) = &authorization {
             hello["session_id"] = Value::String(auth.session.id.clone());
+        } else {
+            hello["password"] = Value::Bool(access.is_some());
         }
         wire::send(&mut connection.stream, &Message::json(wire::HELLO, &hello)?).await?;
         if let Some(auth) = &authorization {
@@ -107,8 +110,17 @@ impl Viewer {
                         "remote_handshake_timeout"
                     })
                 })??;
+            if accepted.kind == wire::ACCESS_REQUEST {
+                if !first || authorization.is_some() {
+                    return Err(Error::Protocol);
+                }
+                first = false;
+                let password = access.take().ok_or(Error::Protocol)?;
+                wire::send_access(&mut connection, &password).await?;
+                continue;
+            }
             if accepted.kind == wire::CONSENT_PENDING {
-                if !first {
+                if !first || access.is_some() {
                     return Err(Error::Protocol);
                 }
                 first = false;
@@ -121,6 +133,12 @@ impl Viewer {
                 return Err(match accepted.value()?["error"].as_str() {
                     Some("remote_consent_denied") => Error::Unavailable("remote_consent_denied"),
                     Some("remote_consent_timeout") => Error::Unavailable("remote_consent_timeout"),
+                    Some("remote_password_failed") => Error::Unavailable("remote_password_failed"),
+                    Some("remote_password_limited") => {
+                        Error::Unavailable("remote_password_limited")
+                    }
+                    Some("remote_host_approving") => Error::Unavailable("remote_host_approving"),
+                    Some("remote_host_busy") => Error::Unavailable("remote_host_busy"),
                     Some("remote_capture_unavailable") => {
                         Error::Unavailable("remote_capture_unavailable")
                     }
@@ -274,15 +292,33 @@ impl Host {
                     .map(|device| device.permits(&peer, offered, now().timestamp()))
                     .transpose()?
                     .flatten();
-                let (caps, expires) = if let Some(expires) = grant {
-                    (offered, expires)
+                let (caps, expires, approval) = if let Some(expires) = grant {
+                    (offered, expires, DirectApproval::Trusted)
+                } else if hello["password"].as_bool().ok_or(Error::Protocol)? {
+                    let device = self
+                        .options
+                        .direct_device()
+                        .ok_or(Error::Unavailable("remote_password_failed"))?;
+                    wire::send(
+                        &mut connection.stream,
+                        &Message {
+                            kind: wire::ACCESS_REQUEST,
+                            body: Vec::new(),
+                        },
+                    )
+                    .await?;
+                    let secret = wire::read_access(connection).await?;
+                    let caps = tokio::task::block_in_place(|| {
+                        device.admit_password(&secret, offered, &gate.stop)
+                    })?;
+                    (caps, 0, DirectApproval::Password)
                 } else {
                     let until = crate::clock::millis() + 30_000;
                     self.announce_prompt(connection).await?;
                     let mut expires = 0;
                     let caps =
                         self.confirm(&peer, offered, until, Some(&mut expires), reservation)?;
-                    (caps, expires)
+                    (caps, expires, DirectApproval::Manual)
                 };
                 let deadline = if expires == 0 {
                     u64::MAX
@@ -298,6 +334,10 @@ impl Host {
                     }
                     crate::clock::millis() + remaining as u64
                 };
+                self.options.check_active()?;
+                if let Some(device) = self.options.direct_device() {
+                    device.record_access(peer, approval, caps)?;
+                }
                 gate.set(caps, deadline);
             }
             HostMode::Site { .. } => {
@@ -305,14 +345,16 @@ impl Host {
                 let inspected_at = crate::clock::millis();
                 let inspected: Authorization = serde_json::from_value(self.options.control(
                     "GET",
-                    &format!("/netgo/v4/remote/sessions/{id}"),
+                    &format!("/netgo/v5/remote/sessions/{id}"),
                     None,
                     "",
                 )?)?;
                 if inspected.session.host_boot != boot
                     || inspected.session.state != RemotePhase::Issued
                     || inspected.session.id != id
-                    || inspected.session.capabilities & !self.options.capabilities() != 0
+                    || !capabilities_valid(
+                        inspected.session.capabilities & self.options.capabilities(),
+                    )
                 {
                     return Err(Error::Forbidden);
                 }
@@ -341,9 +383,9 @@ impl Host {
                     return Err(Error::Forbidden);
                 }
                 let requested_at = crate::clock::millis();
-                let accepted: Authorization = serde_json::from_value(self.options.control(
+                let mut accepted: Authorization = serde_json::from_value(self.options.control(
                     "POST",
-                    &format!("/netgo/v4/remote/sessions/{id}/consume"),
+                    &format!("/netgo/v5/remote/sessions/{id}/consume"),
                     Some(json!({"sequence":inspected.session.sequence,"boot":boot,"proof":proof})),
                     "",
                 )?)?;
@@ -362,17 +404,19 @@ impl Host {
                 {
                     return Err(Error::Forbidden);
                 }
-                let offered = accepted.session.capabilities;
+                let ceiling = accepted.session.capabilities;
+                let offered = ceiling & self.options.capabilities();
                 if !capabilities_valid(offered)
-                    || offered & !(requested & self.options.capabilities()) != 0
-                    || claims.capabilities != offered
+                    || ceiling & !requested != 0
+                    || claims.capabilities != ceiling
                 {
                     return Err(Error::Forbidden);
                 }
                 // Anchor once, before entering the platform UI. The callback
                 // must never extend a ticket by the amount of time spent in it.
                 let until = deadline(&accepted, requested_at)?;
-                let caps = if accepted.session.require_consent || !self.options.unattended() {
+                let manual = accepted.session.require_consent || !self.options.unattended();
+                let caps = if manual {
                     self.announce_prompt(connection).await?;
                     self.confirm(
                         &accepted.controller_label,
@@ -385,6 +429,11 @@ impl Host {
                     offered
                 };
                 gate.set(caps, until);
+                accepted.session.approval = Some(if manual {
+                    RemoteApproval::Manual
+                } else {
+                    RemoteApproval::Automatic
+                });
                 auth = Some(accepted);
             }
         }
@@ -401,8 +450,9 @@ impl Host {
         let requested_at = crate::clock::millis();
         let current: Authorization = serde_json::from_value(self.options.control(
             "POST",
-            &format!("/netgo/v4/remote/sessions/{}/activate", session.id),
+            &format!("/netgo/v5/remote/sessions/{}/activate", session.id),
             Some(serde_json::to_value(RemoteActivation {
+                approval: session.approval.ok_or(Error::Protocol)?,
                 sequence: session.sequence,
                 boot: session.host_boot.clone(),
                 capabilities: approved,
@@ -412,6 +462,7 @@ impl Host {
         if current.session.id != session.id
             || current.session.binding != session.binding
             || current.session.state != RemotePhase::Active
+            || current.session.approval != session.approval
             || current.session.capabilities != approved
         {
             return Err(Error::Forbidden);

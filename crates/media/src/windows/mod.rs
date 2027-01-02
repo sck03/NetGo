@@ -52,6 +52,7 @@ pub(super) struct Host {
     audio: Option<audio::Recorder>,
     prefer_video: bool,
     _runtime: Runtime,
+    _pixels: desktop::PhysicalPixels,
 }
 impl Host {
     pub fn prepare(mut caps: u32, id: u64, quality: u32, allowed: &Allowed) -> Result<(Self, u32)> {
@@ -59,6 +60,7 @@ impl Host {
             return Err(Error::Cancelled);
         }
         check_desktop()?;
+        let pixels = desktop::PhysicalPixels::enter()?;
         let runtime = Runtime::start().map_err(|_| capture_error())?;
         let display = Desktop::find(id)?;
         if caps & CAP_AUDIO != 0 && audio::Recorder::new().is_err() {
@@ -73,6 +75,7 @@ impl Host {
                 audio: None,
                 prefer_video: true,
                 _runtime: runtime,
+                _pixels: pixels,
             },
             caps,
         ))

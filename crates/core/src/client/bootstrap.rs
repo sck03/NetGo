@@ -150,17 +150,17 @@ impl Login {
         key: &SigningKey,
     ) -> Result<LoginResponse> {
         let verifier = crypto::id();
-        let transaction = transport.call("POST", "/netgo/v4/auth/transactions", Some(json!({
+        let transaction = transport.call("POST", "/netgo/v5/auth/transactions", Some(json!({
             "site_id":profile.id, "public_key":crypto::encode(key.verifying_key().as_bytes()),
             "wireguard_key":network.public_key(), "challenge":crypto::challenge(&verifier)
         })), "").await?;
         let id = transaction["id"].as_str().ok_or(Error::Protocol)?;
         let nonce = transaction["nonce"].as_str().ok_or(Error::Protocol)?;
         let proof = format!("netgo-native-v1\n{}\n{id}\n{nonce}", profile.id);
-        transport.call("POST", &format!("/netgo/v4/auth/transactions/{id}/complete"), Some(json!({
+        transport.call("POST", &format!("/netgo/v5/auth/transactions/{id}/complete"), Some(json!({
             "Alias":self.alias, "Password":self.password, "Signature":crypto::sign(key,proof.as_bytes())
         })), "").await?;
-        let auth = transport.call("POST", &format!("/netgo/v4/auth/transactions/{id}/exchange"), Some(json!({
+        let auth = transport.call("POST", &format!("/netgo/v5/auth/transactions/{id}/exchange"), Some(json!({
             "Verifier":verifier, "Signature":crypto::sign(key, format!("{proof}\nexchange\n{verifier}").as_bytes())
         })), "").await?;
         Ok(serde_json::from_value(auth)?)
@@ -208,7 +208,7 @@ impl Login {
             let peer = transport
                 .call(
                     "PUT",
-                    "/netgo/v4/peer",
+                    "/netgo/v5/peer",
                     Some(json!({"endpoints":endpoints})),
                     "",
                 )
@@ -231,7 +231,7 @@ impl Login {
             transport
                 .call(
                     "POST",
-                    "/netgo/v4/sessions",
+                    "/netgo/v5/sessions",
                     Some(json!({"peer_id":peer_id,"generation":generation,"replace":self.replace})),
                     &crypto::id(),
                 )
@@ -291,7 +291,7 @@ impl Login {
         }
         .await;
         client.connection.lock().await.take();
-        let revoke = format!("/netgo/v4/sessions/{}", session.lease.id);
+        let revoke = format!("/netgo/v5/sessions/{}", session.lease.id);
         let (cleanup, _) = tokio::join!(
             client.stop_network(network),
             transport.call("DELETE", &revoke, None, "")

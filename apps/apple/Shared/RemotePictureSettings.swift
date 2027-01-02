@@ -19,7 +19,7 @@ struct RemotePictureSettings: View {
                 if settings.quality == 0 {
                     Text("自动调节 · 当前\(label(settings.activeQuality))").font(.caption).foregroundStyle(.secondary)
                 }
-                if settings.canSwitchDisplay && model.remoteCapabilities & ClientContract.input != 0 {
+                if settings.canSwitchDisplay && settings.displays.count > 1 && model.remoteCapabilities & ClientContract.input != 0 {
                     Menu(model.targetDisplay == nil ? "切换远程屏幕" : "正在切换屏幕…") {
                         ForEach(Array(settings.displays.enumerated()), id: \.element.id) { index, display in
                             Button("\(settings.display == display.id ? "✓ " : "")屏幕 \(index + 1) · \(display.width)×\(display.height)") {

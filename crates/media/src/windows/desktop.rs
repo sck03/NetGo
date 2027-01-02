@@ -5,12 +5,39 @@ use windows::{
         Foundation::{ERROR_ACCESS_DENIED, GetLastError, LPARAM, RECT, SetLastError, WIN32_ERROR},
         Graphics::Gdi::*,
         System::{RemoteDesktop::*, Threading::GetCurrentProcessId},
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::{BOOL, PWSTR},
 };
 
+/// WGC surfaces and SendInput refer to physical pixels. The embedding GUI or
+/// SDK may have set a different default awareness. Never change the process.
+pub(super) struct PhysicalPixels(DPI_AWARENESS_CONTEXT);
+
+impl PhysicalPixels {
+    pub(super) fn enter() -> Result<Self> {
+        // SAFETY: this changes only the current thread. The non-Send guard
+        // restores the prior context on the same thread, including on error.
+        let previous =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        if previous.0.is_null() {
+            return Err(capture_error());
+        }
+        Ok(Self(previous))
+    }
+}
+
+impl Drop for PhysicalPixels {
+    fn drop(&mut self) {
+        // SAFETY: enter stored a non-null context returned by this thread.
+        unsafe {
+            SetThreadDpiAwarenessContext(self.0);
+        }
+    }
+}
+
 pub fn displays() -> Result<Vec<Display>> {
+    let _pixels = PhysicalPixels::enter()?;
     unsafe extern "system" fn visit(
         monitor: HMONITOR,
         _: HDC,
@@ -138,7 +165,12 @@ fn key(code: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 fn position(value: u16, origin: i32, length: u32, start: i32, total: i32) -> i32 {
     let pixel = i64::from(origin) - i64::from(start)
         + (i64::from(value) * i64::from(length.saturating_sub(1)) + 32767) / 65535;
-    ((pixel * 65536 + i64::from(total) / 2) / i64::from(total.max(1))).clamp(0, 65535) as i32
+    // SendInput maps an absolute coordinate to floor(value * extent / 65536).
+    // Aim inside the pixel's interval, including on a negative-origin monitor.
+    let extent = i64::from(total.max(1));
+    let pixel = pixel.clamp(0, extent - 1);
+    let edge = |p: i64| (p * 65536 + extent - 1) / extent;
+    ((edge(pixel) + edge(pixel + 1) - 1) / 2).clamp(0, 65535) as i32
 }
 
 impl Injector for Host {
@@ -220,6 +252,30 @@ mod tests {
         assert!(position(0, -1920, 1920, -1920, 3840) < 20);
         assert!(position(65535, -1920, 1920, -1920, 3840) < 32768);
         assert!(position(0, 0, 1920, -1920, 3840) >= 32768);
+    }
+
+    #[test]
+    fn absolute_input_hits_the_requested_pixel_on_each_monitor() {
+        for (start, total, origin, width) in [
+            (0, 1280, 0, 1280),
+            (0, 720, 0, 720),
+            (0, 1, 0, 1),
+            (-1920, 5760, -1920, 1920),
+            (-1920, 5760, 0, 3840),
+            (-2160, 3240, -2160, 2160),
+            (-2160, 3240, 0, 1080),
+            (0, 65536, 0, 65536),
+        ] {
+            for pixel in 0..width {
+                let span = u64::from(width - 1).max(1);
+                let wire = ((u64::from(pixel) * 65535 + span / 2) / span) as u16;
+                let point = position(wire, origin, width, start, total);
+                assert_eq!(
+                    i64::from(point) * i64::from(total) / 65536 + i64::from(start),
+                    i64::from(origin) + i64::from(pixel)
+                );
+            }
+        }
     }
 
     #[test]

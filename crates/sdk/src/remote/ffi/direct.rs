@@ -103,7 +103,12 @@ pub unsafe extern "C" fn ng_direct_device_create(
     match unsafe { options.adapter() }.and_then(Device::new) {
         Ok(device) => {
             let identity = IdentityHandle(device.identity.clone());
-            unsafe { *out = Box::into_raw(Box::new(DeviceHandle { device, identity })) };
+            unsafe {
+                *out = Box::into_raw(Box::new(DeviceHandle {
+                    device: Arc::new(device),
+                    identity,
+                }))
+            };
             0
         }
         Err(_) => -2,
@@ -203,6 +208,54 @@ pub unsafe extern "C" fn ng_direct_device_remember(
             .map(|_| ())
     })();
     if result.is_ok() { 0 } else { -2 }
+}
+/// # Safety
+/// Borrow a live device and peer. Zero days preserves the existing expiration.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ng_direct_device_edit(
+    device: *mut DeviceHandle,
+    peer: *const c_char,
+    caps: u32,
+    days: u32,
+) -> i32 {
+    let result = (|| {
+        let device = unsafe { device.as_ref() }.ok_or(Error::Invalid("invalid_device_handle"))?;
+        device
+            .device
+            .edit_grant(&unsafe { string(peer) }?, caps, (days != 0).then_some(days))
+    })();
+    if result.is_ok() { 0 } else { -2 }
+}
+
+/// # Safety
+/// Borrow a live device and a readable UTF-8 span, or pass null/0/0 to disable.
+/// This call performs a slow hash and must run off the UI thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ng_direct_device_password(
+    device: *mut DeviceHandle,
+    password: *const u8,
+    length: usize,
+    caps: u32,
+) -> i32 {
+    let Some(device) = (unsafe { device.as_ref() }) else {
+        return -1;
+    };
+    let result = if password.is_null() && length == 0 && caps == 0 {
+        device.device.disable_access_password()
+    } else {
+        let Ok(value) = (unsafe { bytes(password, length) }) else {
+            return -1;
+        };
+        let Ok(value) = std::str::from_utf8(value) else {
+            return -1;
+        };
+        device.device.set_access_password(value, caps)
+    };
+    match result {
+        Ok(()) => 0,
+        Err(Error::Invalid("remote_password_weak" | "invalid_direct_capabilities")) => -1,
+        Err(_) => -2,
+    }
 }
 /// # Safety
 /// Borrow a live device and a readable NUL-terminated peer identifier.

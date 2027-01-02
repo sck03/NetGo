@@ -3,13 +3,18 @@ package org.netgo.client
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import androidx.annotation.Keep
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.json.JSONArray
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Keep
-class NativeRemote internal constructor(private val site: String, private val host: String, private val surface: Surface, private val controlClient: SiteControl?, private val requestedCapabilities: Int) {
+class NativeRemote internal constructor(
+    private val site: String, private val host: String, private val surface: Surface,
+    private val controlClient: SiteControl?, private val requestedCapabilities: Int,
+    private val viewerMessage: MutableStateFlow<String>
+) {
     private val direct get() = controlClient == null
     @Volatile private var active = true
     private val closed = AtomicBoolean(false)
@@ -60,11 +65,11 @@ class NativeRemote internal constructor(private val site: String, private val ho
             main.post { if (active || completion) event?.invoke(value) }
         } catch (_: org.json.JSONException) { onStatus("remote_invalid_message") }
     }
-    private external fun startNative(site: String, host: String, capabilities: Int, direct: Boolean): Long
+    private external fun startNative(site: String, host: String, capabilities: Int, direct: Boolean, password: ByteArray): Long
     private external fun cancelNative(handle: Long)
     private external fun inputNative(handle: Long, json: ByteArray): Boolean
-    fun start() {
-        handle = startNative(site, host, requestedCapabilities, direct)
+    fun start(password: ByteArray) {
+        handle = startNative(site, host, requestedCapabilities, direct, password)
         if (handle == 0L) { onStatus("remote_client_failed"); onClosed() }
         else {
             current.set(this)
@@ -84,7 +89,6 @@ class NativeRemote internal constructor(private val site: String, private val ho
         for (code in codes.reversed()) batch.put(event(code, false))
         return sendInput(batch.toString())
     }
-    fun wheel(delta: Int, horizontal: Boolean = false): Boolean = send(JSONObject().put("type", "wheel").put("delta", delta.coerceIn(-1200, 1200)).put("horizontal", horizontal))
     fun stop() { active = false; if (handle != 0L) cancelNative(handle); current.compareAndSet(this, null) }
     // The native core owns retry policy. Preserve terminal authorization errors
     // instead of letting JNI clear them into an indistinguishable transport error.

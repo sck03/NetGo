@@ -8,6 +8,10 @@ impl SessionWindow {
             .map(|owner| owner.read(cx).view.picture.clone())
             .unwrap_or_default();
         let settings = picture.settings.as_ref();
+        let can_input = self
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.read(cx).viewer_state.capabilities & CAP_INPUT != 0);
         let disabled = settings.is_none() || picture.pending || self.switching();
         v_flex()
             .p_2()
@@ -49,33 +53,36 @@ impl SessionWindow {
                         .child(format!("自动调节 · 当前档位 {}", settings.active_quality)),
                 )
             })
-            .when_some(settings.filter(|s| s.can_switch_display), |v, settings| {
-                v.child(
-                    h_flex().gap_2().flex_wrap().child("远程屏幕").children(
-                        settings
-                            .displays
-                            .iter()
-                            .enumerate()
-                            .map(|(index, display)| {
-                                let id = display.id;
-                                Button::new(("session-display", index))
-                                    .label(format!(
-                                        "屏幕 {} · {}×{}",
-                                        index + 1,
-                                        display.width,
-                                        display.height
-                                    ))
-                                    .disabled(disabled || settings.display == id)
-                                    .when(settings.display == id, |b| b.primary())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.release();
-                                        this.with_owner(cx, |owner, cx| {
-                                            owner.configure_picture(None, Some(id), cx)
-                                        });
-                                    }))
-                            }),
-                    ),
-                )
-            })
+            .when_some(
+                settings.filter(|s| can_input && s.can_switch_display && s.displays.len() > 1),
+                |v, settings| {
+                    v.child(
+                        h_flex().gap_2().flex_wrap().child("远程屏幕").children(
+                            settings
+                                .displays
+                                .iter()
+                                .enumerate()
+                                .map(|(index, display)| {
+                                    let id = display.id;
+                                    Button::new(("session-display", index))
+                                        .label(format!(
+                                            "屏幕 {} · {}×{}",
+                                            index + 1,
+                                            display.width,
+                                            display.height
+                                        ))
+                                        .disabled(disabled || settings.display == id)
+                                        .when(settings.display == id, |b| b.primary())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.release();
+                                            this.with_owner(cx, |owner, cx| {
+                                                owner.configure_picture(None, Some(id), cx)
+                                            });
+                                        }))
+                                }),
+                        ),
+                    )
+                },
+            )
     }
 }

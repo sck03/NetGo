@@ -25,7 +25,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
 
 @Composable internal fun RemoteScreen(state: RemoteSessionState, picker: DocumentPicker, onReconnect: () -> Unit, onClose: () -> Unit) {
-    val message by viewerMessage.collectAsState()
+    val notice by state.viewerMessage.collectAsState()
+    val message = state.inputFailure.ifEmpty { notice }
     var toolsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var keyboardOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var actionsVisible by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
@@ -77,6 +78,7 @@ import org.json.JSONObject
                     RemotePhase.CONNECTED -> when {
                         state.switching -> "正在切换屏幕 · 键鼠已暂停"
                         !state.hasFrame -> "等待首帧"
+                        state.inputFailure.isNotEmpty() -> "部分输入未生效"
                         state.rightClickPending -> "轻点画面发送右键"
                         state.capabilities and ClientContract.input == 0 -> "仅观看 · 未授权键鼠"
                         toolsOpen || confirmingEnd || helpOpen -> "画面输入已暂停"
@@ -103,6 +105,10 @@ import org.json.JSONObject
                 TextButton(modifier = Modifier.semantics { contentDescription = controlLabel },
                     onClick = { state.releaseInput(); toolsOpen = !toolsOpen }) {
                     Text(if (compact && !toolsOpen) "控制" else controlLabel)
+                }
+                TextButton(onClick = { state.releaseInput(); confirmingEnd = true },
+                    modifier = Modifier.semantics { contentDescription = "结束观看" }) {
+                    Text("结束", color = MaterialTheme.colorScheme.error)
                 }
             }
             if (state.finished) Button(onClick = onClose) { Text("返回") }
@@ -212,6 +218,8 @@ import org.json.JSONObject
     RemoteCard("控制中心", summary, modifier) {
         Text("控制中心打开时暂停画面键鼠输入；点“完成”返回操控。", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (inputFailure.isNotEmpty()) Text(inputFailure, color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall, maxLines = 3)
         if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall, maxLines = 3)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onFit, modifier = Modifier.weight(1f)) { Text("适应屏幕") }

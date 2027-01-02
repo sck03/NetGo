@@ -1,6 +1,6 @@
 //! Session owners coordinate authorization, media, input and an independent file worker.
 use super::{
-    device::Identity,
+    device::{DirectApproval, Identity},
     files::{self, Files},
     input,
     ports::{Allowed, Controller, Endpoint, Sharer},
@@ -80,6 +80,8 @@ pub enum HostMode {
 }
 pub struct Viewer {
     options: Arc<dyn Controller>,
+    access: Mutex<Option<zeroize::Zeroizing<Vec<u8>>>>,
+    feedback: Mutex<input::InputFeedback>,
     pub mode: ViewerMode,
     pub stop: CancellationToken,
     pub running: AtomicBool,

@@ -87,8 +87,9 @@ struct RemoteSessionView: View {
                         .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
                 if !model.viewerEnded, panel == nil, actionsVisible {
-                    if !model.viewerMessage.isEmpty {
-                        Text(model.viewerMessage).font(.caption).lineLimit(2).foregroundStyle(.white)
+                    let message = model.inputFailure.isEmpty ? model.viewerMessage : model.inputFailure
+                    if !message.isEmpty {
+                        Text(message).font(.caption).lineLimit(2).foregroundStyle(.white)
                             .padding(8).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
                             .allowsHitTesting(false)
                             .frame(maxWidth: 760)
@@ -141,6 +142,10 @@ struct RemoteSessionView: View {
                 .frame(minWidth: 44, minHeight: 44).accessibilityLabel(Text(toggleLabel))
                 Button(compact && panel != .controls ? "控制" : controlLabel) { open(panel == .controls ? nil : .controls) }
                     .frame(minWidth: 44, minHeight: 44).accessibilityLabel(Text(controlLabel))
+                Button("结束", role: .destructive) {
+                    model.releaseInput()
+                    confirmingEnd = true
+                }.frame(minWidth: 44, minHeight: 44).accessibilityLabel("结束观看")
             }
         }.padding(.horizontal, 12).frame(minHeight: 44)
             .background(.regularMaterial, in: Capsule())
@@ -151,6 +156,7 @@ struct RemoteSessionView: View {
         if model.remoteCapabilities == 0 { return "连接中" }
         if model.targetDisplay != nil { return "正在切换屏幕 · 键鼠已暂停" }
         if !model.hasFrame { return "等待首帧" }
+        if !model.inputFailure.isEmpty { return "部分输入未生效" }
         if model.rightClickPending { return "轻点画面发送右键" }
         if !input { return "仅观看 · 未授权键鼠" }
         if panel != nil || confirmingEnd || showingGestureHelp { return "画面输入已暂停" }

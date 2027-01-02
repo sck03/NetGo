@@ -64,23 +64,32 @@ impl SessionWindow {
         true
     }
     pub(super) fn modifier_events(&self, keys: &Modifiers) -> (u32, Vec<RemoteInput>) {
-        let mut current = 0u32;
+        let current = keys::modifier_mask(
+            [keys.control, keys.alt, keys.shift, keys.platform],
+            keys::modifier_pressed,
+        );
         let mut events = Vec::new();
-        // GPUI exposes aggregate modifiers. Use explicit left-side VKs and
-        // mark the platform key extended, as mobile viewers do.
-        for (bit, pressed, code) in [
-            (1, keys.control, 162),
-            (2, keys.alt, 164),
-            (4, keys.shift, 160),
-            (8, keys.platform, 91),
-        ] {
-            if pressed {
-                current |= bit;
-            }
-            if (self.modifiers & bit != 0) != pressed {
+        let changes = self.modifiers ^ current;
+        if changes == 0 {
+            return (current, events);
+        }
+        // Release the previous side before pressing its replacement. Keep
+        // Ctrl before Alt on press and reverse that order on release.
+        for down in [false, true] {
+            for i in 0..keys::MODIFIERS.len() {
+                let index = if down {
+                    i
+                } else {
+                    keys::MODIFIERS.len() - 1 - i
+                };
+                let bit = 1 << index;
+                if changes & bit == 0 || (current & bit != 0) != down {
+                    continue;
+                }
+                let code = keys::MODIFIERS[index];
                 events.push(RemoteInput::Key {
                     code: code as u8,
-                    down: pressed,
+                    down,
                     extended: netgo_domain::input::EXTENDED_KEYS.contains(&code),
                 });
             }

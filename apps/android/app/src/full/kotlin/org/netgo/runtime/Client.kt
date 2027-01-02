@@ -44,6 +44,12 @@ class Client private constructor(@Volatile private var handle: Long) {
     fun restore(site: String) { execute(JSONObject().put("operation", "restore").put("site", site)) }
     fun forget(site: String) { execute(JSONObject().put("operation", "forget").put("site", site)) }
     fun disconnect() { execute(JSONObject().put("operation", "disconnect")) }
+    fun remoteInventory(site: String, lease: String, after: String, search: String, active: RemoteActivity): String {
+        // Reject malformed UTF-16 before JSON encoding can silently replace it.
+        check(search.toByteArray().decodeToString() == search) { "remote_invalid_search" }
+        return execute(JSONObject().put("operation", "remote_inventory").put("site", site)
+            .put("lease", lease).put("after", after).put("search", search), active)
+    }
     fun remoteContext(site: String): String = execute(JSONObject().put("operation", "remote_context").put("site", site))
     fun remoteCall(site: String, method: String, path: String, body: String, key: String, active: RemoteActivity?): String =
         execute(JSONObject().put("operation", "remote_command").put("site", site).put("method", method).put("path", path).put("body", body).put("idempotency", key), active)

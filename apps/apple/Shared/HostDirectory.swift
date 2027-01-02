@@ -114,7 +114,7 @@ import Observation
         error = ""
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = Result {
-                try RemoteHostPage.load(site: access.site, after: query.after, search: query.search) {
+                try RemoteHostPage.load(site: access.site, lease: access.lease, after: query.after, search: query.search) {
                     try request($0, { query.active })
                 }
             }

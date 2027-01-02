@@ -397,7 +397,7 @@ impl Service {
             return Err(Error::Unauthorized);
         }
         let hash = crypto::hash(token);
-        let refresh = method == "POST" && uri == "/netgo/v4/auth/refresh";
+        let refresh = method == "POST" && uri == "/netgo/v5/auth/refresh";
         let verified = transaction(self.repository.as_ref(), false, |unit| {
             signed_principal(unit, &hash, refresh, admin)
         })?;

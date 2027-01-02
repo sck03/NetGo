@@ -4,7 +4,7 @@
 // crates/sdk/include/netgo_remote.h
 
 // crates/sdk/include/netgo_remote_client.h
-const _: () = assert!(crate::remote::callbacks::CLIENT_ABI == 6);
+const _: () = assert!(crate::remote::callbacks::CLIENT_ABI == 7);
 type Expected_ng_remote_client_options_active = Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>;
 type Expected_ng_remote_client_options_control = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32>;
 type Expected_ng_remote_client_options_sign = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *mut u8) -> i32>;
@@ -92,7 +92,7 @@ const _: unsafe extern "C" fn(*mut crate::ViewerHandle) -> () = crate::ng_remote
 const _: unsafe extern "C" fn(*const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char) -> i32 = crate::ng_remote_control_cleanup_timeout;
 
 // crates/sdk/include/netgo_remote_device.h
-const _: () = assert!(crate::remote::callbacks::DEVICE_ABI == 1);
+const _: () = assert!(crate::remote::callbacks::DEVICE_ABI == 2);
 type Expected_ng_direct_device_options_read = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *mut u8, usize, *mut usize) -> i32>;
 type Expected_ng_direct_device_options_write = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const u8, usize) -> i32>;
 type Expected_ng_direct_device_options_startup = Option<unsafe extern "C" fn(*mut std::ffi::c_void, i32) -> i32>;
@@ -131,6 +131,8 @@ const _: unsafe extern "C" fn(*mut crate::DeviceHandle, *mut std::ffi::c_char, u
 const _: unsafe extern "C" fn(*mut crate::DeviceHandle, *const std::ffi::c_char, u32, *mut i64) -> i32 = crate::ng_direct_device_permits;
 const _: unsafe extern "C" fn(*mut crate::DeviceHandle, *const std::ffi::c_char, u32, i64, *mut i64) -> i32 = crate::ng_direct_device_permits_at;
 const _: unsafe extern "C" fn(*mut crate::DeviceHandle, *const std::ffi::c_char, u32, u32) -> i32 = crate::ng_direct_device_remember;
+const _: unsafe extern "C" fn(*mut crate::DeviceHandle, *const std::ffi::c_char, u32, u32) -> i32 = crate::ng_direct_device_edit;
+const _: unsafe extern "C" fn(*mut crate::DeviceHandle, *const u8, usize, u32) -> i32 = crate::ng_direct_device_password;
 const _: unsafe extern "C" fn(*mut crate::DeviceHandle, *const std::ffi::c_char) -> i32 = crate::ng_direct_device_revoke;
 const _: unsafe extern "C" fn(*mut crate::DeviceHandle) -> i32 = crate::ng_direct_device_expire;
 const _: unsafe extern "C" fn(*mut crate::DeviceHandle, i64) -> i32 = crate::ng_direct_device_expire_at;
@@ -142,11 +144,11 @@ const _: unsafe extern "C" fn(*const crate::IdentityHandle) -> *const std::ffi::
 const _: unsafe extern "C" fn(*const crate::IdentityHandle, *const std::ffi::c_char, u16, *const std::ffi::c_char, *mut std::ffi::c_char, usize) -> i32 = crate::ng_direct_make_invitation;
 const _: unsafe extern "C" fn(*const crate::IdentityHandle, *const std::ffi::c_char, *mut std::ffi::c_char, usize) -> i32 = crate::ng_direct_invitation_address;
 const _: unsafe extern "C" fn(*mut crate::IdentityHandle) -> () = crate::ng_direct_identity_destroy;
-const _: unsafe extern "C" fn(*const crate::remote::callbacks::HostOptions, *const crate::IdentityHandle, *const std::ffi::c_char, u16, *mut *mut crate::HostHandle) -> i32 = crate::ng_direct_host_create;
-const _: unsafe extern "C" fn(*const crate::remote::callbacks::ClientOptions, *const crate::IdentityHandle, *const std::ffi::c_char, *mut *mut crate::ViewerHandle) -> i32 = crate::ng_direct_client_create;
+const _: unsafe extern "C" fn(*const crate::remote::callbacks::HostOptions, *const crate::DeviceHandle, *const std::ffi::c_char, u16, *mut *mut crate::HostHandle) -> i32 = crate::ng_direct_host_create;
+const _: unsafe extern "C" fn(*const crate::remote::callbacks::ClientOptions, *const crate::IdentityHandle, *const std::ffi::c_char, *const u8, usize, *mut *mut crate::ViewerHandle) -> i32 = crate::ng_direct_client_create;
 
 // crates/sdk/include/netgo_remote_host.h
-const _: () = assert!(crate::remote::callbacks::HOST_ABI == 7);
+const _: () = assert!(crate::remote::callbacks::HOST_ABI == 8);
 type Expected_ng_remote_host_options_active = Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>;
 type Expected_ng_remote_host_options_control = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *const std::ffi::c_char, *mut std::ffi::c_char, usize, *mut usize) -> i32>;
 type Expected_ng_remote_host_options_consent = Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, u32, u32, *mut i64) -> u32>;

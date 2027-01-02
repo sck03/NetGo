@@ -1,7 +1,13 @@
 //! Native ABI adapters around the safe, shared remote session runtime.
+// Android consumes only the JNI viewer. Do not link the C host and its
+// device registry into either APK. Other targets keep the complete public ABI.
+#[cfg(any(not(target_os = "android"), test))]
 pub mod callbacks;
+#[cfg(any(not(target_os = "android"), test))]
 pub mod ffi;
-pub use netgo_core::remote::{device, engine, files, input, ports, wire};
+pub use netgo_core::remote::input;
+#[cfg(any(not(target_os = "android"), test))]
+pub use netgo_core::remote::{device, engine, files, ports, wire};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Each viewer gets fresh feedback state, even if its native queue is reused.

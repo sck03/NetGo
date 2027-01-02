@@ -3,6 +3,7 @@
 compile_error!("NetGo macOS desktop supports only Apple Silicon (arm64)");
 
 extern crate gpui_kit as gpui;
+mod instance;
 mod runtime;
 mod tray;
 mod ui;
@@ -151,18 +152,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let edition = Edition::resolve(&std::env::current_exe()?, args.remote_only);
     let root = args.data_dir.unwrap_or_else(|| default_root(edition));
-    let runtime = runtime::Runtime::new(root, edition, args.smoke)?;
-    let application = gpui_kit::application().with_assets(DesktopAssets);
-    application.on_reopen(|cx| {
-        if let Some(owner) = cx.try_global::<ApplicationOwner>() {
-            let window = owner.window;
-            let _ = window.update(cx, |_, window, _cx| {
-                tray::restore(window);
-                #[cfg(not(windows))]
-                _cx.activate(true);
-            });
+    let Some((_owner, mut reopen)) = instance::acquire(&root, edition, !args.background)? else {
+        return Ok(());
+    };
+    let runtime = match runtime::Runtime::new(root.clone(), edition, args.smoke) {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            if !args.smoke {
+                let reason = match &error {
+                    netgo_domain::Error::Invalid("direct_grants_incompatible") => format!(
+                        "{}。请用 --data-dir 指定新的空目录启动，重新配置访问授权。",
+                        ui::human("direct_grants_incompatible")
+                    ),
+                    netgo_domain::Error::Invalid(
+                        code @ ("network_service_owner_invalid" | "direct_identity_corrupt"),
+                    ) => ui::human(code),
+                    _ => "无法读取本机配置或系统凭据库，请检查当前登录账号和目录权限。".into(),
+                };
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("NetGo 无法启动")
+                    .set_description(format!("{reason}\n\n数据目录  {}", root.display()))
+                    .show();
+            }
+            return Err(error.into());
         }
-    });
+    };
+    let application = gpui_kit::application().with_assets(DesktopAssets);
+    application.on_reopen(reopen_workspace);
     application.run(move |cx| {
         gpui_kit::init(cx);
         ui::set_theme(ui::is_dark(cx.window_appearance()), None, cx);
@@ -201,10 +218,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     window,
                 })
             });
+            while reopen.recv().await.is_some() {
+                cx.update(reopen_workspace);
+            }
             gpui::Result::<()>::Ok(())
         })
         .detach_and_log_err(cx);
         cx.activate(true);
     });
     Ok(())
+}
+
+fn reopen_workspace(cx: &mut App) {
+    if let Some(owner) = cx.try_global::<ApplicationOwner>() {
+        tray::show(owner.window, cx);
+    }
 }

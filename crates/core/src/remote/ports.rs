@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub type Allowed = Arc<dyn Fn() -> bool + Send + Sync>;
 /// A cancelled viewer may still need to release its server reservation.
 pub fn cleanup_timeout_ms(method: &str, path: &str) -> i32 {
-    if method == "DELETE" && path.starts_with("/netgo/v4/remote/sessions/") {
+    if method == "DELETE" && path.starts_with("/netgo/v5/remote/sessions/") {
         3000
     } else {
         0
@@ -35,6 +35,9 @@ pub trait Endpoint: Send + Sync {
 
 pub trait Controller: Endpoint {
     fn event(&self, value: &Value);
+    fn feedback(&self, state: &super::input::InputFeedback) {
+        self.event(&serde_json::json!({"action":"session.input","feedback":state}));
+    }
     fn sign(&self, message: &[u8]) -> Result<[u8; 64]>;
     fn input(&self) -> &super::input::InputQueue;
     fn supports_av1(&self) -> bool;
@@ -88,6 +91,13 @@ pub trait Sharer: Endpoint {
     fn close(&self);
     /// Reuse the same typed event while an interrupted text slice yields to capture.
     fn apply(&self, event: &RemoteInput, allowed: Allowed) -> Result<InputOutcome>;
+    /// Coalesce the thread handoff for pointer clicks, wheels and shortcuts.
+    /// Text retains interruptible, separately scheduled Unicode slices.
+    fn apply_group(&self, events: &[RemoteInput], allowed: Allowed) -> Vec<Result<InputOutcome>> {
+        netgo_domain::input::apply_group(events, &*allowed, |event| {
+            self.apply(event, allowed.clone())
+        })
+    }
     /// Completed Unicode scalars in the current text, when the injector reports it.
     fn input_progress(&self) -> Option<usize> {
         None

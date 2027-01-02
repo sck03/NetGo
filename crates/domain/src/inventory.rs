@@ -94,8 +94,11 @@ pub struct RemoteHostPage {
     pub next_after: String,
 }
 
+pub const HOST_PAGE_SIZE: usize = 50;
+pub const MAX_REMOTE_ID_BYTES: usize = 128;
+
 fn valid_remote_id(id: &str) -> bool {
-    (1..=128).contains(&id.len())
+    (1..=MAX_REMOTE_ID_BYTES).contains(&id.len())
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
@@ -141,7 +144,7 @@ fn valid_inventory_query(query: &str) -> bool {
 
 /// Validate the raw request target before query decoding can merge duplicate keys.
 pub fn remote_allowed(method: &str, target: &str) -> bool {
-    let Some(path) = target.strip_prefix("/netgo/v4/remote") else {
+    let Some(path) = target.strip_prefix("/netgo/v5/remote") else {
         return false;
     };
     match (method, path) {
@@ -168,8 +171,17 @@ pub fn remote_allowed(method: &str, target: &str) -> bool {
 }
 
 impl RemoteHostPage {
+    /// All platform adapters submit the original search and cursor. Only the
+    /// Rust client constructs the canonical signed request target.
+    pub fn request_path(after: &str, search: &str) -> crate::Result<String> {
+        if !after.is_empty() && !valid_remote_id(after) {
+            return Err(crate::Error::Invalid("remote_invalid_page"));
+        }
+        Self::path(after, search).ok_or(crate::Error::Invalid("remote_invalid_search"))
+    }
+
     /// Canonical order matches remote_allowed and the signed HTTP request target.
-    pub fn path(after: &str, search: &str) -> Option<String> {
+    fn path(after: &str, search: &str) -> Option<String> {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         if !after.is_empty() {
             query.append_pair("after", after);
@@ -180,22 +192,40 @@ impl RemoteHostPage {
         }
         let query = query.finish();
         if query.is_empty() {
-            Some("/netgo/v4/remote".into())
+            Some("/netgo/v5/remote".into())
         } else {
-            valid_inventory_query(&query).then(|| format!("/netgo/v4/remote?{query}"))
+            valid_inventory_query(&query).then(|| format!("/netgo/v5/remote?{query}"))
         }
     }
 
     pub fn valid_after(&self, after: &str) -> bool {
-        self.hosts.len() <= 50
+        self.hosts.len() <= HOST_PAGE_SIZE
             && (after.is_empty() || valid_remote_id(after))
             && self.hosts.iter().all(|host| valid_remote_id(&host.id))
             && (self.next_after.is_empty()
                 || (valid_remote_id(&self.next_after) && self.next_after.as_str() > after))
     }
 
+    /// Keep revocations as changes until the receiving list has applied them.
+    pub fn checked(value: serde_json::Value, after: &str) -> crate::Result<Self> {
+        let invalid = || crate::Error::Invalid("remote_invalid_page");
+        let page: Self = serde_json::from_value(value).map_err(|_| invalid())?;
+        if !page.valid_after(after) {
+            return Err(invalid());
+        }
+        let mut hosts = Vec::with_capacity(page.hosts.len());
+        let next_after = page.apply(&mut hosts, true);
+        Ok(Self { hosts, next_after })
+    }
+
     /// A repeated id replaces the prior grant, including when view was revoked.
     pub fn merge_into(self, hosts: &mut Vec<HostSummary>) -> String {
+        let next = self.apply(hosts, false);
+        hosts.retain(|host| host.capabilities & CAP_VIEW != 0);
+        next
+    }
+
+    fn apply(self, hosts: &mut Vec<HostSummary>, keep_revoked: bool) -> String {
         let mut positions: std::collections::HashMap<_, _> = hosts
             .iter()
             .enumerate()
@@ -204,12 +234,11 @@ impl RemoteHostPage {
         for host in self.hosts {
             if let Some(&index) = positions.get(&host.id) {
                 hosts[index] = host;
-            } else if host.capabilities & CAP_VIEW != 0 {
+            } else if keep_revoked || host.capabilities & CAP_VIEW != 0 {
                 positions.insert(host.id.clone(), hosts.len());
                 hosts.push(host);
             }
         }
-        hosts.retain(|host| host.capabilities & CAP_VIEW != 0);
         self.next_after
     }
 }
@@ -236,16 +265,52 @@ mod tests {
 
     #[test]
     fn inventory_search_uses_canonical_escaped_targets() {
-        assert_eq!(RemoteHostPage::path("", "  ").unwrap(), "/netgo/v4/remote");
+        for search in ["a\nb", "a\u{fffd}", &"南".repeat(MAX_HOST_SEARCH_CHARS + 1)] {
+            assert_eq!(
+                RemoteHostPage::request_path("", search)
+                    .unwrap_err()
+                    .to_string(),
+                "remote_invalid_search"
+            );
+        }
+        assert_eq!(
+            RemoteHostPage::request_path("?", "ok")
+                .unwrap_err()
+                .to_string(),
+            "remote_invalid_page"
+        );
+        assert_eq!(RemoteHostPage::path("", "  ").unwrap(), "/netgo/v5/remote");
         let path = RemoteHostPage::path("cursor-1", " 甲 &+% ").unwrap();
         assert_eq!(
             path,
-            "/netgo/v4/remote?after=cursor-1&q=%E7%94%B2+%26%2B%25"
+            "/netgo/v5/remote?after=cursor-1&q=%E7%94%B2+%26%2B%25"
         );
         assert!(remote_allowed("GET", &path));
         assert!(RemoteHostPage::path("a&b", "ok").is_none());
         assert!(RemoteHostPage::path("", &"🏠".repeat(64)).is_some());
         assert!(RemoteHostPage::path("", &"🏠".repeat(65)).is_none());
+    }
+
+    #[test]
+    fn checked_pages_keep_the_last_grant_and_reject_malformed_input() {
+        use serde_json::{Value, json};
+        let mut data: Value = serde_json::from_str(include_str!(
+            "../../../tests/contracts/remote-inventory.json"
+        ))
+        .unwrap();
+        let mut revoked = data["hosts"][0].clone();
+        revoked["capabilities"] = json!(0);
+        data["hosts"].as_array_mut().unwrap().push(revoked.clone());
+        let page = RemoteHostPage::checked(data.clone(), "a").unwrap();
+        assert_eq!(page.hosts.len(), 5);
+        assert_eq!(page.hosts[0].capabilities, 0);
+        assert!(RemoteHostPage::checked(data.clone(), "f").is_err());
+        for invalid in [json!(true), json!(1.0), json!(-1), json!(4294967296u64)] {
+            data["hosts"][0]["capabilities"] = invalid;
+            assert!(RemoteHostPage::checked(data.clone(), "").is_err());
+        }
+        data["hosts"] = json!(vec![revoked; HOST_PAGE_SIZE + 1]);
+        assert!(RemoteHostPage::checked(data, "").is_err());
     }
 
     #[test]

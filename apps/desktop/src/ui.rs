@@ -8,6 +8,7 @@ mod inventory;
 #[cfg(all(test, windows))]
 #[path = "../../../tests/desktop/gui_loopback.rs"]
 mod loopback;
+mod path;
 mod persistence;
 mod preferences;
 mod recovery;
@@ -75,6 +76,7 @@ pub struct Workspace {
     site_resume: Option<netgo_core::remote::recovery::SiteResume>,
     recovery: netgo_core::remote::recovery::Recovery,
     recovery_task: Option<Task<()>>,
+    path_task: Option<Task<()>>,
     recovery_note: String,
     restored: bool,
     expanded: bool,
@@ -93,6 +95,9 @@ pub struct Workspace {
     host_filter: Entity<InputState>,
     reset_filter: bool,
     invitation: Entity<InputState>,
+    direct_secret: Option<Entity<InputState>>,
+    access: settings::AccessDraft,
+    advanced_network: bool,
     alias: Entity<InputState>,
     password: Entity<InputState>,
     bind: Entity<InputState>,
@@ -189,6 +194,7 @@ impl Workspace {
             site_resume: None,
             recovery: Default::default(),
             recovery_task: None,
+            path_task: None,
             recovery_note: String::new(),
             restored: false,
             expanded: false,
@@ -198,6 +204,9 @@ impl Workspace {
             selected: String::new(),
             site_status: netgo_core::Status::default(),
             invitation,
+            direct_secret: None,
+            access: Default::default(),
+            advanced_network: false,
             alias: input_state(window, cx, "账号", false),
             password: input_state(window, cx, "密码", true),
             bind: input_state(window, cx, "本机监听 IP，留空自动选择", false),
@@ -400,14 +409,26 @@ pub fn human(code: &str) -> String {
     }
     match code {
         "numeric_direct_address_required" => "请填写本机可用的 IP 地址",
-        "network_service_unavailable" => "网络服务未启动，请先启动客户端后台服务",
+        "network_service_unavailable" => "暂时无法连接网络服务，请检查服务状态",
+        "network_service_owner_invalid" => "系统网络服务的安装账号记录无效，请联系管理员核对安装。",
+        "network_service_start_denied" => "无法启动系统网络服务，请联系管理员检查服务和启动权限。",
+        "network_service_start_cancelled" => "网络服务未启动，请在系统提示中确认授权。",
+        "network_service_timeout" => "网络服务响应超时，请稍后重试。",
         "platform_media_incompatible" => "媒体组件版本不一致，请同步更新客户端和媒体库",
         "remote_invalid_display" => "无法获取显示器，请重新选择",
         "platform_media_unavailable" => "媒体组件不可用，请重新安装客户端",
         "invalid_direct_invitation" => "邀请无效，请重新复制对方的邀请",
         "cannot_connect_this_device" => "请选择另一台远程设备",
         "direct_device_limit" => "信任设备已达 12 台，本次连接已拒绝。请先在设置中撤销旧设备。",
-        "direct_storage_failed" => "未能保存设备信任，本次连接已拒绝。请检查本机存储后重试。",
+        "direct_storage_failed" => "未能保存本机授权，请检查安全存储后重试。",
+        "direct_startup_failed" => "无法更新系统登录启动项，请检查当前账号的启动权限。",
+        "direct_startup_unavailable" => "当前环境不允许设置登录启动，请在正常桌面环境中重试。",
+        "direct_identity_corrupt" => "无法读取本机设备身份，请检查安全存储。",
+        "invalid_direct_grant" => "可信设备授权无效，请刷新设备列表后重试。",
+        "invalid_direct_capabilities" => "授权范围无效，请重新选择权限。",
+        "invalid_direct_port" => "端口无效，请检查连接地址。",
+        "home_unavailable" => "无法读取当前账号的主目录。",
+        "sharing_failed" => "无法开启共享，请检查网络和屏幕权限。",
         _ => code,
     }
     .into()

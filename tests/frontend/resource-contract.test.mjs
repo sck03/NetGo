@@ -14,12 +14,13 @@ test('the Rust API ICMP response renders and opens in the resource editor', asyn
   const { descriptor } = parse(source)
   const script = compileScript(descriptor, { id: 'resource-contract', inlineTemplate: true })
   const code = ts.transpileModule(script.content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const context = { exports: {}, require: name => name === 'vue' ? vue : resources }
+  const stub = { __esModule: true, default: { render: () => null } }
+  const context = { exports: {}, require: name => name === 'vue' ? vue : name.endsWith('.vue') ? stub : resources }
   vm.runInNewContext(code, context)
   const component = context.exports.default
   const html = await renderToString(vue.createSSRApp(component, {
     resources: [resource], network: { lan_interface: 'eth0', local_cidrs: ['192.168.18.0/23'], internet_enabled: false, dns: [] },
-    busy: false, save: async () => true, remove: async () => true,
+    busy: false, request: async () => assert.fail('render must not fetch'), save: async () => true, remove: async () => true,
   }))
   assert.match(html, /Ping/)
   assert.match(html, /ICMP/)

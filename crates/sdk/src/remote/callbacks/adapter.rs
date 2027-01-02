@@ -3,7 +3,9 @@
 //! authorization callbacks are borrowed for one synchronous invocation only.
 use super::*;
 use crate::remote::{
-    ViewerInput, input,
+    ViewerInput,
+    device::Device,
+    input,
     ports::{Allowed, Controller, Endpoint, Sharer},
     wire,
 };
@@ -38,6 +40,15 @@ impl HostOptions {
     /// # Safety
     /// The callback table and its context must meet the SDK lifetime and threading contract.
     pub(in crate::remote) unsafe fn adapter(self) -> Result<Arc<dyn Sharer>> {
+        unsafe { self.with_registry(None) }
+    }
+
+    /// # Safety
+    /// Keep the host and registry callback contexts live through host teardown.
+    pub(in crate::remote) unsafe fn with_registry(
+        self,
+        registry: Option<Arc<Device>>,
+    ) -> Result<Arc<dyn Sharer>> {
         if self.open.is_none()
             || self.poll.is_none()
             || self.close.is_none()
@@ -45,7 +56,7 @@ impl HostOptions {
         {
             return Err(Error::Invalid("remote_invalid_options"));
         }
-        Ok(Arc::new(Native(self, ())))
+        Ok(Arc::new(Native(self, registry)))
     }
 }
 
@@ -152,7 +163,10 @@ unsafe extern "C" fn active(context: *mut c_void) -> i32 {
     i32::from(allowed())
 }
 
-impl Sharer for Native<HostOptions> {
+impl Sharer for Native<HostOptions, Option<Arc<Device>>> {
+    fn direct_device(&self) -> Option<&Device> {
+        self.1.as_deref()
+    }
     fn unattended(&self) -> bool {
         self.0.unattended != 0
     }

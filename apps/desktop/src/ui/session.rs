@@ -406,6 +406,8 @@ impl Render for SessionWindow {
         let failures = state.input.failures.clone();
         let input_status = if self.image.is_none() && !self.switching() {
             "正在等待首帧"
+        } else if state.input_revoked && caps & CAP_INPUT == 0 {
+            "键鼠权限已撤回 · 仅观看"
         } else if caps & CAP_INPUT == 0 {
             "仅观看"
         } else if self.switching() {
@@ -442,7 +444,25 @@ impl Render for SessionWindow {
             owner.view.stats.clone()
         };
         let message = owner.message.clone();
-        let compact = window.viewport_size().width < px(870.);
+        let compact = window.viewport_size().width < px(960.);
+        let display = owner.view.picture.settings.as_ref().and_then(|settings| {
+            if caps & CAP_INPUT == 0 || !settings.can_switch_display || settings.displays.len() < 2
+            {
+                return None;
+            }
+            let current = settings
+                .displays
+                .iter()
+                .position(|d| d.id == settings.display)?;
+            let next = (current + 1) % settings.displays.len();
+            Some((
+                current + 1,
+                settings.displays.len(),
+                settings.displays[next].id,
+            ))
+        });
+        let display_pending =
+            owner.view.picture.pending || self.switching() || self.image.is_none();
         let reason = owner.view.reason.clone();
         let can_reconnect = owner.can_reconnect_view();
         if self.drawer && caps & (CAP_UPLOAD | CAP_DOWNLOAD) == 0
@@ -495,6 +515,19 @@ impl Render for SessionWindow {
                                             .child(stats),
                                     ),
                             )
+                            .when_some(display, |bar, (current, total, next)| {
+                                bar.child(
+                                    Button::new("next-display")
+                                        .label(format!("切屏 {current}/{total}"))
+                                        .disabled(display_pending)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.release();
+                                            this.with_owner(cx, |owner, cx| {
+                                                owner.configure_picture(None, Some(next), cx)
+                                            });
+                                        })),
+                                )
+                            })
                             .when(caps & CAP_VIEW != 0, |bar| {
                                 bar.child(
                                     Button::new("control-center")
@@ -588,7 +621,11 @@ impl Render for SessionWindow {
                             .px_3()
                             .py_2()
                             .text_sm()
-                            .child(format!("{kind}未生效：{}", human(&error)))
+                            .child(format!(
+                                "{}未生效 · {}",
+                                human(&format!("input_kind_{kind}")),
+                                human(&error)
+                            ))
                             .when_some(self.remote_platform.input_help(&error), |v, help| {
                                 v.child(div().text_xs().child(help))
                             })

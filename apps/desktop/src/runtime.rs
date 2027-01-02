@@ -12,7 +12,7 @@ use netgo_core::{
     vault::{NativeVault, Vault},
 };
 use netgo_domain::{CAP_AUDIO, CAP_INPUT, CAP_VIEW, Error, Result, crypto};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -40,50 +40,12 @@ pub struct SessionState {
     pub capturing: bool,
     pub sound: SoundState,
     pub input: InputFeedback,
+    pub input_revoked: bool,
     pub finished: bool,
     pub consent: Option<(u64, String, u32, u64)>,
     pub consent_error: Option<&'static str>,
 }
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct InputFeedback {
-    pub failures: std::collections::BTreeMap<&'static str, String>,
-    pub confirmed: bool,
-}
-impl SessionState {
-    fn input_result(&mut self, value: &Value) -> bool {
-        if value["action"] != "input" {
-            return false;
-        }
-        let kind = match value["type"].as_str() {
-            Some("move") => "指针",
-            Some("button") => "鼠标按键",
-            Some("wheel") => "滚轮",
-            Some("key") => "键盘",
-            Some("text") => "文字",
-            Some("release") => "释放按键",
-            _ => return false,
-        };
-        if value["skipped"] == true {
-            return false;
-        }
-        if let Some(error) = value["error"].as_str().filter(|error| !error.is_empty()) {
-            if self.input.failures.get(kind).is_some_and(|v| v == error) {
-                return false;
-            }
-            self.input.failures.insert(kind, error.into());
-            return true;
-        }
-        if value["done"] != true || value["ignored"] == true {
-            return false;
-        }
-        let recovered = self.input.failures.remove(kind).is_some();
-        if value["type"] == "release" {
-            return recovered;
-        }
-        let first = !std::mem::replace(&mut self.input.confirmed, true);
-        first || recovered
-    }
-}
+use netgo_core::remote::input::InputFeedback;
 mod callbacks;
 mod platform;
 mod recovery;
@@ -120,11 +82,13 @@ impl Runtime {
             smoke,
         });
         let device = Arc::new(Device::new(store.clone())?);
+        let agent = if edition == Edition::Full {
+            Some(AgentClient::desktop(&root, smoke)?)
+        } else {
+            None
+        };
         Ok(Arc::new(Self {
-            agent: (edition == Edition::Full).then(|| AgentClient {
-                endpoint: netgo_core::rpc::endpoint(&root),
-                token_file: root.join("agent.token"),
-            }),
+            agent,
             root,
             device,
             store,
@@ -132,6 +96,10 @@ impl Runtime {
     }
     pub fn remote_only(&self) -> bool {
         self.agent.is_none()
+    }
+
+    pub fn managed_network(&self) -> bool {
+        self.agent.as_ref().is_some_and(AgentClient::managed)
     }
 
     fn network_agent(&self) -> Result<&AgentClient> {
@@ -167,6 +135,7 @@ impl Runtime {
             frames: Arc::new(Frames::default()),
             audio: Mutex::default(),
             input: InputQueue::default(),
+            viewer: Default::default(),
             #[cfg(all(test, windows))]
             input_sink: Default::default(),
             events: Mutex::default(),
@@ -179,6 +148,7 @@ impl Runtime {
         invitation: &str,
         site: Option<(String, String, u64)>,
         caps: u32,
+        password: &[u8],
     ) -> Result<RemoteJob> {
         let context = self.context(site.as_ref().map(|v| (v.0.clone(), v.2)));
         let options = Arc::new(Adapter::viewer(context.clone(), caps));
@@ -187,7 +157,8 @@ impl Runtime {
         } else {
             ViewerMode::direct(self.device.identity.clone(), invitation)?
         };
-        let viewer = Viewer::new(options, mode)?;
+        let viewer = Viewer::with_access(options, mode, password)?;
+        let _ = context.viewer.set(Arc::downgrade(&viewer));
         let worker = viewer.clone();
         let owned = context.clone();
         let thread = std::thread::spawn(move || {
@@ -284,6 +255,7 @@ pub struct Context {
     pub frames: Arc<Frames>,
     audio: Mutex<netgo_media::AudioOutput>,
     pub input: InputQueue,
+    viewer: std::sync::OnceLock<std::sync::Weak<Viewer>>,
     #[cfg(all(test, windows))]
     pub input_sink: std::sync::OnceLock<std::sync::mpsc::SyncSender<netgo_domain::RemoteInput>>,
     events: Mutex<VecDeque<Value>>,
@@ -351,10 +323,10 @@ impl Context {
             .map(|mut pending| std::mem::take(&mut *pending))
             .unwrap_or_default()
     }
-    pub fn report_input_error(&self, kind: &str, error: Error) {
-        let event = json!({"action":"input","type":kind,"error":error.to_string()});
-        self.state
-            .send_if_modified(|state| state.input_result(&event));
+    pub fn report_input_error(&self, kind: &'static str, error: Error) {
+        if let Some(viewer) = self.viewer.get().and_then(std::sync::Weak::upgrade) {
+            viewer.input_rejected(kind, &error);
+        }
     }
     fn finish(&self, result: Result<()>) {
         self.stop.store(true, Ordering::Release);
@@ -433,31 +405,6 @@ impl Drop for RemoteJob {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
-
-    #[test]
-    fn failed_input_remains_visible_until_an_action_succeeds() {
-        let mut state = SessionState::default();
-        assert!(state.input_result(&json!({
-            "action":"input", "type":"button", "done":true, "error":"remote_input_denied"
-        })));
-        assert_eq!(state.input.failures["鼠标按键"], "remote_input_denied");
-        assert!(!state.input_result(&json!({"action":"input", "type":"release", "done":true})));
-        assert!(state.input_result(&json!({"action":"input","type":"release","done":true,"error":"remote_input_unavailable"})));
-        assert!(state.input_result(&json!({"action":"input","type":"release","done":true})));
-        assert!(!state.input.confirmed);
-        assert!(
-            !state.input_result(&json!({"action":"input","type":"key","done":true,"skipped":true}))
-        );
-        assert!(!state.input_result(
-            &json!({"action":"input", "type":"button", "done":true, "ignored":true})
-        ));
-        assert!(!state.input_result(&json!({"action":"video.stats", "done":true})));
-        assert!(state.input_result(&json!({"action":"input","type":"key","done":true})));
-        assert!(!state.input_result(&json!({"action":"input","type":"move","done":true})));
-        assert_eq!(state.input.failures["鼠标按键"], "remote_input_denied");
-        assert!(state.input_result(&json!({"action":"input", "type":"button", "done":true})));
-        assert!(state.input.failures.is_empty());
-    }
 
     #[test]
     fn dropping_a_job_cancels_and_wakes_a_pending_consent_request() {

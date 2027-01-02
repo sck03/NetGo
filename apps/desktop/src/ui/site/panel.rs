@@ -8,6 +8,13 @@ impl Workspace {
         v_flex()
             .gap_4()
             .child(self.site_actions(running, cx))
+            .when(self.runtime.managed_network(), |v| {
+                v.child(div().text_sm().child(if self.service_down {
+                    "系统网络服务暂不可用，请检查服务状态和安装账号。"
+                } else {
+                    "系统网络服务已就绪 · 站点登录和桌面共享分别授权"
+                }))
+            })
             .when(!self.site_error.is_empty() || self.service_down, |v| {
                 let message = if self.site_error.is_empty() {
                     human("network_service_unavailable")

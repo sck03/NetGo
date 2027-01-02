@@ -1,4 +1,5 @@
 //! Kotlin bindings. No raw native addresses cross the Java boundary.
+#[cfg(feature = "android-vpn")]
 mod client;
 mod remote;
 

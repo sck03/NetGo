@@ -31,7 +31,7 @@ impl Workspace {
     }
 
     pub(super) fn share_label(&self) -> &'static str {
-        if self.recovery_task.is_some() {
+        if self.recovering() {
             "共享已暂停，等待恢复"
         } else if self.sharing.is_none() {
             "本机未共享"
@@ -119,8 +119,8 @@ impl Workspace {
             .sharing
             .as_ref()
             .is_some_and(|job| job.context.site.is_none());
-        let choice = |label: &'static str, allowed, days| {
-            Button::new(label)
+        let choice = |label: SharedString, allowed, days| {
+            Button::new(label.clone())
                 .label(label)
                 .when(allowed == CAP_VIEW && days == 0, |b| b.primary())
                 .on_click(cx.listener(move |this, _, _, _| {
@@ -146,10 +146,10 @@ impl Workspace {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(choice("拒绝", 0, 0))
-                    .child(choice("仅允许观看", CAP_VIEW, 0))
+                    .child(choice("拒绝".into(), 0, 0))
+                    .child(choice("仅允许观看".into(), CAP_VIEW, 0))
                     .when(caps != CAP_VIEW, |v| {
-                        v.child(choice("本次允许全部", caps, 0))
+                        v.child(choice("本次允许全部".into(), caps, 0))
                     }),
             )
             .when(direct, |v| {
@@ -157,12 +157,10 @@ impl Workspace {
                     "无人值守 · 核对设备码后，可在下列期限内允许该设备按上述权限免确认连接。",
                 ))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(choice("信任 1 天", caps, 1))
-                        .child(choice("信任 7 天", caps, 7))
-                        .child(choice("信任 30 天", caps, 30)),
+                    h_flex().gap_2().flex_wrap().children(
+                        device::TRUST_DAYS
+                            .map(|days| choice(format!("信任 {days} 天").into(), caps, days)),
+                    ),
                 )
             })
     }
@@ -260,90 +258,104 @@ impl Workspace {
             )
     }
 
-    pub(super) fn sharing_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (_, _, _, _, muted) = self.colors();
-        let active = self.sharing.is_some() || self.recovery_task.is_some();
+    fn readiness(&self) -> String {
+        if self.sharing_state.consent.is_some() {
+            return "等待本机决定是否允许这次连接".into();
+        }
+        if self.sharing_state.capturing {
+            return format!(
+                "当前连接  ·  {}",
+                devices::access_label(self.sharing_state.capabilities)
+            );
+        }
+        if self.recovering() {
+            return self.recovery_note.clone();
+        }
+        if self.site_share && !self.site_connected() {
+            return if self.service_down {
+                "网络服务未启动，请到站点网络检查服务"
+            } else {
+                "请先连接站点网络"
+            }
+            .into();
+        }
+        if !self.share_ready() {
+            return if self.sharing.is_some() {
+                "正在检查桌面权限和监听地址"
+            } else {
+                "尚不可接入，开启共享后检测屏幕和键鼠权限"
+            }
+            .into();
+        }
+        let unattended = if self.site_share {
+            self.unattended
+        } else {
+            self.device_snapshot.unattended()
+        };
+        let access = if self.sharing_state.capabilities & CAP_INPUT != 0 {
+            "可申请键鼠控制"
+        } else {
+            "仅观看，键鼠权限不可用"
+        };
+        let approval = if unattended {
+            "授权范围内可免确认"
+        } else {
+            "需要现场确认"
+        };
+        format!("{approval}  ·  {access}")
+    }
+
+    fn direct_policy(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let snapshot = &self.device_snapshot;
+        let password = snapshot.password_caps.map_or_else(
+            || "密码未启用".into(),
+            |caps| format!("密码可用 · {}", devices::access_label(caps)),
+        );
+        let recovery = if snapshot.resume.is_empty() {
+            "登录后需手动共享"
+        } else if !self.login_startup {
+            "启动项未就绪"
+        } else if netgo_media::system_selects_display() {
+            "登录后尝试恢复，可能需现场选屏"
+        } else {
+            "登录并解锁后恢复默认屏幕"
+        };
         v_flex()
-            .gap_5()
+            .gap_2()
             .child(
-                self.panel()
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(div().flex_1().text_sm().child(format!(
+                        "无人值守  ·  {} 台可信设备  ·  {password}",
+                        snapshot.devices.len()
+                    )))
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if active {
-                                self.share_label()
-                            } else {
-                                "选择共享方式"
-                            }),
-                    )
-                    .when(!self.recovery_note.is_empty(), |v| v.child(div().text_sm().child(self.recovery_note.clone())))
-                    .when(!self.runtime.remote_only() && !active, |v| {
-                        v.child(h_flex().gap_2().children(
-                            [(false, "直连邀请"), (true, "通过站点")].into_iter().map(
-                                |(site, label)| {
-                                    Button::new(label)
-                                        .label(label)
-                                        .when(self.site_share == site, |b| b.primary())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.cancel_recovery();
-                                            this.site_share = site;
-                                            this.unattended = false;
-                                            cx.notify();
-                                        }))
-                                },
-                            ),
-                        ))
-                    })
-                    .when(!active, |v| {
-                        v.child(self.display_picker(cx)).child(
-                            Checkbox::new("remote-display-switch")
-                                .label("允许获得键鼠权限的连接方切换到其他屏幕")
-                                .checked(self.share_settings.allow_display_switch)
-                                .on_click(cx.listener(|this, checked, _, cx| {
-                                    this.share_settings.allow_display_switch = *checked;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(!self.site_share && !active, |v| {
-                        v.child(Input::new(&self.bind))
-                            .child(div().text_sm().child("对方连接地址（可选）"))
-                            .child(Input::new(&self.mapping))
-                            .child(div().text_sm().text_color(rgb(muted)).child(
-                                "只修改邀请内容，不会创建端口转发。使用已有映射时请固定本机 IP。"))
-                    })
-                    .when(self.site_share && !active, |v| {
-                        v.child(
-                            Checkbox::new("auto")
-                                .label("允许站点已授权的用户免确认连接")
-                                .checked(self.unattended)
-                                .on_click(cx.listener(|this, checked, _, cx| {
-                                    this.unattended = *checked;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(muted))
-                            .child(if self.recovery_task.is_some() {
-                                "停止本次恢复不会修改下次登录设置。".into()
-                            } else if self.site_share {
-                                if self.site_connected() {
-                                    format!("当前站点  {}", self.selected)
-                                } else {
-                                    "请先连接站点网络。".into()
-                                }
-                            } else if active {
-                                let local = self.shared_address.parse().map(|ip| std::net::SocketAddr::new(ip, 29991).to_string()).unwrap_or_default();
-                                let remote = device::mapping_socket(&self.shared_mapping).map_or_else(|_| local.clone(), |a| a.to_string());
-                                format!("本机监听  {local}   ·   对方连接  {remote}")
-                            } else {
-                                "开启后可复制邀请。请仅发送给认识的人。".into()
-                            }),
-                    )
+                        Button::new("trusted-settings")
+                            .label("管理授权与登录恢复")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Settings, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(self.colors().4))
+                    .child(format!("临时协助需现场批准  ·  {recovery}")),
+            )
+    }
+
+    pub(super) fn sharing_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = self.colors().4;
+        let active = self.sharing.is_some() || self.recovering();
+        let portal = netgo_media::system_selects_display();
+        v_flex().gap_4()
+            .child(self.panel().gap_3()
+                .child(h_flex().gap_3().flex_wrap()
+                    .child(v_flex().flex_1().gap_1()
+                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(self.share_label()))
+                        .child(div().text_sm().text_color(rgb(muted)).child(self.readiness())))
                     .child(
                         h_flex()
                             .gap_3()
@@ -375,30 +387,84 @@ impl Workspace {
                                         ),
                                 )
                             })
+                            .when(self.recovering(), |v| v.child(Button::new("retry-resume").primary()
+                                .label("立即重试").disabled(self.pending || self.device_pending)
+                                .on_click(cx.listener(|this, _, _, cx| this.wake_recovery(cx)))))
                             .when(active, |v| {
-                                v.child(Button::new("stop").danger().label(if self.recovery_task.is_some() { "停止本次恢复" } else { "停止共享" }).on_click(
+                                v.child(Button::new("stop").danger().label(if self.recovering() { "停止本次恢复" } else { "停止共享" }).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.stop_sharing(cx);
                                     }),
                                 ))
                             }),
                     ),
-            )
+                )
+                .when(!self.recovering() && !self.recovery_note.is_empty(), |v|
+                    v.child(div().text_sm().child(self.recovery_note.clone())))
+                    .when(!self.runtime.remote_only() && !active, |v| {
+                        v.child(h_flex().gap_2().children(
+                            [(false, "直连邀请"), (true, "通过站点")].into_iter().map(
+                                |(site, label)| {
+                                    Button::new(label)
+                                        .label(label)
+                                        .when(self.site_share == site, |b| b.primary())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.cancel_recovery();
+                                            this.site_share = site;
+                                            this.unattended = false;
+                                            cx.notify();
+                                        }))
+                                },
+                            ),
+                        ))
+                    })
+                .when(!self.site_share, |v| v.child(self.direct_policy(cx)))
+                .when(self.site_share && !active, |v| v.child(
+                    Checkbox::new("auto").label("允许站点已授权的用户免确认连接")
+                        .checked(self.unattended).on_click(cx.listener(|this, checked, _, cx| {
+                            this.unattended = *checked;
+                            cx.notify();
+                        }))))
+                .when(!active && portal, |v| v.child(div().text_sm()
+                    .child("Wayland 通过系统选屏器决定共享范围。重新开启时可能需要在本机选择屏幕。")))
+                .when(!active && !portal, |v| {
+                    v.child(self.display_picker(cx)).child(
+                        Checkbox::new("remote-display-switch")
+                            .label("仅本次允许获得键鼠权限的连接方切换屏幕")
+                            .checked(self.share_settings.allow_display_switch)
+                            .on_click(cx.listener(|this, checked, _, cx| {
+                                this.share_settings.allow_display_switch = *checked;
+                                cx.notify();
+                            })))
+                })
+                .when(self.site_share && self.site_connected(), |v|
+                    v.child(div().text_sm().child(format!("当前站点  {}", self.selected))))
+                .when(!self.site_share && self.share_ready(), |v| {
+                    let local = self.shared_address.parse().map(|ip| std::net::SocketAddr::new(ip, 29991).to_string()).unwrap_or_default();
+                    let remote = device::mapping_socket(&self.shared_mapping).map_or_else(|_| local.clone(), |a| a.to_string());
+                    v.child(div().text_sm().text_color(rgb(muted)).child(format!("本机监听  {local}   ·   对方连接  {remote}")))
+                }))
             .when(self.site_share, |page| page.child(self.site_recovery_panel(cx)))
-            .when(!self.site_share, |page| {
-                let count = self.device_snapshot.devices.len();
-                page.child(self.panel()
+            .when(!self.site_share && !active, |page| {
+                let summary = if self.mapping.read(cx).value().trim().is_empty() {
+                    if self.bind.read(cx).value().trim().is_empty() { "自动选择本机地址" } else { "使用固定地址" }
+                } else { "使用已有端口映射" };
+                page.child(self.panel().gap_2()
                     .child(h_flex().gap_3()
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(format!("无人值守 · {count} 台可信设备")))
-                        .child(Button::new("trusted-settings").label("管理授权与登录恢复").on_click(
-                            cx.listener(|this, _, window, cx| this.navigate(Page::Settings, window, cx)))))
-                    .child(div().text_sm().text_color(rgb(muted)).child(if count == 0 {
-                        "首次连接时选择信任期限。共享开启期间，该设备可在已授权范围内免确认连接。"
-                    } else if self.device_snapshot.resume.is_empty() {
-                        "仅在共享开启时接受连接。重启登录后需手动开启共享。"
-                    } else {
-                        "已开启登录恢复。停止共享会立即断开连接，下次登录仍会恢复。"
-                    })))
+                        .child(Button::new("advanced-network").ghost()
+                            .label(if self.advanced_network { "收起高级网络设置" } else { "高级网络设置" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.advanced_network = !this.advanced_network;
+                                cx.notify();
+                            })))
+                        .child(div().text_sm().text_color(rgb(muted)).child(summary)))
+                    .when(self.advanced_network, |v| {
+                        v.child(Input::new(&self.bind))
+                            .child(div().text_sm().child("对方连接地址（可选）"))
+                            .child(Input::new(&self.mapping))
+                            .child(div().text_sm().text_color(rgb(muted)).child(
+                                "只修改邀请内容，不会创建端口转发。使用已有映射时请固定本机 IP。"))
+                    }))
             })
     }
 

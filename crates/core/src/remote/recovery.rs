@@ -88,7 +88,7 @@ impl Target {
     pub fn saved(device: &DeviceSnapshot, site: Option<&SiteResume>) -> Option<Self> {
         match (device.resume.is_empty(), site) {
             (true, Some(site)) => Some(Self::Site(site.clone())),
-            (false, None) if !device.devices.is_empty() => Some(Self::Direct {
+            (false, None) if device.unattended() => Some(Self::Direct {
                 address: device.resume.clone(),
                 mapping: device.mapping.clone(),
             }),
@@ -97,7 +97,7 @@ impl Target {
     }
 }
 
-fn retryable(reason: &str) -> bool {
+pub fn retryable(reason: &str) -> bool {
     matches!(
         reason,
         "remote_disconnected"
@@ -108,6 +108,7 @@ fn retryable(reason: &str) -> bool {
             | "remote_connect_failed"
             | "remote_transport_timeout"
             | "network_service_unavailable"
+            | "network_service_timeout"
             | "network_unavailable"
             | "control_unavailable"
             | "transport_failure"
@@ -121,6 +122,7 @@ pub struct Recovery {
     generation: u64,
     target: Option<Target>,
     retries: usize,
+    waiting: bool,
     ready_since: Option<Instant>,
 }
 
@@ -132,6 +134,7 @@ impl Recovery {
     pub fn arm(&mut self, target: Option<Target>) {
         self.generation = self.generation.wrapping_add(1);
         self.target = target;
+        self.waiting = false;
         self.retries = 0;
         self.ready_since = None;
     }
@@ -144,7 +147,21 @@ impl Recovery {
         self.target.is_some() && self.generation == ticket
     }
 
+    /// Exhaustion stops the timer but leaves an observable, cancellable target.
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    pub fn wake(&mut self) -> bool {
+        if self.target.is_none() || self.ready_since.is_some() {
+            return false;
+        }
+        self.arm(self.target.clone());
+        true
+    }
+
     pub fn ready(&mut self) {
+        self.waiting = false;
         self.ready_since.get_or_insert_with(Instant::now);
     }
 
@@ -163,13 +180,15 @@ impl Recovery {
         if reason == "remote_desktop_locked" {
             return Some(Duration::from_secs(5));
         }
-        if retryable(reason)
-            && let Some(&seconds) = BACKOFF.get(self.retries)
-        {
+        if !retryable(reason) {
+            self.arm(None);
+            return None;
+        }
+        if let Some(&seconds) = BACKOFF.get(self.retries) {
             self.retries += 1;
             return Some(Duration::from_secs(seconds));
         }
-        self.arm(None);
+        self.waiting = true;
         None
     }
 }
@@ -250,9 +269,24 @@ mod tests {
             recovery.ready();
             assert!(recovery.retry("network_unavailable").is_some());
         }
+        let exhausted = recovery.ticket();
         assert!(recovery.retry("network_unavailable").is_none());
+        assert!(recovery.waiting());
+        assert_eq!(recovery.target(), Some(&target));
+        assert!(recovery.wake());
+        assert!(!recovery.current(exhausted));
+        assert!(!recovery.waiting());
+        assert_eq!(
+            recovery.retry("network_unavailable"),
+            Some(Duration::from_secs(1))
+        );
+        recovery.ready();
+        assert!(!recovery.wake());
+        recovery.arm(None);
+        assert!(!recovery.wake());
         recovery.arm(Some(target));
         assert!(recovery.retry("forbidden").is_none());
+        assert!(!recovery.wake());
         assert!(recovery.target().is_none());
     }
 }

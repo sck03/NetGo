@@ -44,7 +44,7 @@ internal fun PeerHealth.pathLabel(): String {
     }
 }
 
-@Composable internal fun SiteDevices(model: SiteViewModel, openNetwork: () -> Unit, onConnect: (DirectRequest) -> Unit) {
+@Composable internal fun SiteDevices(model: SiteViewModel, openNetwork: () -> Unit, onConnect: (DirectRequest, ByteArray) -> Unit) {
     val status by NetGoRuntime.status.collectAsState()
     val site = status.optString("site_id")
     val access = status.directoryAccess()
@@ -172,6 +172,7 @@ internal fun PeerHealth.pathLabel(): String {
         if (details) {
             HorizontalDivider()
             Text("设备 ID  ${host.id}", style = MaterialTheme.typography.bodyMedium)
+            Text("最后在线  ${host.lastSeenLabel}", style = MaterialTheme.typography.bodyMedium)
             Text("桌面授权 · ${host.expiryLabel}", style = MaterialTheme.typography.bodyMedium)
             Text(peer?.let { it.ip + " · " + it.pathLabel() } ?: "建立连接后可查看传输路径",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

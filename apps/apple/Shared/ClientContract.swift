@@ -2,9 +2,12 @@
 import Foundation
 
 enum ClientContract {
-    static let protocolVersion = 4
-    static let remoteWireVersion = 11
+    static let protocolVersion = 5
+    static let remoteWireVersion = 12
+    static let maxAccessPasswordBytes = 256
     static let maxHostSearchChars = 64
+    static let hostPageSize = 50
+    static let maxRemoteIdBytes = 128
     static let maxRequestBytes = 65536
     static let maxProfileBytes = 1048576
     static let maxFileBytes = 1073741824
@@ -185,6 +188,12 @@ func remoteAccessMessage(_ code: String) -> String {
     case "remote_connecting": return "正在联系远程电脑…"
     case "remote_authorizing": return "正在核对连接权限…"
     case "remote_waiting_consent": return "正在等待对方允许连接…"
+    case "remote_host_approving": return "主机正在处理另一项连接申请，请稍后再试"
+    case "remote_password_failed": return "访问密码不正确或主机未启用密码访问，请核对后再试"
+    case "remote_password_limited": return "访问密码尝试过于频繁，请稍后再试"
+    case "remote_password_weak": return "访问密码至少 12 个字符，包含至少 6 个不同字符，最多 256 字节，不能含首尾空格或控制符"
+    case "remote_password_too_long": return "访问密码超过 256 个 UTF-8 字节，请缩短后重试"
+    case "direct_grants_incompatible": return "本机授权记录不兼容，已保留原记录，请在新数据目录重新授权"
     case "remote_connected": return "远程桌面已连接"
     case "remote_invalid_invitation": return "邀请无效，请核对地址、端口和对方设备码"
     case "remote_host_identity_failed": return "对方设备身份不符，请重新核对邀请"
@@ -197,6 +206,14 @@ func remoteAccessMessage(_ code: String) -> String {
     case "remote_host_failed": return "无法启动桌面共享，请检查本机地址与权限"
     case "remote_capture_unavailable": return "无法采集桌面，请检查屏幕录制权限和桌面状态"
     case "remote_desktop_locked": return "当前桌面不可用，请登录并解锁这台电脑"
+    case "remote_screen_denied": return "系统已停止允许录屏，请在本机重新授权后开启共享"
+    case "remote_input_revoked": return "键鼠权限已撤回，当前仅可观看。请检查被控端授权后重新连接。"
+    case "input_kind_move": return "指针"
+    case "input_kind_button": return "鼠标按键"
+    case "input_kind_wheel": return "滚轮"
+    case "input_kind_key": return "键盘"
+    case "input_kind_text": return "文字"
+    case "input_kind_release": return "释放按键"
     case "remote_listen_failed": return "共享端口已被占用，请关闭使用该端口的程序"
     case "sharing_address_unavailable": return "本机地址暂不可用，请检查网卡和地址"
     case "sharing_mapping_needs_bind": return "使用已有映射时，请先填写本机监听 IP"

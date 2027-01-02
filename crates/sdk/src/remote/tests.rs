@@ -15,6 +15,7 @@ use std::{
     },
     time::Duration,
 };
+mod access;
 mod picture;
 const H264_IDR: &[u8] = &[0, 0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 1, 0x65, 1, 2, 3];
 
@@ -193,7 +194,7 @@ unsafe extern "C" fn event(pointer: *mut c_void, json: *const c_char) {
 fn host_options(context: &Context, caps: u32) -> HostOptions {
     HostOptions {
         struct_size: std::mem::size_of::<HostOptions>() as u32,
-        abi_version: 7,
+        abi_version: super::callbacks::HOST_ABI,
         site_id: std::ptr::null(),
         name: std::ptr::null(),
         platform: std::ptr::null(),

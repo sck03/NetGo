@@ -21,19 +21,47 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::Gdi::{ClientToScreen, ScreenToClient},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
     },
     core::w,
 };
 
+#[path = "input_probe_latency.rs"]
+mod latency;
+
 const CAPS: u32 = CAP_VIEW | CAP_INPUT;
 const EXPECTED: u32 = (1 << 12) - 1;
 static OBSERVED: AtomicU32 = AtomicU32::new(0);
+static CLICKS: Mutex<Vec<[i32; 2]>> = Mutex::new(Vec::new());
+
+// Measured failure coordinates at 1280x720. Keep consecutive targets apart
+// so Windows does not interpret them as a double-click on small displays.
+const SAMPLES: [[i32; 2]; 7] = [
+    [641, 361],
+    [522, 317],
+    [643, 382],
+    [789, 420],
+    [640, 360],
+    [701, 358],
+    [678, 340],
+];
 
 unsafe extern "system" fn target_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let bit = match message {
-        WM_LBUTTONDOWN => 1,
+        WM_LBUTTONDOWN => {
+            let mut point = POINT {
+                x: l.0 as i16 as i32,
+                y: (l.0 >> 16) as i16 as i32,
+            };
+            if unsafe { ClientToScreen(window, &mut point) }.as_bool()
+                && let Ok(mut clicks) = CLICKS.lock()
+            {
+                clicks.push([point.x, point.y]);
+            }
+            1
+        }
         WM_LBUTTONUP => 2,
         WM_KEYDOWN if w.0 == 135 => 4,
         WM_KEYUP if w.0 == 135 => 8,
@@ -57,14 +85,17 @@ unsafe extern "system" fn target_proc(window: HWND, message: u32, w: WPARAM, l: 
     unsafe { DefWindowProcW(window, message, w, l) }
 }
 
-struct Target(HWND);
+type Points<T> = [[T; 2]; SAMPLES.len()];
+struct Target(HWND, DPI_AWARENESS_CONTEXT);
 impl Target {
     fn open() -> windows::core::Result<Self> {
         OBSERVED.store(0, Ordering::Relaxed);
         unsafe {
-            // Both APIs use the current thread's coordinate space, including DPI virtualization.
+            // Independently observe real client pixels, never virtualized logical units.
+            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            assert!(!previous.0.is_null());
             let (width, height) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let window = CreateWindowExW(
+            let window = match CreateWindowExW(
                 WS_EX_TOPMOST,
                 w!("STATIC"),
                 w!("NetGo native input probe — mouse / F24 / Unicode / release"),
@@ -77,13 +108,42 @@ impl Target {
                 None,
                 None,
                 None,
-            )?;
+            ) {
+                Ok(window) => window,
+                Err(error) => {
+                    SetThreadDpiAwarenessContext(previous);
+                    return Err(error);
+                }
+            };
             SetWindowLongPtrW(window, GWLP_WNDPROC, target_proc as *const () as isize);
             let _ = ShowWindow(window, SW_SHOW);
             let _ = SetForegroundWindow(window);
             let _ = SetFocus(Some(window));
-            Ok(Self(window))
+            Ok(Self(window, previous))
         }
+    }
+    fn targets(&self) -> Result<(Points<i32>, Points<u16>)> {
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let mut bounds = RECT::default();
+        unsafe { GetClientRect(self.0, &mut bounds) }
+            .map_err(|_| Error::Unavailable("probe_target_invalid"))?;
+        let pixels = SAMPLES.map(|[x, y]| [(x * w + 640) / 1280, (y * h + 360) / 720]);
+        for [x, y] in pixels {
+            let mut point = POINT { x, y };
+            if !unsafe { ScreenToClient(self.0, &mut point) }.as_bool()
+                || !(bounds.left..bounds.right).contains(&point.x)
+                || !(bounds.top..bounds.bottom).contains(&point.y)
+            {
+                return Err(Error::Unavailable("probe_target_invalid"));
+            }
+        }
+        let normalize = |x: i32, extent: i32| {
+            ((i64::from(x) * 65535 + i64::from(extent - 1) / 2) / i64::from(extent - 1)) as u16
+        };
+        Ok((
+            pixels,
+            pixels.map(|[x, y]| [normalize(x, w), normalize(y, h)]),
+        ))
     }
     fn pump(&self) {
         unsafe {
@@ -99,6 +159,7 @@ impl Drop for Target {
     fn drop(&mut self) {
         unsafe {
             let _ = DestroyWindow(self.0);
+            SetThreadDpiAwarenessContext(self.1);
         }
     }
 }
@@ -109,6 +170,7 @@ struct Adapter {
     active: Arc<AtomicBool>,
     peer: String,
     status: Mutex<String>,
+    sequential: AtomicBool,
 }
 impl Endpoint for Adapter {
     fn capabilities(&self) -> u32 {
@@ -170,6 +232,24 @@ impl Sharer for Adapter {
         }
         self.share.apply(event, allowed)
     }
+    fn apply_group(
+        &self,
+        events: &[netgo_domain::RemoteInput],
+        allowed: Allowed,
+    ) -> Vec<Result<netgo_domain::InputOutcome>> {
+        let target = self.target;
+        let safe: Allowed =
+            Arc::new(move || allowed() && unsafe { GetForegroundWindow() }.0 as usize == target);
+        if self.sequential.load(Ordering::Acquire) {
+            return netgo_domain::input::apply_group(events, &*safe, |event| {
+                self.share.apply(event, safe.clone())
+            });
+        }
+        self.share.apply_group(events, safe)
+    }
+    fn input_progress(&self) -> Option<usize> {
+        self.share.input_progress()
+    }
     fn release(&self) -> Result<()> {
         self.share.release()
     }
@@ -186,10 +266,11 @@ struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.host.stop.cancel();
-        self.active.store(false, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        // Keep the capture owner alive until the session has released its keys.
+        self.active.store(false, Ordering::Release);
     }
 }
 
@@ -222,6 +303,8 @@ fn remote_native_input_host() -> std::result::Result<(), Box<dyn std::error::Err
     let endpoint = std::net::SocketAddr::new(address.parse()?, port);
     let identity = Identity::new(crypto::random_bytes::<32>());
     let target = Target::open()?;
+    CLICKS.lock().unwrap().clear();
+    let (expected, targets) = target.targets()?;
     target.pump();
     let active = Arc::new(AtomicBool::new(true));
     let live = active.clone();
@@ -235,6 +318,7 @@ fn remote_native_input_host() -> std::result::Result<(), Box<dyn std::error::Err
         active: active.clone(),
         peer: peer.clone(),
         status: Mutex::default(),
+        sequential: AtomicBool::new(false),
     });
     let exchange = root.join("exchange");
     std::fs::create_dir_all(&exchange)?;
@@ -268,12 +352,12 @@ fn remote_native_input_host() -> std::result::Result<(), Box<dyn std::error::Err
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let ready = json!({ "invitation":invitation(&identity, &address, port, "")?, "peer":peer, "x":32768, "y":32768 });
+    let ready = json!({ "invitation":invitation(&identity, &address, port, "")?, "peer":peer, "targets":targets });
     std::fs::write(
         root.join("host-ready.json"),
         serde_json::to_vec_pretty(&ready)?,
     )?;
-    eprintln!("probe ready: {ready}");
+    eprintln!("probe ready");
     let mut passed_at = None;
     loop {
         target.pump();
@@ -289,8 +373,10 @@ fn remote_native_input_host() -> std::result::Result<(), Box<dyn std::error::Err
         std::thread::sleep(Duration::from_millis(5));
     }
     let observed = OBSERVED.load(Ordering::Relaxed);
+    let actual = CLICKS.lock().unwrap().clone();
     let report = json!({
-        "success":observed == EXPECTED,
+        "success":observed == EXPECTED && actual == expected,
+        "expected_pixels":expected, "actual_pixels":actual,
         "mouse_down":observed & 1 != 0, "mouse_up":observed & 2 != 0,
         "f24_down":observed & 4 != 0, "f24_up":observed & 8 != 0,
         "right_down":observed & 16 != 0, "right_up":observed & 32 != 0,
@@ -305,6 +391,9 @@ fn remote_native_input_host() -> std::result::Result<(), Box<dyn std::error::Err
     )?;
     eprintln!("native result: {report}");
     drop(running);
+    if actual != expected {
+        return Err("native click coordinates did not match the requested pixels".into());
+    }
     if observed != EXPECTED {
         return Err("native window did not receive all expected mouse and keyboard events".into());
     }

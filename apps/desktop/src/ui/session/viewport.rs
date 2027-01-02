@@ -2,8 +2,15 @@
 use super::*;
 use std::{cell::Cell, rc::Rc};
 
+#[derive(Clone, Copy)]
+struct Painted {
+    scale: f32,
+    first: Point<f32>,
+    last: Point<f32>,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct Viewport(Rc<Cell<Option<Bounds<Pixels>>>>);
+pub(super) struct Viewport(Rc<Cell<Option<Painted>>>);
 
 impl Viewport {
     pub fn clear(&self) {
@@ -28,7 +35,7 @@ impl Viewport {
                     .paint_image(bounds, picture, Default::default(), image, 0, false)
                     .is_ok()
                 {
-                    viewport.0.set(Some(picture));
+                    viewport.painted(picture, window.scale_factor());
                     if let Some((focus, input)) = ime {
                         window.handle_input(&focus, ElementInputHandler::new(picture, input), cx);
                     }
@@ -41,21 +48,38 @@ impl Viewport {
         .size_full()
     }
 
+    fn painted(&self, bounds: Bounds<Pixels>, scale: f32) {
+        // GPUI snaps each painted edge independently, rounding half pixels
+        // towards zero. The far edge is outside the last addressable pixel.
+        let snap = |edge: Pixels| {
+            let p = edge.as_f32() * scale;
+            (p.abs() - 0.5).ceil().copysign(p)
+        };
+        self.0.set(Some(Painted {
+            scale,
+            first: point(snap(bounds.left()), snap(bounds.top())),
+            last: point(snap(bounds.right()) - 1., snap(bounds.bottom()) - 1.),
+        }));
+    }
+
     pub fn map(&self, position: Point<Pixels>, dragging: bool) -> Option<(u16, u16)> {
-        let bounds = self.0.get()?;
-        let axis = |delta: Pixels, length: Pixels| {
-            let fraction = delta / length;
-            if length <= px(0.)
-                || !fraction.is_finite()
-                || (!dragging && !(0.0..=1.0).contains(&fraction))
+        let painted = self.0.get()?;
+        let axis = |value: Pixels, first: f32, last: f32| {
+            let p = (value.as_f32() * painted.scale).round();
+            if !p.is_finite()
+                || !first.is_finite()
+                || !last.is_finite()
+                || first > last
+                || (!dragging && !(first..=last).contains(&p))
             {
                 return None;
             }
-            Some((fraction.clamp(0., 1.) * u16::MAX as f32).round() as u16)
+            let fraction = (p.clamp(first, last) - first) / (last - first).max(1.);
+            Some((fraction * u16::MAX as f32).round() as u16)
         };
         Some((
-            axis(position.x - bounds.origin.x, bounds.size.width)?,
-            axis(position.y - bounds.origin.y, bounds.size.height)?,
+            axis(position.x, painted.first.x, painted.last.x)?,
+            axis(position.y, painted.first.y, painted.last.y)?,
         ))
     }
 }
@@ -75,12 +99,9 @@ mod tests {
                 size(px(1180. * scale), px(524. * scale)),
             );
             let picture = ObjectFit::Contain.get_bounds(stage, size(960.into(), 540.into()));
-            v.0.set(Some(picture));
-            assert_eq!(
-                v.map(at(590. * scale, 354. * scale), false),
-                Some((32768, 32768))
-            );
-            assert_eq!(v.map(picture.origin, false), Some((0, 0)));
+            v.painted(picture, scale);
+            let (x, y) = v.map(at(590. * scale, 354. * scale), false).unwrap();
+            assert!(x.abs_diff(32768) < 100 && y.abs_diff(32768) < 100);
             assert_eq!(v.map(at(60. * scale, 354. * scale), false), None);
             assert_eq!(
                 v.map(at(1190. * scale, 830. * scale), true),
@@ -90,12 +111,39 @@ mod tests {
             assert_eq!(v.map(at(f32::NAN, 0.), true), None);
         }
         let tall = Bounds::new(at(20., 30.), size(px(640.), px(720.)));
-        v.0.set(Some(
+        v.painted(
             ObjectFit::Contain.get_bounds(tall, size(1920.into(), 1080.into())),
-        ));
+            1.,
+        );
         assert_eq!(v.map(at(300., 120.), false), None);
-        assert_eq!(v.map(at(660., 570.), false), Some((65535, 65535)));
+        assert_eq!(v.map(at(20., 210.), false), Some((0, 0)));
+        assert_eq!(v.map(at(659., 569.), false), Some((65535, 65535)));
+        assert_eq!(v.map(at(659., 570.), false), None);
+        assert_eq!(v.map(at(660., 569.), false), None);
+        assert_eq!(v.map(at(660., 570.), true), Some((65535, 65535)));
         v.clear();
         assert_eq!(v.map(at(340., 390.), true), None);
+    }
+
+    #[test]
+    fn physical_pixels_round_trip_through_viewer_and_host_at_native_resolution() {
+        let v = Viewport::default();
+        let host_pixel = |wire: u16, length: u32| (u32::from(wire) * (length - 1) + 32767) / 65535;
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for length in [720, 1080, 1280, 1366, 1440, 1920, 2560, 3840, 7680] {
+                let logical = |physical: u32| px(physical as f32 / scale);
+                let side = logical(length);
+                v.painted(
+                    Bounds::new(point(logical(37), logical(13)), size(side, side)),
+                    scale,
+                );
+                for pixel in 0..length {
+                    let position = point(logical(pixel + 37), logical(length - 1 - pixel + 13));
+                    let (x, y) = v.map(position, false).unwrap();
+                    assert_eq!(host_pixel(x, length), pixel);
+                    assert_eq!(host_pixel(y, length), length - 1 - pixel);
+                }
+            }
+        }
     }
 }

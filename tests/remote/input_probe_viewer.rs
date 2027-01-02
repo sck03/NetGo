@@ -105,21 +105,14 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         println!("{}", identity.code.to_str()?);
         return Ok(());
     }
-    let ready: Value = serde_json::from_slice(&std::fs::read(
+    let mut ready: Value = serde_json::from_slice(&std::fs::read(
         args.get(3).ok_or("HOST_READY_JSON is required")?,
     )?)?;
     if ready["peer"].as_str() != Some(identity.code.to_str()?) {
         return Err("host fixture did not authorize this probe identity".into());
     }
     let mode = ViewerMode::direct(identity, ready["invitation"].as_str().ok_or("missing invitation")?)?;
-    let coordinate = |name| -> std::result::Result<u32, Box<dyn std::error::Error>> {
-        ready[name]
-            .as_u64()
-            .filter(|n| *n <= 65535)
-            .map(|n| n as u32)
-            .ok_or_else(|| "invalid target coordinate".into())
-    };
-    let (x, y) = (coordinate("x")?, coordinate("y")?);
+    let targets: [[u16; 2]; 7] = serde_json::from_value(ready["targets"].take())?;
     let probe = Arc::new(Probe::default());
     let viewer = Viewer::new(probe.clone(), mode)?;
     let result = netgo_core::runtime().block_on(async {
@@ -135,10 +128,18 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            let mut expected = Vec::new();
+            let mut batch = Vec::new();
+            for [x, y] in targets {
+                batch.extend([
+                    json!({"type":"move", "x":x, "y":y}),
+                    json!({"type":"button", "button":1, "down":true}),
+                    json!({"type":"button", "button":1, "down":false}),
+                ]);
+                expected.extend(["move", "button", "button"]);
+            }
+            probe.input.push(Value::Array(batch))?;
             probe.input.push(json!([
-                {"type":"move", "x":x, "y":y},
-                {"type":"button", "button":1, "down":true},
-                {"type":"button", "button":1, "down":false},
                 {"type":"key", "code":135, "down":true, "extended":false},
                 {"type":"key", "code":135, "down":false, "extended":false},
                 {"type":"button", "button":2, "down":true},
@@ -149,7 +150,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ]))?;
             let sent = Instant::now();
             let mut released = false;
-            let expected = ["move", "button", "button", "key", "key", "button", "button", "wheel", "text", "key", "key", "key"];
+            expected.extend(["key", "key", "button", "button", "wheel", "text", "key", "key", "key"]);
             loop {
                 {
                     let receipts = probe.receipts.lock().unwrap();

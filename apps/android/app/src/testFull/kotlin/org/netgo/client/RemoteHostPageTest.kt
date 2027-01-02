@@ -107,6 +107,7 @@ class RemoteHostPageTest {
         val (ready, busy, limited, offline) = items
         assertEquals("长期有效", ready.expiryLabel)
         assertEquals(1L, ready.grantRevision)
+        assertTrue(ready.lastSeenLabel != "未知")
         assertTrue(busy.expiryLabel.endsWith("到期"))
         assertTrue(!offline.ready && offline.label.contains("VPN 未连接"))
         assertTrue(ready.ready && ready.label.contains("需本机确认"))
@@ -137,13 +138,7 @@ class RemoteHostPageTest {
         assertEquals("10.0.0.0/24 · TCP · 22, 443", target.resourceTarget(false))
     }
 
-    @Test fun searchUsesEscapedTargetsAndDiscardsPreviousPages() {
-        assertEquals("/netgo/v4/remote?after=cursor-1&q=%E7%94%B2+%26%2B%25", RemoteHostPage.path("cursor-1", " 甲 &+% "))
-        assertEquals("/netgo/v4/remote", RemoteHostPage.path("", "   "))
-        RemoteHostPage.path("", "🏠".repeat(64))
-        for (invalid in listOf("🏠".repeat(65), "x\ny", "a\uD800")) {
-            assertThrows(IllegalStateException::class.java) { RemoteHostPage.path("", invalid) }
-        }
+    @Test fun searchDiscardsPreviousPages() {
         val first = RemoteHostInventory().begin(false)!!
         val changed = first.begin(false, "office")!!
         val page = RemoteHostPage.parse("""{"hosts":[{"id":"a","capabilities":1}],"next_after":"b"}""", "")
@@ -189,7 +184,7 @@ class RemoteHostPageTest {
         val host = RemoteHostPage.parse(minimal, "").merged().single()
         assertTrue(!host.ready && host.label.startsWith("b · 状态未知"))
         assertThrows(IllegalStateException::class.java) { RemoteHostPage.parse(minimal, "?") }
-        val rows = List(51) { """{"id":"b","capabilities":0}""" }.joinToString(",")
+        val rows = List(ClientContract.hostPageSize + 1) { """{"id":"b","capabilities":0}""" }.joinToString(",")
         for (raw in listOf("{", """{"hosts":[],"next_after":"g\n"}""",
                 """{"hosts":[{"id":"b","capabilities":1.0}],"next_after":""}""",
                 """{"hosts":[{"id":"b","capabilities":true}],"next_after":""}""",

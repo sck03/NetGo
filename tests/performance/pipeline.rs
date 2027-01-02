@@ -53,15 +53,11 @@ fn one(queue: &InputQueue) -> Vec<RemoteInput> {
     events
 }
 
-fn input(json_boundary: bool) -> Value {
+fn input(json_boundary: bool, samples: usize) -> Value {
     let queue = InputQueue::default();
-    let mut latency = Vec::with_capacity(INPUT_SAMPLES);
+    let mut latency = Vec::with_capacity(samples);
     let event = json!({"type":"key", "code":65, "extended":false, "down":true});
-    for _ in 0..2_000 {
-        queue.submit(vec![key(true)]).unwrap();
-        black_box(one(&queue));
-    }
-    for _ in 0..INPUT_SAMPLES {
+    for _ in 0..samples {
         let start = Instant::now();
         if json_boundary {
             queue.push(event.clone()).unwrap();
@@ -188,16 +184,43 @@ fn main() {
         eprintln!("Skipping performance measurements in debug mode; use the release example.");
         return;
     }
+    let reverse = std::env::args().any(|arg| arg == "--reverse");
+    let mut order = [false, true];
+    if reverse {
+        order.reverse();
+    }
+    // Warm both paths before either timer starts. On Windows, warming only
+    // the first input path can measure process startup and heap state.
+    for json in [false, true] {
+        black_box(input(json, 2_000));
+    }
+    let inputs = order.map(|json| {
+        let name = if json {
+            "json_input_boundary"
+        } else {
+            "typed_input_queue"
+        };
+        run(name, || input(json, INPUT_SAMPLES))
+    });
+    let recovery = run("input_backpressure_and_recovery", saturation);
+    let frames = order.map(|reuse| {
+        let name = if reuse {
+            "latest_frame_reuse"
+        } else {
+            "latest_frame_handoff"
+        };
+        run(name, || video(reuse))
+    });
     let result = json!({
         "schema":1,
+        "reverse":reverse,
         "kind":"synthetic_production_queue_microbenchmark",
-        "profile":"release (opt-level=s, thin LTO, codegen-units=1, panic=abort)",
+        "profile":"release",
+        "profile_note":"Optimization flags may be overridden at build time. See the recorded build command and Cargo configuration.",
         "os":std::env::consts::OS, "arch":std::env::consts::ARCH,
         "available_parallelism":std::thread::available_parallelism().map(|n| n.get()).ok(),
         "limits":"No socket, OS input injection, codec, color conversion, GPU upload, display presentation, mobile power or end-to-end latency is measured.",
-        "phases":[run("typed_input_queue", || input(false)), run("json_input_boundary", || input(true)),
-            run("input_backpressure_and_recovery", saturation), run("latest_frame_handoff", || video(false)),
-            run("latest_frame_reuse", || video(true))]
+        "phases":[inputs[0], inputs[1], recovery, frames[0], frames[1]]
     });
     println!("{}", serde_json::to_string_pretty(&result).unwrap());
 }

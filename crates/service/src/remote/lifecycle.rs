@@ -194,6 +194,7 @@ impl Service {
                 policy_capabilities: grant.capabilities & host.capabilities,
                 capabilities: request.capabilities,
                 require_consent: host.require_consent,
+                approval: None,
                 created_at: now(),
                 activated_at: zero_time(),
                 closed_at: zero_time(),

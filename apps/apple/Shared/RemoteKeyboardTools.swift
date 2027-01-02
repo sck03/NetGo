@@ -21,8 +21,8 @@ struct RemoteKeyboardTools: View {
                     Menu("鼠标") {
                         Button("右键") { model.clickAtPointer(2) }
                         Button("中键") { model.clickAtPointer(3) }
-                        Button("向上滚动") { submit(model.viewer.input.send(["type": "wheel", "delta": 120])) }
-                        Button("向下滚动") { submit(model.viewer.input.send(["type": "wheel", "delta": -120])) }
+                        Button("向上滚动") { model.scrollAtPointer(120) }
+                        Button("向下滚动") { model.scrollAtPointer(-120) }
                     }
                 }
             }

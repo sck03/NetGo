@@ -106,6 +106,7 @@ struct DeviceDirectory: View {
                     LabeledContent("设备 ID", value: host.id).textSelection(.enabled)
                     if !host.platform.isEmpty { LabeledContent("平台", value: host.platform) }
                     LabeledContent("共享范围", value: host.scopeLabel)
+                    LabeledContent("最后在线", value: host.lastSeenLabel)
                     LabeledContent("授权", value: host.expiration)
                     if let peer = peers.first(where: { $0.id == host.id }) {
                         LabeledContent("路径", value: peer.ip + " · " + peer.pathLabel)

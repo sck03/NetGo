@@ -8,6 +8,10 @@ publish.workspace = true
 [lib]
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = ["android-vpn"]
+android-vpn = []
+
 [dependencies]
 netgo-core.workspace = true
 netgo-domain.workspace = true

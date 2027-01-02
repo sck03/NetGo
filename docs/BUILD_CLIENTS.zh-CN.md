@@ -45,7 +45,7 @@ python3 -B scripts/build-rust.py --target ios --arch arm64
 
 | 平台 | 完整版和独立版 | 资源及注意事项 |
 | --- | --- | --- |
-| Windows | `NetGo.exe`、`NetGoRemote.exe` | 完整版包含 netgo-agent 和 Wintun，两版均包含每用户安装/卸载脚本及 libaom 许可与专利条款 |
+| Windows | `NetGo.exe`、`NetGoRemote.exe` | 完整版包含 netgo-agent 、Wintun 和系统服务安装模块，两版均包含每用户安装/卸载脚本及 libaom 许可与专利条款 |
 | Linux | `netgo-desktop`、`netgo-remote` | 分发桌面启动文件和 SVG。安装菜单时把 `share` 内容放入对应 XDG 数据目录，确保入口命令在 PATH |
 | macOS arm64 | `NetGo.app`、`NetGoRemote.app` | ZIP 名称包含 `macos-arm64`，保留 .app 根目录，Info.plist 引用 Resources/NetGo.icns |
 | Android | full、remote 两种 Release APK | 使用自适应图标和单色图层。仓库构建未配置发行签名，安装前须使用自己的签名 |
@@ -53,6 +53,21 @@ python3 -B scripts/build-rust.py --target ios --arch arm64
 | Web | `apps/ui/dist` | Vite 生产输出，站点导航与浏览器图标使用 NetGo 标识 |
 
 Windows 解压包可以直接运行，也可以在包目录执行 `./install-client.ps1`，安装到当前用户的 `%LOCALAPPDATA%/NetGo` 或 `NetGoRemote` 并创建开始菜单快捷方式。可用 `-Destination` 指定安装目录、`-NoShortcuts` 跳过快捷方式。更新前先从托盘退出程序并停止网络服务，再运行新包脚本。安装脚本不自动开启共享或登录启动；在客户端设置中按需启用。运行安装目录中的 `./uninstall-client.ps1` 只移除安装清单内的程序和对应入口，保留用户数据目录、配置、身份、可信设备和交换文件。
+
+### 可选的 Windows 系统网络服务
+
+仅完整版提供 `network-service.ps1`。需要在系统启动时先准备站点网络代理时，请以拟使用该客户端的管理员账号打开 64 位 PowerShell，在可信完整发行包目录运行下列命令。
+
+```powershell
+./install-client.ps1 -NetworkService
+Get-Service NetGoNetwork
+```
+
+该选项拒绝 `-RemoteOnly` 和自定义 `-Destination`。应用固定安装到 `%ProgramFiles%\NetGo`，目标目录须由安装脚本新建。网络进程以 LocalSystem 身份独立运行，只提供本站点网络所需的本机 IPC。安装账号对程序和控制令牌只有读执行权，管理员和 SYSTEM 管理受保护的 `%ProgramData%\NetGoNetwork\State`。桌面共享、录屏和输入继续在登录用户进程中完成。请重新导入站点资料，按需记住登录。不会导入每用户代理的登录凭据。
+
+升级或移除前，先退出托盘程序。由原安装账号在管理员 PowerShell 运行 `& "$env:ProgramFiles\NetGo\uninstall-client.ps1"`。脚本核对安装目录、账号和服务命令行，停止并注销对应服务，保留网络状态和用户资料。升级时再从新包执行安装。独立远控版无需该步骤。
+
+Android 两种变体分别从 `.cache/toolchain/android-jni/{full,remote}/arm64-v8a` 取库。full 启用 `android-vpn`，remote 使用 `--no-default-features`。打包时检查 APK 内实际 ABI、原生库与 JNI 导出，防止混用。Android 构建不导出桌面 C 接口。
 
 ## 媒体依赖
 
@@ -78,7 +93,7 @@ Windows CI 在上传前运行 `python -B scripts/verify-windows-packages.py --ve
 
 ## 更新跨端契约
 
-修改 Rust 公共模型、权限常量、默认连接权限 `DEFAULT_REMOTE_CAPS`、连接状态样本 `tests/contracts/connection.json`、共享文案或 `assets/i18n/remote-shortcuts.json` 后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、桌面的 `ui/session/shortcuts.rs`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。管理台组合视图由 Rust service 生成模型。客户端 ABI 6 需要输入队列句柄，主机 ABI 7 提供忽略结果。直连地址解析需要本机身份。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。修改公开 C 头文件后另运行 `python -B scripts/native_contracts.py`，更新 SDK 内随 Rust 编译执行的函数签名、字段类型、大小、对齐与偏移断言，包含类型别名的断言由生成器维护。CI 检查生成物，不会代为更新文件。
+修改 Rust 公共模型、权限常量、默认连接权限 `DEFAULT_REMOTE_CAPS`、连接状态样本 `tests/contracts/connection.json`、共享文案或 `assets/i18n/remote-shortcuts.json` 后运行 `python -B scripts/generate-contracts.py`，提交一并生成的 `packages/ui/models.generated.ts`、桌面的 `ui/session/shortcuts.rs`、Android 的 `RemoteMessages.kt` 和 Apple 的 `ClientContract.swift`。管理台组合视图由 Rust service 生成模型。观看端 ABI 7 传入一次性密码指针和长度，无密码传 NULL 和 0。主机 ABI 8 的直连入口借用设备注册表。设备 ABI 2 提供信任编辑和固定密码设置。直连地址解析需要本机身份。新增结构体或字段类型时先扩展生成器的选取范围与类型映射。修改公开 C 头文件后另运行 `python -B scripts/native_contracts.py`，更新 SDK 内随 Rust 编译执行的函数签名、字段类型、大小、对齐与偏移断言，包含类型别名的断言由生成器维护。CI 检查生成物，不会代为更新文件。
 
 ## 定向验证与清理
 
@@ -151,7 +166,7 @@ $probeRoot = '<第一终端打印的 NETGO_INPUT_PROBE_ROOT>'
 cargo run --locked -p netgo-core --example remote-input-probe -- run (Join-Path $probeRoot 'controller') (Join-Path $probeRoot 'host-ready.json')
 ```
 
-两端都应成功。控制端 `controller/controller-result.json` 应含 12 条成功输入回执并收到视频，`native-result.json` 记录的是 Windows 测试窗口的 12 个实际事件。统一释放没有独立回执，窗口在确认 Shift 已松开之后才接受后续 F23。仅有授权或成功回执不足以判断系统已收到输入。
+两端都应成功。控制端 `controller/controller-result.json` 应含 30 条成功输入回执并收到视频，`native-result.json` 核对 7 个物理像素落点以及 Windows 实收的 12 类事件。`expected_pixels` 必须与 `actual_pixels` 完全一致。统一释放没有独立回执，窗口在确认 Shift 已松开之后才接受后续 F23。仅有授权或成功回执不足以判断系统已收到输入。
 
 GPUI 观看窗口在独立 Windows 测试桌面另行验证。加载项目环境后运行 `cargo test --locked -j 1 -p netgo-desktop --bin netgo-desktop -- --ignored --exact ui::loopback::gpui_loopback --nocapture --test-threads=1`。夹具使用本机直连、独立测试身份和仅本次授权，确认首帧有效像素与持续取帧。通过真实窗口的 GPUI 事件分发，逐阶段核对黑边拒绝输入、缩放后坐标、点击、拖动与越界释放、双轴滚轮、A、Tab、Shift+Tab、Ctrl+C、焦点丢失与恢复、中文预编辑不外发、确认文字只发一次及陈旧输入法回调拒绝，并核对被控输入适配器事件顺序和回执。
 

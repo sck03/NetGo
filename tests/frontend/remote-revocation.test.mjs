@@ -63,9 +63,9 @@ test('live pages use global status filters and retire slow results on a scope ch
     assert.equal(ui.after.value,'')
     assert.equal(ui.page.value.sessions[0].id,'pending')
     assert.deepEqual(calls, [
-      '/netgo/v4/admin/remote/sessions?after=&scope=active',
-      '/netgo/v4/admin/remote/sessions?after=h51&scope=active',
-      '/netgo/v4/admin/remote/sessions?after=&scope=pending',
+      '/netgo/v5/admin/remote/sessions?after=&scope=active',
+      '/netgo/v5/admin/remote/sessions?after=h51&scope=active',
+      '/netgo/v5/admin/remote/sessions?after=&scope=pending',
     ])
   } finally { stop() }
 })
@@ -117,7 +117,7 @@ test('inventory polls wait for debounce and do not restart a slow first page', a
     await Promise.resolve()
     pending.resolve({hosts:[{id:'found'}],users:{},sessions:[],next_after:''})
     await poll
-    assert.deepEqual(urls, ['/netgo/v4/admin/remote/inventory?after=old&q=', '/netgo/v4/admin/remote/inventory?after=&q=A%26B'])
+    assert.deepEqual(urls, ['/netgo/v5/admin/remote/inventory?after=old&q=', '/netgo/v5/admin/remote/inventory?after=&q=A%26B'])
     assert.equal(ui.inventory.value.hosts[0].id, 'found')
   } finally { stop() }
 })

@@ -34,21 +34,14 @@ impl Workspace {
     }
 
     pub(super) fn show_main(&self, cx: &mut Context<Self>) {
-        let _ = self.main_window.update(cx, |_, window, _cx| {
-            crate::tray::restore(window);
-            #[cfg(not(windows))]
-            _cx.activate(true);
-        });
+        crate::tray::show(self.main_window, cx);
     }
 
     pub(super) fn sync_tray(&mut self) {
         let copy = self.can_copy_invitation();
+        let active = self.sharing.is_some() || self.recovering();
         if let Some(tray) = &mut self.tray {
-            tray.sync(
-                self.sharing.is_some() || self.recovery_task.is_some(),
-                copy,
-                self.login_startup,
-            );
+            tray.sync(active, copy, self.login_startup);
         }
     }
 

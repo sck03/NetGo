@@ -5,6 +5,9 @@ struct RemoteInputFocusTests {
         var located = true
         func cancelGesture() { holding = false }
         func invalidatePointer() { located = false }
+        func pointerWheel(_ delta: Int) -> [[String: Any]]? {
+            located ? [["type": "move"], ["type": "wheel", "delta": delta]] : nil
+        }
         func pointerClick(_ button: Int) -> [[String: Any]]? {
             located ? [["type": "move"], ["type": "button", "button": button]] : nil
         }
@@ -51,7 +54,10 @@ struct RemoteInputFocusTests {
         events.removeAll()
         precondition(input.click(2))
         precondition(events == ["release", "move", "button"])
+        precondition(input.wheel(120))
+        precondition(events.suffix(3) == ["release", "move", "wheel"])
         input.invalidatePointer()
+        precondition(!input.wheel(120))
         precondition(!input.click(2))
         precondition(events.last == "release")
         transient = nil

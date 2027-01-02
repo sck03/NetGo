@@ -13,7 +13,7 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
     private var button = 1
     private var pressed = false
     private var moved = false
-    private var scrolling = false
+    private var fingers: TwoFingerGesture?
     private var scrollRemainder = CGPoint.zero
     private var cursor = RemotePointer()
     private var trackpad = false
@@ -21,13 +21,13 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
     private var scrollSensitivity: CGFloat = 1
     private var inputEnabled = false
     private var zoom: CGFloat = 1
-    private var pinchStart: CGFloat = 1
     var zoomChanged: ((CGFloat) -> Void)?
     private var offset = CGPoint.zero
     private var layoutSize = CGSize.zero
     private var pictureSize = CGSize.zero
     var viewport: RemoteViewport {
-        RemoteViewport(viewport: bounds.size, picture: viewer?.pictureSize ?? .zero, zoom: zoom, offset: offset)
+        RemoteViewport(viewport: bounds.size, picture: viewer?.pictureSize ?? .zero,
+                       zoom: zoom, offset: offset, pixelScale: contentScaleFactor)
     }
 
     func configure(trackpad: Bool, zoom: CGFloat, input: Bool, pointer: Double, scroll: Double, picture: CGSize) {
@@ -57,7 +57,6 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
         super.init(frame: frame)
         clipsToBounds = true
         isMultipleTouchEnabled = true
-        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:))))
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
         let wheel = UIPanGestureRecognizer(target: self, action: #selector(scroll(_:)))
         wheel.allowedScrollTypesMask = .all
@@ -83,18 +82,29 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
         }
     }
 
-    @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
-        if gesture.state == .began { suspendInput(); pinchStart = zoom }
-        guard gesture.state == .changed, gesture.scale.isFinite else { return }
-        let next = min(4, max(1, pinchStart * gesture.scale))
-        let ratio = next / zoom
-        let focus = gesture.location(in: self)
-        offset.x = focus.x - bounds.midX - (focus.x - bounds.midX - offset.x) * ratio
-        offset.y = focus.y - bounds.midY - (focus.y - bounds.midY - offset.y) * ratio
-        zoom = next
-        offset = viewport.translation
-        setNeedsLayout()
-        zoomChanged?(zoom)
+    private func moveFingers(_ active: [UITouch]) {
+        guard var next = fingers, active.count == 2 else { return }
+        let focus = next.center, span = next.span
+        let mode = next.update(active[0].location(in: self), active[1].location(in: self), zoom: zoom)
+        fingers = next
+        switch mode {
+        case .pending: return
+        case .viewport:
+            invalidatePointer()
+            let scale = min(4, max(1, zoom * next.span / span))
+            let ratio = scale / zoom
+            offset.x = next.center.x - bounds.midX - (focus.x - bounds.midX - offset.x) * ratio
+            offset.y = next.center.y - bounds.midY - (focus.y - bounds.midY - offset.y) * ratio
+            zoom = scale
+            offset = viewport.translation
+            setNeedsLayout()
+            zoomChanged?(zoom)
+        case .scroll:
+            let location = trackpad ? cursor.position : viewport.normalized(next.origin, clamp: false)
+            if let location {
+                wheel(CGPoint(x: next.center.x - focus.x, y: next.center.y - focus.y), at: location)
+            }
+        }
     }
 
     private func liveTouches(_ event: UIEvent?) -> [UITouch] {
@@ -103,11 +113,18 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
 
     func invalidatePointer() { cursor = RemotePointer() }
 
-    func pointerClick(_ button: Int) -> [[String: Any]]? {
+    private var pointerValid: Bool {
         guard window?.windowScene?.activationState == .foregroundActive,
-              layoutSize == bounds.size, let viewer, viewer.input.owns(self),
-              !RemoteViewport.remaps(pictureSize, viewer.pictureSize) else { return nil }
-        return cursor.click(button)
+              layoutSize == bounds.size, let viewer, viewer.input.owns(self) else { return false }
+        return !RemoteViewport.remaps(pictureSize, viewer.pictureSize)
+    }
+
+    func pointerClick(_ button: Int) -> [[String: Any]]? {
+        pointerValid ? cursor.click(button) : nil
+    }
+
+    func pointerWheel(_ delta: Int) -> [[String: Any]]? {
+        pointerValid ? cursor.wheel(delta) : nil
     }
 
     @objc private func suspendInput() {
@@ -122,7 +139,7 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
     func cancelGesture() {
         primary = nil
         cursor.release()
-        scrolling = false
+        fingers = nil
         pressed = false
         moved = false
         scrollRemainder = .zero
@@ -156,12 +173,14 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if liveTouches(event).count > 1 {
+        let active = liveTouches(event)
+        if active.count > 1 {
             releaseInput()
-            scrolling = true
+            guard active.count == 2, viewer?.input.owns(self) == true else { return }
+            fingers = TwoFingerGesture(active[0].location(in: self), active[1].location(in: self))
             return
         }
-        guard acceptsInput, !scrolling, primary == nil, let touch = touches.first else { return }
+        guard acceptsInput, fingers == nil, primary == nil, let touch = touches.first else { return }
         becomeFirstResponder()
         primary = touch
         start = touch.location(in: self)
@@ -172,7 +191,7 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
         if touch.type == .indirectPointer { press() }
         else if !trackpad && takeRightClick?() == true { button = 2 }
         else {
-            let delay = trackpad ? 450 : 130
+            let delay = 450
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, weak touch] in
                 guard let self, let touch, self.acceptsInput, self.primary === touch, !self.moved else { return }
                 self.press()
@@ -181,29 +200,8 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if scrolling {
-            let active = liveTouches(event)
-            guard active.count == 2 else { return }
-            var delta = CGPoint.zero
-            for touch in active where touches.contains(touch) {
-                let point = touch.location(in: self), previous = touch.previousLocation(in: self)
-                delta.x += (point.x - previous.x) / 2
-                delta.y += (point.y - previous.y) / 2
-            }
-            if zoom > 1 {
-                invalidatePointer()
-                offset.x += delta.x
-                offset.y += delta.y
-                offset = viewport.translation
-                setNeedsLayout()
-            } else {
-                let first = active[0].location(in: self), second = active[1].location(in: self)
-                let center = CGPoint(x: (first.x + second.x) / 2, y: (first.y + second.y) / 2)
-                let location: CGPoint? = trackpad ? cursor.position : viewport.normalized(center, clamp: false)
-                if let location {
-                    wheel(delta, at: location)
-                }
-            }
+        if fingers != nil {
+            moveFingers(liveTouches(event))
             return
         }
         guard let touch = primary, touches.contains(touch) else { return }
@@ -222,8 +220,8 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if scrolling {
-            if liveTouches(event).isEmpty { scrolling = false; scrollRemainder = .zero }
+        if fingers != nil {
+            if liveTouches(event).isEmpty { cancelGesture() }
             return
         }
         guard let touch = primary, touches.contains(touch) else { return }
@@ -245,12 +243,13 @@ class RemoteTouchInput: UIView, RemoteGestureOwner {
     override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { suspendInput() } }
 
     @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
-        if primary == nil, gesture.state == .began || gesture.state == .changed {
+        if fingers == nil, primary == nil, gesture.state == .began || gesture.state == .changed {
             absolute(gesture.location(in: self), .move)
         }
     }
 
     @objc private func scroll(_ gesture: UIPanGestureRecognizer) {
+        guard fingers == nil else { gesture.setTranslation(.zero, in: self); return }
         if gesture.state == .began || gesture.state == .changed {
             if let location = viewport.normalized(gesture.location(in: self), clamp: false) {
                 wheel(gesture.translation(in: self), at: location)

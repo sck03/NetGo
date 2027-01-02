@@ -30,6 +30,27 @@ class ClientAssets(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.output = Path(temporary.name)
 
+    def test_apk_verifies_the_flavor_native_boundary(self):
+        full = build['android_exports']('full')
+        remote = build['android_exports']('remote')
+        self.assertTrue(remote < full)
+        self.assertTrue(any(name.endswith('_startNative') for name in remote))
+        self.assertTrue(all(name.startswith('Java_org_netgo_runtime_Client_') for name in full - remote))
+        apk = self.output/'test.apk'
+        with zipfile.ZipFile(apk, 'w') as archive:
+            archive.writestr('lib/arm64-v8a/libnetgo_sdk.so', b'fixture')
+        with patch('subprocess.check_output', return_value='\n'.join(remote)):
+            build['check_android_apk'](apk, 'remote', 'llvm-nm')
+            with self.assertRaisesRegex(ValueError, 'export mismatch'):
+                build['check_android_apk'](apk, 'full', 'llvm-nm')
+        with patch('subprocess.check_output', return_value='\n'.join(full)):
+            with self.assertRaisesRegex(ValueError, 'export mismatch'):
+                build['check_android_apk'](apk, 'remote', 'llvm-nm')
+        with zipfile.ZipFile(apk, 'a') as archive:
+            archive.writestr('lib/x86_64/libnetgo_sdk.so', b'wrong target')
+        with self.assertRaisesRegex(ValueError, 'one arm64'):
+            build['check_android_apk'](apk, 'full', 'llvm-nm')
+
     def test_manifest_matches_rust_and_selected_release(self):
         args = SimpleNamespace(target='windows', arch='amd64', version='0.5.0-rc.2')
         build['manifest'](self.output, args)

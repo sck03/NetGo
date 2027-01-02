@@ -8,6 +8,13 @@ struct RemoteViewport {
     var picture: CGSize
     var zoom: CGFloat
     var offset: CGPoint
+    let pixelScale: CGFloat
+
+    // UIKit reports points, but 65535 represents the final visible pixel.
+    private func span(_ extent: CGFloat) -> CGFloat {
+        let pixel = 1 / max(1, pixelScale)
+        return max(pixel, extent - pixel)
+    }
 
     // A scaler may round each side to an even pixel. Preserve a held drag
     // when the picture maps to the same aspect within that rounding error.
@@ -45,14 +52,42 @@ struct RemoteViewport {
     func normalized(_ point: CGPoint, clamp: Bool) -> CGPoint? {
         let image = centered(imageSize)
         guard !image.isEmpty, point.x.isFinite, point.y.isFinite, clamp || image.contains(point) else { return nil }
-        return CGPoint(x: min(1, max(0, (point.x - image.minX) / image.width)),
-                       y: min(1, max(0, (point.y - image.minY) / image.height)))
+        return CGPoint(x: min(1, max(0, (point.x - image.minX) / span(image.width))),
+                       y: min(1, max(0, (point.y - image.minY) / span(image.height))))
     }
 
     func relative(from position: CGPoint, delta: CGPoint) -> CGPoint {
         let size = imageSize
-        return CGPoint(x: min(1, max(0, position.x + delta.x / max(1, size.width))),
-                       y: min(1, max(0, position.y + delta.y / max(1, size.height))))
+        return CGPoint(x: min(1, max(0, position.x + delta.x / span(size.width))),
+                       y: min(1, max(0, position.y + delta.y / span(size.height))))
+    }
+}
+
+struct TwoFingerGesture {
+    enum Mode { case pending, scroll, viewport }
+    private(set) var mode: Mode = .pending
+    let origin: CGPoint
+    private(set) var center: CGPoint
+    private(set) var span: CGFloat
+
+    init(_ a: CGPoint, _ b: CGPoint) {
+        origin = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        center = origin
+        span = max(1, hypot(a.x - b.x, a.y - b.y))
+    }
+
+    // Preserve all motion while deciding. Once locked, a scroll never also zooms.
+    mutating func update(_ a: CGPoint, _ b: CGPoint, zoom: CGFloat) -> Mode {
+        let next = TwoFingerGesture(a, b)
+        if mode == .pending {
+            if abs(next.span / span - 1) > 0.05 { mode = .viewport }
+            else if hypot(next.center.x - origin.x, next.center.y - origin.y) > 5 {
+                mode = zoom > 1.01 ? .viewport : .scroll
+            } else { return .pending }
+        }
+        span = next.span
+        center = next.center
+        return mode
     }
 }
 
@@ -66,6 +101,13 @@ struct RemotePointer {
 
     func click(_ button: Int) -> [[String: Any]]? {
         last.map { events(at: $0, button: button, action: .click) }
+    }
+
+    func wheel(_ delta: Int) -> [[String: Any]]? {
+        last.map {
+            events(at: $0, button: 1, action: .move) +
+                [["type": "wheel", "delta": min(1200, max(-1200, delta)), "horizontal": false]]
+        }
     }
 
     private func events(at location: CGPoint, button: Int, action: Action) -> [[String: Any]] {

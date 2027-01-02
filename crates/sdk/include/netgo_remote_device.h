@@ -4,10 +4,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_DIRECT_DEVICE_ABI 1u
+#define NG_DIRECT_DEVICE_ABI 2u
 #define NG_DIRECT_DEVICE_SNAPSHOT_SIZE 16384u
 #define NG_DIRECT_DEVICE_MAX_GRANTS 12u
-typedef struct ng_direct_device ng_direct_device;
 typedef struct ng_direct_device_options {
     uint32_t struct_size, abi_version;
     void *context;
@@ -28,12 +27,16 @@ int32_t ng_direct_device_create(const ng_direct_device_options *, ng_direct_devi
 void ng_direct_device_destroy(ng_direct_device *);
 /* Borrowed identity; factories retain it. Never silently replace a corrupt seed. */
 const ng_direct_identity *ng_direct_device_identity(const ng_direct_device *);
-/* Public JSON: host, devices {code: {caps, issued, expires}}, resume, mapping.
- * No private identity material. Snapshot omits expired grants and their resume. */
+/* Public JSON includes host, devices, password_caps, last_access, resume and
+ * mapping. No credential material. Expired grants are removed on snapshot. */
 int32_t ng_direct_device_snapshot(ng_direct_device *, char *, size_t, size_t *);
 int32_t ng_direct_device_permits(ng_direct_device *, const char *, uint32_t, int64_t *expires);
 int32_t ng_direct_device_permits_at(ng_direct_device *, const char *, uint32_t, int64_t now, int64_t *expires);
 int32_t ng_direct_device_remember(ng_direct_device *, const char *, uint32_t, uint32_t days);
+/* Narrow existing capabilities. Zero days keeps expiry, otherwise 1, 7 or 30. */
+int32_t ng_direct_device_edit(ng_direct_device *, const char *, uint32_t, uint32_t days);
+/* Local owner only. Borrowed UTF-8 span, NULL/0/0 disables. Blocking. */
+int32_t ng_direct_device_password(ng_direct_device *, const uint8_t *, size_t, uint32_t);
 int32_t ng_direct_device_revoke(ng_direct_device *, const char *);
 int32_t ng_direct_device_expire(ng_direct_device *); /* 1 changed, 0 unchanged, <0 error */
 int32_t ng_direct_device_expire_at(ng_direct_device *, int64_t now);

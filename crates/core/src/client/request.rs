@@ -32,6 +32,12 @@ pub enum ClientRequest {
     Forget {
         site: String,
     },
+    RemoteInventory {
+        site: String,
+        lease: String,
+        after: String,
+        search: String,
+    },
     RemoteContext {
         site: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +62,8 @@ pub enum ClientRequest {
     },
     NetworkChanged {
         available: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
     },
 }
 
@@ -108,6 +116,7 @@ impl ClientRequest {
                     | "disconnect"
                     | "forget"
                     | "remote_context"
+                    | "remote_inventory"
                     | "remote_command"
                     | "sign_possession"
                     | "network_changed"
@@ -142,12 +151,6 @@ impl ClientRequest {
             trusted,
         }
     }
-    pub fn import_text(profile: impl Into<String>, trusted: bool) -> Self {
-        Self::Import {
-            profile: ProfileInput::Text(profile.into()),
-            trusted,
-        }
-    }
 }
 
 fn control_body<'de, D: Deserializer<'de>>(
@@ -173,7 +176,7 @@ mod tests {
         for body in [json!("{\"caps\":3}"), json!({"caps":3})] {
             let request = ClientRequest::parse(json!({
                 "operation":"remote_command", "site":"s", "method":"POST",
-                "path":"/netgo/v4/remote/sessions", "body":body
+                "path":"/netgo/v5/remote/sessions", "body":body
             }))
             .unwrap();
             assert_eq!(

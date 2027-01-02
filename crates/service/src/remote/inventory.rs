@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 #[derive(Deserialize)]
 struct HostRow {
     host: Host,
-    owner: String,
     leased: u8,
     busy: u8,
     grant: Option<RemoteGrant>,
@@ -44,9 +43,9 @@ impl Service {
                     now_ms: at.timestamp_millis(),
                 },
             )?;
-            let next_after = if rows.len() > 50 {
-                rows.truncate(50);
-                rows[49].host.id.clone()
+            let next_after = if rows.len() > netgo_domain::HOST_PAGE_SIZE {
+                rows.truncate(netgo_domain::HOST_PAGE_SIZE);
+                rows[netgo_domain::HOST_PAGE_SIZE - 1].host.id.clone()
             } else {
                 String::new()
             };
@@ -93,18 +92,10 @@ impl Service {
                     now_ms: at.timestamp_millis(),
                 },
             )?;
-            let users = labels(
-                unit,
-                Kind::User,
-                rows.iter()
-                    .map(|r| r.owner.as_str())
-                    .chain(sessions.iter().map(|r| r.user_id.as_str())),
-            )?;
             Ok(serde_json::to_value(InventoryPage {
                 hosts: summaries(rows),
                 sessions: sessions.into_iter().map(LiveSession::from).collect(),
                 next_after,
-                users,
                 server_unix_ms: now().timestamp_millis(),
             })?)
         })

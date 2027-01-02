@@ -19,6 +19,10 @@ pub fn check_desktop() -> Result<()> {
     require_active(desktop::active())
 }
 
+pub(super) fn input_allowed() -> bool {
+    CGPreflightPostEventAccess()
+}
+
 pub(super) struct Host {
     display: Display,
     quality: u32,
@@ -56,6 +60,9 @@ impl Host {
     }
     pub fn check_active(&self) -> Result<()> {
         check_desktop()?;
+        if !CGPreflightScreenCaptureAccess() {
+            return Err(Error::Unavailable("remote_screen_denied"));
+        }
         if desktop::select(self.display.id).ok() != Some(self.display) {
             Err(Error::Unavailable("remote_display_changed"))
         } else {

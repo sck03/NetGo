@@ -14,6 +14,19 @@ impl Workspace {
             .flatten()
     }
 
+    pub(super) fn recovering(&self) -> bool {
+        self.recovery_task.is_some() || self.recovery.waiting()
+    }
+
+    pub(super) fn wake_recovery(&mut self, cx: &mut Context<Self>) {
+        if self.quitting || self.sharing.is_some() || !self.recovering() || !self.recovery.wake() {
+            return;
+        }
+        self.recovery_note = "正在重新检查登录和共享条件…".into();
+        self.schedule_recovery(Duration::ZERO, cx);
+        cx.notify();
+    }
+
     pub(super) fn cancel_recovery(&mut self) {
         self.recovery.arm(None);
         self.recovery_task = None;
@@ -42,7 +55,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn arm_active_share(&mut self, cx: &App) {
+    pub(super) fn arm_active_share(&mut self, cx: &mut Context<Self>) {
         if self.sharing.is_none() || self.share_settings.display != 0 {
             return;
         }
@@ -61,6 +74,7 @@ impl Workspace {
             }
         });
         self.recovery.arm(saved);
+        self.observe_path(cx);
     }
 
     pub(super) fn restore_sharing(&mut self, resume: bool, cx: &mut Context<Self>) {
@@ -133,7 +147,12 @@ impl Workspace {
         if let Some(delay) = self.recovery.retry(reason) {
             self.recovery_note = format!("{message} · {} 秒后再次检查", delay.as_secs());
             self.schedule_recovery(delay, cx);
+        } else if self.recovery.waiting() {
+            self.recovery_task = None;
+            self.recovery_note = format!("{message} · 等待网络或服务恢复，也可立即重试");
+            self.observe_path(cx);
         } else {
+            self.recovery_task = None;
             self.restored = false;
             self.recovery_note = format!("自动恢复已暂停 · {message}。请检查后手动开启共享。");
             self.show_main(cx);
@@ -146,6 +165,7 @@ impl Workspace {
         let Some(target) = self.recovery.target().cloned() else {
             return;
         };
+        self.observe_path(cx);
         let ticket = self.recovery.ticket();
         let runtime = self.runtime.clone();
         self.recovery_task = Some(cx.spawn(async move |this, cx| {
@@ -202,7 +222,7 @@ impl Workspace {
                 match site.next(&self.site_status) {
                     SiteStep::Login => {
                         self.retry_sharing("sharing_waiting_network", cx);
-                        if self.recovery.target().is_some() {
+                        if self.recovery_task.is_some() {
                             self.restore_site_login(site, cx);
                         }
                         return Ok(());

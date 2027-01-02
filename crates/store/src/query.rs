@@ -6,6 +6,16 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub(super) const INDEXES:&str="
+CREATE INDEX IF NOT EXISTS devices_owner ON devices(owner,id);
+CREATE INDEX IF NOT EXISTS credentials_owner ON credentials(owner,id);
+CREATE INDEX IF NOT EXISTS vpn_leases_owner ON vpn_leases(owner,id);
+CREATE INDEX IF NOT EXISTS remote_grants_owner ON remote_grants(owner,id);
+CREATE INDEX IF NOT EXISTS peers_owner ON peers(owner,id);
+CREATE INDEX IF NOT EXISTS users_expiry ON users(expires_ms);
+CREATE INDEX IF NOT EXISTS credentials_expiry ON credentials(expires_ms);
+CREATE INDEX IF NOT EXISTS vpn_leases_expiry ON vpn_leases(expires_ms);
+CREATE INDEX IF NOT EXISTS remote_sessions_expiry ON remote_sessions(expires_ms);
+CREATE INDEX IF NOT EXISTS operations_expiry ON operations(expires_ms);
 CREATE INDEX IF NOT EXISTS credential_device ON credentials(device_id);
 CREATE INDEX IF NOT EXISTS lease_device ON vpn_leases(device_id,expires_ms);
 CREATE INDEX IF NOT EXISTS client_devices ON devices(owner) WHERE coalesce(json_extract(data,'$.client_type'),'')!='admin';
@@ -17,8 +27,16 @@ CREATE INDEX IF NOT EXISTS live_host_lease ON remote_sessions(json_extract(data,
 CREATE INDEX IF NOT EXISTS operation_owner_expiry ON operations(owner,expires_ms);
 CREATE INDEX IF NOT EXISTS grant_host ON remote_grants(host,id);
 CREATE INDEX IF NOT EXISTS history_cursor ON remote_sessions(replace(json_extract(data,'$.created_at'),'Z','+00:00') DESC,id DESC) WHERE state='closed';
-CREATE INDEX IF NOT EXISTS history_expiry ON remote_sessions(replace(json_extract(data,'$.closed_at'),'Z','+00:00'),id) WHERE state='closed';
-DROP INDEX IF EXISTS remote_history;";
+CREATE INDEX IF NOT EXISTS history_expiry ON remote_sessions(replace(json_extract(data,'$.closed_at'),'Z','+00:00'),id) WHERE state='closed';";
+
+// Avoid optional-parameter OR expressions that prevent an index seek.
+const GRANTS: &str = "SELECT data FROM remote_grants WHERE id>?1 ORDER BY id LIMIT 51";
+const HOST_GRANTS: &str =
+    "SELECT data FROM remote_grants WHERE id>?1 AND host=?2 ORDER BY id LIMIT 51";
+const OWNER_GRANTS: &str =
+    "SELECT data FROM remote_grants WHERE id>?1 AND owner=?2 ORDER BY id LIMIT 51";
+const EXACT_GRANT: &str =
+    "SELECT data FROM remote_grants WHERE id>?1 AND host=?2 AND owner=?3 ORDER BY id LIMIT 51";
 
 // Match the UTC normalization in both partial indexes. Unnormalized timestamps
 // sort a whole second ending in Z after its fractional successors.
@@ -279,7 +297,7 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
             now_ms,
         } => {
             let never = zero_time().timestamp_millis();
-            rows("SELECT json_object('id',h.id,'host',json(h.data),'owner',d.owner,'grant',json(g.data),
+            rows("SELECT json_object('id',h.id,'host',json(h.data),'grant',json(g.data),
                     'busy',EXISTS (SELECT 1 FROM remote_sessions s WHERE s.host=h.id AND s.state!='closed' AND s.expires_ms>?5),
                     'leased',EXISTS (SELECT 1 FROM vpn_leases l WHERE l.device_id=d.id AND l.owner=d.owner
                        AND l.expires_ms>?5 AND json_extract(l.data,'$.peer_id')=json_extract(d.data,'$.peer_id')
@@ -288,7 +306,7 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
                 WHERE h.id>?1 AND (?2 IS NULL OR h.id=?2)
                 AND (?3 IS NULL OR ((g.expires_ms=?4 OR g.expires_ms>?5) AND (json_extract(g.data,'$.capabilities') & ?6)!=0))
                 AND (?7='' OR instr(lower(h.id||' '||json_extract(h.data,'$.name')||' '||json_extract(h.data,'$.platform')),lower(?7))>0)
-                ORDER BY h.id LIMIT 51",params![after,host,owner,never,now_ms,CAP_VIEW,search])
+                ORDER BY h.id LIMIT ?8",params![after,host,owner,never,now_ms,CAP_VIEW,search,netgo_domain::HOST_PAGE_SIZE as i64 + 1])
         }
         Selection::Labels { kind, ids } => {
             let (table, key) = match kind {
@@ -303,10 +321,12 @@ pub(super) fn run(db: &Connection, query: Selection<'_>) -> Result<Vec<Value>> {
         Selection::Resources { ids } => rows(
             "SELECT r.data FROM json_each(?) item JOIN resources r ON r.id=item.value WHERE json_extract(r.data,'$.enabled') ORDER BY item.key",
             params![serde_json::to_string(ids)?]),
-        Selection::Grants { after, host, owner } => rows(
-            "SELECT data FROM remote_grants WHERE id>?1 AND (?2 IS NULL OR host=?2) AND (?3 IS NULL OR owner=?3) ORDER BY id LIMIT 51",
-            params![after, host, owner],
-        ),
+        Selection::Grants { after, host, owner } => match (host, owner) {
+            (Some(host), Some(owner)) => rows(EXACT_GRANT, params![after, host, owner]),
+            (Some(host), None) => rows(HOST_GRANTS, params![after, host]),
+            (None, Some(owner)) => rows(OWNER_GRANTS, params![after, owner]),
+            (None, None) => rows(GRANTS, params![after]),
+        },
         Selection::ActiveCount { owner, now_ms } => rows(
             "SELECT CAST(count(*) AS TEXT) FROM remote_sessions WHERE state!='closed' AND owner=? AND expires_ms>?",
             params![owner, now_ms],
@@ -572,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn history_expiry_seeks_by_time_and_paging_avoids_sorting() {
+    fn grant_and_history_queries_seek_without_temporary_sorts() {
         let db = Sqlite::open(&crate::tests::path("history-index")).unwrap();
         let connection = db.connection.lock().unwrap();
         let plan = |query: &str, args: &[&str]| {
@@ -587,6 +607,18 @@ mod tests {
                 .unwrap()
                 .join("\n")
         };
+        for (query, args, index) in [
+            (GRANTS, &["cursor"][..], "id>?"),
+            (HOST_GRANTS, &["cursor", "h"][..], "grant_host"),
+            (OWNER_GRANTS, &["cursor", "u"][..], "remote_grants_owner"),
+            (EXACT_GRANT, &["cursor", "h", "u"][..], "grant_binding"),
+        ] {
+            let grant = plan(query, args);
+            assert!(
+                grant.contains("SEARCH") && grant.contains(index) && !grant.contains("TEMP B-TREE"),
+                "{query}: {grant}"
+            );
+        }
         let expiry = plan(OLD_HISTORY, &["2025-02-02T00:00:00+00:00"]);
         assert!(
             expiry.contains("SEARCH") && expiry.contains("history_expiry"),
@@ -615,6 +647,12 @@ mod tests {
             assert_eq!(hosts.len(),51);
             assert_eq!(hosts[1]["id"],"h02");
             assert_eq!(unit.select(Selection::Grants{after:"h49",host:None,owner:Some("u")})?.len(),2);
+            let grants = |after,host,owner| unit.select(Selection::Grants{after,host,owner});
+            assert_eq!(grants("",None,None)?.len(),51);
+            assert_eq!(grants("",Some("h51"),None)?.len(),1);
+            assert_eq!(grants("h50",Some("h51"),Some("u"))?[0]["host_id"],"h51");
+            assert!(grants("h51",Some("h51"),None)?.is_empty());
+            assert!(grants("",Some("h51"),Some("other"))?.is_empty());
             for (id,host,state,generation) in [("a","h00","active",1),("b","h51","issued",2),("c","h00","closed",8),("d","h00","closed",9)]{
                 unit.put(Kind::Remote,id,&json!({"id":id,"host_id":host,"controller_id":"h00","user_id":"u","state":state,"generation":generation,
                     "expires_at":"2030-01-01T00:00:00Z","closed_at":"2025-02-02T00:00:00Z","created_at":"2025-02-01T00:00:00Z"}))?;

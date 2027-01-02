@@ -17,7 +17,7 @@ pub use inputs::*;
 
 pub struct IdentityHandle(pub Arc<Identity>);
 pub struct DeviceHandle {
-    device: Device,
+    device: Arc<Device>,
     identity: IdentityHandle,
 }
 pub struct ViewerHandle(pub Arc<Viewer>);
@@ -125,19 +125,27 @@ pub unsafe extern "C" fn ng_remote_client_create(
 }
 /// # Safety
 /// As for [`ng_remote_client_create`]. Keep `identity` live and `invitation`
-/// NUL-terminated until this call returns.
+/// NUL-terminated until this call returns. Supply a readable UTF-8 password
+/// span for this call only, or null and zero for manual / trusted admission.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_direct_client_create(
     options: *const ClientOptions,
     identity: *const IdentityHandle,
     invitation: *const c_char,
+    password: *const u8,
+    length: usize,
     out: *mut *mut ViewerHandle,
 ) -> i32 {
     let create = || -> Result<Arc<Viewer>> {
         let options = unsafe { client_options(options) }?;
         let identity = unsafe { identity.as_ref() }.ok_or(Error::Invalid("invalid_identity"))?;
         let mode = ViewerMode::direct(identity.0.clone(), &unsafe { string(invitation) }?)?;
-        Viewer::new(unsafe { options.adapter() }?, mode)
+        let secret = if password.is_null() && length == 0 {
+            &[][..]
+        } else {
+            unsafe { bytes(password, length) }?
+        };
+        Viewer::with_access(unsafe { options.adapter() }?, mode, secret)
     };
     unsafe { create_handle(out, || create().map(ViewerHandle)) }
 }
@@ -207,12 +215,12 @@ pub unsafe extern "C" fn ng_remote_host_create(
     unsafe { create_handle(out, || create().map(HostHandle)) }
 }
 /// # Safety
-/// As for [`ng_remote_host_create`]. Borrow a live identity and NUL-terminated
-/// address during creation.
+/// As for [`ng_remote_host_create`]. The device and its store callbacks must
+/// remain valid until all direct hosts using it have stopped and been destroyed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ng_direct_host_create(
     options: *const HostOptions,
-    identity: *const IdentityHandle,
+    device: *const DeviceHandle,
     address: *const c_char,
     port: u16,
     out: *mut *mut HostHandle,
@@ -222,7 +230,7 @@ pub unsafe extern "C" fn ng_direct_host_create(
         if options.unattended != 0 {
             return Err(Error::Invalid("direct_requires_local_grant"));
         }
-        let identity = unsafe { identity.as_ref() }.ok_or(Error::Invalid("invalid_identity"))?;
+        let device = unsafe { device.as_ref() }.ok_or(Error::Invalid("invalid_device_handle"))?;
         let ip = unsafe { string(address) }?
             .parse()
             .map_err(|_| Error::Invalid("invalid_direct_address"))?;
@@ -230,9 +238,9 @@ pub unsafe extern "C" fn ng_direct_host_create(
             return Err(Error::Invalid("invalid_direct_port"));
         }
         Host::new(
-            unsafe { options.adapter() }?,
+            unsafe { options.with_registry(Some(device.device.clone())) }?,
             HostMode::Direct {
-                identity: identity.0.clone(),
+                identity: device.device.identity.clone(),
                 endpoint: std::net::SocketAddr::new(ip, port),
             },
             unsafe { string(options.exchange_directory) }?,

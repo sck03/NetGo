@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_HOST_ABI 7u
+#define NG_REMOTE_HOST_ABI 8u
 enum { NG_REMOTE_INPUT_APPLIED = 0, NG_REMOTE_INPUT_UNSUPPORTED = 1,
        NG_REMOTE_INPUT_PENDING = 2, NG_REMOTE_INPUT_INTERRUPTED = 3, NG_REMOTE_INPUT_IGNORED = 4 };
 typedef struct ng_remote_host ng_remote_host;

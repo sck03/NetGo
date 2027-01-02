@@ -252,6 +252,27 @@ impl Client {
         }
         result
     }
+    /// Drop login-session state on OS logoff or user switching. A previously
+    /// requested disconnect remains a stop marker for automatic sharing.
+    #[cfg(windows)]
+    pub(crate) async fn end_login_session(&self) -> Result<()> {
+        let was_active = !matches!(
+            self.status.borrow().state.as_str(),
+            "disconnecting" | "disconnected" | "failed"
+        );
+        self.cancel();
+        self.disconnect().await?;
+        self.status.send_modify(|status| {
+            status.user_name.clear();
+            status.internet = false;
+            if was_active {
+                status.site_id.clear();
+                status.error.clear();
+            }
+        });
+        Ok(())
+    }
+
     pub async fn disconnect(&self) -> Result<()> {
         let _operation = self.operation.lock().await;
         let generation = self
@@ -462,7 +483,7 @@ impl Client {
         }
         let starting = matches!(
             (method, path),
-            ("POST", "/netgo/v4/remote/sessions") | ("PUT", "/netgo/v4/remote/host")
+            ("POST", "/netgo/v5/remote/sessions") | ("PUT", "/netgo/v5/remote/host")
         );
         let (connection, _) = self
             .remote_snapshot(site, generation, starting, |_| ())
@@ -504,10 +525,11 @@ impl Client {
             status.remote_active = false;
         });
     }
-    pub async fn network_changed(&self, available: bool) {
+    async fn network_changed(&self, available: bool, generation: Option<u64>) {
         let connection = self.connection.lock().await.clone();
         if let Some(connection) = connection {
-            if *connection.stop.borrow() {
+            if *connection.stop.borrow() || generation.is_some_and(|id| id != connection.generation)
+            {
                 return;
             }
             self.update(
@@ -516,8 +538,16 @@ impl Client {
                 if available { "" } else { "network_unavailable" },
             );
             connection.transport.reset().await;
+            // A reset may yield while a new lease replaces the previous one.
+            let active = self.connection.lock().await;
+            if active
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &connection))
+                && !*connection.stop.borrow()
+            {
+                let _ = self.path_changes.send(available);
+            }
         }
-        let _ = self.path_changes.send(available);
     }
     pub async fn execute(self: &Arc<Self>, request: Value) -> Result<Value> {
         self.execute_request(ClientRequest::parse(request)?).await
@@ -562,6 +592,29 @@ impl Client {
                 Ok(json!({"forgotten":true}))
             }
 
+            ClientRequest::RemoteInventory {
+                site,
+                lease,
+                after,
+                search,
+            } => {
+                let path = netgo_domain::RemoteHostPage::request_path(&after, &search)?;
+                let (current, matches) = self
+                    .remote_snapshot(&site, None, true, |live| live.id == lease)
+                    .await?;
+                if !matches {
+                    return Err(Error::Unavailable("remote_site_disconnected"));
+                }
+                let generation = Some(current.generation);
+                let data = self
+                    .remote_command(&site, generation, "GET", &path, None, "")
+                    .await?;
+                self.remote_snapshot(&site, generation, true, |_| ())
+                    .await?;
+                Ok(serde_json::to_value(
+                    netgo_domain::RemoteHostPage::checked(data, &after)?,
+                )?)
+            }
             ClientRequest::RemoteContext { site, generation } => {
                 self.remote_context(&site, generation).await
             }
@@ -583,8 +636,11 @@ impl Client {
             } => Ok(
                 json!({"signature":crypto::encode(&self.sign_possession(&site,generation,&crypto::decode(&message)?).await?)}),
             ),
-            ClientRequest::NetworkChanged { available } => {
-                self.network_changed(available).await;
+            ClientRequest::NetworkChanged {
+                available,
+                generation,
+            } => {
+                self.network_changed(available, generation).await;
                 Ok(json!({"notified":true}))
             }
         }
@@ -598,6 +654,28 @@ fn cleanup_test_client() -> Arc<Client> {
         .join(crypto::id());
     let vault = Arc::new(crate::vault::NativeVault::new(root.clone()));
     Client::new(root, vault, Arc::new(crate::network::NativeTun)).unwrap()
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn changing_login_sessions_preserves_explicit_disconnects_only() {
+    let client = cleanup_test_client();
+    for (state, expected) in [
+        ("connected", ""),
+        ("disconnecting", "home"),
+        ("disconnected", "home"),
+    ] {
+        client.status.send_modify(|s| {
+            s.state = state.into();
+            s.site_id = "home".into();
+            s.user_name = "fixture".into();
+        });
+        client.end_login_session().await.unwrap();
+        let status = client.status();
+        assert_eq!(status.state, "disconnected");
+        assert!(status.user_name.is_empty());
+        assert_eq!(status.site_id, expected);
+    }
 }
 
 #[tokio::test]

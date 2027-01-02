@@ -99,7 +99,7 @@ mod tests {
     fn options() -> DeviceOptions {
         DeviceOptions {
             struct_size: std::mem::size_of::<DeviceOptions>() as u32,
-            abi_version: 1,
+            abi_version: crate::remote::callbacks::DEVICE_ABI,
             context: std::ptr::null_mut(),
             read: Some(oversized),
             write: Some(write),

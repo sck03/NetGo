@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.update
 /** Owns only inventory work. Cancelling a search never disconnects the VPN or an existing viewer. */
 internal class HostDirectory(
     private val scope: CoroutineScope,
-    private val fetch: (String, () -> Boolean) -> String
+    private val fetch: (RemoteHostInventory.Query, () -> Boolean) -> String
 ) {
     private val state = MutableStateFlow(RemoteHostInventory())
     val inventory = state.asStateFlow()
@@ -36,8 +36,7 @@ internal class HostDirectory(
         task = scope.launch {
             try {
                 if (search != null) delay(250)
-                val path = RemoteHostPage.path(request.after, request.search)
-                val raw = fetch(path) { isActive && state.value.pending === request }
+                val raw = fetch(request) { isActive && state.value.pending === request }
                 ensureActive()
                 val page = RemoteHostPage.parse(raw, request.after)
                 state.update { it.finish(request, page) }

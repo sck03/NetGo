@@ -26,6 +26,10 @@ impl netgo_core::remote::device::DeviceStore for DeviceStore {
 impl Runtime {
     pub fn start_network(&self) -> Result<()> {
         let agent = self.network_agent()?;
+        #[cfg(windows)]
+        if agent.managed() {
+            return netgo_core::rpc::system::start();
+        }
         let executable = std::env::current_exe()?
             .parent()
             .ok_or(Error::Invalid("invalid_application_path"))?

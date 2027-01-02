@@ -162,9 +162,11 @@ async fn apply(
             && crate::clock::millis() < expires
     });
     let events = &batch.packet.events;
+    let mut group = None;
+    let mut next_group = 0;
     let mut receipts = Vec::with_capacity(events.len());
     let mut failure = None;
-    for event in events {
+    for (index, event) in events.iter().enumerate() {
         if let Some(code) = failure {
             let mut receipt = input::receipt(event, Some(code));
             receipt["skipped"] = true.into();
@@ -174,20 +176,44 @@ async fn apply(
             receipts.push(receipt);
             continue;
         }
+        // Text yields between slices. Group the contiguous keys and pointer
+        // actions on either side without crossing that scheduling boundary.
+        if index == next_group {
+            let count = events[index..]
+                .iter()
+                .take_while(|event| !matches!(event, RemoteInput::Text { .. }))
+                .count();
+            next_group = index + count.max(1);
+            group = (count > 1 && allowed()).then(|| {
+                tokio::task::block_in_place(|| {
+                    options.apply_group(&events[index..next_group], allowed.clone())
+                })
+                .into_iter()
+            });
+        }
         let mut started = false;
         let mut ignored = false;
         let error = loop {
-            if !allowed() {
+            let result = if let Some(group) = &mut group {
+                // The media owner already checked each event. Cancellation
+                // after injection must not rewrite an earlier receipt.
+                group.next().unwrap_or(Err(Error::Protocol))
+            } else if allowed() {
+                started = true;
+                tokio::task::block_in_place(|| options.apply(event, allowed.clone()))
+            } else {
                 break Some("remote_input_interrupted");
-            }
-            started = true;
-            match tokio::task::block_in_place(|| options.apply(event, allowed.clone())) {
+            };
+            match result {
                 Ok(InputOutcome::Applied) => break None,
                 Ok(InputOutcome::Ignored) => {
                     ignored = true;
                     break None;
                 }
-                Ok(InputOutcome::Pending) => tokio::time::sleep(Duration::from_millis(2)).await,
+                Ok(InputOutcome::Pending) if group.is_none() => {
+                    tokio::time::sleep(Duration::from_millis(2)).await
+                }
+                Ok(InputOutcome::Pending) => break Some("remote_input_interrupted"),
                 Err(Error::Unavailable(
                     code @ ("remote_input_unsupported"
                     | "remote_input_denied"
@@ -249,6 +275,7 @@ mod tests {
         released: AtomicU32,
         input_error: Option<&'static str>,
         attempts: AtomicU32,
+        groups: AtomicU32,
     }
     impl Endpoint for SlowInput {
         fn capabilities(&self) -> u32 {
@@ -289,7 +316,7 @@ mod tests {
             if let Some(code) = self.input_error {
                 return Err(Error::Unavailable(code));
             }
-            if matches!(event, RemoteInput::Text { .. }) {
+            if matches!(event, RemoteInput::Text { text, .. } if text.as_ref() == "slow") {
                 self.started.notify_one();
                 return Ok(InputOutcome::Pending);
             }
@@ -301,12 +328,56 @@ mod tests {
             }
             Ok(InputOutcome::Applied)
         }
+        fn apply_group(
+            &self,
+            events: &[RemoteInput],
+            allowed: Allowed,
+        ) -> Vec<Result<InputOutcome>> {
+            self.groups.fetch_add(1, Ordering::Relaxed);
+            netgo_domain::input::apply_group(events, &*allowed, |event| {
+                self.apply(event, allowed.clone())
+            })
+        }
         fn release(&self) -> Result<()> {
             self.released.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
         fn clipboard(&self, _: Option<&str>, _: Allowed) -> Result<String> {
             Err(Error::Protocol)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mixed_input_groups_keep_text_and_receipts_in_order() {
+        let options = SlowInput::default();
+        let gate = Gate::new(CancellationToken::new());
+        gate.set(CAP_VIEW | CAP_INPUT, u64::MAX);
+        let events = json!([
+            {"type":"move", "x":5, "y":4},
+            {"type":"button", "button":1,"down":true},
+            {"type":"button", "button":1,"down":false},
+            {"type":"text", "id":7, "text":"文字"},
+            {"type":"key","code":13,"down":true},
+            {"type":"key","code":13,"down":false}
+        ]);
+        let batch = Batch {
+            packet: packet(1, events.clone()),
+            generation: 0,
+        };
+        let result = apply(&options, &gate, batch, Arc::new(AtomicU64::new(0))).await;
+        assert_eq!(options.groups.load(Ordering::Relaxed), 2);
+        assert_eq!(result.as_array().unwrap().len(), 6);
+        assert_eq!(result[3]["id"], 7);
+        assert_eq!(result[3]["processed"], 2);
+        assert_eq!(options.attempts.load(Ordering::Relaxed), 6);
+        for (got, expected) in options
+            .applied
+            .lock()
+            .unwrap()
+            .iter()
+            .zip(events.as_array().unwrap())
+        {
+            assert_eq!(got["type"], expected["type"]);
         }
     }
 

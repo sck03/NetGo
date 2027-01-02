@@ -21,7 +21,7 @@ COMMON_FILES = {
     'install-client.ps1', 'uninstall-client.ps1',
 }
 FULL_FILES = {
-    'NetGo.exe', 'netgo-agent.exe', 'wintun.dll',
+    'NetGo.exe', 'netgo-agent.exe', 'wintun.dll', 'network-service.ps1',
     'WINTUN-LICENSE.txt', 'WINTUN-README.md',
 }
 

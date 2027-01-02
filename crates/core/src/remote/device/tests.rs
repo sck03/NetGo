@@ -171,3 +171,165 @@ fn trusted_peers_revoke_and_expire_independently() {
     assert!(!storage.startup.load(Ordering::SeqCst));
     assert!(device.snapshot().unwrap().resume.is_empty());
 }
+
+#[test]
+fn a_missing_registry_is_fresh_but_unsupported_saved_records_are_rejected() {
+    assert_eq!(State::load(None).unwrap().version, STATE_VERSION);
+    for version in [None, Some(0), Some(3), Some(999)] {
+        let mut stored = serde_json::to_value(State::default()).unwrap();
+        if let Some(version) = version {
+            stored["version"] = version.into();
+        } else {
+            stored.as_object_mut().unwrap().remove("version");
+        }
+        assert!(matches!(
+            State::load(Some(serde_json::to_vec(&stored).unwrap())),
+            Err(Error::Invalid("direct_grants_incompatible"))
+        ));
+    }
+}
+
+#[test]
+fn corrupt_authorizations_do_not_replace_valid_installation_data() {
+    let peer = crypto::encode(&[18; 32]);
+    let empty = State::load(None).unwrap();
+    let mut saved = serde_json::to_value(&empty).unwrap();
+    let bad = |v: &serde_json::Value| {
+        assert!(matches!(
+            State::load(Some(serde_json::to_vec(v).unwrap())),
+            Err(Error::Invalid("direct_grants_incompatible"))
+        ));
+    };
+    saved["resume"] = AUTO_ADDRESS.into();
+    saved["mapping"] = "192.0.2.1@29991".into();
+    bad(&saved);
+    saved["mapping"] = "".into();
+    saved["resume"] = "0.0.0.0".into();
+    bad(&saved);
+    saved["resume"] = "".into();
+    saved["devices"][&peer] = serde_json::json!({"issued":10, "expires":40, "caps":1});
+    bad(&saved);
+    saved["devices"] = serde_json::json!({});
+    saved["password"] = serde_json::json!({"caps":1, "verifier":"$argon2id"});
+    bad(&saved);
+    saved["password"] = serde_json::Value::Null;
+    saved["last_access"] = serde_json::json!({"peer":peer, "approval":"manual","caps":0,"at":100});
+    bad(&saved);
+
+    struct MissingIdentity(Vec<u8>);
+    impl DeviceStore for MissingIdentity {
+        fn read(&self, key: &str) -> Result<Option<Vec<u8>>> {
+            Ok((key == "devices").then(|| self.0.clone()))
+        }
+        fn write(&self, _: &str, _: &[u8]) -> Result<()> {
+            panic!("must not replace a missing identity")
+        }
+    }
+    let store = MissingIdentity(serde_json::to_vec(&empty).unwrap());
+    assert!(matches!(
+        Device::new(Arc::new(store)),
+        Err(Error::Invalid("direct_identity_corrupt"))
+    ));
+}
+
+#[test]
+fn narrowing_keeps_the_deadline_and_renewal_cannot_restore_revoked_permissions() {
+    let device = Device::new(Arc::new(Storage::default())).unwrap();
+    let peer = crypto::encode(&[2; 32]);
+    let expires = device.remember(&peer, 3, 7).unwrap();
+    let stop = Arc::new(CancellationToken::new());
+    device.track_grant(&peer, 3, expires, &stop).unwrap();
+    device.edit_grant(&peer, 1, None).unwrap();
+    assert!(stop.is_cancelled());
+    assert_eq!(
+        device.permits(&peer, 1, now().timestamp()).unwrap(),
+        Some(expires)
+    );
+    assert!(device.edit_grant(&peer, 3, Some(30)).is_err());
+    assert!(device.edit_grant(&peer, 1, Some(2)).is_err());
+    device.edit_grant(&peer, 1, Some(30)).unwrap();
+    assert!(device.snapshot().unwrap().devices[&peer].expires > expires);
+    device.revoke(&peer).unwrap();
+    assert!(device.edit_grant(&peer, 1, Some(30)).is_err());
+}
+
+#[test]
+fn password_only_resume_verification_and_revocation_are_atomic() {
+    let storage = Arc::new(Storage::default());
+    let device = Device::new(storage.clone()).unwrap();
+    let password = "this is a local test only";
+    for weak in [
+        "短密码",
+        "aaaaaaaaaaaa",
+        " leading space",
+        "a long\npassword",
+    ] {
+        assert!(validate_access_password(weak).is_err());
+    }
+    device.set_access_password(password, 1).unwrap();
+    device.resume(AUTO_ADDRESS, "").unwrap();
+    let snapshot = device.snapshot().unwrap();
+    assert!(snapshot.devices.is_empty());
+    assert_eq!(snapshot.password_caps, Some(1));
+    assert!(crate::remote::recovery::Target::saved(&snapshot, None).is_some());
+    let stored = storage.bytes.lock().unwrap().clone();
+    assert!(!String::from_utf8_lossy(&stored).contains(password));
+    assert!(!serde_json::to_string(&snapshot).unwrap().contains("argon2"));
+    let loaded = State::load(Some(stored)).unwrap();
+    assert!(loaded.unattended());
+    *device.state.lock().unwrap() = loaded;
+    let stop = Arc::new(CancellationToken::new());
+    assert_eq!(
+        device
+            .admit_password(password.as_bytes(), 3, &stop)
+            .unwrap(),
+        1
+    );
+    let peer = crypto::encode(&[9; 32]);
+    device.remember(&peer, 1, 1).unwrap();
+    device.revoke(&peer).unwrap();
+    assert!(!stop.is_cancelled());
+    storage.fail_write.store(true, Ordering::SeqCst);
+    assert!(device.disable_access_password().is_err());
+    assert!(storage.startup.load(Ordering::SeqCst));
+    assert!(!stop.is_cancelled());
+    storage.fail_write.store(false, Ordering::SeqCst);
+    device
+        .set_access_password("changed local test only", 3)
+        .unwrap();
+    assert!(stop.is_cancelled());
+    let other = Arc::new(CancellationToken::new());
+    assert!(matches!(
+        device.admit_password(password.as_bytes(), 3, &other),
+        Err(Error::Unavailable("remote_password_failed"))
+    ));
+    assert!(matches!(
+        device.admit_password(password.as_bytes(), 3, &other),
+        Err(Error::Unavailable("remote_password_limited"))
+    ));
+    device.disable_access_password().unwrap();
+    assert!(!storage.startup.load(Ordering::SeqCst));
+    assert!(device.snapshot().unwrap().resume.is_empty());
+}
+
+#[test]
+fn a_full_registry_with_password_and_last_access_fits_the_windows_vault() {
+    let storage = Arc::new(Storage::default());
+    let device = Device::new(storage.clone()).unwrap();
+    device
+        .set_access_password("this is a local test only", 63)
+        .unwrap();
+    for index in 0..MAX_TRUSTED {
+        device
+            .remember(&crypto::encode(&[index as u8 + 1; 32]), 63, 30)
+            .unwrap();
+    }
+    assert!(device.remember(&crypto::encode(&[99; 32]), 63, 30).is_err());
+    device
+        .resume("2001:db8:1:2:3:4:5:6", "2001:db8:1:2:3:4:5:7@29991")
+        .unwrap();
+    device
+        .record_access(crypto::encode(&[3; 32]), DirectApproval::Password, 63)
+        .unwrap();
+    assert!(storage.bytes.lock().unwrap().len() <= 2560);
+}

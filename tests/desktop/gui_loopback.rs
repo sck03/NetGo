@@ -242,7 +242,7 @@ fn gpui_loopback() {
     }
     let (sink, received) = std::sync::mpsc::sync_channel(64);
     host.context.input_sink.set(sink).unwrap();
-    let viewer = runtime.view(&invitation, None, REQUEST).unwrap();
+    let viewer = runtime.view(&invitation, None, REQUEST, &[]).unwrap();
     loop {
         let state = host.context.state.borrow().clone();
         if let Some((id, code, caps, _)) = state.consent

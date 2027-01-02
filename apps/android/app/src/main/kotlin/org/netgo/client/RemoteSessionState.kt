@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 
@@ -19,12 +20,16 @@ internal enum class RemotePhase { CONNECTING, CONNECTED, ENDED, FAILED }
 // downloads belong to the application store, independently of the viewer.
 internal class RemoteSessionState(
     val context: Context, val site: String, val host: String,
-    val requested: Int, private val control: SiteControl? = null, platform: String = ""
+    val requested: Int, private val control: SiteControl? = null, platform: String = "",
+    private var password: ByteArray = byteArrayOf()
 ) : AutoCloseable {
+    val usedPassword = password.isNotEmpty()
+    fun retryDraft() = DirectRequest(host, retryPermissions, keyboardPlatform)
     val direct get() = control == null
     private var retryPermissions = requested
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    val textInput = RemoteTextInput(scope)
+    val viewerMessage = MutableStateFlow("")
+    val textInput = RemoteTextInput(scope, viewerMessage)
     var keyboardPlatform by mutableStateOf(RemotePlatform.fromName(platform))
     var remote by mutableStateOf<NativeRemote?>(null)
         private set
@@ -37,6 +42,8 @@ internal class RemoteSessionState(
     var hasFrame by mutableStateOf(false)
         private set
     var inputConfirmed by mutableStateOf(false)
+        private set
+    var inputFailure by mutableStateOf("")
         private set
     private var targetDisplay by mutableStateOf<Long?>(null)
     val switching get() = targetDisplay != null
@@ -52,6 +59,11 @@ internal class RemoteSessionState(
     fun clickAtPointer(button: Int) {
         if (currentOwner?.clickFromTools(button) != true) {
             viewerMessage.value = "点击未发送，请先在画面上移动指针或轻点定位"
+        }
+    }
+    fun scrollAtPointer(delta: Int) {
+        if (currentOwner?.scrollFromTools(delta) != true) {
+            viewerMessage.value = "滚动未发送，请先在画面上移动指针或轻点定位"
         }
     }
     fun toggleSound() {
@@ -101,7 +113,7 @@ internal class RemoteSessionState(
         private set
     private var closed = false
     private var stoppedReason: String? = null
-    val transfers = RemoteTransfers(context, scope) { action, file, name ->
+    val transfers = RemoteTransfers(context, scope, viewerMessage) { action, file, name ->
         !closed && remote?.command(JSONObject().put("action", action)
             .put("name", name).put("path", file.absolutePath)) == true
     }
@@ -112,7 +124,7 @@ internal class RemoteSessionState(
         val output = texture ?: available.also { texture = it }
         if (!started && !closed && !finished) {
             started = true
-            val session = NativeRemote(site, host, Surface(output), control, requested)
+            val session = NativeRemote(site, host, Surface(output), control, requested, viewerMessage)
             remote = session
             session.connecting = { if (remote === session && !finished) connectionMessage = it }
             session.videoSizeChanged = { videoRatio = it }
@@ -130,11 +142,14 @@ internal class RemoteSessionState(
             session.capabilitiesChanged = {
                 if (it and ClientContract.view != 0) retryPermissions = retryPermissions and it
                 if (it != 0) phase = RemotePhase.CONNECTED
+                val lostInput = capabilities and ClientContract.input != 0 && it and ClientContract.view != 0
                 capabilities = it
                 transfers.permissions(it)
                 if (it and ClientContract.download == 0) { files = emptyList(); nextAfter = ""; listing = false }
                 if (it and ClientContract.input == 0) {
                     inputConfirmed = false
+                    inputFailure = ""
+                    if (lostInput) viewerMessage.value = remoteAccessMessage("remote_input_revoked")
                     currentOwner?.invalidatePointer()
                     rightClickPending = false
                     textInput.interrupt()
@@ -146,7 +161,10 @@ internal class RemoteSessionState(
             }
             session.event = ::receive
             session.finished = ::finish
-            session.start()
+            try { session.start(password) } finally {
+                password.fill(0)
+                password = byteArrayOf()
+            }
         }
         remote?.presenting = foreground
         return output
@@ -207,14 +225,18 @@ internal class RemoteSessionState(
             videoStats = value.optString("summary") + if (recoveries > 0) " · 解码恢复 $recoveries 次" else ""
             return
         }
+        if (value.optString("action") == "session.input") {
+            if (capabilities and ClientContract.input == 0) return
+            val feedback = value.optJSONObject("feedback") ?: return
+            val failures = feedback.optJSONObject("failures") ?: return
+            inputConfirmed = feedback.optBoolean("confirmed")
+            inputFailure = failures.keys().asSequence().sorted().joinToString(" · ") { key ->
+                remoteAccessMessage("input_kind_$key") + " " + remoteAccessMessage(failures.optString(key))
+            }
+            return
+        }
         if (value.optString("action") == "input") {
-            val type = value.optString("type")
-            if (!inputConfirmed && capabilities and ClientContract.input != 0 && type != "release" &&
-                value.optBoolean("done") && !value.has("error") && !value.optBoolean("ignored") && !value.optBoolean("skipped")
-            ) inputConfirmed = true
-            if (type == "text" && value.has("id")) textInput.receive(value)
-            else if (value.has("error") && !value.optBoolean("skipped"))
-                viewerMessage.value = remoteAccessMessage(value.getString("error"))
+            if (value.optString("type") == "text" && value.has("id")) textInput.receive(value)
             return
         }
         if (value.optString("action") == "session.configure" && value.has("error")) {
@@ -307,6 +329,7 @@ internal class RemoteSessionState(
 
     override fun close() {
         if (closed) return
+        password.fill(0)
         closed = true
         releaseInput()
         transfers.permissions(0)

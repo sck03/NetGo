@@ -31,7 +31,8 @@ foreach($taskRelative in ($taskTargets|Sort-Object -Unique)){
     # Never accept an arbitrary directory supplied under dist.
     $taskRelease=$taskNormalized -cmatch '^dist/NetGo(?:Remote)?-[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.-]+)?(?:[+][0-9A-Za-z.-]+)?-(?:windows|linux-client|linux-server|vps|macos)-(?:amd64|arm64|x86_64)(?:[.]zip)?$'
     $taskMobileOutput=$taskNormalized -cin @('dist/android-client','dist/ios-client','dist/macos-client')
-    if(-not $taskRelease -and -not $taskMobileOutput -and $taskNormalized -notin $taskLegacyOutputs -and $taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
+    $taskJvmCrash=$taskNormalized -cmatch '^apps/android/(?:hs_err|replay)_pid[0-9]+[.]log$'
+    if(-not $taskRelease -and -not $taskMobileOutput -and -not $taskJvmCrash -and $taskNormalized -notin $taskLegacyOutputs -and $taskNormalized -notmatch '^([.]cache/(?!cleanup(?:/|$)).+|[.]tools/.+|node_modules|apps/android/(?:[.]gradle|[.]kotlin|[.]cxx|build|app/(?:build|[.]cxx))|apps/ui/dist)$'){throw "Not a generated artifact: $taskNormalized"}
     $taskPath=[IO.Path]::GetFullPath((Join-Path $taskRoot $taskRelative))
     if(-not $taskPath.StartsWith($taskPrefix,[StringComparison]::OrdinalIgnoreCase)){throw "Outside checkout: $taskPath"}
     if(-not(Test-Path -LiteralPath $taskPath)){continue}

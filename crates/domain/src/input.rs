@@ -75,3 +75,60 @@ pub enum InputOutcome {
     /// More text remains. The owner checks the grant before every subsequent slice.
     Pending,
 }
+
+/// A bounded group of non-text events shares a dispatch, never an authorization
+/// decision. Only attempted events have results. The core marks the skipped tail.
+pub fn apply_group(
+    events: &[RemoteInput],
+    allowed: &dyn Fn() -> bool,
+    mut apply: impl FnMut(&RemoteInput) -> crate::Result<InputOutcome>,
+) -> Vec<crate::Result<InputOutcome>> {
+    let mut results = Vec::with_capacity(events.len());
+    for event in events {
+        let result = if !allowed() {
+            Err(crate::Error::Cancelled)
+        } else if matches!(event, RemoteInput::Text { .. }) {
+            Err(crate::Error::Protocol)
+        } else {
+            apply(event).and_then(|outcome| match outcome {
+                InputOutcome::Pending => Err(crate::Error::Protocol),
+                other => Ok(other),
+            })
+        };
+        let failed = result.is_err();
+        results.push(result);
+        if failed {
+            break;
+        }
+    }
+    results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn generation_change_in_group_prevents_the_dependent_press() {
+        let live = std::cell::Cell::new(true);
+        let events = [
+            RemoteInput::Move { x: 128, y: 256 },
+            RemoteInput::Button {
+                button: 1,
+                down: true,
+            },
+            RemoteInput::Button {
+                button: 1,
+                down: false,
+            },
+        ];
+        let result = apply_group(&events, &|| live.get(), |event| {
+            assert_eq!(event, &events[0]);
+            live.set(false);
+            Ok(InputOutcome::Applied)
+        });
+        assert!(matches!(
+            result.as_slice(),
+            [Ok(InputOutcome::Applied), Err(crate::Error::Cancelled)]
+        ));
+    }
+}

@@ -46,6 +46,9 @@ impl Endpoint for CaptureAdapter {
     }
 }
 impl Sharer for CaptureAdapter {
+    fn direct_device(&self) -> Option<&crate::remote::device::Device> {
+        self.inner.direct_device()
+    }
     fn interactive_consent(&self) -> bool {
         self.interactive
     }

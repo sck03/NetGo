@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::sync::Notify;
+mod feedback;
+pub use feedback::InputFeedback;
 pub const TEXT_LIMIT: usize = 8192;
 pub const BATCH_LIMIT: usize = 60 * 1024;
 const EVENT_LIMIT: usize = 128;

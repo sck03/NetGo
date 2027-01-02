@@ -144,7 +144,7 @@ impl Dialer {
                     });
                     if let Ok(Ok(health)) = tokio::time::timeout(
                         Duration::from_secs(3),
-                        transport.call("GET", "/netgo/v4/health", None, ""),
+                        transport.call("GET", "/netgo/v5/health", None, ""),
                     )
                     .await
                     {
@@ -239,7 +239,7 @@ impl Transport {
         body: Option<Value>,
         idempotency: &str,
     ) -> Result<Value> {
-        if !path.starts_with("/netgo/v4/") || path.contains(['\r', '\n', '#']) {
+        if !path.starts_with("/netgo/v5/") || path.contains(['\r', '\n', '#']) {
             return Err(Error::Invalid("invalid_control_path"));
         }
         let bytes = body

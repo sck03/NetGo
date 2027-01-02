@@ -17,6 +17,11 @@ struct HostItem: Identifiable, Equatable {
     var platform = ""
     var grantRevision: UInt64?
     var expiresAt = ""
+    var lastSeen = ""
+    var lastSeenLabel: String {
+        guard let date = siteDate(lastSeen) else { return "未知" }
+        return DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .short)
+    }
     var ready: Bool { status == "ready" && capabilities & Int(ClientContract.view) != 0 && connectError.isEmpty }
     var expiration: String {
         if expiresAt.hasPrefix("0001-01-01T00:00:00") { return "长期有效" }
@@ -45,16 +50,16 @@ struct RemoteHostPage {
         var byID = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
         for host in changes {
             if byID[host.id] == nil {
-                guard host.capabilities & 1 != 0 else { continue }
+                guard host.capabilities & Int(ClientContract.view) != 0 else { continue }
                 order.append(host.id)
             }
             byID[host.id] = host
         }
-        return order.compactMap { byID[$0] }.filter { $0.capabilities & 1 != 0 }
+        return order.compactMap { byID[$0] }.filter { $0.capabilities & Int(ClientContract.view) != 0 }
     }
 
     private static func validID(_ value: String) -> Bool {
-        (1...128).contains(value.utf8.count) && value.utf8.allSatisfy {
+        (1...ClientContract.maxRemoteIdBytes).contains(value.utf8.count) && value.utf8.allSatisfy {
             (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
         }
     }
@@ -63,36 +68,20 @@ struct RemoteHostPage {
         NSError(domain: "NetGo", code: 1, userInfo: [NSLocalizedDescriptionKey: remoteAccessMessage(code)])
     }
 
-    static func path(after: String, search: String) throws -> String {
-        guard after.isEmpty || validID(after) else { throw error("remote_invalid_page") }
-        let text = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.unicodeScalars.count <= ClientContract.maxHostSearchChars,
-              !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || $0.value == 0xfffd })
-        else { throw error("remote_invalid_search") }
-        var parameters = [String]()
-        if !after.isEmpty { parameters.append("after=" + after) }
-        if !text.isEmpty {
-            let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._*")
-            guard let encoded = text.addingPercentEncoding(withAllowedCharacters: safe) else { throw error("remote_invalid_search") }
-            parameters.append("q=" + encoded.replacingOccurrences(of: "%20", with: "+"))
-        }
-        let base = "/netgo/v\(ClientContract.protocolVersion)/remote"
-        return parameters.isEmpty ? base : base + "?" + parameters.joined(separator: "&")
-    }
-
     private static func unsigned(_ value: Any?) -> UInt64? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
               !["d", "f"].contains(String(cString: number.objCType)) else { return nil }
         return UInt64(number.stringValue)
     }
 
-    static func load(site: String, after: String, search: String = "",
+    static func load(site: String, lease: String, after: String, search: String = "",
                      request: ([String: Any]) throws -> Data) throws -> RemoteHostPage {
         let invalid = error("remote_invalid_page")
-        let endpoint = try path(after: after, search: search)
-        let raw = try request(["operation": "remote_command", "site": site, "method": "GET", "path": endpoint])
+        guard after.isEmpty || validID(after) else { throw invalid }
+        let raw = try request(["operation": "remote_inventory", "site": site, "lease": lease,
+                               "after": after, "search": search])
         guard let object = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
-              let hosts = object["hosts"] as? [[String: Any]], hosts.count <= 50, let next = object["next_after"] as? String,
+              let hosts = object["hosts"] as? [[String: Any]], hosts.count <= ClientContract.hostPageSize, let next = object["next_after"] as? String,
               next.isEmpty || (next > after && validID(next)) else { throw invalid }
         let items = try hosts.map { item -> HostItem in
             guard let id = item["id"] as? String, validID(id),
@@ -107,7 +96,7 @@ struct RemoteHostPage {
             let consent = (item["require_consent"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil }
             return try HostItem(id: id, name: text("name", default: id), status: text("status"), capabilities: Int(caps),
                                 desktopScope: text("desktop_scope"), connectError: text("connect_error"), requireConsent: consent,
-                                platform: text("platform"), grantRevision: revision, expiresAt: text("expires_at"))
+                                platform: text("platform"), grantRevision: revision, expiresAt: text("expires_at"), lastSeen: text("last_seen"))
         }
         return RemoteHostPage(changes: items, after: next)
     }

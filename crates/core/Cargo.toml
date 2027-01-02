@@ -28,6 +28,7 @@ rustls.workspace = true
 tokio-rustls.workspace = true
 webpki-roots.workspace = true
 zeroize.workspace = true
+argon2.workspace = true
 libc.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -40,3 +41,7 @@ x509-parser.workspace = true
 sha2.workspace = true
 hex.workspace = true
 clap = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8.1"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_RemoteDesktop"] }

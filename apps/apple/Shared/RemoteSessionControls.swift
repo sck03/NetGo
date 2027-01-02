@@ -38,6 +38,13 @@ struct RemoteSessionActions: View {
                 }
             }.frame(minWidth: 44, minHeight: 44).disabled(!model.inputReady)
         }
+        if model.remoteCapabilities & ClientContract.input != 0, let picture = model.picture,
+           picture.canSwitchDisplay, picture.displays.count > 1,
+           let current = picture.displays.firstIndex(where: { $0.id == picture.display }) {
+            Button("切屏 \(current + 1)/\(picture.displays.count)") {
+                model.configurePicture(display: picture.displays[(current + 1) % picture.displays.count].id)
+            }.frame(minHeight: 44).disabled(model.picturePending || !model.inputReady)
+        }
         Button("适应屏幕", action: onFit).frame(minHeight: 44)
         if model.remoteCapabilities & ClientContract.audio != 0 {
             Button(model.audioUnavailable ? "重试声音" : (model.muted ? "取消静音" : "静音"),
@@ -71,6 +78,9 @@ struct RemoteKeyboardPanel: View {
                 }
                 Text("文字编辑后点“发送”；下方按键和快捷键立即生效。")
                     .font(.caption).foregroundStyle(.secondary)
+                if !model.inputFailure.isEmpty {
+                    Text(model.inputFailure).font(.caption).foregroundStyle(.red)
+                }
                 if !model.viewerMessage.isEmpty {
                     Text(model.viewerMessage).font(.caption).foregroundStyle(.secondary)
                 }
@@ -127,6 +137,9 @@ struct RemoteControlCenter: View {
                 }
                 Text("控制中心打开时暂停画面键鼠输入；点“完成”返回操控。")
                     .font(.caption).foregroundStyle(.secondary)
+                if !model.inputFailure.isEmpty {
+                    Text(model.inputFailure).font(.caption).foregroundStyle(.red)
+                }
                 if !model.viewerMessage.isEmpty {
                     Text(model.viewerMessage).font(.caption).foregroundStyle(.secondary)
                 }

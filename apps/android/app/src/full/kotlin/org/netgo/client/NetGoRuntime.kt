@@ -18,16 +18,18 @@ object NetGoRuntime {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile var client: Client? = null
         private set
-    val message = viewerMessage
+    val message = MutableStateFlow("")
     internal val profiles = MutableStateFlow<List<SiteChoice>>(emptyList())
-    internal val directory = HostDirectory(scope) { path, active ->
+    internal val directory = HostDirectory(scope) { query, active ->
         val site = selectedSite
         val version = epoch.get()
         val engine = client ?: error("network_service_unavailable")
-        check(active() && status.value.remoteReadyFor(site)) { "network_path_unavailable" }
-        engine.remoteCall(site, "GET", path, "", "", object : RemoteActivity {
+        val current = status.value
+        check(active() && current.remoteReadyFor(site)) { "network_path_unavailable" }
+        val access = current.directoryAccess() ?: error("remote_site_disconnected")
+        engine.remoteInventory(site, access.lease, query.after, query.search, object : RemoteActivity {
             override fun controlActive() = active() && version == epoch.get() && client === engine &&
-                selectedSite == site && status.value.remoteReadyFor(site)
+                selectedSite == site && status.value.remoteReadyFor(site) && status.value.directoryAccess() == access
         })
     }
     private fun clearHosts() = directory.clear()

@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 internal class RemoteTransfers(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val viewerMessage: MutableStateFlow<String>,
     private val submit: (String, File, String) -> Boolean
 ) {
     private val downloads = RemoteDownloads.shared(context)

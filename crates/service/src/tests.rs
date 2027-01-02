@@ -340,6 +340,33 @@ fn stop_sharing_releases_reservations_and_preserves_the_next_boot() {
     let key = crypto::id();
     let pending = reserve(&key).unwrap();
     assert_eq!(pending.session.generation, 1);
+    let mut verifying = pending.session.clone();
+    verifying.state = RemotePhase::Confirming;
+    let activation = |approval| RemoteActivation {
+        approval,
+        sequence: pending.session.sequence,
+        boot: pending.session.host_boot.clone(),
+        capabilities: CAP_VIEW,
+    };
+    verifying.require_consent = true;
+    assert!(
+        verifying
+            .activate(activation(RemoteApproval::Automatic), now())
+            .is_err()
+    );
+    assert_eq!(verifying.approval, None);
+    verifying
+        .activate(activation(RemoteApproval::Manual), now())
+        .unwrap();
+    verifying.close(now(), "controller_closed");
+    assert_eq!(verifying.approval, Some(RemoteApproval::Manual));
+    let mut unattended = pending.session.clone();
+    unattended.state = RemotePhase::Confirming;
+    unattended.require_consent = false;
+    unattended
+        .activate(activation(RemoteApproval::Automatic), now())
+        .unwrap();
+    assert_eq!(unattended.approval, Some(RemoteApproval::Automatic));
     assert_eq!(reserve(&key).unwrap().session.id, pending.session.id);
     assert!(matches!(
         reserve(&crypto::id()),
@@ -395,6 +422,7 @@ fn live_sessions_filter_before_paging_and_match_the_overview() {
                 "host_boot":"boot", "grant_id":"grant", "binding":"binding",
                 "requested_capabilities":3, "policy_capabilities":3, "capabilities":1,
                 "require_consent":true, "created_at":at, "activated_at":activated_at, "issued_at":at,
+                "approval":(state == RemotePhase::Active).then_some(RemoteApproval::Manual),
                 "expires_at":at + chrono::Duration::minutes(5), "closed_at":zero_time(),
                 "close_reason":"", "controller_lease":"c", "host_lease":"h"
             }))?;
@@ -414,6 +442,7 @@ fn live_sessions_filter_before_paging_and_match_the_overview() {
     assert_eq!(last["sessions"].as_array().unwrap().len(), 1);
     assert_eq!(last["sessions"][0]["id"], "session-52");
     assert_eq!(last["sessions"][0]["capabilities"], CAP_VIEW);
+    assert_eq!(last["sessions"][0]["approval"], "manual");
     assert_eq!(last["hosts"]["host-52"], "PC 52");
     assert_eq!(last["users"][&admin.user.id], "admin");
     assert_eq!(last["next_after"], "");
@@ -422,6 +451,7 @@ fn live_sessions_filter_before_paging_and_match_the_overview() {
     assert_eq!(pending["sessions"].as_array().unwrap().len(), 2);
     assert_eq!(pending["sessions"][0]["capabilities"], 0);
     assert!(pending["sessions"][1]["activated_at"].is_null());
+    assert!(pending["sessions"][1]["approval"].is_null());
     assert!(service.live_sessions(&admin, "", "unknown").is_err());
 }
 
@@ -469,11 +499,11 @@ fn signed_authentication_replay_and_refresh_response_recovery() {
     let stamp = now().timestamp().to_string();
     let nonce = crypto::id();
     let message =
-        crypto::request_message("GET", "/netgo/v4/admin/summary", &stamp, &nonce, &[], token);
+        crypto::request_message("GET", "/netgo/v5/admin/summary", &stamp, &nonce, &[], token);
     let signature = crypto::sign(&key, message.as_bytes());
     let request = crate::auth::SignedRequest {
         method: "GET",
-        uri: "/netgo/v4/admin/summary",
+        uri: "/netgo/v5/admin/summary",
         token,
         stamp: &stamp,
         nonce: &nonce,
@@ -488,7 +518,7 @@ fn signed_authentication_replay_and_refresh_response_recovery() {
     let body = serde_json::to_vec(&json!({"refresh_token":refresh})).unwrap();
     let message = crypto::request_message(
         "POST",
-        "/netgo/v4/auth/refresh",
+        "/netgo/v5/auth/refresh",
         &stamp,
         &nonce,
         &body,
@@ -496,7 +526,7 @@ fn signed_authentication_replay_and_refresh_response_recovery() {
     );
     let request = crate::auth::SignedRequest {
         method: "POST",
-        uri: "/netgo/v4/auth/refresh",
+        uri: "/netgo/v5/auth/refresh",
         token,
         stamp: &stamp,
         nonce: &nonce,
@@ -516,11 +546,11 @@ fn concurrent_signed_requests_consume_a_nonce_only_once() {
     let stamp = now().timestamp().to_string();
     let nonce = crypto::id();
     let message =
-        crypto::request_message("GET", "/netgo/v4/admin/summary", &stamp, &nonce, &[], token);
+        crypto::request_message("GET", "/netgo/v5/admin/summary", &stamp, &nonce, &[], token);
     let signature = crypto::sign(&key, message.as_bytes());
     let request = crate::auth::SignedRequest {
         method: "GET",
-        uri: "/netgo/v4/admin/summary",
+        uri: "/netgo/v5/admin/summary",
         token,
         stamp: &stamp,
         nonce: &nonce,
@@ -584,7 +614,7 @@ fn signed_authentication_revalidates_revoked_credentials_before_writing() {
     let stamp = now().timestamp().to_string();
     let nonce = crypto::id();
     let message =
-        crypto::request_message("GET", "/netgo/v4/admin/summary", &stamp, &nonce, &[], token);
+        crypto::request_message("GET", "/netgo/v5/admin/summary", &stamp, &nonce, &[], token);
     service.repository = Arc::new(RevokeBeforeWrite {
         inner: service.repository.clone(),
         hash: crypto::hash(token),
@@ -594,7 +624,7 @@ fn signed_authentication_revalidates_revoked_credentials_before_writing() {
         service.authenticate(
             crate::auth::SignedRequest {
                 method: "GET",
-                uri: "/netgo/v4/admin/summary",
+                uri: "/netgo/v5/admin/summary",
                 token,
                 stamp: &stamp,
                 nonce: &nonce,

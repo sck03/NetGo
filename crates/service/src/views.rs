@@ -1,8 +1,8 @@
 //! Public API projections. Never serialize credentials, host tickets or transport keys here.
 use chrono::{DateTime, Utc};
 use netgo_domain::{
-    AuditEntry, HostSummary, RemoteGrant, RemotePhase, RemoteSession, Resource, ServerConfig, User,
-    never, now,
+    AuditEntry, HostSummary, RemoteApproval, RemoteGrant, RemotePhase, RemoteSession, Resource,
+    ServerConfig, User, never, now,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -107,6 +107,8 @@ pub struct SessionAccess {
     pub capabilities: u32,
     pub created_at: DateTime<Utc>,
     pub activated_at: Option<DateTime<Utc>>,
+    pub require_consent: bool,
+    pub approval: Option<RemoteApproval>,
 }
 
 impl From<RemoteSession> for SessionAccess {
@@ -121,6 +123,8 @@ impl From<RemoteSession> for SessionAccess {
             policy_capabilities: row.policy_capabilities,
             created_at: row.created_at,
             activated_at: (!never(row.activated_at)).then_some(row.activated_at),
+            require_consent: row.require_consent,
+            approval: row.approval,
         }
     }
 }
@@ -165,7 +169,6 @@ pub struct HistorySession {
 pub struct InventoryPage {
     pub hosts: Vec<HostSummary>,
     pub sessions: Vec<LiveSession>,
-    pub users: BTreeMap<String, String>,
     pub next_after: String,
     pub server_unix_ms: i64,
 }

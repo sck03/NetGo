@@ -68,6 +68,7 @@ pub trait UnitOfWork {
     ) -> Result<Vec<Value>>;
     fn put(&mut self, kind: Kind, id: &str, value: &Value) -> Result<()>;
     fn delete(&mut self, kind: Kind, id: &str) -> Result<()>;
+    fn delete_owned(&mut self, kind: Kind, owner: &str) -> Result<()>;
     fn secret(&self, id: &str) -> Result<Option<Vec<u8>>>;
     fn save_secret(&mut self, id: &str, bytes: &[u8]) -> Result<()>;
     fn remove_secret(&mut self, id: &str) -> Result<()>;
@@ -186,8 +187,7 @@ impl Sqlite {
                     }
                     _ => "",
                 };
-                connection.execute_batch(&format!("CREATE TABLE {table}(id TEXT PRIMARY KEY, owner TEXT NOT NULL, host TEXT NOT NULL, state TEXT NOT NULL, expires_ms INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)){relations});
-                    CREATE INDEX {table}_owner ON {table}(owner,id); CREATE INDEX {table}_expiry ON {table}(expires_ms);")).map_err(sql_error)?;
+                connection.execute_batch(&format!("CREATE TABLE {table}(id TEXT PRIMARY KEY, owner TEXT NOT NULL, host TEXT NOT NULL, state TEXT NOT NULL, expires_ms INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)){relations});")).map_err(sql_error)?;
             }
             connection.execute_batch(&format!("CREATE UNIQUE INDEX user_alias ON users(lower(json_extract(data,'$.alias')));
                 CREATE UNIQUE INDEX user_email ON users(lower(json_extract(data,'$.email')));
@@ -373,25 +373,24 @@ impl UnitOfWork for SqlUnit<'_> {
         limit: usize,
     ) -> Result<Vec<Value>> {
         let limit = i64::try_from(limit).map_err(|_| Error::Invalid("invalid_page_limit"))?;
+        let filter = if owner.is_some() { "AND owner=?3" } else { "" };
         let mut statement = self
             .connection
             .prepare_cached(&format!(
-                "SELECT id,data FROM {} WHERE id>? AND (? IS NULL OR owner=?) ORDER BY id LIMIT ?",
+                "SELECT data FROM {} WHERE id>?1 {filter} ORDER BY id LIMIT ?2",
                 kind.table()
             ))
             .map_err(sql_error)?;
+        let args = if owner.is_some() {
+            params![after, limit, owner]
+        } else {
+            params![after, limit]
+        };
         let rows = statement
-            .query_map(params![after, owner, owner, limit], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
+            .query_map(args, |row| row.get::<_, String>(0))
             .map_err(sql_error)?;
-        rows.map(|row| {
-            let (key, data) = row.map_err(sql_error)?;
-            let mut value: Value = serde_json::from_str(&data)?;
-            value["_storage_key"] = key.into();
-            Ok(value)
-        })
-        .collect()
+        rows.map(|row| Ok(serde_json::from_str(&row.map_err(sql_error)?)?))
+            .collect()
     }
     fn put(&mut self, kind: Kind, id: &str, value: &Value) -> Result<()> {
         let owner = value["user_id"].as_str().unwrap_or("");
@@ -409,6 +408,18 @@ impl UnitOfWork for SqlUnit<'_> {
     fn delete(&mut self, kind: Kind, id: &str) -> Result<()> {
         self.connection
             .execute(&format!("DELETE FROM {} WHERE id=?", kind.table()), [id])
+            .map_err(sql_error)?;
+        Ok(())
+    }
+    fn delete_owned(&mut self, kind: Kind, owner: &str) -> Result<()> {
+        if owner.is_empty() || !matches!(kind, Kind::Credential | Kind::Lease | Kind::Grant) {
+            return Err(Error::Schema);
+        }
+        self.connection
+            .execute(
+                &format!("DELETE FROM {} WHERE owner=?", kind.table()),
+                [owner],
+            )
             .map_err(sql_error)?;
         Ok(())
     }
@@ -539,6 +550,48 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         root.join(format!("{name}-{}.sqlite", netgo_domain::crypto::id()))
     }
+    #[test]
+    fn owner_page_and_bulk_revoke_preserve_other_accounts_and_rollback() {
+        let store = Sqlite::open(&path("owner-revoke")).unwrap();
+        transaction(&store, true, |unit| {
+            for owner in ["a", "b"] {
+                unit.put(Kind::User, owner, &serde_json::json!({"id":owner}))?;
+                unit.put(Kind::Device, owner, &serde_json::json!({"user_id":owner}))?;
+                for index in 0..260 {
+                    let id = format!("{index:03}{owner}");
+                    unit.put(
+                        Kind::Credential,
+                        &id,
+                        &serde_json::json!({
+                            "id":id, "user_id":owner, "device_id":owner
+                        }),
+                    )?;
+                }
+            }
+            assert_eq!(
+                unit.list(Kind::Credential, Some("a"), "258a", 8)?,
+                [serde_json::json!({"id":"259a", "user_id":"a", "device_id":"a"})]
+            );
+            assert!(unit.delete_owned(Kind::User, "a").is_err());
+            assert!(unit.delete_owned(Kind::Credential, "").is_err());
+            Ok(())
+        })
+        .unwrap();
+        let rollback: Result<()> = transaction(&store, true, |unit| {
+            unit.delete_owned(Kind::Credential, "a")?;
+            Err(Error::Cancelled)
+        });
+        assert!(rollback.is_err());
+        transaction(&store, true, |unit| {
+            assert_eq!(unit.list(Kind::Credential, Some("a"), "", 300)?.len(), 260);
+            unit.delete_owned(Kind::Credential, "a")?;
+            assert!(unit.list(Kind::Credential, Some("a"), "", 1)?.is_empty());
+            assert_eq!(unit.list(Kind::Credential, None, "", 600)?.len(), 260);
+            Ok(())
+        })
+        .unwrap();
+    }
+
     #[test]
     fn rollback_and_reopen_preserve_committed_rows() {
         let file = path("transaction");

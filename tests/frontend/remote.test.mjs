@@ -71,17 +71,18 @@ test('unchanged grant expiry preserves seconds and fractions across edits', () =
 
 
 test('requested and policy permissions never count as confirmed access', () => {
-  const pending = { requested_capabilities: 7, policy_capabilities: 3, capabilities: 3, activated_at: null }
-  assert.deepEqual(sessionPermissions(pending).map(row => row[1]), ['观看、键鼠输入、音频', '观看、键鼠输入', '尚未确认', '未生效'])
+  const pending = { requested_capabilities: 7, policy_capabilities: 3, capabilities: 3, activated_at: null, require_consent: false, approval: null }
+  assert.deepEqual(sessionPermissions(pending).map(row => row[1]), ['观看、键鼠输入、音频', '观看、键鼠输入', '允许免确认', '尚未批准', '未激活', '未生效'])
   assert.notEqual(sessionStates.issued, sessionStates.confirming)
-  const active = { ...pending, capabilities: 1, activated_at: '2026-02-18T12:34:56Z' }
-  assert.equal(sessionPermissions(active)[2][1], new Date(active.activated_at).toLocaleString())
-  assert.deepEqual(sessionPermissions(active)[3], ['生效权限', '观看'])
+  const active = { ...pending, approval: 'automatic', capabilities: 1, activated_at: '2026-02-18T12:34:56Z' }
+  assert.equal(sessionPermissions(active)[3][1], '自动放行')
+  assert.equal(sessionPermissions({ ...active, approval: 'manual' })[3][1], '现场批准')
+  assert.equal(sessionPermissions(active)[4][1], new Date(active.activated_at).toLocaleString())
+  assert.deepEqual(sessionPermissions(active)[5], ['生效权限', '观看'])
   const previous = { ...active, close_reason: 'host_closed' }
-  assert.deepEqual(sessionPermissions(previous)[3], ['当时生效', '观看'])
+  assert.deepEqual(sessionPermissions(previous)[5], ['当时生效', '观看'])
   const declined = { ...pending, close_reason: 'declined' }
-  assert.deepEqual(sessionPermissions(declined).slice(2), [['主机确认', '已拒绝'], ['当时生效', '未生效']])
-  assert.equal(sessionPermissions({ ...pending, close_reason: 'capture_failed' })[2][1], '无确认记录')
+  assert.deepEqual(sessionPermissions(declined).slice(3), [['主机上报', '未批准'], ['激活时间', '未激活'], ['当时生效', '未生效']])
 })
 
 test('remote history explains each early exit and keeps a fallback for unknown outcomes', () => {

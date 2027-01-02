@@ -25,8 +25,17 @@ struct ViewerPermissions: View {
 }
 
 struct ClientDevices: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var model: ClientModel
     let openNetwork: () -> Void
+    @State private var password = ""
+    private var passwordTooLong: Bool { password.utf8.count > ClientContract.maxAccessPasswordBytes }
+
+    private func connect() {
+        guard !passwordTooLong else { return }
+        model.viewDirect(password: password)
+        password = ""
+    }
     private var invitation: Binding<String> {
         Binding(get: { model.directDraft.invite }, set: { text in
             let value = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(129))
@@ -72,7 +81,7 @@ struct ClientDevices: View {
                 TextField("粘贴对方的完整邀请", text: invitation)
                     .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .submitLabel(.go)
-                    .onSubmit { if destination != nil { model.viewDirect() } }
+                    .onSubmit { if destination != nil { connect() } }
                 if !value.isEmpty {
                     Button("清空", systemImage: "xmark.circle.fill") { model.directDraft = .init() }
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
@@ -81,11 +90,21 @@ struct ClientDevices: View {
             if !model.directDevice.error.isEmpty { identityError }
             else if let destination {
                 Label("连接目标  \(destination)", systemImage: "link").textSelection(.enabled)
+                Text("请核对设备码  \(value.split(separator: "@").last?.prefix(12) ?? "")…")
+                    .font(.footnote).foregroundStyle(.secondary)
+                SecureField("访问密码（可选，仅本次连接）", text: $password)
+                    .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
+                    .autocorrectionDisabled().submitLabel(.go).onSubmit(connect)
+                if passwordTooLong {
+                    Text(remoteAccessMessage("remote_password_too_long"))
+                        .font(.footnote).foregroundStyle(.red)
+                }
                 ViewerPermissions(mask: $model.directDraft.permissions)
-                Button(action: model.viewDirect) {
+                Button(action: connect) {
                     Label("连接远程桌面", systemImage: "arrow.right").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(passwordTooLong)
             } else if !value.isEmpty {
                 Text("邀请无效，请粘贴另一台设备的完整邀请。").font(.footnote).foregroundStyle(.red)
             } else {
@@ -95,6 +114,11 @@ struct ClientDevices: View {
             }
             if !model.viewerMessage.isEmpty { Text(model.viewerMessage).font(.footnote).textSelection(.enabled) }
         }
+        .onChange(of: value) { password = "" }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { password = "" }
+        }
+        .onDisappear { password = "" }
     }
 
     @ViewBuilder private var recentDirect: some View {

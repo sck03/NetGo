@@ -2,7 +2,7 @@
 //! cancelled, and their responses cannot cross a query or account boundary.
 use super::*;
 use netgo_core::client::ClientRequest;
-use netgo_domain::{MAX_HOST_SEARCH_CHARS, RemoteHostPage};
+use netgo_domain::RemoteHostPage;
 use tokio::task::AbortHandle;
 
 #[derive(Copy, Clone, Default, PartialEq)]
@@ -146,19 +146,14 @@ impl Workspace {
         } else {
             String::new()
         };
-        let Some(path) = RemoteHostPage::path(&after, &list.query) else {
-            list.error =
-                format!("请输入不含控制字符的搜索词，最多 {MAX_HOST_SEARCH_CHARS} 个字符。");
-            cx.notify();
+        let Some(lease) = self.site_status.lease.as_ref() else {
             return;
         };
-        let request = ClientRequest::RemoteCommand {
+        let request = ClientRequest::RemoteInventory {
             site: self.selected.clone(),
-            generation: Some(self.site_status.generation),
-            method: "GET".into(),
-            path,
-            body: None,
-            idempotency: String::new(),
+            lease: lease.id.clone(),
+            after: after.clone(),
+            search: list.query.clone(),
         };
         let revision = list.revision;
         let runtime = self.runtime.clone();

@@ -204,6 +204,7 @@ extern "system" fn Java_org_netgo_client_NativeRemote_startNative(
     host: JString,
     caps: i32,
     direct: bool,
+    password: JByteArray,
 ) -> i64 {
     env.with_env(|env| -> JniResult<_> {
         let site = site.try_to_string(env)?;
@@ -228,7 +229,16 @@ extern "system" fn Java_org_netgo_client_NativeRemote_startNative(
             active: AtomicBool::new(true),
             input: ViewerInput::default(),
         });
-        let Ok(viewer) = Viewer::new(callbacks.clone(), mode) else {
+        let Some(secret) = bounded_bytes(
+            env,
+            &password,
+            netgo_core::remote::device::MAX_ACCESS_PASSWORD_BYTES,
+        )?
+        else {
+            return Ok(0);
+        };
+        let secret = zeroize::Zeroizing::new(secret);
+        let Ok(viewer) = Viewer::with_access(callbacks.clone(), mode, &secret) else {
             return Ok(0);
         };
         let session = Arc::new(Session { viewer, callbacks });

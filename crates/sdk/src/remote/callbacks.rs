@@ -5,9 +5,9 @@ pub use device::DeviceOptions;
 use netgo_domain::{Error, Result};
 use serde_json::Value;
 use std::ffi::{CStr, CString, c_char, c_void};
-pub const CLIENT_ABI: u32 = 6;
-pub const HOST_ABI: u32 = 7;
-pub const DEVICE_ABI: u32 = 1;
+pub const CLIENT_ABI: u32 = 7;
+pub const HOST_ABI: u32 = 8;
+pub const DEVICE_ABI: u32 = 2;
 pub type Active = unsafe extern "C" fn(*mut c_void) -> i32;
 pub type Control = unsafe extern "C" fn(
     *mut c_void,

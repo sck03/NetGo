@@ -3,9 +3,12 @@ package org.netgo.client
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
-internal class RemoteTextInput(private val scope: CoroutineScope) {
+internal class RemoteTextInput(
+    private val scope: CoroutineScope, private val viewerMessage: MutableStateFlow<String>
+) {
     var value by mutableStateOf(TextFieldValue())
     var pending by mutableStateOf(false)
         private set

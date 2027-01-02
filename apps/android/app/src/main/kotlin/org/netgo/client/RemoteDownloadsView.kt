@@ -12,6 +12,7 @@ import java.io.File
 
 @Composable internal fun RemoteDownloadsView(store: RemoteDownloads, picker: DocumentPicker) {
     val files by store.items.collectAsState()
+    val notice by store.notice.collectAsState()
     val busy by store.busy.collectAsState()
     var expanded by rememberSaveable { mutableStateOf(false) }
     var count by rememberSaveable { mutableIntStateOf(10) }
@@ -23,6 +24,7 @@ import java.io.File
         exportPath = null
         if (uri != null && path != null) store.export(File(path), uri)
     }
+    if (notice.isNotBlank()) Text(notice, style = MaterialTheme.typography.bodySmall)
     if (files.isNotEmpty()) Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { expanded = !expanded }) { Text("已下载文件（${files.size}）${if (expanded) "收起" else "展开"}") }

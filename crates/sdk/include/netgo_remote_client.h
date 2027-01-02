@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define NG_REMOTE_CLIENT_ABI 6u
+#define NG_REMOTE_CLIENT_ABI 7u
 enum { NG_REMOTE_H264 = 1, NG_REMOTE_AV1 = 2 };
 /* A request must include VIEW. Every additional capability is independent. */
 int32_t ng_remote_capabilities_valid(uint32_t capabilities);

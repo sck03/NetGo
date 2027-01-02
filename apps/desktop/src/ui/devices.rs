@@ -2,6 +2,8 @@ use super::inventory::{Group, available};
 use super::*;
 use gpui_kit::assets::IconName as Symbol;
 
+type InvitationTarget = netgo_domain::Result<(std::net::SocketAddr, [u8; 32])>;
+
 pub(super) fn access_label(caps: u32) -> String {
     let mut labels = vec!["观看"];
     for (bit, label) in EXTRA {
@@ -11,7 +13,7 @@ pub(super) fn access_label(caps: u32) -> String {
     }
     labels.join(" · ")
 }
-const EXTRA: [(u32, &str); 5] = [
+pub(super) const EXTRA: [(u32, &str); 5] = [
     (CAP_INPUT, "键鼠"),
     (CAP_AUDIO, "声音"),
     (CAP_CLIPBOARD, "剪贴板"),
@@ -21,6 +23,8 @@ const EXTRA: [(u32, &str); 5] = [
 
 impl Workspace {
     pub(super) fn select_direct_permissions(&mut self, invitation: &str) {
+        // A recent device can be selected without a keyboard change event.
+        self.direct_secret = None;
         self.requested = self
             .recent
             .iter()
@@ -62,27 +66,47 @@ impl Workspace {
                 }),
         )
     }
-    pub(super) fn invitation_target(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<netgo_domain::Result<std::net::SocketAddr>> {
+    pub(super) fn invitation_target(&self, cx: &Context<Self>) -> Option<InvitationTarget> {
         let value = self.invitation.read(cx).value();
         let value = value.trim();
-        (!value.is_empty()).then(|| {
-            self.runtime
-                .device
-                .identity
-                .destination(value)
-                .map(|(address, _)| address)
-        })
+        (!value.is_empty()).then(|| self.runtime.device.identity.destination(value))
     }
 
-    fn invitation_panel(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn invitation_panel(
+        &mut self,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let muted = self.colors().4;
         let target = self.invitation_target(cx);
         let can_connect = self.viewer.is_none() && target.as_ref().is_some_and(Result::is_ok);
+        if can_connect {
+            self.direct_secret.get_or_insert_with(|| {
+                let field = input_state(window, cx, "访问密码（可选，仅本次连接）", true);
+                cx.subscribe(&field, |this, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. })
+                        && this.direct_secret.as_ref() == Some(&input)
+                        && this.viewer.is_none()
+                        && this.page == Page::Devices
+                    {
+                        this.start_view(None, cx);
+                    }
+                })
+                .detach();
+                field
+            });
+        } else {
+            self.direct_secret = None;
+        }
         let hint = match target {
-            Some(Ok(address)) => format!("连接目标  {address}"),
+            Some(Ok((address, key))) => {
+                let id = netgo_domain::crypto::encode(&key);
+                format!(
+                    "连接目标  {address}  ·  设备码 {}…",
+                    id.chars().take(12).collect::<String>()
+                )
+            }
             Some(Err(error)) => human(&error.to_string()),
             None => "请对方在「共享本机」中开启共享并复制邀请。".into(),
         };
@@ -116,6 +140,14 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.start_view(None, cx))),
                     ),
             )
+            .when_some(self.direct_secret.as_ref(), |panel, input| {
+                panel.child(Input::new(input)).child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(muted))
+                        .child("请先核对设备码。留空时使用已有信任或请求现场确认。"),
+                )
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -149,8 +181,8 @@ impl Workspace {
     }
 
     fn local_device(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let sharing = self.sharing.is_some() || self.recovery_task.is_some();
-        let detail = if self.recovery_task.is_some() {
+        let sharing = self.sharing.is_some() || self.recovering();
+        let detail = if self.recovering() {
             self.recovery_note.as_str()
         } else if self.sharing_state.capturing {
             "对方正在接收画面，可随时停止共享。"
@@ -214,7 +246,12 @@ impl Workspace {
             )
     }
 
-    pub(super) fn devices(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn devices(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let compact = window.viewport_size().width < px(944.);
         let muted = self.colors().4;
         v_flex()
             .gap_4()
@@ -223,7 +260,7 @@ impl Workspace {
                     .items_stretch()
                     .gap_4()
                     .when(compact, |v| v.flex_col())
-                    .child(self.invitation_panel(compact, cx))
+                    .child(self.invitation_panel(compact, window, cx))
                     .child(self.local_device(compact, cx)),
             )
             .when(self.site_connected() && !self.runtime.remote_only(), |v| {

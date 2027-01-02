@@ -16,7 +16,7 @@ pub use pipeline::supports_av1;
 pub(super) use pipeline::{AudioPlayer, Viewer};
 use pipeline::{Encoder, Recorder};
 
-fn wayland() -> bool {
+pub(super) fn wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty())
         || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
 }

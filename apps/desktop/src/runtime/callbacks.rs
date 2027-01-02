@@ -41,6 +41,9 @@ impl Adapter {
                     .is_some_and(|c| !c.stop.load(Ordering::Acquire))
             }),
         )?;
+        context
+            .state
+            .send_modify(|state| state.capabilities = share.capabilities());
         Ok(Self {
             context,
             caps: share.capabilities(),
@@ -84,7 +87,9 @@ impl Adapter {
 
 impl Endpoint for Adapter {
     fn capabilities(&self) -> u32 {
-        self.caps
+        self.share
+            .as_ref()
+            .map_or(self.caps, |s| self.caps & s.capabilities())
     }
     fn active(&self) -> bool {
         !self.context.stop.load(Ordering::Acquire) && self.share.as_ref().is_none_or(Share::active)
@@ -93,7 +98,19 @@ impl Endpoint for Adapter {
         if self.context.stop.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        self.share.as_ref().map_or(Ok(()), Share::check_active)
+        if let Some(share) = &self.share {
+            share.check_active()?;
+            let available = share.capabilities();
+            if self.context.state.borrow().capabilities & !available == 0 {
+                return Ok(());
+            }
+            self.context.state.send_if_modified(|state| {
+                let previous = state.capabilities;
+                state.capabilities &= available;
+                state.capabilities != previous
+            });
+        }
+        Ok(())
     }
     fn status(&self, code: &str) {
         self.context.state.send_if_modified(|state| {
@@ -134,6 +151,15 @@ impl Endpoint for Adapter {
 }
 
 impl Controller for Adapter {
+    fn feedback(&self, input: &InputFeedback) {
+        self.context.state.send_if_modified(|state| {
+            if state.finished || state.capabilities & CAP_INPUT == 0 || &state.input == input {
+                return false;
+            }
+            state.input.clone_from(input);
+            true
+        });
+    }
     fn sign(&self, message: &[u8]) -> Result<[u8; 64]> {
         let site = self
             .context
@@ -201,9 +227,6 @@ impl Controller for Adapter {
             context.frames.request_display(None);
         }
         if value["action"] == "input" {
-            context
-                .state
-                .send_if_modified(|state| state.input_result(value));
             // Only the explicit text editor needs a per-request receipt.
             if value["type"] != "text" || !value["id"].is_u64() {
                 return;
@@ -212,6 +235,8 @@ impl Controller for Adapter {
         if value["action"] == "session.permissions" {
             if let Some(caps) = value["capabilities"].as_u64() {
                 context.state.send_modify(|state| {
+                    state.input_revoked |=
+                        state.capabilities & CAP_INPUT != 0 && caps as u32 & CAP_INPUT == 0;
                     state.capabilities &= caps as u32;
                     if state.capabilities & CAP_INPUT == 0 {
                         state.input = InputFeedback::default();
@@ -276,9 +301,10 @@ impl Sharer for Adapter {
     }
     fn open(&self, caps: u32, codec: Codec) -> Result<(u32, u32, u32)> {
         let format = self.share()?.open(caps, codec)?;
-        self.context
-            .state
-            .send_modify(|state| state.capturing = true);
+        self.context.state.send_modify(|state| {
+            state.capturing = true;
+            state.capabilities = caps;
+        });
         Ok(format)
     }
     fn poll(&self, _: &mut Vec<u8>) -> Result<Option<Capture>> {
@@ -320,9 +346,10 @@ impl Sharer for Adapter {
     fn close(&self) {
         if let Some(s) = &self.share {
             s.close();
-            self.context
-                .state
-                .send_if_modified(|state| std::mem::take(&mut state.capturing));
+            self.context.state.send_if_modified(|state| {
+                state.capabilities = self.capabilities();
+                std::mem::take(&mut state.capturing)
+            });
         }
     }
     fn apply(
@@ -343,6 +370,22 @@ impl Sharer for Adapter {
                 .map_err(|_| Error::Cancelled);
         }
         self.share()?.apply(event, allowed)
+    }
+    fn apply_group(
+        &self,
+        events: &[netgo_domain::RemoteInput],
+        allowed: Allowed,
+    ) -> Vec<Result<netgo_domain::InputOutcome>> {
+        #[cfg(all(test, windows))]
+        if self.context.input_sink.get().is_some() {
+            return netgo_domain::input::apply_group(events, &*allowed, |event| {
+                self.apply(event, allowed.clone())
+            });
+        }
+        match self.share() {
+            Ok(share) => share.apply_group(events, allowed),
+            Err(error) => vec![Err(error)],
+        }
     }
     fn clipboard(&self, set: Option<&str>, allowed: Allowed) -> Result<String> {
         self.share()?.clipboard(set, allowed)

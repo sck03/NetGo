@@ -43,6 +43,9 @@ pub const SETTINGS: u32 = 21;
 pub const CONFIGURE: u32 = 22;
 /// Empty, once per handshake, before the host opens an interactive prompt.
 pub const CONSENT_PENDING: u32 = 23;
+/// Only a pinned direct host can request the optional one-use credential.
+pub const ACCESS_REQUEST: u32 = 24;
+const ACCESS_PASSWORD: u32 = 25;
 pub use netgo_domain::media::MAX_PICTURE;
 // Bound the non-preemptible part of a picture before rechecking control traffic.
 pub const FRAGMENT_BYTES: usize = 16 * 1024;
@@ -332,11 +335,7 @@ async fn send_authorized<W: AsyncWrite + Unpin>(
     message: &Message,
     allowed: &(dyn Fn(&Message) -> bool + Send + Sync),
 ) -> Result<()> {
-    validate(message.kind, message.body.len())?;
-    let mut header = [0; 12];
-    header[..4].copy_from_slice(MAGIC);
-    header[4..8].copy_from_slice(&message.kind.to_be_bytes());
-    header[8..12].copy_from_slice(&(message.body.len() as u32).to_be_bytes());
+    let header = header(message.kind, message.body.len())?;
     let started = crate::clock::millis();
     // Discard revoked queued work before writing its header. Once any part of
     // the frame is on the wire, interruption requires resetting the stream.
@@ -366,17 +365,64 @@ async fn send_authorized<W: AsyncWrite + Unpin>(
     }
     Ok(())
 }
+fn header(kind: u32, length: usize) -> Result<[u8; 12]> {
+    validate(kind, length)?;
+    let mut header = [0; 12];
+    header[..4].copy_from_slice(MAGIC);
+    header[4..8].copy_from_slice(&kind.to_be_bytes());
+    header[8..12].copy_from_slice(&(length as u32).to_be_bytes());
+    Ok(header)
+}
+
+// Credentials never enter a JSON value, a debug-printable Message or a queue.
+pub(super) async fn send_access(connection: &mut Connection, secret: &[u8]) -> Result<()> {
+    let header = header(ACCESS_PASSWORD, secret.len())?;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        connection.stream.write_all(&header).await?;
+        connection.stream.write_all(secret).await
+    })
+    .await
+    .map_err(|_| Error::Unavailable("remote_transport_timeout"))??;
+    Ok(())
+}
+
+pub(super) async fn read_access(
+    connection: &mut Connection,
+) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut header = [0; 12];
+        connection.stream.read_exact(&mut header).await?;
+        let (kind, length) = parse_header(&header)?;
+        if kind != ACCESS_PASSWORD {
+            return Err(Error::Protocol);
+        }
+        let mut secret = zeroize::Zeroizing::new(vec![0; length]);
+        connection.stream.read_exact(&mut secret).await?;
+        Ok(secret)
+    })
+    .await
+    .map_err(|_| Error::Unavailable("remote_handshake_timeout"))?
+}
+
+fn parse_header(header: &[u8; 12]) -> Result<(u32, usize)> {
+    if &header[..4] != MAGIC {
+        return Err(Error::Protocol);
+    }
+    let kind = u32::from_be_bytes(header[4..8].try_into().expect("header"));
+    let length = u32::from_be_bytes(header[8..12].try_into().expect("header")) as usize;
+    validate(kind, length)?;
+    Ok((kind, length))
+}
+
 pub async fn receive<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message> {
     let mut header = [0; 12];
     reader.read_exact(&mut header[..1]).await?;
     tokio::time::timeout(Duration::from_secs(3), async {
         reader.read_exact(&mut header[1..]).await?;
-        if &header[..4] != MAGIC {
+        let (kind, length) = parse_header(&header)?;
+        if kind == ACCESS_PASSWORD {
             return Err(Error::Protocol);
         }
-        let kind = u32::from_be_bytes(header[4..8].try_into().expect("header"));
-        let length = u32::from_be_bytes(header[8..12].try_into().expect("header")) as usize;
-        validate(kind, length)?;
         let mut body = vec![0; length];
         reader.read_exact(&mut body).await?;
         Ok(Message { kind, body })
@@ -385,7 +431,9 @@ pub async fn receive<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message> {
     .map_err(|_| Error::Unavailable("remote_transport_timeout"))?
 }
 fn validate(kind: u32, length: usize) -> Result<()> {
-    if !(HELLO..=CONSENT_PENDING).contains(&kind)
+    if !(HELLO..=ACCESS_PASSWORD).contains(&kind)
+        || (kind == ACCESS_PASSWORD
+            && !(1..=super::device::MAX_ACCESS_PASSWORD_BYTES).contains(&length))
         || (kind == PERMISSIONS && length != 4)
         || (kind == DECODER_READY && length != 1)
         || (matches!(kind, FILE_WRITE | FILE_DATA)
@@ -393,7 +441,7 @@ fn validate(kind: u32, length: usize) -> Result<()> {
         || kind == CAPTURE_VIDEO
         || length > 65536
         || (kind == AUDIO && (!(4..=3840).contains(&length) || !length.is_multiple_of(4)))
-        || (matches!(kind, KEYFRAME | CONSENT_PENDING) && length != 0)
+        || (matches!(kind, KEYFRAME | CONSENT_PENDING | ACCESS_REQUEST) && length != 0)
         || (kind == FRAGMENT && !(9..=FRAGMENT_BYTES + 8).contains(&length))
     {
         return Err(Error::Invalid("remote_invalid_message"));
@@ -690,6 +738,12 @@ mod tests {
     async fn oversized_fragment_is_rejected_before_reading_its_body() {
         for (kind, length) in [
             (CONSENT_PENDING, 1),
+            (ACCESS_REQUEST, 1),
+            (ACCESS_PASSWORD, 0),
+            (
+                ACCESS_PASSWORD,
+                super::super::device::MAX_ACCESS_PASSWORD_BYTES + 1,
+            ),
             (FRAGMENT, FRAGMENT_BYTES + 9),
             (FILE_DATA, 3 + FILE_METADATA + super::super::files::CHUNK),
         ] {

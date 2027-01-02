@@ -9,6 +9,15 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod password;
+pub use password::{MAX_ACCESS_PASSWORD_BYTES, validate_access_password};
+use password::{PasswordGrant, Throttle};
+
+const STATE_VERSION: u32 = 4;
+const MAX_TRUSTED: usize = 12;
+pub const TRUST_DAYS: [u32; 3] = [1, 7, 30];
+const SECONDS_PER_DAY: i64 = 86_400;
+
 /// Explicit opt-in to selecting the local interface again after login.
 pub const AUTO_ADDRESS: &str = "auto";
 
@@ -130,14 +139,22 @@ pub trait DeviceStore: Send + Sync {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Grant {
     pub caps: u32,
     pub issued: i64,
     pub expires: i64,
 }
 impl Grant {
+    fn well_formed(&self) -> bool {
+        self.issued > 0
+            && capabilities_valid(self.caps)
+            && TRUST_DAYS.into_iter().any(|days| {
+                self.expires.checked_sub(self.issued) == Some(i64::from(days) * SECONDS_PER_DAY)
+            })
+    }
     fn valid(&self, at: i64) -> bool {
-        self.issued <= at && at < self.expires && capabilities_valid(self.caps)
+        self.issued <= at && at < self.expires && self.well_formed()
     }
     fn allows(&self, caps: u32, at: i64) -> bool {
         self.valid(at) && caps & !self.caps == 0
@@ -148,23 +165,107 @@ impl Grant {
 pub struct DeviceSnapshot {
     pub host: String,
     pub devices: BTreeMap<String, Grant>,
+    pub password_caps: Option<u32>,
+    pub last_access: Option<DirectAccess>,
     pub resume: String,
     pub mapping: String,
 }
 
+impl DeviceSnapshot {
+    pub fn unattended(&self) -> bool {
+        self.password_caps.is_some() || !self.devices.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectApproval {
+    Manual,
+    Trusted,
+    Password,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectAccess {
+    pub peer: String,
+    pub approval: DirectApproval,
+    pub caps: u32,
+    pub at: i64,
+}
+
+#[derive(Clone)]
+enum Binding {
+    Trusted(String),
+    Password,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
-    #[serde(default)]
     version: u32,
-    #[serde(default)]
     devices: BTreeMap<String, Grant>,
-    #[serde(default)]
+    password: Option<PasswordGrant>,
+    last_access: Option<DirectAccess>,
     resume: String,
-    #[serde(default)]
     mapping: String,
+    #[serde(skip)]
+    throttle: Throttle,
     // A session must never extend the life of a grant (or vice versa).
     #[serde(skip)]
-    active: Vec<(String, Weak<CancellationToken>)>,
+    active: Vec<(Binding, Weak<CancellationToken>)>,
+}
+
+impl State {
+    fn unattended(&self) -> bool {
+        self.password.is_some() || !self.devices.is_empty()
+    }
+
+    fn load(bytes: Option<Vec<u8>>) -> Result<Self> {
+        let Some(bytes) = bytes else {
+            return Ok(Self {
+                version: STATE_VERSION,
+                ..Self::default()
+            });
+        };
+        let invalid = || Error::Invalid("direct_grants_incompatible");
+        let state: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if state.version != STATE_VERSION
+            || state.devices.len() > MAX_TRUSTED
+            || state
+                .devices
+                .iter()
+                .any(|(code, grant)| crypto::fixed::<32>(code).is_err() || !grant.well_formed())
+            || state.last_access.as_ref().is_some_and(|access| {
+                access.at <= 0
+                    || crypto::fixed::<32>(&access.peer).is_err()
+                    || !capabilities_valid(access.caps)
+            })
+            || validate_resume(&state.resume, &state.mapping).is_err()
+            || state.password.as_ref().is_some_and(|grant| !grant.valid())
+        {
+            return Err(invalid());
+        }
+        Ok(state)
+    }
+
+    // Expired grants cannot cause a new authorization to silently re-enable startup.
+    fn prune(&mut self, at: i64) {
+        self.devices.retain(|_, grant| grant.valid(at));
+        if !self.unattended() {
+            self.stop_resume();
+        }
+    }
+
+    fn stop_resume(&mut self) {
+        self.resume.clear();
+        self.mapping.clear();
+    }
+
+    fn track(&mut self, binding: Binding, stop: &Arc<CancellationToken>) {
+        self.active.retain(|(_, weak)| weak.strong_count() > 0);
+        self.active.push((binding, Arc::downgrade(stop)));
+    }
 }
 pub struct Device {
     pub identity: Arc<Identity>,
@@ -173,25 +274,20 @@ pub struct Device {
 }
 impl Device {
     pub fn new(store: Arc<dyn DeviceStore>) -> Result<Self> {
+        let saved = store.read("devices")?;
+        let has_record = saved.is_some();
+        let state = State::load(saved)?;
         let seed = match store.read("identity")? {
             Some(bytes) => bytes
                 .try_into()
                 .map_err(|_| Error::Invalid("direct_identity_corrupt"))?,
+            None if has_record => return Err(Error::Invalid("direct_identity_corrupt")),
             None => {
                 let seed = crypto::random_bytes::<32>();
                 store.write("identity", &seed)?;
                 seed
             }
         };
-        let mut state: State = store
-            .read("devices")?
-            .map(|bytes| serde_json::from_slice(&bytes))
-            .transpose()?
-            .unwrap_or_default();
-        if state.version != 0 && state.version != 3 {
-            return Err(Error::Invalid("direct_grants_incompatible"));
-        }
-        state.version = 3;
         Ok(Self {
             identity: Identity::new(seed),
             store,
@@ -202,8 +298,8 @@ impl Device {
         self.store.write("devices", &serde_json::to_vec(state)?)
     }
     fn commit(&self, state: &mut State, mut next: State) -> Result<()> {
-        if next.devices.is_empty() {
-            Self::stop_resume(&mut next);
+        if !next.unattended() {
+            next.stop_resume();
         }
         let startup_changed = state.resume.is_empty() != next.resume.is_empty();
         if startup_changed {
@@ -217,11 +313,15 @@ impl Device {
         }
         // Revoke only after durable storage succeeds. The same lock covers
         // admission, so a concurrent handshake cannot miss this cancellation.
-        next.active.retain(|(code, weak)| {
+        next.active.retain(|(binding, weak)| {
             let Some(stop) = weak.upgrade() else {
                 return false;
             };
-            if next.devices.get(code) != state.devices.get(code) {
+            let changed = match binding {
+                Binding::Trusted(code) => next.devices.get(code) != state.devices.get(code),
+                Binding::Password => next.password != state.password,
+            };
+            if changed {
                 stop.cancel();
                 return false;
             }
@@ -229,10 +329,6 @@ impl Device {
         });
         *state = next;
         Ok(())
-    }
-    fn stop_resume(state: &mut State) {
-        state.resume.clear();
-        state.mapping.clear();
     }
     pub fn snapshot(&self) -> Result<DeviceSnapshot> {
         self.expire(now().timestamp())?;
@@ -243,6 +339,8 @@ impl Device {
         Ok(DeviceSnapshot {
             host: self.identity.code.to_string_lossy().into_owned(),
             devices: state.devices.clone(),
+            password_caps: state.password.as_ref().map(|grant| grant.caps),
+            last_access: state.last_access.clone(),
             resume: state.resume.clone(),
             mapping: state.mapping.clone(),
         })
@@ -281,14 +379,32 @@ impl Device {
         {
             return Err(Error::Forbidden);
         }
-        state.active.retain(|(_, weak)| weak.strong_count() > 0);
-        state.active.push((code.to_owned(), Arc::downgrade(stop)));
+        state.track(Binding::Trusted(code.to_owned()), stop);
         Ok(())
+    }
+    pub(super) fn record_access(
+        &self,
+        peer: String,
+        approval: DirectApproval,
+        caps: u32,
+    ) -> Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::Invalid("direct_storage_failed"))?;
+        let mut next = state.clone();
+        next.last_access = Some(DirectAccess {
+            peer,
+            approval,
+            caps,
+            at: now().timestamp(),
+        });
+        self.commit(&mut state, next)
     }
     /// Return the expiration of the grant that was durably committed.
     pub fn remember(&self, code: &str, caps: u32, days: u32) -> Result<i64> {
         crypto::fixed::<32>(code)?;
-        if !capabilities_valid(caps) || ![1, 7, 30].contains(&days) {
+        if !capabilities_valid(caps) || !TRUST_DAYS.contains(&days) {
             return Err(Error::Invalid("invalid_direct_grant"));
         }
         let mut state = self
@@ -297,14 +413,11 @@ impl Device {
             .map_err(|_| Error::Invalid("direct_storage_failed"))?;
         let issued = now().timestamp();
         let mut next = state.clone();
-        next.devices.retain(|_, grant| grant.valid(issued));
-        if !next.devices.contains_key(code) && next.devices.len() >= 12 {
+        next.prune(issued);
+        if !next.devices.contains_key(code) && next.devices.len() >= MAX_TRUSTED {
             return Err(Error::Capacity("direct_device_limit"));
         }
-        if next.devices.is_empty() {
-            Self::stop_resume(&mut next);
-        }
-        let expires = issued + i64::from(days) * 86400;
+        let expires = issued + i64::from(days) * SECONDS_PER_DAY;
         next.devices.insert(
             code.into(),
             Grant {
@@ -316,6 +429,30 @@ impl Device {
         self.commit(&mut state, next)?;
         Ok(expires)
     }
+    /// Editing can only narrow an existing grant. Renewing is always explicit.
+    pub fn edit_grant(&self, code: &str, caps: u32, renew_days: Option<u32>) -> Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::Invalid("direct_storage_failed"))?;
+        let at = now().timestamp();
+        let mut next = state.clone();
+        let grant = next
+            .devices
+            .get_mut(code)
+            .filter(|g| g.allows(caps, at))
+            .ok_or(Error::Forbidden)?;
+        if !capabilities_valid(caps) || renew_days.is_some_and(|d| !TRUST_DAYS.contains(&d)) {
+            return Err(Error::Invalid("invalid_direct_grant"));
+        }
+        grant.caps = caps;
+        if let Some(days) = renew_days {
+            grant.issued = at;
+            grant.expires = at + i64::from(days) * SECONDS_PER_DAY;
+        }
+        self.commit(&mut state, next)
+    }
+
     pub fn revoke(&self, code: &str) -> Result<()> {
         let mut state = self
             .state
@@ -336,7 +473,7 @@ impl Device {
             .lock()
             .map_err(|_| Error::Invalid("direct_storage_failed"))?;
         if state.devices.values().any(|grant| !grant.valid(at))
-            || (state.devices.is_empty() && !state.resume.is_empty())
+            || (!state.unattended() && !state.resume.is_empty())
         {
             let mut next = state.clone();
             next.devices.retain(|_, grant| grant.valid(at));
@@ -346,33 +483,37 @@ impl Device {
         Ok(false)
     }
     pub fn resume(&self, address: &str, mapping: &str) -> Result<()> {
+        validate_resume(address, mapping)?;
         let mut state = self
             .state
             .lock()
             .map_err(|_| Error::Invalid("direct_storage_failed"))?;
         let mut next = state.clone();
         if address.is_empty() {
-            Self::stop_resume(&mut next);
+            next.stop_resume();
             return self.commit(&mut state, next);
         }
         let at = now().timestamp();
         next.devices.retain(|_, grant| grant.valid(at));
-        if next.devices.is_empty() {
+        if !next.unattended() {
             return Err(Error::Forbidden);
-        }
-        if address == AUTO_ADDRESS {
-            if !mapping.is_empty() {
-                return Err(Error::Invalid("invalid_direct_mapping"));
-            }
-        } else {
-            invitation(&self.identity, address, 29991, mapping)?;
         }
         next.resume = address.into();
         next.mapping = mapping.into();
         self.commit(&mut state, next)
     }
 }
-pub fn invitation(identity: &Identity, address: &str, port: u16, mapping: &str) -> Result<String> {
+fn validate_resume(address: &str, mapping: &str) -> Result<()> {
+    if address.is_empty() || address == AUTO_ADDRESS {
+        if !mapping.is_empty() {
+            return Err(Error::Invalid("invalid_direct_mapping"));
+        }
+        return Ok(());
+    }
+    direct_endpoint(address, 29991, mapping).map(|_| ())
+}
+
+fn direct_endpoint(address: &str, port: u16, mapping: &str) -> Result<std::net::SocketAddr> {
     let mut endpoint = std::net::SocketAddr::new(
         address
             .parse()
@@ -388,6 +529,11 @@ pub fn invitation(identity: &Identity, address: &str, port: u16, mapping: &str) 
     if endpoint.port() == 0 {
         return Err(Error::Invalid("invalid_direct_port"));
     }
+    Ok(endpoint)
+}
+
+pub fn invitation(identity: &Identity, address: &str, port: u16, mapping: &str) -> Result<String> {
+    let endpoint = direct_endpoint(address, port, mapping)?;
     Ok(format!(
         "NGD1@{}@{}@{}",
         endpoint.ip(),

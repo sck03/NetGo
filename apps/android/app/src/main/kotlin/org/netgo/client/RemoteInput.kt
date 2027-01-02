@@ -39,8 +39,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private var initialSpan = 1f
     private var initialX = 0f
     private var initialY = 0f
-    private var gesture = Gesture.PENDING
-    private enum class Gesture { PENDING, SCROLL, VIEWPORT }
+    private var gesture = TwoFingerMode.PENDING
     private val buttonMap = listOf(MotionEvent.BUTTON_PRIMARY to 1, MotionEvent.BUTTON_SECONDARY to 2, MotionEvent.BUTTON_TERTIARY to 3)
     private fun canInput() = view.isEnabled && view.hasWindowFocus() && state.ownsInput(this)
         && state.inputReady && state.remote?.presenting == true
@@ -48,7 +47,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         if (!canInput()) return false
         if (state.remote?.send(events) == true) return true
         release()
-        viewerMessage.value = "操作尚未发送，已松开按键，请重试"
+        state.viewerMessage.value = "操作尚未发送，已松开按键，请重试"
         return false
     }
     private val hold = Runnable {
@@ -86,6 +85,9 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private fun move(event: MotionEvent) {
         position(viewport.x(event.x), viewport.y(event.y))
     }
+    private fun invalidPosition(event: MotionEvent) =
+        !event.x.isFinite() || !event.y.isFinite() ||
+            (event.pointerCount > 1 && (!event.getX(1).isFinite() || !event.getY(1).isFinite()))
     private fun position(x: Float, y: Float) {
         pointX = x.coerceIn(0f, 1f)
         pointY = y.coerceIn(0f, 1f)
@@ -105,11 +107,14 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     private fun button(code: Int, down: Boolean) =
         JSONObject().put("type", "button").put("button", code).put("down", down)
     private fun click(code: Int) = JSONArray().put(location()).put(button(code, true)).put(button(code, false))
-    fun clickFromTools(code: Int): Boolean {
+    fun clickFromTools(code: Int) = sendFromTools(click(code))
+    fun scrollFromTools(delta: Int) = sendFromTools(JSONArray().put(location())
+        .put(JSONObject().put("type", "wheel").put("delta", delta.coerceIn(-1200, 1200)).put("horizontal", false)))
+    private fun sendFromTools(batch: JSONArray): Boolean {
         if (!state.ownsInput(this)) return false
         val session = state.remote ?: return false
-        val batch = if (sentX == x && sentY == y) click(code) else null
-        if (!state.releaseInput() || batch == null || !view.isAttachedToWindow || !view.hasWindowFocus() ||
+        val positioned = sentX == x && sentY == y
+        if (!state.releaseInput() || !positioned || !view.isAttachedToWindow || !view.hasWindowFocus() ||
             !state.ownsInput(this) || state.remote !== session || !state.inputReady) return false
         return session.send(batch)
     }
@@ -138,7 +143,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     fun touch(event: MotionEvent): Boolean {
         if (!state.ownsInput(this) || state.remote?.presenting != true) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestFocus()
-        if (event.actionMasked == MotionEvent.ACTION_CANCEL) { release(); return true }
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL || invalidPosition(event)) { release(); return true }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             if (!canInput()) return false
             move(event)
@@ -153,23 +158,26 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
                 release()
                 scrolling = true
                 initialSpan = nextSpan; initialX = x; initialY = y
-                gesture = Gesture.PENDING
+                gesture = TwoFingerMode.PENDING
+                scrollX = x; scrollY = y; span = nextSpan
             } else if (event.actionMasked == MotionEvent.ACTION_MOVE) {
-                if (abs(nextSpan / initialSpan - 1f) > 0.05f) gesture = Gesture.VIEWPORT
-                if (gesture == Gesture.PENDING && hypot(x - initialX, y - initialY) > touchSlop) {
-                    gesture = if (viewport.scale > 1.01f) Gesture.VIEWPORT else Gesture.SCROLL
-                }
+                gesture = gesture.resolve(nextSpan / initialSpan, hypot(x - initialX, y - initialY),
+                    touchSlop.toFloat(), viewport.scale)
                 when (gesture) {
-                    Gesture.VIEWPORT -> { sentX = -1; sentY = -1; viewport.zoom(nextSpan / span, x, y); viewport.pan(x - scrollX, y - scrollY) }
-                    Gesture.SCROLL -> if (canInput()) {
+                    TwoFingerMode.PENDING -> return true
+                    TwoFingerMode.VIEWPORT -> {
+                        sentX = -1; sentY = -1
+                        viewport.zoom(nextSpan / span, scrollX, scrollY)
+                        viewport.pan(x - scrollX, y - scrollY)
+                    }
+                    TwoFingerMode.SCROLL -> if (canInput()) {
                         val scale = 3f / view.resources.displayMetrics.density
                         if (!pad) position(viewport.x(initialX), viewport.y(initialY))
                         scroll((y - scrollY) * scale, (x - scrollX) * scale)
                     }
-                    Gesture.PENDING -> {}
                 }
+                scrollX = x; scrollY = y; span = nextSpan
             }
-            scrollX = x; scrollY = y; span = nextSpan
             return true
         }
         if (scrolling) {
@@ -183,8 +191,9 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
                 if (tracking) view.postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_MOVE -> if (tracking) {
-                val dx = event.x - lastX
-                val dy = event.y - lastY
+                val continuing = moved || buttons != 0
+                val dx = event.x - if (continuing) lastX else downX
+                val dy = event.y - if (continuing) lastY else downY
                 if (hypot(event.x - downX, event.y - downY) > touchSlop) moved = true
                 if (moved || buttons != 0) {
                     view.removeCallbacks(hold)
@@ -194,8 +203,8 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
                         return true
                     }
                     if (pad) {
-                        position(pointX + dx * pointerSensitivity / (view.width.coerceAtLeast(1) * viewport.scale),
-                            pointY + dy * pointerSensitivity / (view.height.coerceAtLeast(1) * viewport.scale))
+                        position(pointX + dx * pointerSensitivity / remoteSpan(view.width, viewport.scale),
+                            pointY + dy * pointerSensitivity / remoteSpan(view.height, viewport.scale))
                     } else {
                         if (buttons == 0) {
                             position(viewport.x(downX), viewport.y(downY))
@@ -225,6 +234,7 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
     }
     fun motion(event: MotionEvent): Boolean {
         if (!canInput() || !event.isFromSource(InputDevice.SOURCE_MOUSE)) return false
+        if (invalidPosition(event)) { release(); return true }
         when (event.actionMasked) {
             MotionEvent.ACTION_SCROLL -> {
                 move(event)
@@ -242,12 +252,26 @@ internal class RemoteInput(private val view: View, private val viewport: RemoteV
         val extended = remoteKeyExtended(code, event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
         if (event.isCanceled) { release(); return true }
         if (!state.keyboardPlatform.supports(code)) {
-            viewerMessage.value = remoteAccessMessage("remote_input_unsupported")
+            state.viewerMessage.value = remoteAccessMessage("remote_input_unsupported")
             return true
         }
         submit(JSONArray().put(JSONObject().put("type", "key").put("code", code)
             .put("extended", extended).put("down", event.action == KeyEvent.ACTION_DOWN)))
         return true
+    }
+}
+
+// Lock the first intentional gesture until both fingers lift. Pending motion
+// accumulates from the original centroid, including the first slop crossing.
+internal enum class TwoFingerMode {
+    PENDING, SCROLL, VIEWPORT;
+
+    fun resolve(spanRatio: Float, travel: Float, slop: Float, scale: Float): TwoFingerMode = when {
+        this != PENDING -> this
+        abs(spanRatio - 1f) > 0.05f -> VIEWPORT
+        travel <= slop -> PENDING
+        scale > 1.01f -> VIEWPORT
+        else -> SCROLL
     }
 }
 

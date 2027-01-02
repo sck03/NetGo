@@ -300,17 +300,6 @@ impl Service {
             Ok(json!({"revoked":true}))
         })
     }
-    pub(crate) fn delete_owned(unit: &mut dyn UnitOfWork, kind: Kind, owner: &str) -> Result<()> {
-        loop {
-            let batch = unit.list(kind, Some(owner), "", 256)?;
-            if batch.is_empty() {
-                return Ok(());
-            }
-            for value in batch {
-                unit.delete(kind, value["_storage_key"].as_str().ok_or(Error::Schema)?)?;
-            }
-        }
-    }
     pub(crate) fn revoke_owner(
         &self,
         unit: &mut dyn UnitOfWork,
@@ -318,7 +307,7 @@ impl Service {
         reason: &str,
     ) -> Result<()> {
         for kind in [Kind::Credential, Kind::Lease] {
-            Self::delete_owned(unit, kind, owner)?;
+            unit.delete_owned(kind, owner)?;
         }
         self.close_remote_sessions(unit, RemoteScope::Owner(owner), reason)?;
         Ok(())

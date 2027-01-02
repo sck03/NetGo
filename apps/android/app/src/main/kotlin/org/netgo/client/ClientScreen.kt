@@ -32,7 +32,7 @@ private enum class Destination(val label: String, val icon: Int) {
     siteContent: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val message by viewerMessage.collectAsState()
+    val message by model.message.collectAsState()
     val session = model.remote
     val tabs = remember(hasSite) { Destination.entries.filter { hasSite || it != Destination.NETWORK } }
     var current by rememberSaveable { mutableStateOf(Destination.DEVICES) }

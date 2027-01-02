@@ -41,7 +41,7 @@ class WindowsPackages(unittest.TestCase):
                 members[name] = pe()
         members['BUILDINFO.json'] = json.dumps({
             'target': 'windows', 'version': VERSION, 'arch': 'amd64', 'backend': 'Rust',
-            'protocol': 4, 'schema': 13, 'remote_wire_version': 11, 'source_commit': COMMIT,
+            'protocol': 5, 'schema': 14, 'remote_wire_version': 12, 'source_commit': COMMIT,
         }).encode()
         return members
 
@@ -145,7 +145,7 @@ class WindowsPackages(unittest.TestCase):
 
     def test_duplicate_buildinfo_keys_are_rejected(self):
         members = self.members()
-        members['BUILDINFO.json'] = members['BUILDINFO.json'][:-1] + b', "protocol": 4}'
+        members['BUILDINFO.json'] = members['BUILDINFO.json'][:-1] + b', "protocol": 5}'
         with self.assertRaisesRegex(ValueError, 'Duplicate BUILDINFO'):
             self.verify(self.write(members))
 

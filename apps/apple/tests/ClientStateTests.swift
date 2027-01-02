@@ -34,10 +34,11 @@ struct ClientStateTests {
         let directory = HostDirectory(defaults: defaults)
         let access = HostDirectory.Access(site: "home", user: "u", lease: "a")
         let load: RemoteRequest = { request, active in
-            let path = request["path"] as! String
-            precondition(!path.contains("q=stale"))
-            let more = path.contains("after=b")
-            let id = path.contains("q=new") ? "c" : "b"
+            precondition(request["operation"] as? String == "remote_inventory")
+            let query = request["search"] as! String
+            precondition(query != "stale")
+            let more = request["after"] as? String == "b"
+            let id = query == "new" ? "c" : "b"
             let page = """
             {"hosts":[{"id":"\(id)","status":"ready","capabilities":\(more ? 1 : 3),"grant_revision":\(more ? 2 : 1)}],
              "next_after":"\(more ? "" : "b")"}

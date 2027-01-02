@@ -143,6 +143,7 @@ def build_windows(args):
             for script in ('install-client.ps1', 'uninstall-client.ps1'):
                 copy(ROOT / script, folder / script)
             if not remote:
+                copy(ROOT / 'network-service.ps1', folder / 'network-service.ps1')
                 copy(binary / 'netgo-agent.exe', folder / 'netgo-agent.exe')
                 wintun = ROOT / '.tools/wintun-package/wintun'
                 copy(wintun / 'bin/amd64/wintun.dll', folder / 'wintun.dll')
@@ -216,6 +217,34 @@ def build_macos(args):
             }))
 
 
+def android_exports(flavor):
+    from native_contracts import kotlin_natives
+    exports = set()
+    for source in ('main', flavor):
+        for path in (ROOT/'apps/android/app/src'/source).rglob('*.kt'):
+            text = path.read_text(encoding='utf-8')
+            if 'external fun' in text:
+                exports.update(kotlin_natives(text))
+    return exports
+
+
+def check_android_apk(package, flavor, nm):
+    # Validate the packaged, stripped library. Checking the shared Cargo output
+    # before Gradle runs would miss a stale source set or the wrong flavor.
+    name = 'lib/arm64-v8a/libnetgo_sdk.so'
+    with zipfile.ZipFile(package) as archive, tempfile.TemporaryDirectory(dir=CACHE/'tmp') as tmp:
+        if [entry for entry in archive.namelist() if entry.endswith('/libnetgo_sdk.so')] != [name]:
+            raise ValueError(f'Expected one arm64 NetGo library in {package}')
+        library = Path(tmp)/'libnetgo_sdk.so'
+        library.write_bytes(archive.read(name))
+        symbols = subprocess.check_output(
+            [nm, '-D', '--defined-only', '--just-symbol-name', library], env=ENV, text=True)
+        found = {symbol for symbol in symbols.splitlines() if symbol.startswith(('Java_', 'ng_'))}
+        expected = android_exports(flavor)
+        if not expected or found != expected:
+            raise ValueError(f'{flavor} APK native export mismatch: {sorted(found ^ expected)}')
+
+
 def build_android(args):
     sdk=Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or ROOT/'.tools/android')
     ndk=Path(os.environ.get('ANDROID_NDK_ROOT') or sdk/'ndk/30.0.16248370')
@@ -223,31 +252,33 @@ def build_android(args):
     tool=ndk/'toolchains/llvm/prebuilt'/host/'bin';compiler=tool/('aarch64-linux-android31-clang.cmd' if os.name=='nt' else 'aarch64-linux-android31-clang')
     if not compiler.is_file(): raise ValueError(f'Android NDK 30 is required: {compiler}')
     extra={'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER':str(compiler),'CC_aarch64_linux_android':str(compiler),'AR_aarch64_linux_android':str(tool/'llvm-ar'),'ANDROID_NDK_HOME':str(ndk)}
-    binary=cargo('netgo-sdk','aarch64-linux-android',extra)
-    copy(binary/'libnetgo_sdk.so',CACHE/'android-jni/arm64-v8a/libnetgo_sdk.so')
+    flavors = ('full', 'remote')
+    for flavor in flavors:
+        binary = cargo('netgo-sdk', 'aarch64-linux-android', extra, default_features=flavor == 'full')
+        copy(binary/'libnetgo_sdk.so', CACHE/'android-jni'/flavor/'arm64-v8a/libnetgo_sdk.so')
     command=ROOT/'apps/android'/('gradlew.bat' if os.name=='nt' else 'gradlew')
     run([command,'--no-daemon','--console=plain',f'-PnetgoVersion={args.version}',f'-PnetgoVersionCode={args.version_code}','assembleFullRelease','assembleRemoteRelease'],cwd=ROOT/'apps/android')
     with distribution(args, ROOT/'dist/android-client') as folder:
-        for flavor in ('full', 'remote'):
+        for flavor in flavors:
             release = ROOT/'apps/android/app/build/outputs/apk'/flavor/'release'
             packages = list(release.glob('*.apk'))
             if len(packages) != 1:
                 raise ValueError(f'Expected one {flavor} release APK in {release}')
+            check_android_apk(packages[0], flavor, tool/('llvm-nm.exe' if os.name == 'nt' else 'llvm-nm'))
             copy(packages[0], folder/packages[0].name)
 
 def build_ios(args):
     from apple_project import check_ios_dependencies, create
     with distribution(args, ROOT/'dist/ios-client') as folder:
         for kind in (['iphoneos','iphonesimulator'] if args.sdk=='both' else [args.sdk]):
-            target='aarch64-apple-ios' if kind=='iphoneos' else 'aarch64-apple-ios-sim' if args.arch=='arm64' else 'x86_64-apple-ios'
+            target='aarch64-apple-ios' if kind=='iphoneos' else 'aarch64-apple-ios-sim'
             sysroot=subprocess.check_output(['xcrun','--sdk',kind,'--show-sdk-path'],text=True).strip()
             binary=cargo('netgo-sdk',target,{'SDKROOT':sysroot,'IPHONEOS_DEPLOYMENT_TARGET':'17.0'})
-            arch = 'arm64' if target.startswith('aarch64') else 'x86_64'
             project=create(CACHE/f'ios-project-{kind}',binary/'libnetgo_sdk.a',selected_version=args.version,build_number=args.build_number)
             derived=CACHE/f'ios-derived-{kind}'
             run(['xcodebuild', '-project', project, '-scheme', 'NetGo', '-configuration', 'Release',
                  '-sdk', kind, '-derivedDataPath', derived, 'CODE_SIGNING_ALLOWED=NO',
-                 f'ARCHS={arch}', 'ONLY_ACTIVE_ARCH=YES', 'build'])
+                 'ARCHS=arm64', 'ONLY_ACTIVE_ARCH=YES', 'build'])
             app=next((derived/'Build/Products').glob('Release-*/NetGo.app'))
             for executable in (app/'NetGo', app/'PlugIns/NetGoTunnel.appex/NetGoTunnel'):
                 report = subprocess.check_output(['xcrun', 'otool', '-L', executable], env=ENV, text=True)

@@ -15,6 +15,14 @@ mod share;
 mod worker;
 pub use platform::{check_desktop, displays, supports_av1};
 
+/// On Wayland the system picker owns the scope for the entire session.
+pub fn system_selects_display() -> bool {
+    #[cfg(target_os = "linux")]
+    return platform::wayland();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 fn require_active(active: bool) -> Result<()> {
     active
         .then_some(())

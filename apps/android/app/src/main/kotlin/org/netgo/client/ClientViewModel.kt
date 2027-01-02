@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 
 internal data class DirectRequest(
     val invite: String = "",
@@ -15,7 +16,27 @@ internal data class DirectRequest(
 // Activity recreation retains only in-memory operations. Credentials are never
 // written into a Bundle/SavedStateHandle; process death requires a fresh login.
 internal open class ClientViewModel : ViewModel() {
+    open val message = MutableStateFlow("")
     var pendingDirect by mutableStateOf<DirectRequest?>(null)
+        private set
+    private var pendingPassword: ByteArray? = null
+
+    fun beginDirect(request: DirectRequest, secret: ByteArray): Boolean {
+        if (pendingDirect != null || remote != null || request != directDraft) {
+            secret.fill(0)
+            return false
+        }
+        pendingDirect = request
+        pendingPassword = secret
+        return true
+    }
+
+    // Keep the launcher occupied until its own result arrives. A later
+    // permission response cannot consume a different request's password.
+    fun cancelDirectPermission() {
+        pendingPassword?.fill(0)
+        pendingPassword = null
+    }
     var directPermissionDenied by mutableStateOf(false)
         private set
     var directDraft by mutableStateOf(DirectRequest())
@@ -26,12 +47,25 @@ internal open class ClientViewModel : ViewModel() {
         directPermissionDenied = false
     }
 
-    fun finishDirectPermission(context: Context, granted: Boolean) {
+    fun finishDirectPermission(granted: Boolean, connect: (DirectRequest, ByteArray) -> Unit) {
         val request = pendingDirect ?: return
         pendingDirect = null
-        if (request != directDraft || remote != null) return
-        directPermissionDenied = !granted
-        if (granted) openDirect(context, request)
+        val password = pendingPassword ?: return
+        pendingPassword = null
+        if (request != directDraft || remote != null || !granted) {
+            password.fill(0)
+            directPermissionDenied = !granted
+            return
+        }
+        editDirect(DirectRequest())
+        connect(request, password)
+    }
+
+    fun finishDirectPermission(context: Context, granted: Boolean) {
+        finishDirectPermission(granted) { request, password ->
+            remote = RemoteSessionState(context.applicationContext, "", request.invite, request.capabilities,
+                platform = request.platform.name, password = password)
+        }
     }
 
     var recentDirect by mutableStateOf(emptyList<DirectRequest>())
@@ -56,13 +90,6 @@ internal open class ClientViewModel : ViewModel() {
         remote = RemoteSessionState(context.applicationContext, site, host, capabilities, control, platform)
     }
 
-    fun openDirect(context: Context, request: DirectRequest) {
-        if (remote != null || pendingDirect != null || request != directDraft) return
-        editDirect(DirectRequest())
-        remote = RemoteSessionState(context.applicationContext, "", request.invite, request.capabilities,
-            platform = request.platform.name)
-    }
-
     fun closeRemote() {
         remote?.let { lastTransfers = it.queue; it.close() }
         remote = null
@@ -72,13 +99,18 @@ internal open class ClientViewModel : ViewModel() {
 
     fun reconnectRemote() {
         val previous = remote?.takeIf { it.finished } ?: return
+        if (previous.usedPassword) {
+            closeRemote()
+            editDirect(previous.retryDraft())
+            return
+        }
         lastTransfers = previous.queue
         previous.close()
         remote = previous.reconnect()
-        viewerMessage.value = "正在重新连接，请等待对方授权"
     }
 
     override fun onCleared() {
+        cancelDirectPermission()
         pendingDirect = null
         closeRemote()
     }

@@ -20,7 +20,7 @@ impl<'a> Reservation<'a> {
         // DELETE is idempotent and allowed during shutdown.
         let _ = self.owner.control(
             "DELETE",
-            &format!("/netgo/v4/remote/sessions/{id}"),
+            &format!("/netgo/v5/remote/sessions/{id}"),
             Some(json!({"reason": self.reason})),
             "",
         );

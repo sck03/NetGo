@@ -63,7 +63,7 @@ for path, names in SOURCES.items():
         MODELS[name] = list(fields(source, name))
 
 ENUMS = {}
-for name, path in [('HostStatus', 'inventory'), ('RemotePhase', 'model')]:
+for name, path in [('HostStatus', 'inventory'), ('RemotePhase', 'model'), ('RemoteApproval', 'model')]:
     source = read('crates/domain/src/' + path + '.rs')
     block = re.search(rf'pub enum {name} \{{(.*?)\n\}}', source, re.S)[1]
     ENUMS[name] = [re.sub(r'(?<!^)([A-Z])', r'_\1', item).lower()
@@ -79,7 +79,10 @@ CAPS = {key: const(DOMAIN, 'CAP_' + key.upper())
 LIMITS = {
     'protocolVersion': const(DOMAIN, 'PROTOCOL'),
     'remoteWireVersion': const(DOMAIN, 'REMOTE_WIRE_VERSION'),
+    'maxAccessPasswordBytes': const(read('crates/core/src/remote/device/password.rs'), 'MAX_ACCESS_PASSWORD_BYTES'),
     'maxHostSearchChars': const(read('crates/domain/src/inventory.rs'), 'MAX_HOST_SEARCH_CHARS'),
+    'hostPageSize': const(read('crates/domain/src/inventory.rs'), 'HOST_PAGE_SIZE'),
+    'maxRemoteIdBytes': const(read('crates/domain/src/inventory.rs'), 'MAX_REMOTE_ID_BYTES'),
     'maxRequestBytes': const(DOMAIN, 'MAX_CONTROL_BODY_BYTES'),
     'maxProfileBytes': const(read('crates/core/src/client.rs'), 'MAX_PROFILE'),
     'maxFileBytes': const(read('crates/core/src/remote/files.rs'), 'MAX_FILE'),

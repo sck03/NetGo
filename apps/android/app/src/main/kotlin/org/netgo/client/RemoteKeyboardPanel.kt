@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 @Composable internal fun RemoteKeyboardPanel(state: RemoteSessionState, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
-    val message by viewerMessage.collectAsState()
+    val message by state.viewerMessage.collectAsState()
     val enabled = state.inputReady
     var value by state.textInput::value
     val limit = remember { NativeRemote.textLimitNative() }
@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
             }
             Text("文字编辑后点“发送”；下方按键和快捷键立即生效。", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (state.inputFailure.isNotEmpty()) Text(state.inputFailure, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall, maxLines = 3)
             if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodySmall, maxLines = 3)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value, onValueChange = { value = it }, enabled = enabled,
@@ -58,7 +60,7 @@ import androidx.compose.ui.unit.dp
                             else -> label
                         }
                     }, onClick = {
-                        if (state.remote?.key(code) != true) viewerMessage.value = "操作尚未发送，请重试"
+                        if (state.remote?.key(code) != true) state.viewerMessage.value = "操作尚未发送，请重试"
                     }) { Text(when (code) { 37 -> "←"; 38 -> "↑"; 39 -> "→"; 40 -> "↓"; else -> label }) }
                 }
                 TextButton(onClick = { state.releaseInput() }) { Text("松键") }

@@ -10,7 +10,7 @@ use netgo_domain::{
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     time::{Duration, Instant},
@@ -26,12 +26,13 @@ pub struct Share {
     live: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<String>>>,
     signal: Arc<Notify>,
-    caps: u32,
+    available: Arc<AtomicU32>,
     _worker: Worker,
 }
 
 struct Session {
     host: platform::Host,
+    available: Arc<AtomicU32>,
     keys: Keys,
     clipboard: Option<arboard::Clipboard>,
     output: Option<SyncSender<Packet>>,
@@ -44,6 +45,35 @@ struct Session {
 }
 
 impl Session {
+    fn refresh_input(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.available.load(Ordering::Acquire) & CAP_INPUT != 0 && !platform::input_allowed() {
+            self.available.fetch_and(!CAP_INPUT, Ordering::AcqRel);
+            self.caps &= !CAP_INPUT;
+            self.keys.revoke(&mut self.host);
+            self.signal.notify_one();
+        }
+    }
+
+    fn apply(
+        &mut self,
+        event: &Input,
+        allowed: &dyn Fn() -> bool,
+    ) -> Result<netgo_domain::InputOutcome> {
+        self.refresh_input();
+        if self.available.load(Ordering::Acquire) & CAP_INPUT == 0 {
+            return Err(Error::Unavailable("remote_input_denied"));
+        }
+        if self.caps & CAP_INPUT == 0 || !self.host.active() {
+            return Err(Error::Forbidden);
+        }
+        let result = self.keys.apply(&mut self.host, event, allowed);
+        if result.is_err() {
+            self.refresh_input();
+        }
+        result
+    }
+
     fn close(&mut self) {
         let _ = self.keys.release(&mut self.host);
         self.keys = Keys::default();
@@ -113,6 +143,8 @@ impl Share {
         let failure = Arc::new(Mutex::new(None));
         let failed = failure.clone();
         let running = live.clone();
+        let available = Arc::new(AtomicU32::new(0));
+        let permissions = available.clone();
         let signal = Arc::new(Notify::new());
         let captured = signal.clone();
         let worker = Worker::spawn("netgo-capture", move || {
@@ -125,8 +157,10 @@ impl Share {
                         return;
                     }
                 };
+            permissions.store(actual, Ordering::Release);
             let mut state = Session {
                 host,
+                available: permissions,
                 keys: Keys::default(),
                 clipboard: None,
                 output: None,
@@ -153,6 +187,7 @@ impl Share {
             while running.load(Ordering::Acquire) && allowed() {
                 let now = Instant::now();
                 if now >= check {
+                    state.refresh_input();
                     if let Err(error) = state.host.check_active() {
                         if !matches!(error, Error::Cancelled)
                             && let Ok(mut failure) = failed.lock()
@@ -195,13 +230,13 @@ impl Share {
             live,
             failure,
             signal,
-            caps: actual,
+            available,
             _worker: worker,
         })
     }
 
     pub fn capabilities(&self) -> u32 {
-        self.caps
+        self.available.load(Ordering::Acquire)
     }
     pub fn signal(&self) -> Arc<Notify> {
         self.signal.clone()
@@ -245,7 +280,7 @@ impl Share {
     }
 
     pub fn open(&self, caps: u32, codec: Codec) -> Result<(u32, u32, u32)> {
-        if caps & CAP_VIEW == 0 || caps & !self.caps != 0 {
+        if caps & CAP_VIEW == 0 || caps & !self.capabilities() != 0 {
             return Err(Error::Forbidden);
         }
         let (tx, rx) = mpsc::sync_channel(1);
@@ -372,18 +407,31 @@ impl Share {
     }
     pub fn apply(&self, event: &Input, allowed: Allowed) -> Result<netgo_domain::InputOutcome> {
         let event = event.clone();
+        self.call(move |s| s.apply(&event, &*allowed))
+    }
+    pub fn apply_group(
+        &self,
+        events: &[Input],
+        allowed: Allowed,
+    ) -> Vec<Result<netgo_domain::InputOutcome>> {
+        let events = events.to_vec();
         self.call(move |s| {
-            if s.caps & CAP_INPUT == 0 || !s.host.active() {
-                return Err(Error::Forbidden);
-            }
-            s.keys.apply(&mut s.host, event, &*allowed)
+            Ok(netgo_domain::input::apply_group(
+                &events,
+                &*allowed,
+                |event| s.apply(event, &*allowed),
+            ))
         })
+        .unwrap_or_else(|error| vec![Err(error)])
     }
     pub fn input_progress(&self) -> Option<usize> {
         self.call(|s| Ok(s.keys.progress())).ok()
     }
     pub fn release(&self) -> Result<()> {
-        self.call(|s| s.keys.release(&mut s.host))
+        self.call(|s| {
+            s.refresh_input();
+            s.keys.release(&mut s.host)
+        })
     }
     pub fn clipboard(&self, text: Option<&str>, allowed: Allowed) -> Result<String> {
         let text = text.map(String::from);

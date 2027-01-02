@@ -13,6 +13,7 @@ extern "C" {
  * Deliver it on a trusted channel. It pins the host, it grants NO access. */
 #define NG_DIRECT_PORT 29991
 typedef struct ng_direct_identity ng_direct_identity;
+typedef struct ng_direct_device ng_direct_device;
 ng_direct_identity *ng_direct_identity_create(const uint8_t *seed, size_t size);
 const char *ng_direct_public_code(const ng_direct_identity *identity);
 /* Both endpoints are checked. A null or empty mapping advertises the bind
@@ -27,14 +28,16 @@ int32_t ng_direct_invitation_address(const ng_direct_identity *, const char *inv
                                      char *out, size_t capacity);
 void ng_direct_identity_destroy(ng_direct_identity *identity);
 
-/* These factories retain their identity. Site fields, control and sign are
- * not used. The host MUST provide options.consent.
- * Only a local, explicit per-device grant may satisfy that callback without
- * a prompt. The site's global unattended flag is rejected. Cancel on revoke. */
-int32_t ng_direct_host_create(const ng_remote_host_options *, const ng_direct_identity *,
+/* Keep device and storage callbacks alive through host destruction. The
+ * registry handles trust and password approval. Other requests use consent.
+ * The site's global unattended flag is rejected. */
+int32_t ng_direct_host_create(const ng_remote_host_options *, const ng_direct_device *,
                               const char *address, uint16_t port, ng_remote_host **out);
+/* An optional one-use UTF-8 span (NULL,0 for no password), borrowed only
+ * during create. Never put passwords into invitations or connection history. */
 int32_t ng_direct_client_create(const ng_remote_client_options *, const ng_direct_identity *,
-                                const char *invitation, ng_remote_client **out);
+                                const char *invitation, const uint8_t *password, size_t length,
+                                ng_remote_client **out);
 #ifdef __cplusplus
 }
 #endif
