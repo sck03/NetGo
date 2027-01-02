@@ -3,7 +3,7 @@ use super::{
     size,
 };
 use gpui_kit::{
-    App, AsyncApp, InputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    App, AsyncApp, Focusable, InputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     PlatformInput, Point, ScrollDelta, ScrollEvent, Window, point,
 };
@@ -690,6 +690,29 @@ fn gpui_loopback() {
                                 );
                                 assert!(owner.viewer_state.input.failures.is_empty());
                                 eprintln!("Viewer input and receipts verified");
+                                owner.finish_view(super::SessionState {
+                                    status: "remote_disconnected".into(),
+                                    finished: true,
+                                    ..Default::default()
+                                });
+                                owner.requested = REQUEST;
+                                owner.retry_with_password(invitation.clone(), CAP_VIEW, cx);
+                                assert_eq!(owner.requested, CAP_VIEW);
+                                assert_eq!(owner.value(&owner.invitation, cx), invitation);
+                                let secret = owner.direct_secret.clone().unwrap();
+                                assert!(owner.value(&secret, cx).is_empty());
+                                owner
+                                    .main_window
+                                    .update(cx, |_, window, cx| {
+                                        assert!(secret.focus_handle(cx).is_focused(window));
+                                        secret.update(cx, |field, cx| {
+                                            field.set_value("test draft", window, cx)
+                                        });
+                                    })
+                                    .unwrap();
+                                owner.set_page(super::Page::Sharing);
+                                assert!(owner.direct_secret.is_none());
+                                eprintln!("Password retry, focus and page change verified");
                                 owner.quit(cx);
                             })
                             .expect("workspace closed before measurement");

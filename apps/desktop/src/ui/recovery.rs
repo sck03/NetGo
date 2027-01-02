@@ -131,7 +131,7 @@ impl Workspace {
             }
         }
         if resume {
-            self.page = Page::Sharing;
+            self.set_page(Page::Sharing);
             self.share_settings.allow_display_switch = false;
             self.recovery.arm(Some(target));
             self.recovery_note = "正在检查登录恢复条件…".into();

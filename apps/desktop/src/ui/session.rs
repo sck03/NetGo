@@ -463,8 +463,7 @@ impl Render for SessionWindow {
         });
         let display_pending =
             owner.view.picture.pending || self.switching() || self.image.is_none();
-        let reason = owner.view.reason.clone();
-        let can_reconnect = owner.can_reconnect_view();
+        let end_state = ended.then(|| owner.ended_view());
         if self.drawer && caps & (CAP_UPLOAD | CAP_DOWNLOAD) == 0
             || self.controls && caps & CAP_VIEW == 0
         {
@@ -722,14 +721,8 @@ impl Render for SessionWindow {
                             cx,
                         ))
                     })
-                    .when(ended, |stage| {
-                        stage.child(self.finished_overlay(
-                            reason,
-                            can_reconnect,
-                            surface,
-                            muted,
-                            cx,
-                        ))
+                    .when_some(end_state, |stage, end| {
+                        stage.child(self.finished_overlay(end, surface, muted, cx))
                     })
                     .when(self.confirming_end, |stage| {
                         stage.child(self.end_confirmation(surface, cx))

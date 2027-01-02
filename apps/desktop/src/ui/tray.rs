@@ -59,11 +59,11 @@ impl Workspace {
         match command {
             Command::Show => self.show_main(cx),
             Command::Share | Command::Settings => {
-                self.page = if matches!(command, Command::Share) {
+                self.set_page(if matches!(command, Command::Share) {
                     Page::Sharing
                 } else {
                     Page::Settings
-                };
+                });
                 self.refresh_device_settings(cx);
                 self.show_main(cx);
             }

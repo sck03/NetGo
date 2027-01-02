@@ -127,7 +127,7 @@ pub struct Workspace {
 }
 fn input_state(
     window: &mut Window,
-    cx: &mut Context<Workspace>,
+    cx: &mut App,
     placeholder: &str,
     masked: bool,
 ) -> Entity<InputState> {

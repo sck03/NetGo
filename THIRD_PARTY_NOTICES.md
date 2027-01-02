@@ -10,12 +10,14 @@ Exact Rust dependencies and checksums are recorded in Cargo.lock; npm dependenci
 | BoringTun 0.7.1 | Rust WireGuard protocol engine | BSD-3-Clause |
 | tun-rs | Native tunnel device adapter | Apache-2.0 |
 | rusqlite / bundled SQLite | Transactional local storage | MIT / SQLite public domain |
-| ed25519-dalek, RustCrypto, argon2 | Authentication, tickets and sealed receipts | MIT / Apache-2.0, individual crate licenses |
+| ed25519-dalek, RustCrypto, argon2, zeroize | Authentication, password verification, clearing temporary buffers, tickets and sealed receipts | MIT / Apache-2.0, individual crate licenses |
 | [libaom](https://aomedia.googlesource.com/aom/) 3.15.3 / libaom-sys 0.18.1 | Desktop AV1 encoder and decoder on Windows and macOS | BSD-2-Clause and Alliance for Open Media Patent License 1.0. These ZIPs include LIBAOM-LICENSE.txt and LIBAOM-PATENTS.txt |
 | yuv / fast_image_resize | Color conversion and desktop scaling | BSD-3-Clause or Apache-2.0 / MIT or Apache-2.0 |
 | windows / objc2 / jni | OS API bindings and Android JNI | MIT or Apache-2.0 / MIT / MIT or Apache-2.0 |
 | arboard / ashpd / zbus / x11rb | Clipboard, portals and desktop integration | Individual MIT or dual MIT and Apache-2.0 licenses |
 | tray-icon / muda / ksni | Native tray, menu and Linux StatusNotifier integration | MIT or Apache-2.0; preserve individual crate notices |
+| notify / notify-types | Desktop window activation for repeated launches | CC0-1.0 / MIT or Apache-2.0 |
+| windows-service | Optional Windows network service lifecycle | MIT or Apache-2.0 |
 | Wintun 0.14.1 | Windows TUN driver | Official signed binary; distribute its LICENSE.txt and README. Prebuilt binary terms differ from source licensing |
 | Vue / Vite / TypeScript | Web management interface and build | MIT / MIT / Apache-2.0 and npm dependency notices |
 | GStreamer Rust bindings | Linux media pipelines | MIT or Apache-2.0 |

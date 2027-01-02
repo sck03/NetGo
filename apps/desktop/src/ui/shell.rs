@@ -16,11 +16,18 @@ impl Workspace {
         window.focus(&self.focus, cx);
         self.select_page(page, cx);
     }
+    // Tray actions, host prompts and the viewer can also change pages.
+    pub(super) fn set_page(&mut self, page: Page) -> bool {
+        if self.page == page {
+            return false;
+        }
+        self.direct_secret = None;
+        self.access = Default::default();
+        self.page = page;
+        true
+    }
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.page != page {
-            self.direct_secret = None;
-            self.access = Default::default();
-            self.page = page;
+        if self.set_page(page) {
             self.message.clear();
             if matches!(page, Page::Settings | Page::Sharing) {
                 self.refresh_device_settings(cx);

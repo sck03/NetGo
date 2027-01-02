@@ -236,8 +236,7 @@ impl SessionWindow {
 
     pub(super) fn finished_overlay(
         &self,
-        reason: String,
-        can_reconnect: bool,
+        end: viewer::EndedView,
         surface: u32,
         muted: u32,
         cx: &mut Context<Self>,
@@ -261,11 +260,15 @@ impl SessionWindow {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("远程会话已结束"),
+                            .child(end.title),
                     )
-                    .child(reason)
+                    .child(end.reason)
                     .child(div().text_sm().text_color(rgb(muted)).child(
-                        "重连会重新申请授权。共享屏幕已变更时，请对方先重新选择屏幕并开启共享。",
+                        if end.reconnect.is_some() {
+                            "重新连接时会再次核对设备和授权。"
+                        } else {
+                            "请先返回设备列表，用原账号连接原站点。"
+                        },
                     ))
                     .child(
                         h_flex()
@@ -273,14 +276,14 @@ impl SessionWindow {
                             .child(
                                 Button::new("reconnect")
                                     .primary()
-                                    .label("重新连接")
-                                    .disabled(!can_reconnect)
+                                    .label(end.reconnect.unwrap_or("重新连接"))
+                                    .disabled(end.reconnect.is_none())
                                     .on_click(cx.listener(|this, _, _, cx| this.reconnect(cx))),
                             )
                             .child(Button::new("back-devices").label("返回设备列表").on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.with_owner(cx, |owner, cx| {
-                                        owner.page = Page::Devices;
+                                        owner.set_page(Page::Devices);
                                         owner.show_main(cx);
                                     });
                                     this.close(window, cx);

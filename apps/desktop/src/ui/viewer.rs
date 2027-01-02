@@ -34,6 +34,12 @@ struct ViewTarget {
     account: String,
 }
 
+pub(super) struct EndedView {
+    pub title: &'static str,
+    pub reason: String,
+    pub reconnect: Option<&'static str>,
+}
+
 impl ViewerPresentation {
     fn finish(&mut self, status: &str) {
         self.reason = human(status);
@@ -101,32 +107,37 @@ impl Workspace {
             }
         }
     }
-    pub(super) fn can_reconnect_view(&self) -> bool {
-        self.viewer.is_none()
-            && self.view.target.as_ref().is_some_and(|target| {
-                target
-                    .site
-                    .as_ref()
-                    .is_none_or(|(site, _)| self.selected == *site && self.site_connected())
-            })
+    fn reconnect_target(&self) -> Option<&ViewTarget> {
+        self.view.target.as_ref().filter(|target| {
+            self.viewer.is_none()
+                && target.site.as_ref().is_none_or(|(site, _)| {
+                    self.selected == *site
+                        && self.site_connected()
+                        && self.bookmark_account() == target.account
+                })
+        })
+    }
+    pub(super) fn ended_view(&self) -> EndedView {
+        EndedView {
+            title: if self.view.recorded || self.viewer_state.status == "remote_disconnected" {
+                "远程会话已结束"
+            } else {
+                "未能建立远程连接"
+            },
+            reason: self.view.reason.clone(),
+            reconnect: self.reconnect_target().map(|target| {
+                if target.used_password {
+                    "重新输入密码"
+                } else {
+                    "重新连接"
+                }
+            }),
+        }
     }
     pub(super) fn reconnect_view(&mut self, cx: &mut Context<Self>) {
-        if !self.can_reconnect_view() {
-            return;
-        }
-        if let Some(target) = self.view.target.clone() {
+        if let Some(target) = self.reconnect_target().cloned() {
             if target.used_password {
-                self.page = Page::Devices;
-                self.direct_secret = None;
-                self.message = "请核对设备码并重新输入本次访问密码。".into();
-                let input = self.invitation.clone();
-                let _ = self.main_window.update(cx, |_, window, cx| {
-                    input.update(cx, |field, cx| {
-                        field.set_value(target.invitation, window, cx)
-                    });
-                });
-                self.show_main(cx);
-                cx.notify();
+                self.retry_with_password(target.invitation, target.caps, cx);
             } else {
                 self.connect_view(target, &[], cx);
             }
@@ -190,7 +201,7 @@ impl Workspace {
                             if (startup_failed && this.recovery.target().is_none())
                                 || (consent_changed && next.consent.is_some())
                             {
-                                this.page = Page::Sharing;
+                                this.set_page(Page::Sharing);
                                 this.show_main(cx);
                             }
                         }

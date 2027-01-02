@@ -72,6 +72,50 @@ impl Workspace {
         (!value.is_empty()).then(|| self.runtime.device.identity.destination(value))
     }
 
+    fn bind_direct_secret(&mut self, field: Entity<InputState>, cx: &mut Context<Self>) {
+        cx.subscribe(&field, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. })
+                && this.direct_secret.as_ref() == Some(&input)
+                && this.viewer.is_none()
+                && this.page == Page::Devices
+            {
+                this.start_view(None, cx);
+            }
+        })
+        .detach();
+        self.direct_secret = Some(field);
+    }
+    fn password_field(window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        input_state(window, cx, "访问密码（可选，仅本次连接）", true)
+    }
+    pub(super) fn retry_with_password(
+        &mut self,
+        invitation: String,
+        caps: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_page(Page::Devices);
+        self.direct_secret = None;
+        let input = self.invitation.clone();
+        // Programmatic set_value emits no Change event. Restore this target's
+        // narrowed permissions explicitly, and never reuse another draft.
+        let field = self.main_window.update(cx, |_, window, cx| {
+            input.update(cx, |state, cx| state.set_value(invitation, window, cx));
+            let field = Self::password_field(window, cx);
+            field.update(cx, |state, cx| state.focus(window, cx));
+            field
+        });
+        if let Ok(field) = field {
+            self.requested = caps;
+            self.bind_direct_secret(field, cx);
+            self.message = "请核对设备码并重新输入本次访问密码。".into();
+        } else {
+            self.message = "未能恢复连接目标，请重新粘贴邀请。".into();
+        }
+        self.show_main(cx);
+        cx.notify();
+    }
+
     fn invitation_panel(
         &mut self,
         compact: bool,
@@ -81,23 +125,10 @@ impl Workspace {
         let muted = self.colors().4;
         let target = self.invitation_target(cx);
         let can_connect = self.viewer.is_none() && target.as_ref().is_some_and(Result::is_ok);
-        if can_connect {
-            self.direct_secret.get_or_insert_with(|| {
-                let field = input_state(window, cx, "访问密码（可选，仅本次连接）", true);
-                cx.subscribe(&field, |this, input, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. })
-                        && this.direct_secret.as_ref() == Some(&input)
-                        && this.viewer.is_none()
-                        && this.page == Page::Devices
-                    {
-                        this.start_view(None, cx);
-                    }
-                })
-                .detach();
-                field
-            });
-        } else {
+        if !can_connect {
             self.direct_secret = None;
+        } else if self.direct_secret.is_none() {
+            self.bind_direct_secret(Self::password_field(window, cx), cx);
         }
         let hint = match target {
             Some(Ok((address, key))) => {

@@ -336,6 +336,12 @@ impl Context {
             state.consent = None;
             state.capabilities = 0;
             state.input = InputFeedback::default();
+            // Viewer::run already published the remote-specific terminal reason.
+            // Hosts and unclassified site failures still need the worker result.
+            if self.viewer.get().is_some() && !matches!(state.status.as_str(), "" | "remote_failed")
+            {
+                return;
+            }
             state.status = match result {
                 Ok(()) | Err(Error::Cancelled) => "remote_disconnected".into(),
                 Err(Error::Forbidden) => "remote_view_forbidden".into(),
@@ -405,6 +411,36 @@ impl Drop for RemoteJob {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn viewer_shutdown_preserves_the_connection_failure_reported_by_core() {
+        use netgo_core::remote::device::{Identity, invitation};
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.cache/tests/desktop-lifecycle")
+            .join(crypto::id());
+        let runtime = Runtime::new(root.clone(), Edition::Remote, true).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let target = invitation(&Identity::new([7; 32]), "127.0.0.1", port, "").unwrap();
+        let viewer = runtime.view(&target, None, CAP_VIEW, &[]).unwrap();
+        let mut state = viewer.context.state.subscribe();
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            // Stop before TLS completes. No external address or reserved test port.
+            drop(listener.accept().await.unwrap());
+            state
+                .wait_for(|state| state.finished)
+                .await
+                .unwrap()
+                .clone()
+        })
+        .await
+        .expect("the failed connection should finish without waiting for a user");
+        viewer.shutdown();
+        drop(runtime);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(ended.capabilities, 0);
+        assert_eq!(ended.status, "remote_connect_failed");
+    }
 
     #[test]
     fn dropping_a_job_cancels_and_wakes_a_pending_consent_request() {
